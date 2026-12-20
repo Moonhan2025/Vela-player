@@ -314,7 +314,17 @@ void main() {
     await coordinator.upgradeLocalLibrary();
     expect(coordinator.matchGeneration, 1);
     await coordinator.resetAutoMatchedMetadata();
-    expect(db.userVersion, 3);
+    expect(db.userVersion, 4);
+    expect(
+      db
+          .select(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
+            "('stream_legacy_map','stream_progress','stream_bindings') ORDER BY name",
+          )
+          .map((row) => row['name'])
+          .toList(),
+      ['stream_bindings', 'stream_legacy_map', 'stream_progress'],
+    );
     expect(db.select('PRAGMA foreign_key_check'), isEmpty);
     await repo.readM4Snapshot((v) async {
       final sources = {for (final s in await v.sourceItems()) s.providerItemId: s.seriesCanonicalId};

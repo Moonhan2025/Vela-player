@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "profile": "v110-tracked-stream-fixture",
+  "syntheticOrigin": "https://vela-fixture.invalid",
+  "word": "星 海&+",
+  "titles": {
+    "101": "星 海&+ S1",
+    "201": "星 海&+ S2"
+  },
+  "seasons": [
+    {
+      "number": 1,
+      "episodes": [
+        {
+          "id": "s1e1",
+          "season": 1,
+          "episode": 1,
+          "file": "s1e1.mp4",
+          "mediaPath": "/media/s1e1.mp4",
+          "payloadTag": "MP4-S1E1",
+          "payloadLength": 4096,
+          "hlsPlaylist": "/media/hls/s1e1/media.m3u8"
+        },
+        {
+          "id": "s1e2",
+          "season": 1,
+          "episode": 2,
+          "file": "s1e2.mp4",
+          "mediaPath": "/media/s1e2.mp4",
+          "payloadTag": "MP4-S1E2",
+          "payloadLength": 4096,
+          "hlsPlaylist": null
+        },
+        {
+          "id": "s1e3",
+          "season": 1,
+          "episode": 3,
+          "file": "s1e3.mp4",
+          "mediaPath": "/media/s1e3.mp4",
+          "payloadTag": "MP4-S1E3",
+          "payloadLength": 4096,
+          "hlsPlaylist": null
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "episodes": [
+        {
+          "id": "s2e1",
+          "season": 2,
+          "episode": 1,
+          "file": "s2e1.mp4",
+          "mediaPath": "/media/s2e1.mp4",
+          "payloadTag": "MP4-S2E1",
+          "payloadLength": 4096,
+          "hlsPlaylist": "/media/hls/s2e1/media.m3u8"
+        },
+        {
+          "id": "s2e2",
+          "season": 2,
+          "episode": 2,
+          "file": "s2e2.mp4",
+          "mediaPath": "/media/s2e2.mp4",
+          "payloadTag": "MP4-S2E2",
+          "payloadLength": 4096,
+          "hlsPlaylist": null
+        },
+        {
+          "id": "s2e3",
+          "season": 2,
+          "episode": 3,
+          "file": "s2e3.mp4",
+          "mediaPath": "/media/s2e3.mp4",
+          "payloadTag": "MP4-S2E3",
+          "payloadLength": 4096,
+          "hlsPlaylist": null
+        }
+      ]
+    }
+  ],
+  "hls": {
+    "byEpisode": {
+      "s1e1": "/media/hls/s1e1/media.m3u8",
+      "s2e1": "/media/hls/s2e1/media.m3u8"
+    },
+    "targetDuration": 1,
+    "segmentsPerPlaylist": 2,
+    "segmentLength": 256
+  },
+  "cases": {
+    "primarySearch": {
+      "keyword": "星 海&+",
+      "expected": [
+        { "rule": "S1", "status": "miss" },
+        { "rule": "S2", "status": "miss" },
+        { "rule": "S3", "status": "miss" },
+        { "rule": "S4", "status": "hit" },
+        { "rule": "S5", "status": "hit" }
+      ]
+    },
+    "sourceSwitch": {
+      "version": "1",
+      "keyword": "星 海&+",
+      "rules": ["S4", "S5"],
+      "episodeIds": ["s1e1", "s1e2", "s1e3", "s2e1", "s2e2", "s2e3"]
+    },
+    "chapterMismatch": {
+      "rule": "S4",
+      "source": "199",
+      "detailPath": "/k4/detail/199",
+      "episodes": [
+        { "label": "第1集", "expectedEpisode": "s1e1", "actualEpisode": "s1e1", "mismatch": false },
+        { "label": "第2集", "expectedEpisode": "s1e2", "actualEpisode": "s1e3", "mismatch": true },
+        { "label": "第3集", "expectedEpisode": "s1e3", "actualEpisode": "s2e2", "mismatch": true }
+      ]
+    },
+    "sameUrlDifferentEpisode": {
+      "rule": "S4",
+      "path": "/k4/play/alias/0/same-url",
+      "expectedEpisodes": ["s1e1", "s2e3"]
+    }
+  },
+  "errorReturns": {
+    "unknownMedia": 404,
+    "unknownRule": 404,
+    "invalidPostBody": 400,
+    "unsatisfiedRange": 416
+  }
+}

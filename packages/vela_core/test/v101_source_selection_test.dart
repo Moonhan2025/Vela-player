@@ -79,4 +79,99 @@ void main() {
       expect(choose(manual: remote, transcode: true), [low, same, other]);
     },
   );
+
+  test('late arrival and reordering never displace manual selection', () {
+    final episode = LogicalEpisodeKey('orbit', 's01e02');
+    final manual = item('disk', '[Luna] Orbit - 02 [WEB-DL].mkv');
+    final late = item(
+      'nas',
+      '[Solar] Orbit - 02 [BD][2160p].mkv',
+      local: false,
+    );
+    StreamIdentity id(SourceItemRef source) => StreamIdentity(
+      episode: episode,
+      sourceKey: source.key,
+      assetRevision: 'asset-r1',
+      bindingRevision: 'bind-r1',
+    );
+    SourceSelectionPolicy policy({bool failedLate = false}) =>
+        SourceSelectionPolicy(
+          identity: IdentityResolutionEngine([]),
+          manualSource: manual.key,
+          preferQuality: true,
+          failed: {if (failedLate) late.key},
+          streamIdentities: {manual.key: id(manual), late.key: id(late)},
+          referenceStream: id(manual),
+          facts: {
+            late.key: SourceItemFacts(
+              sourceKey: late.key,
+              availability: SourceItemAvailability.available,
+              videoHeight: 2160,
+              bitrateBps: 18000000,
+            ),
+          },
+        );
+    expect(policy().candidates(episode, [manual, late]).first.key, manual.key);
+    expect(policy().candidates(episode, [late, manual]).first.key, manual.key);
+    expect(
+      policy(failedLate: true)
+          .candidates(episode, [late, manual])
+          .map((s) => s.key),
+      [manual.key],
+    );
+  });
+
+  test('trusted same-timeline failover is preferred and revoked bindings are isolated', () {
+    final episode = LogicalEpisodeKey('orbit', 's01e02');
+    final failed = item('nas', 'Orbit - 02 [r1-a].mkv', local: false);
+    final sameVersion = item('nas2', 'Orbit - 02 [r1-b].mkv', local: false);
+    final otherCut = item('nas3', 'Orbit - 02 [r2].mkv', local: false);
+    final revoked = item('nas4', 'Orbit - 02 [bad].mkv', local: false);
+    StreamIdentity id(
+      SourceItemRef source,
+      String asset, {
+      String fingerprint = 'tl-1',
+      bool revoked = false,
+    }) => StreamIdentity(
+      episode: episode,
+      sourceKey: source.key,
+      assetRevision: asset,
+      bindingRevision: 'bind-r1',
+      timeline: StreamTimelineEvidence(
+        fingerprint: fingerprint,
+        trackId: 'track-1',
+        trusted: true,
+        trackVerified: true,
+      ),
+      revoked: revoked,
+    );
+    final policy = SourceSelectionPolicy(
+      identity: IdentityResolutionEngine([]),
+      lastSource: failed.key,
+      failed: {failed.key},
+      streamIdentities: {
+        failed.key: id(failed, 'asset-r1'),
+        sameVersion.key: id(sameVersion, 'asset-r1'),
+        otherCut.key: id(otherCut, 'asset-r2', fingerprint: 'tl-2'),
+        revoked.key: id(revoked, 'asset-r1', revoked: true),
+      },
+      facts: {
+        for (final source in [failed, sameVersion, otherCut, revoked])
+          source.key: SourceItemFacts(
+            sourceKey: source.key,
+            availability: SourceItemAvailability.available,
+          ),
+      },
+    );
+    expect(
+      policy
+          .candidates(episode, [otherCut, revoked, sameVersion, failed])
+          .map((s) => s.key),
+      [sameVersion.key, otherCut.key],
+    );
+    expect(
+      policy.candidates(episode, [sameVersion, otherCut]).map((s) => s.key),
+      [sameVersion.key, otherCut.key],
+    );
+  });
 }

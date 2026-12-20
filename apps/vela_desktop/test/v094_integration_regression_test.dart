@@ -431,10 +431,10 @@ chain_1_rife=yes
       final controller = _controller(backend);
       await _mount(tester, controller);
 
-      final topBarSurface = find.byKey(
-        const ValueKey<String>('workspace-top-bar-surface'),
+      final chromeStrip = find.byKey(
+        const ValueKey<String>('workspace-window-chrome-strip'),
       );
-      expect(tester.getSize(topBarSurface).height, 48.0);
+      expect(tester.getSize(chromeStrip).height, 36.0);
 
       await _open(tester, controller);
       final scrimFinder = find.byKey(const ValueKey<String>('custom-title-bar-scrim'));

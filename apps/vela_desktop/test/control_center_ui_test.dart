@@ -113,7 +113,7 @@ void main() {
 
       const expectedOrder = [
         'playback', 'startup', 'appearance', 'video', 'enhancement', 'audio',
-        'subtitles', 'danmaku', 'shortcuts', 'library',
+        'subtitles', 'danmaku', 'shortcuts', 'library', 'network',
         'updatesAndDiagnostics', 'about',
       ];
       expect(ControlCenterSection.values.map((section) => section.name), expectedOrder);

@@ -133,7 +133,13 @@ void main() {
     expect(shell.libraryItems.first.matchesQuery('动画'), isTrue);
     expect(shell.libraryItems.where(WorkspaceLibraryFilter.unmatchedOnly.accepts), hasLength(1));
     expect(shell.libraryItems.where(WorkspaceLibraryFilter.hideSpecialOnly.accepts), hasLength(4));
-    expect(shell.libraryItems.where(WorkspaceLibraryFilter.noCoverOnly.accepts), hasLength(5));
+    expect(shell.libraryItems.where(WorkspaceLibraryFilter.noCoverOnly.accepts), hasLength(1));
+    expect(
+      shell.libraryItems
+          .where((s) => s.canonicalId != 'show-4')
+          .every((s) => s.remoteCoverUrl?.contains('/v0/subjects/') ?? false),
+      isTrue,
+    );
   });
 
   test('late workspace JSON cannot undo a user edit or lose untouched preferences', () async {

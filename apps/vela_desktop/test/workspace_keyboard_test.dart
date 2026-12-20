@@ -31,7 +31,6 @@ void main() {
       for (final label in [
         ...WorkspaceTab.values.map((tab) => tab.label),
         '搜索番剧、片源或命令',
-        '导入',
         '设置与控制中心',
         '最小化',
         '还原',

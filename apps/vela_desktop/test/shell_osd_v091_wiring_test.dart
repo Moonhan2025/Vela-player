@@ -351,20 +351,20 @@ void main() {
         await tester.pumpWidget(VelaDesktopApp(controller: controller));
         await tester.pump(const Duration(milliseconds: 520));
 
-        // Empty state: WorkspaceTopBar is visible & interactive (CustomTitleBar is playback-only).
-        expect(find.byType(WorkspaceTopBar), findsOneWidget);
+        // Empty state: WorkspaceSidebar is visible & interactive (CustomTitleBar is playback-only).
+        expect(find.byType(WorkspaceSidebar), findsOneWidget);
         expect(find.byType(CustomTitleBar), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('workspace-top-bar-drag-area')),
+          find.byKey(const ValueKey<String>('workspace-sidebar-drag-area')),
           findsOneWidget,
         );
 
         await controller.openMediaItem(_item, showToast: false);
         await tester.pump(const Duration(milliseconds: 120));
 
-        // Playback state: CustomTitleBar replaces WorkspaceTopBar.
+        // Playback state: CustomTitleBar replaces WorkspaceSidebar.
         expect(find.byType(CustomTitleBar), findsOneWidget);
-        expect(find.byType(WorkspaceTopBar), findsNothing);
+        expect(find.byType(WorkspaceSidebar), findsNothing);
         final titleOpacityFinder = find.byKey(
           const ValueKey<String>('shell-title-bar-opacity'),
         );
@@ -377,11 +377,11 @@ void main() {
         await controller.closeCurrentMedia();
         await tester.pump(const Duration(milliseconds: 240));
 
-        // Back on empty home: WorkspaceTopBar is permanently visible & draggable.
-        expect(find.byType(WorkspaceTopBar).hitTestable(), findsOneWidget);
+        // Back on empty home: WorkspaceSidebar is permanently visible & draggable.
+        expect(find.byType(WorkspaceSidebar).hitTestable(), findsOneWidget);
         expect(find.byType(CustomTitleBar), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('workspace-top-bar-drag-area')),
+          find.byKey(const ValueKey<String>('workspace-sidebar-drag-area')),
           findsOneWidget,
         );
 

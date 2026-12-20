@@ -138,6 +138,36 @@ void main() {
     });
   }
 
+  test('cross-origin public redirect may carry signed query without credentials', () async {
+    Map<String, String?>? targetHeaders;
+    const targetUrl =
+        'https://other.invalid/file?token=cdn-token-1&sign=cdn-sign-2&auth_key=cdn-auth-3';
+    final guard = SafeRedirectGuard(MockClient((request) async {
+      if (request.url.host == 'example.invalid') {
+        return http.Response('', 302, headers: {'location': targetUrl});
+      }
+      expect(request.url.toString(), targetUrl);
+      targetHeaders = <String, String?>{
+        'auth': request.headers['Authorization'],
+        'token': request.headers['X-Emby-Token'],
+        'cookie': request.headers['Cookie'],
+      };
+      return http.Response('movie', 206,
+          headers: {'content-type': 'video/mp4'});
+    }));
+    final result = await guard.preflight(
+      uri,
+      headers: headers,
+      allowPublicRedirect: true,
+    );
+    expect(result.report.ok, isTrue);
+    expect(result.target.toString(), targetUrl);
+    expect(result.anonymous, isTrue);
+    expect(targetHeaders, isNotNull);
+    expect(targetHeaders!.values, everyElement(isNull));
+    clean([result.target, result.report.safeMessage]);
+  });
+
   for (final status in [401, 403, 500, 200]) {
     test('cross-origin cannot prove public access ($status)', () async {
       var probes = 0;

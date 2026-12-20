@@ -311,12 +311,12 @@ List<WorkspaceSeriesCardModel> _sampleLibraryItems() {
 void main() {
   test('6 palettes meet WCAG >= 4.5:1 onAccentColor and token constants match spec', () {
     expect(VelaTypographyTokens.heroDisplay, 24.0);
-    expect(VelaVisualTokens.radiusBadge, 6.0);
-    expect(VelaVisualTokens.radiusControl, 8.0);
-    expect(VelaVisualTokens.radiusCard, 12.0);
+    expect(VelaVisualTokens.radiusBadge, 8.0);
+    expect(VelaVisualTokens.radiusControl, 10.0);
+    expect(VelaVisualTokens.radiusCard, 14.0);
     expect(
       VelaVisualTokensFlutterX.badgeRadius,
-      const BorderRadius.all(Radius.circular(6.0)),
+      const BorderRadius.all(Radius.circular(8.0)),
     );
 
     for (final palette in VelaAccentPalette.values) {
@@ -394,14 +394,22 @@ void main() {
     expect(selectedTab, WorkspaceTab.home);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(selectedTab, WorkspaceTab.discovery);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     expect(selectedTab, WorkspaceTab.library);
 
     await tester.tap(find.byKey(const ValueKey<String>('workspace-top-bar-search-trigger')));
     expect(searches, 1);
 
-    await tester.tap(find.byKey(const ValueKey<String>('workspace-top-bar-import-button')));
-    expect(imports, 1);
+    // v1.2.0 U1 hides the "+ 导入" button in navigation chrome while retaining onImportTap.
+    expect(
+      find.byKey(const ValueKey<String>('workspace-top-bar-import-button')),
+      findsNothing,
+    );
+    expect(imports, 0);
 
     await tester.tap(find.byKey(const ValueKey<String>('workspace-top-bar-settings-button')));
     expect(settings, 1);
@@ -533,28 +541,43 @@ void main() {
     );
     expect(find.descendant(of: upNextCard, matching: find.text('待看第 9 集')), findsOneWidget);
 
-    // Left click vs hover more / secondary tap.
+    // Left click opens detail; hovering reveals quick-play ▶ button + hover badges.
     await tester.tap(watchingCard);
-    expect(playedContinue, ['s-watching']);
+    expect(drawerContinue, ['s-watching']);
+    expect(playedContinue, isEmpty);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     addTearDown(mouse.removePointer);
     await mouse.moveTo(tester.getCenter(watchingCard));
     await tester.pumpAndSettle();
-    expect(find.descendant(of: watchingCard,
-        matching: find.byIcon(Icons.play_arrow_rounded)), findsNothing);
+    expect(
+      find.descendant(
+        of: watchingCard,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: watchingCard,
+        matching: find.byIcon(Icons.more_horiz_rounded),
+      ),
+      findsNothing,
+    );
     expect(find.descendant(of: watchingCard, matching: find.text('1080p')), findsOneWidget);
     expect(find.descendant(of: watchingCard, matching: find.text('超分')), findsOneWidget);
     await mouse.moveTo(tester.getCenter(upNextCard));
     await tester.pumpAndSettle();
-    await tester.tap(
+    expect(
       find.descendant(
         of: upNextCard,
         matching: find.byIcon(Icons.more_horiz_rounded),
       ),
+      findsNothing,
     );
-    expect(drawerContinue, ['s-upnext']);
-    expect(playedContinue, ['s-watching']);
+    await tester.tap(upNextCard);
+    expect(drawerContinue, ['s-watching', 's-upnext']);
+    expect(playedContinue, isEmpty);
 
     // Library cards in Home also enforce zero progress bars.
     expect(
@@ -570,6 +593,15 @@ void main() {
         seriesCanonicalId: 'long-$i',
         title: 'Long series title ' * 10,
         action: continueItems.first.action,
+      ));
+    }
+    for (var i = 0; i < 3; i++) {
+      libraryItems.add(WorkspaceSeriesCardModel(
+        canonicalId: 'recent-extra-$i',
+        title: '最近添加扩展作品 $i',
+        episodeCount: 12,
+        action: libraryItems.first.action,
+        gradientPlaceholder: CoverGradientSpec.fromTitle('最近添加扩展作品 $i'),
       ));
     }
     await pumpAt(const Size(1280, 720));

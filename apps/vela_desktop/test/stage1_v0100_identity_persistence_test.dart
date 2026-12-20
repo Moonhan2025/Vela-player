@@ -54,6 +54,8 @@ RecentWatchEntry _watchEntry({
   Duration duration = const Duration(minutes: 24),
   DateTime? openedAt,
   int slot = 0,
+  String? strongVersionKey,
+  String? localFileRevision,
 }) {
   return RecentWatchEntry(
     locator: locator,
@@ -67,6 +69,8 @@ RecentWatchEntry _watchEntry({
     bangumiSubjectId: bangumiId,
     seriesKey: seriesKey,
     episodeNumber: episodeNumber,
+    strongVersionKey: strongVersionKey,
+    localFileRevision: localFileRevision,
   );
 }
 
@@ -239,61 +243,118 @@ void main() {
       store = LocalWatchHistoryStore(stateFilePath: stateFile);
     });
 
-    test('tier 1 inherits a file that only moved directories', () async {
+    test('moved file requires strong same-version evidence', () async {
       await store.upsert(_watchEntry(
         locator: 'D:/WEB/Anime - 05.mkv',
         hash: _hashA,
         bangumiId: 21,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
+        strongVersionKey: 'episode-5-strong',
       ));
 
-      final match = store.findExactIdentityInheritance(_identity(
+      final noEvidence = store.findExactIdentityInheritance(_identity(
         hash: _hashA,
         bangumiId: 21,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
       ));
-
+      expect(noEvidence, isNull,
+          reason: 'partial MD5 across locators is not strong version evidence');
+      final match = store.findExactIdentityInheritance(
+        _identity(
+          hash: _hashA,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        ),
+        queryLocator: 'D:/MOVED/Anime - 05.mkv',
+        queryStrongVersionKey: 'episode-5-strong',
+      );
       expect(match, isNotNull);
-      expect(match!.tier, MediaEpisodeMatchTier.partialHash16Mb);
+      expect(match!.tier, MediaEpisodeMatchTier.bangumiEpisode);
       expect(match.entry.locator, 'D:/WEB/Anime - 05.mkv');
       expect(match.entry.lastPosition, const Duration(minutes: 12));
     });
 
-    test('tier 2 inherits a BDrip with a different hash', () async {
+    test('different hash BDrip inherits only with strong evidence', () async {
       await store.upsert(_watchEntry(
         locator: 'D:/WEB/Anime - 05.mkv',
         hash: _hashA,
         bangumiId: 21,
         episodeNumber: 5,
+        strongVersionKey: 'bd-release-1',
       ));
 
-      final match = store.findExactIdentityInheritance(_identity(
-        hash: _hashB,
-        bangumiId: 21,
-        episodeNumber: 5,
-      ));
-
+      expect(
+        store.findExactIdentityInheritance(_identity(
+          hash: _hashB,
+          bangumiId: 21,
+          episodeNumber: 5,
+        )),
+        isNull,
+      );
+      final match = store.findExactIdentityInheritance(
+        _identity(
+          hash: _hashB,
+          bangumiId: 21,
+          episodeNumber: 5,
+        ),
+        queryLocator: 'D:/BD/Anime - 05.mkv',
+        queryStrongVersionKey: 'bd-release-1',
+      );
       expect(match, isNotNull);
       expect(match!.tier, MediaEpisodeMatchTier.bangumiEpisode);
       expect(match.entry.lastPosition, const Duration(minutes: 12));
     });
 
-    test('tier 3 inherits a renamed release with no Bangumi ID', () async {
+    test('renamed release needs explicit user confirmation for inheritance', () async {
       await store.upsert(_watchEntry(
         locator: 'D:/WEB/Anime - 05.mkv',
         hash: _hashA,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
+        localFileRevision: 'rev-rename-a',
       ));
 
-      final match = store.findExactIdentityInheritance(_identity(
-        hash: _hashB,
-        seriesKey: '  anime   S１ ',
-        episodeNumber: 5,
-      ));
-
+      expect(
+        store.findExactIdentityInheritance(
+          _identity(
+            hash: _hashB,
+            seriesKey: '  anime   S１ ',
+            episodeNumber: 5,
+          ),
+          queryLocator: 'D:/NEW/Anime - 05.mkv',
+        ),
+        isNull,
+      );
+      await store.confirmSameVersion(
+        firstLocator: 'D:/WEB/Anime - 05.mkv',
+        firstFileRevision: 'rev-rename-a',
+        firstPartialHash16Mb: _hashA,
+        firstChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashA,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+        secondLocator: 'D:/NEW/Anime - 05.mkv',
+        secondFileRevision: 'rev-rename-b',
+        secondPartialHash16Mb: _hashB,
+        secondChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashB,
+          seriesKey: '  anime   S１ ',
+          episodeNumber: 5,
+        )),
+      );
+      final match = store.findExactIdentityInheritance(
+        _identity(
+          hash: _hashB,
+          seriesKey: '  anime   S１ ',
+          episodeNumber: 5,
+        ),
+        queryLocator: 'D:/NEW/Anime - 05.mkv',
+        queryFileRevision: 'rev-rename-b',
+      );
       expect(match, isNotNull);
       expect(match!.tier, MediaEpisodeMatchTier.seriesEpisode);
       expect(match.entry.locator, 'D:/WEB/Anime - 05.mkv');
@@ -316,6 +377,7 @@ void main() {
         bangumiId: 21,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
+        strongVersionKey: 'shared-key',
       ));
       await store.upsert(_watchEntry(
         locator: 'D:/B/Anime - 05.mkv',
@@ -324,16 +386,21 @@ void main() {
         seriesKey: 'Anime S1',
         episodeNumber: 5,
         openedAt: _openedAt.add(const Duration(hours: 1)),
+        strongVersionKey: 'shared-key',
       ));
 
       expect(
-        store.findExactIdentityInheritance(_identity(
-          hash: _hashC,
-          seriesKey: 'Anime S1',
-          episodeNumber: 5,
-        )),
+        store.findExactIdentityInheritance(
+          _identity(
+            hash: _hashC,
+            seriesKey: 'Anime S1',
+            episodeNumber: 5,
+          ),
+          queryLocator: 'D:/C/Anime - 05.mkv',
+          queryStrongVersionKey: 'shared-key',
+        ),
         isNull,
-        reason: 'a conflicting subject under one series key is unsafe',
+        reason: 'same chapter requirement rejects conflicting subjects under one series key',
       );
     });
 
@@ -345,6 +412,7 @@ void main() {
         seriesKey: 'Anime S1',
         episodeNumber: 5,
         position: const Duration(minutes: 10),
+        strongVersionKey: 's1-v1',
       ));
       await store.upsert(_watchEntry(
         locator: 'D:/S2/Anime - 05.mkv',
@@ -353,23 +421,41 @@ void main() {
         episodeNumber: 5,
         position: const Duration(minutes: 20),
         openedAt: _openedAt.add(const Duration(hours: 1)),
+        strongVersionKey: 's2-v1',
       ));
 
-      final seasonTwo = store.findExactIdentityInheritance(_identity(
-        hash: _hashC,
-        seriesKey: 'Anime S2',
-        episodeNumber: 5,
-      ));
+      expect(
+        store.findExactIdentityInheritance(_identity(
+          hash: _hashC,
+          seriesKey: 'Anime S2',
+          episodeNumber: 5,
+        )),
+        isNull,
+      );
+      final seasonTwo = store.findExactIdentityInheritance(
+        _identity(
+          hash: _hashC,
+          seriesKey: 'Anime S2',
+          episodeNumber: 5,
+        ),
+        queryLocator: 'D:/S2/Anime - 05 BDRip.mkv',
+        queryStrongVersionKey: 's2-v1',
+      );
       expect(seasonTwo?.entry.locator, 'D:/S2/Anime - 05.mkv');
       expect(seasonTwo?.entry.lastPosition, const Duration(minutes: 20));
 
       expect(
-        store.findExactIdentityInheritance(_identity(
-          hash: _hashD,
-          seriesKey: 'Anime S3',
-          episodeNumber: 5,
-        )),
+        store.findExactIdentityInheritance(
+          _identity(
+            hash: _hashD,
+            seriesKey: 'Anime S3',
+            episodeNumber: 5,
+          ),
+          queryLocator: 'D:/S3/Anime - 05.mkv',
+          queryStrongVersionKey: 's2-v1',
+        ),
         isNull,
+        reason: 'strong evidence still requires the same chapter',
       );
     });
 
@@ -379,19 +465,24 @@ void main() {
         hash: _hashA,
         seriesKey: 'Anime S1 SP',
         episodeNumber: 1,
+        strongVersionKey: 'sp-v1',
       ));
 
       expect(
-        store.findExactIdentityInheritance(_identity(
-          hash: _hashB,
-          seriesKey: 'Anime S1',
-          episodeNumber: 1,
-        )),
+        store.findExactIdentityInheritance(
+          _identity(
+            hash: _hashB,
+            seriesKey: 'Anime S1',
+            episodeNumber: 1,
+          ),
+          queryLocator: 'D:/Anime S1 - SP1 replacement.mkv',
+          queryStrongVersionKey: 'sp-v1',
+        ),
         isNull,
       );
     });
 
-    test('repeated versions of one episode still resolve to the newest',
+    test('repeated versions of one episode still resolve to the newest with evidence',
         () async {
       await store.upsert(_watchEntry(
         locator: 'D:/WEB/Anime - 05.mkv',
@@ -400,6 +491,7 @@ void main() {
         seriesKey: 'Anime S1',
         episodeNumber: 5,
         position: const Duration(minutes: 5),
+        strongVersionKey: 'ep5-strong',
       ));
       await store.upsert(_watchEntry(
         locator: 'D:/BD/Anime - 05.mkv',
@@ -409,16 +501,30 @@ void main() {
         episodeNumber: 5,
         position: const Duration(minutes: 15),
         openedAt: _openedAt.add(const Duration(hours: 1)),
+        strongVersionKey: 'ep5-strong',
       ));
 
-      final third = store.findExactIdentityInheritance(_identity(
-        hash: _hashC,
-        bangumiId: 21,
-        seriesKey: 'Anime S1',
-        episodeNumber: 5,
-      ));
+      expect(
+        store.findExactIdentityInheritance(_identity(
+          hash: _hashC,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+        isNull,
+      );
+      final third = store.findExactIdentityInheritance(
+        _identity(
+          hash: _hashC,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        ),
+        queryLocator: 'D:/NEW/Anime - 05.mkv',
+        queryStrongVersionKey: 'ep5-strong',
+      );
       expect(third, isNotNull,
-          reason: 'same-episode versions are distinct records, not ambiguity');
+          reason: 'same-episode strong versions select the newest record');
       expect(third!.tier, MediaEpisodeMatchTier.bangumiEpisode);
       expect(third.entry.locator, 'D:/BD/Anime - 05.mkv');
       expect(third.entry.lastPosition, const Duration(minutes: 15));
@@ -431,19 +537,24 @@ void main() {
         hash: _hashA,
         bangumiId: 21,
         episodeNumber: 5,
+        strongVersionKey: 'ep5-strong',
       ));
 
       expect(
-        store.findExactIdentityInheritance(_identity(
-          hash: _hashB,
-          bangumiId: 21,
-        )),
+        store.findExactIdentityInheritance(
+          _identity(
+            hash: _hashB,
+            bangumiId: 21,
+          ),
+          queryLocator: 'D:/NEW/Anime - 05.mkv',
+          queryStrongVersionKey: 'ep5-strong',
+        ),
         isNull,
         reason: 'episodeIndex default 1 may not stand in for episodeNumber',
       );
     });
 
-    test('the inherited evidence and new hash are persisted for the next open',
+    test('metadata binding and new hash persist while breakpoint inheritance stays separated',
         () async {
       await store.upsert(_watchEntry(
         locator: 'D:/WEB/Anime - 05.mkv',
@@ -451,37 +562,54 @@ void main() {
         bangumiId: 21,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
+        position: const Duration(minutes: 12),
       ));
       await store.upsert(_watchEntry(
         locator: 'E:/BD/Anime - 05 BDRip.mkv',
         hash: _hashB,
         bangumiId: 21,
         episodeNumber: 5,
+        position: Duration.zero,
+        strongVersionKey: 'bd-strong',
       ));
 
       final saved = store.entries
           .firstWhere((e) => e.locator == 'E:/BD/Anime - 05 BDRip.mkv');
       expect(saved.seriesKey, 'Anime S1',
-          reason: 'evidence from the exact match is carried into the new row');
+          reason: 'metadata binding still follows confirmed episode metadata');
       expect(saved.episodeNumber, 5);
       expect(saved.partialHash16Mb, _hashB,
           reason: 'the new file hash is associated at save time');
+      expect(saved.lastPosition, Duration.zero,
+          reason: 'the new version keeps its own breakpoint');
 
       final reopened = LocalWatchHistoryStore(stateFilePath: stateFile);
       await reopened.load();
-      final direct = reopened.findExactIdentityInheritance(_identity(
+      final noEvidence = reopened.findExactIdentityInheritance(_identity(
         hash: _hashB,
         bangumiId: 21,
         seriesKey: 'Anime S1',
         episodeNumber: 5,
       ));
-      expect(direct?.tier, MediaEpisodeMatchTier.partialHash16Mb,
-          reason: 'the persisted hash takes the fast tier next time');
+      expect(noEvidence, isNull,
+          reason: 'neither hash nor episode metadata proves same version');
+      final strong = reopened.findExactIdentityInheritance(
+        _identity(
+          hash: _hashB,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        ),
+        queryLocator: 'E:/OTHER/Anime - 05.mkv',
+        queryStrongVersionKey: 'bd-strong',
+      );
+      expect(strong?.entry.locator, 'E:/BD/Anime - 05 BDRip.mkv');
     });
   });
 
   group('watch history · resume integration', () {
-    test('a replaced BDrip resumes at the inherited position', () async {
+    test('a replaced BDrip resumes only after explicit same-version confirmation',
+        () async {
       final store = LocalWatchHistoryStore(
         stateFilePath: stateFile,
         persistToDisk: false,
@@ -493,10 +621,10 @@ void main() {
         seriesKey: 'Anime S1',
         episodeNumber: 5,
         position: const Duration(minutes: 12),
+        localFileRevision: 'rev-resume-a',
       ));
       final provider = LocalFileMediaSourceProvider(historyStore: store);
-
-      final request = provider.resolveLocalPlaybackStart(MediaItem(
+      final item = MediaItem(
         id: 'new',
         providerId: 'local_file',
         kind: MediaSourceKind.localFile,
@@ -508,9 +636,34 @@ void main() {
           seriesKey: 'Anime S1',
           episodeNumber: 5,
         ),
-      ));
+        metadata: const <String, String>{'localFileRevision': 'rev-resume-b'},
+      );
 
-      expect(request.startPosition, const Duration(minutes: 12));
+      expect(provider.resolveLocalPlaybackStart(item).startPosition, Duration.zero);
+      await store.confirmSameVersion(
+        firstLocator: 'D:/WEB/Anime - 05.mkv',
+        firstFileRevision: 'rev-resume-a',
+        firstPartialHash16Mb: _hashA,
+        firstChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashA,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+        secondLocator: 'E:/BD/Anime - 05 BDRip.mkv',
+        secondFileRevision: 'rev-resume-b',
+        secondPartialHash16Mb: _hashB,
+        secondChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashB,
+          bangumiId: 21,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+      );
+      expect(
+        provider.resolveLocalPlaybackStart(item).startPosition,
+        const Duration(minutes: 12),
+      );
     });
 
     test('an inherited entry still restarts when it was near the end',
@@ -525,8 +678,27 @@ void main() {
         seriesKey: 'Anime S1',
         episodeNumber: 5,
         position: const Duration(minutes: 23, seconds: 55),
+        localFileRevision: 'rev-near-a',
       ));
       final provider = LocalFileMediaSourceProvider(historyStore: store);
+      await store.confirmSameVersion(
+        firstLocator: 'D:/WEB/Anime - 05.mkv',
+        firstFileRevision: 'rev-near-a',
+        firstPartialHash16Mb: _hashA,
+        firstChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashA,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+        secondLocator: 'E:/BD/Anime - 05 BDRip.mkv',
+        secondFileRevision: 'rev-near-b',
+        secondPartialHash16Mb: _hashB,
+        secondChapterScope: store.chapterScopeFor(_identity(
+          hash: _hashB,
+          seriesKey: 'Anime S1',
+          episodeNumber: 5,
+        )),
+      );
 
       final request = provider.resolveLocalPlaybackStart(MediaItem(
         id: 'new',
@@ -539,6 +711,7 @@ void main() {
           seriesKey: 'Anime S1',
           episodeNumber: 5,
         ),
+        metadata: const <String, String>{'localFileRevision': 'rev-near-b'},
       ));
 
       expect(request.startPosition, Duration.zero);

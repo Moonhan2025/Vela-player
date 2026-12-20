@@ -66,6 +66,6 @@ void main() {
       VelaVisualTokens.radiusCard,
       VelaVisualTokens.radiusControl,
       VelaVisualTokens.radiusDialog,
-    ], [12.0, 8.0, 16.0]);
+    ], [14.0, 10.0, 18.0]);
   });
 }

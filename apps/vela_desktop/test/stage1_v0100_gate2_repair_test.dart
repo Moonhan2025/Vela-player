@@ -162,9 +162,11 @@ void main() {
   });
 
   test(
-    'the real provider inherits WEB to BD and refuses another season or special',
+    'the real provider inherits WEB to BD only with confirmed same-version evidence and refuses another season or special',
     () async {
       final webPath = await _videoFile(tempDir, 'WEB/Anime S1 - 05.mkv', 1);
+      final unverifiedPath =
+          await _videoFile(tempDir, 'BD/Anime S1 - 05 Unverified.mkv', 5);
       final bdPath =
           await _videoFile(tempDir, 'BD/Anime S1 - 05 BDRip.mkv', 2);
       final s2Path = await _videoFile(tempDir, 'S2/Anime S2 - 05.mkv', 3);
@@ -191,7 +193,13 @@ void main() {
       addTearDown(controller.dispose);
       await controller.initialize();
 
-      await _open(controller, backend, provider, webPath);
+      await _open(
+        controller,
+        backend,
+        provider,
+        webPath,
+        strongVersionKey: 'same-cut-v1',
+      );
       backend.emit(PlaybackState(
         status: PlaybackStatus.playing,
         currentUri: webPath,
@@ -218,12 +226,31 @@ void main() {
       expect(webEntry.seriesKey, 'Anime S1');
       expect(webEntry.episodeNumber, 5);
       expect(webEntry.lastSlot, 1);
+      expect(webEntry.strongVersionKey, 'same-cut-v1');
 
       await controller.switchQualitySlot(0);
       expect(controller.activeSlot, 0);
 
       backend.seeks.clear();
-      await _open(controller, backend, provider, bdPath);
+      await _open(controller, backend, provider, unverifiedPath);
+      await _pumpUntil(() => history.findByLocator(unverifiedPath) != null);
+      await pumpEventQueue(times: 12);
+      expect(backend.seeks, isEmpty,
+          reason: 'WEB/BD without same-version evidence must not inherit');
+      final unverifiedEntry = history.findByLocator(unverifiedPath)!;
+      expect(unverifiedEntry.lastPosition, Duration.zero);
+      expect(controller.activeSlot, 0);
+      await controller.closeCurrentMedia();
+      await pumpEventQueue(times: 12);
+
+      backend.seeks.clear();
+      await _open(
+        controller,
+        backend,
+        provider,
+        bdPath,
+        strongVersionKey: 'same-cut-v1',
+      );
       await _pumpUntil(
         () => history.findByLocator(bdPath)?.lastPosition == _twelveMinutes,
       );
@@ -231,8 +258,9 @@ void main() {
       final bdEntry = history.findByLocator(bdPath)!;
       expect(bdEntry.seriesKey, 'Anime S1');
       expect(bdEntry.episodeNumber, 5);
+      expect(bdEntry.strongVersionKey, 'same-cut-v1');
       expect(controller.activeSlot, 1,
-          reason: 'the inherited quality slot must be restored');
+          reason: 'confirmed same-version inheritance restores the quality slot');
       final bdKey = DanmakuBindingKey(
         mediaCanonicalId: 'anime s1',
         episodeKey: 'md5-$bdHash',
@@ -333,7 +361,7 @@ void main() {
     await _pumpUntil(() => bindings.get(newKey)?.episodeId == 1001);
   });
 
-  test('only a Bangumi subject match backfills Tier 2 inheritance exactly once',
+  test('only a Bangumi subject backfills metadata without inventing breakpoint inheritance',
       () async {
     final oldPath = await _videoFile(tempDir, 'WEB/Anime - 05.mkv', 21);
     final newPath =
@@ -411,14 +439,16 @@ void main() {
     reply.complete();
 
     await _pumpUntil(
-      () => history.findByLocator(newPath)?.lastPosition == _twelveMinutes,
+      () => history.findByLocator(newPath)?.bangumiSubjectId == 21,
     );
-    expect(backend.seeks, [_twelveMinutes]);
+    expect(backend.seeks, isEmpty,
+        reason: 'confirmed subject metadata is not same-version evidence');
     final newEntry = history.findByLocator(newPath)!;
     expect(newEntry.bangumiSubjectId, 21);
     expect(newEntry.seriesKey, 'Anime S1');
     expect(newEntry.episodeNumber, 5);
-    expect(controller.activeSlot, 1);
+    expect(newEntry.lastPosition, Duration.zero);
+    expect(controller.activeSlot, 0);
     final newKey = DanmakuBindingKey(
       mediaCanonicalId: 'anime s1',
       episodeKey: 'md5-$newHash',
@@ -427,7 +457,7 @@ void main() {
     expect(bindings.get(newKey)?.isManual, isTrue);
   });
 
-  test('a cached bangumiId merges before inheritance and persists once',
+  test('a cached bangumiId merges metadata without inventing breakpoint inheritance',
       () async {
     final oldPath = await _videoFile(tempDir, 'WEB/Anime - 05.mkv', 41);
     final newPath =
@@ -472,14 +502,16 @@ void main() {
 
     await _open(controller, backend, provider, newPath);
     await _pumpUntil(
-      () => history.findByLocator(newPath)?.lastPosition == _twelveMinutes,
+      () => history.findByLocator(newPath)?.bangumiSubjectId == 21,
     );
 
     final entry = history.findByLocator(newPath)!;
     expect(entry.bangumiSubjectId, 21);
+    expect(entry.lastPosition, Duration.zero);
     expect(history.openWrites, 1,
         reason: 'a cached subject must fold into the single post-open write');
-    expect(backend.seeks, contains(_twelveMinutes));
+    expect(backend.seeks, isEmpty,
+        reason: 'cached subject metadata is not same-version breakpoint evidence');
   });
 
   test('switching episodes never clears the running danmaku pipeline',
@@ -589,10 +621,14 @@ Future<void> _open(
   VelaPlayerController controller,
   _RecordingBackend backend,
   LocalFileMediaSourceProvider provider,
-  String path,
-) async {
+  String path, {
+  String? strongVersionKey,
+}) async {
   await controller.openMediaItem(
-    provider.createLocalPlaybackItem(path),
+    provider.createLocalPlaybackItem(
+      path,
+      strongVersionKey: strongVersionKey,
+    ),
     showToast: false,
   );
   await _pumpUntil(() => backend.opened.contains(path));

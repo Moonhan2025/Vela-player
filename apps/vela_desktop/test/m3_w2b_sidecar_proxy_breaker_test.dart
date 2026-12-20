@@ -772,13 +772,12 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       expect(httpReg.hasProxy, isTrue);
       expect(httpReg.proxyUrl, 'http://127.0.0.1:7897');
 
-      // System proxy resolver hook surfacing auth warning when env has credentials.
+      // System proxy resolver hook surfacing auth warning when proxy has credentials.
       final authClient = DanmuApiSidecarClient(
         baseEndpoint: 'http://127.0.0.1:9321',
-        parentEnvironmentOverride: const <String, String>{
-          'HTTPS_PROXY': 'http://myUser:topSecret99@proxy.corp:3128',
-        },
-        resolveSystemProxy: null,
+        resolveSystemProxy: () async => const DanmuResolvedOutboundProxy(
+          proxyUrl: 'http://myUser:topSecret99@proxy.corp:3128',
+        ),
       );
       addTearDown(authClient.dispose);
       final authApply = await authClient.applyOutboundProxy(

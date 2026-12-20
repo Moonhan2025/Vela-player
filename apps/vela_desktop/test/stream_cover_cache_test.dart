@@ -1,0 +1,248 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/media/stream_cover_cache.dart';
+import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+
+final class _CoverTrackingClient extends http.BaseClient {
+  _CoverTrackingClient(this.onSend);
+
+  final Future<http.StreamedResponse> Function(http.BaseRequest request)
+  onSend;
+  int sends = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    sends++;
+    return onSend(request);
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+ResolvedProxy _systemProxy(String host, int port) => ResolvedProxy(
+  source: ProxyResolutionSource.windowsRegistry,
+  proxyUri: Uri.parse('http://$host:$port'),
+  displayLabel: '系统代理',
+  diagnosticMode: DiagnosticProxyMode.system,
+);
+
+final _png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l5V2WQAAAABJRU5ErkJggg==',
+);
+
+void main() {
+  test('discovery cover url keeps the original high resolution asset', () {
+    expect(
+      streamDiscoveryCoverUrl(
+        'https://lain.bgm.tv/pic/cover/l/ab/cd/123.jpg',
+      ),
+      'https://lain.bgm.tv/pic/cover/l/ab/cd/123.jpg',
+    );
+    expect(streamDiscoveryCoverUrl('  '), '');
+    expect(StreamCoverCache().maxConcurrentDownloads, 6);
+  });
+
+  test('prunes oldest cached covers above the disk budget', () async {
+    final root = await Directory.systemTemp.createTemp('vela-cover-prune-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    final directory = Directory(data.child('stream_covers'));
+    directory.createSync(recursive: true);
+    final files = <File>[];
+    for (var i = 0; i < 3; i++) {
+      final file = File(
+        '${directory.path}${Platform.pathSeparator}'
+        '${i.toString().padLeft(16, '0')}.jpg',
+      );
+      file.writeAsBytesSync(List<int>.filled(800, i), flush: true);
+      file.setLastModifiedSync(DateTime(2026, 1, 1 + i));
+      files.add(file);
+    }
+    final cache = StreamCoverCache(dataDir: data, maxDiskBytes: 1700);
+    await cache.pruneDiskNow();
+    expect(files[0].existsSync(), isFalse);
+    expect(files[1].existsSync(), isTrue);
+    expect(files[2].existsSync(), isTrue);
+  });
+
+  test('dedupes concurrent downloads and reuses the hashed disk cache', () async {
+    final root = await Directory.systemTemp.createTemp('vela-cover-cache-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    var requests = 0;
+    final gate = Completer<void>();
+    final client = MockClient((request) async {
+      requests++;
+      await gate.future;
+      return http.Response.bytes(
+        _png,
+        200,
+        headers: const <String, String>{'content-type': 'image/png'},
+      );
+    });
+    final cache = StreamCoverCache(
+      dataDir: data,
+      clientFactory: () async => client,
+    );
+    addTearDown(cache.close);
+    const url = 'https://lain.bgm.tv/pic/cover/c/ab/cd/123.jpg';
+    final first = cache.resolve(url);
+    final second = cache.resolve(url);
+    gate.complete();
+    final results = await Future.wait(<Future<File?>>[first, second]);
+    expect(requests, 1);
+    expect(results[0], isNotNull);
+    expect(results[1]!.path, results[0]!.path);
+    expect(results[0]!.path, endsWith('${deriveThumbnailCacheKey(url)}.jpg'));
+    expect(await results[0]!.readAsBytes(), _png);
+    expect(cache.peek(url)?.path, results[0]!.path);
+
+    var diskRequests = 0;
+    final diskCache = StreamCoverCache(
+      dataDir: data,
+      clientFactory: () async {
+        diskRequests++;
+        throw StateError('network should not be used on disk hit');
+      },
+    );
+    addTearDown(diskCache.close);
+    expect(diskCache.peek(url)?.path, results[0]!.path);
+    final fromDisk = await diskCache.resolve(url);
+    expect(diskRequests, 0);
+    expect(fromDisk?.path, results[0]!.path);
+  });
+
+  test('caps concurrent cover downloads', () async {
+    final root = await Directory.systemTemp.createTemp('vela-cover-limit-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    var active = 0;
+    var peak = 0;
+    final client = MockClient((request) async {
+      active++;
+      if (active > peak) peak = active;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      active--;
+      return http.Response.bytes(_png, 200);
+    });
+    final cache = StreamCoverCache(
+      dataDir: data,
+      clientFactory: () async => client,
+      maxConcurrentDownloads: 2,
+    );
+    addTearDown(cache.close);
+    final results = await Future.wait(<Future<File?>>[
+      for (var i = 0; i < 6; i++)
+        cache.resolve('https://lain.bgm.tv/pic/cover/c/ab/cd/$i.jpg'),
+    ]);
+    expect(results.every((file) => file != null), isTrue);
+    expect(peak, lessThanOrEqualTo(2));
+  });
+
+  test('refreshes proxy and retries cover download after transport failure', () async {
+    final root = await Directory.systemTemp.createTemp('vela-cover-proxy-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    var resolves = 0;
+    final created = <_CoverTrackingClient>[];
+    final provider = ProxyAwareHttpClientProvider(
+      resolve: () async {
+        resolves++;
+        return resolves == 1
+            ? _systemProxy('127.0.0.1', 7890)
+            : ResolvedProxy.direct;
+      },
+      createClient: (proxy) {
+        final first = created.isEmpty;
+        final client = _CoverTrackingClient((request) async {
+          if (first) throw const SocketException('proxy down');
+          return http.StreamedResponse(
+            Stream<List<int>>.value(_png),
+            200,
+            contentLength: _png.length,
+          );
+        });
+        created.add(client);
+        return client;
+      },
+      isWindows: () => true,
+    );
+    final cache = StreamCoverCache(dataDir: data, proxyProvider: provider);
+    addTearDown(cache.close);
+
+    final file = await cache.resolve(
+      'https://lain.bgm.tv/pic/cover/c/ab/cd/456.jpg',
+    );
+
+    expect(file, isNotNull);
+    expect(resolves, 2);
+    expect(created, hasLength(2));
+    expect(created.first.sends, 1);
+    expect(created.first.closed, isTrue);
+    expect(created.last.sends, 1);
+  });
+
+  testWidgets('cached cover renders with cacheWidth and gapless playback', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('vela-cover-widget-');
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    const url = 'https://lain.bgm.tv/pic/cover/l/ab/cd/9.jpg';
+    final directory = Directory(data.child('stream_covers'));
+    directory.createSync(recursive: true);
+    File(
+      '${directory.path}${Platform.pathSeparator}'
+      '${deriveThumbnailCacheKey(url)}.jpg',
+    ).writeAsBytesSync(_png, flush: true);
+    final previous = StreamCoverCache.instance;
+    StreamCoverCache.instance = StreamCoverCache(dataDir: data);
+    addTearDown(() {
+      StreamCoverCache.instance = previous;
+      if (root.existsSync()) root.deleteSync(recursive: true);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 120,
+            height: 160,
+            child: StreamCoverImage(
+              url: url,
+              cacheWidth: 360,
+              placeholder: const Text('placeholder'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('placeholder'), findsNothing);
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(image.gaplessPlayback, isTrue);
+    expect(image.image, isA<ResizeImage>());
+    expect((image.image as ResizeImage).width, 360);
+  });
+}

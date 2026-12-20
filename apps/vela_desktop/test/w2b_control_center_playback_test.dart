@@ -419,14 +419,18 @@ void main() {
     await tester.pump();
     expect(find.descendant(
       of: find.byType(PlaybackLoadingOverlay),
-      matching: find.text(_episode.displayTitle),
+      matching: find.byType(CircularProgressIndicator),
     ), findsOneWidget);
+    expect(find.descendant(
+      of: find.byType(PlaybackLoadingOverlay),
+      matching: find.text(_episode.displayTitle),
+    ), findsNothing);
     backend.openGate!.complete();
     await opening;
     await tester.pump();
     expect(find.descendant(
       of: find.byType(PlaybackLoadingOverlay),
-      matching: find.text(_episode.displayTitle),
+      matching: find.byType(CircularProgressIndicator),
     ), findsNothing);
 
     final shell = tester.element(find.byType(VelaShellPage));

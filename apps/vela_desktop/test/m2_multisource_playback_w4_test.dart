@@ -632,6 +632,32 @@ void main() {
 
         final backend = MultiSourceTestBackend();
         final clock = _FakePlaybackClock();
+        final explicitTimeline = StreamTimelineEvidence(
+          fingerprint: 's-multi-s1e1-v1',
+          trackId: 'main',
+          trusted: true,
+        );
+        StreamIdentity? explicitSameVersion(
+          LogicalEpisodeKey episode,
+          SourceItemRef source,
+          SourceItemFacts? facts,
+        ) {
+          if (episode.resolvedSeriesId != 's-multi' ||
+              episode.episodeKey != 's1e1') {
+            return null;
+          }
+          if (source.endpointId != 'ep-c' && source.endpointId != 'ep-d') {
+            return null;
+          }
+          return StreamIdentity(
+            episode: episode,
+            sourceKey: source.key,
+            assetRevision: 'asset-multi-r1',
+            bindingRevision: 'bind-multi-r1',
+            timeline: explicitTimeline,
+          );
+        }
+
         final controller = VelaPlayerController(
           playerBackend: backend,
           runtimeConfig: kTestRuntimeConfig,
@@ -647,6 +673,7 @@ void main() {
           remoteAdapterFactory: (ep, _) => adapters[ep.endpointId],
           watchElapsedMs: clock.call,
           nowUtc: () => DateTime.utc(2026, 4, 2, 11, 0),
+          streamIdentityResolver: explicitSameVersion,
         );
         addTearDown(controller.dispose);
         await controller.initialize();

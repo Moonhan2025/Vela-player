@@ -812,9 +812,16 @@ void main() {
         expect(
           find.descendant(
             of: find.byType(PlaybackLoadingOverlay),
-            matching: find.text(_nextEpisode.displayTitle),
+            matching: find.byType(CircularProgressIndicator),
           ),
           findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(PlaybackLoadingOverlay),
+            matching: find.text(_nextEpisode.displayTitle),
+          ),
+          findsNothing,
         );
         backend.openGate!.complete();
         await switchFuture;

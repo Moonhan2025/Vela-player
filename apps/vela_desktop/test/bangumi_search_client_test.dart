@@ -1,17 +1,52 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 
 http.Response _jsonUtf8(String body) => http.Response.bytes(
       utf8.encode(body),
       200,
       headers: const <String, String>{'content-type': 'application/json'},
     );
+
+ResolvedProxy _systemProxy(String host, int port) => ResolvedProxy(
+  source: ProxyResolutionSource.windowsRegistry,
+  proxyUri: Uri.parse('http://$host:$port'),
+  displayLabel: '系统代理',
+  diagnosticMode: DiagnosticProxyMode.system,
+);
+
+final class _TrackingClient extends http.BaseClient {
+  _TrackingClient(this.onSend);
+
+  final Future<http.StreamedResponse> Function(http.BaseRequest request)
+  onSend;
+  int sends = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    sends++;
+    return onSend(request);
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+http.StreamedResponse _jsonStream(String body) => http.StreamedResponse(
+  Stream<List<int>>.value(utf8.encode(body)),
+  200,
+  headers: const <String, String>{'content-type': 'application/json'},
+);
 
 void main() {
   group('HttpBangumiSearchClient', () {
@@ -285,6 +320,119 @@ void main() {
       expect(lookup.invalid, isTrue);
       expect(lookup.failureReason, 'bangumi_subject_id_mismatch');
       expect(lookup.subject, isNull);
+    });
+
+    test('proxy provider refreshes after TTL and rebuilds client on change',
+        () async {
+      var now = DateTime(2026, 12, 19, 12);
+      var resolved = _systemProxy('127.0.0.1', 7890);
+      var resolves = 0;
+      final created = <_TrackingClient>[];
+      final provider = ProxyAwareHttpClientProvider(
+        resolve: () async {
+          resolves++;
+          return resolved;
+        },
+        createClient: (proxy) {
+          final client = _TrackingClient((_) async => _jsonStream('{"data":[]}'));
+          created.add(client);
+          return client;
+        },
+        isWindows: () => true,
+        clock: () => now,
+        ttl: const Duration(seconds: 4),
+      );
+      addTearDown(provider.close);
+
+      final first = await provider.acquire();
+      expect(resolves, 1);
+      expect(provider.usesProxy, isTrue);
+      now = now.add(const Duration(seconds: 3));
+      expect(identical(await provider.acquire(), first), isTrue);
+      expect(resolves, 1);
+
+      now = now.add(const Duration(seconds: 2));
+      resolved = ResolvedProxy.direct;
+      final second = await provider.acquire();
+      expect(resolves, 2);
+      expect(identical(second, first), isFalse);
+      expect(created.first.closed, isTrue);
+      expect(provider.usesProxy, isFalse);
+
+      now = now.add(const Duration(seconds: 5));
+      final third = await provider.acquire();
+      expect(resolves, 3);
+      expect(identical(third, second), isTrue);
+      expect(created, hasLength(2));
+    });
+
+    for (final failure in <Object Function()>[
+      () => const SocketException('proxy down'),
+      () => http.ClientException('proxy rejected'),
+    ]) {
+      test('refreshes proxy and retries once on ${failure().runtimeType}',
+          () async {
+        var resolves = 0;
+        final created = <_TrackingClient>[];
+        final provider = ProxyAwareHttpClientProvider(
+          resolve: () async {
+            resolves++;
+            return resolves == 1
+                ? _systemProxy('127.0.0.1', 7890)
+                : ResolvedProxy.direct;
+          },
+          createClient: (proxy) {
+            final first = created.isEmpty;
+            final client = _TrackingClient((request) async {
+              if (first) throw failure();
+              return _jsonStream(
+                '{"data":[{"id":1,"name":"Frieren","name_cn":"葬送的芙莉莲"}]}',
+              );
+            });
+            created.add(client);
+            return client;
+          },
+          isWindows: () => true,
+          clock: () => DateTime(2026, 12, 19, 12),
+        );
+        final client = HttpBangumiSearchClient(proxyClientProvider: provider);
+        addTearDown(client.close);
+
+        final results = await client.searchAnime('Frieren');
+
+        expect(results, hasLength(1));
+        expect(resolves, 2);
+        expect(created, hasLength(2));
+        expect(created.first.sends, 1);
+        expect(created.first.closed, isTrue);
+        expect(created.last.sends, 1);
+      });
+    }
+
+    test('transport failure without proxy is not retried', () async {
+      var resolves = 0;
+      final created = <_TrackingClient>[];
+      final provider = ProxyAwareHttpClientProvider(
+        resolve: () async {
+          resolves++;
+          return ResolvedProxy.direct;
+        },
+        createClient: (proxy) {
+          final client = _TrackingClient(
+            (_) async => throw const SocketException('offline'),
+          );
+          created.add(client);
+          return client;
+        },
+        isWindows: () => true,
+      );
+      final client = HttpBangumiSearchClient(proxyClientProvider: provider);
+      addTearDown(client.close);
+
+      expect(await client.searchAnime('Frieren'), isEmpty);
+      expect(resolves, 1);
+      expect(created, hasLength(1));
+      expect(created.single.sends, 1);
     });
   });
 }

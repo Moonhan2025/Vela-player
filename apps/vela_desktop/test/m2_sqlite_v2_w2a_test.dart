@@ -69,7 +69,7 @@ void main() {
     await repo.close();
     final after = sqlite3.open(path);
     try {
-      expect(after.userVersion, 3);
+      expect(after.userVersion, 4);
       expect(after.select('PRAGMA foreign_key_check'), isEmpty);
       for (final entry in original.entries) {
         final columns = entry.value.isEmpty ? '*' : entry.value.first.keys.join(',');
@@ -292,7 +292,7 @@ void main() {
     });
   });
 
-  test('M4 reset keeps v3 and all columns of protected tables across reopen', () async {
+  test('M4 reset keeps v4 and all columns of protected tables across reopen', () async {
     final repo = await open();
     await repo.m4Transaction((tx) async {
       for (final id in ['a', 'b', 'c', 'manual']) {
@@ -319,7 +319,7 @@ void main() {
     Map<String, List<Map<String, Object?>>> protectedRows() {
       final db = sqlite3.open(path, mode: OpenMode.readOnly);
       try {
-        expect(db.userVersion, 3);
+        expect(db.userVersion, 4);
         expect(db.select('PRAGMA foreign_key_check'), isEmpty);
         return {
           for (final table in ['library_episodes', 'watch_history', 'series_preferences',

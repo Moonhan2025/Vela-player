@@ -49,7 +49,7 @@ void main() {
     await tester.pumpAndSettle();
     final orbit = find.byType(WorkspaceStarOrbitEmptyState);
     expect(orbit, findsOneWidget);
-    expect(find.byType(WorkspaceTopBar), findsOneWidget);
+    expect(find.byType(WorkspaceSidebar), findsOneWidget);
     final slot = tester.widget<HomeLandingSlot>(find.byType(HomeLandingSlot));
     expect(slot.brandMarkKey.currentContext, isNotNull);
     expect(tester.widget<WorkspaceStarOrbitEmptyState>(orbit).brandMarkKey, slot.brandMarkKey);

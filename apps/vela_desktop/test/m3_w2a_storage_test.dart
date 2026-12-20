@@ -58,6 +58,9 @@ void main() {
       addTearDown(repo.close);
 
       expect(repo, isA<LibraryM3Repository>());
+      expect(repo.schemaVersion, 3);
+      expect(repo.deferredUpgradeReasons, contains(profileImportJournalReason));
+      expect(repo.preUpgradeSnapshotPath, isNotNull);
       await repo.readM3Snapshot((view) async {
         final entries = await view.allOfflineIndexEntries();
         expect(entries, hasLength(1));
@@ -82,11 +85,15 @@ void main() {
         expect(await view.pendingImportRollbackSnapshot('op-v2'), isNull);
       });
 
+      await repo.transaction((tx) => tx.finishImport('op-v2'));
+      await repo.ensureCurrentSchema();
+      expect(repo.schemaVersion, 4);
+      expect(repo.preUpgradeSnapshotPath, isNotNull);
       await repo.close();
 
       final after = sqlite3.open(dbPath);
       try {
-        expect(after.userVersion, 3);
+        expect(after.userVersion, 4);
         final indexes = after
             .select("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='offline_danmaku_index'")
             .map((r) => r['name'])
@@ -132,7 +139,7 @@ void main() {
       expect(entries, hasLength(1));
     });
 
-    test('verifyLibrary rejects < 0 and > 3 and accepts read-only v3 probe', () async {
+    test('verifyLibrary rejects < 0 and > 4 and accepts read-only v4 probe', () async {
       final repo = await SqliteLibraryRepository.open(dataDir);
       await repo.close();
 
@@ -149,14 +156,14 @@ void main() {
 
       final rwDb = sqlite3.open(dbPath);
       try {
-        rwDb.execute('PRAGMA user_version = 4');
+        rwDb.execute('PRAGMA user_version = 5');
       } finally {
         rwDb.close();
       }
 
       await expectLater(
         SqliteLibraryRepository.open(dataDir),
-        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 4)),
+        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 5)),
       );
     });
   });

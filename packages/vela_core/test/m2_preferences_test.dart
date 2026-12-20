@@ -40,11 +40,20 @@ void main() {
     expect(AppearancePreferences.fromJson({
       'homeLayoutMode': 'bad', 'defaultStartTab': 2, 'minimalHideTopBar': 'true',
     }), prefs);
-    expect(prefs.homeLayoutMode, HomeLayoutMode.efficiencyGrid);
+    expect(prefs.homeLayoutMode, HomeLayoutMode.cinemaFocus);
     expect(prefs.defaultStartTab, WorkspaceStartTab.home);
     expect(prefs.minimalHideTopBar, isFalse);
+    // Legacy v1.0 JSON without discovery tab or with efficiencyGrid still loads cleanly.
+    final legacy = AppearancePreferences.fromJson({
+      'schemaVersion': 1,
+      'homeLayoutMode': 'efficiencyGrid',
+      'defaultStartTab': 'sources',
+    });
+    expect(legacy.homeLayoutMode, HomeLayoutMode.efficiencyGrid);
+    expect(legacy.defaultStartTab, WorkspaceStartTab.sources);
     for (final changed in [
-      prefs.copyWith(homeLayoutMode: HomeLayoutMode.cinemaFocus),
+      prefs.copyWith(homeLayoutMode: HomeLayoutMode.efficiencyGrid),
+      prefs.copyWith(defaultStartTab: WorkspaceStartTab.discovery),
       prefs.copyWith(defaultStartTab: WorkspaceStartTab.library),
       prefs.copyWith(minimalHideTopBar: true),
     ]) {
@@ -74,6 +83,6 @@ void main() {
     expect(VelaVisualTokens.fontSizeHeroDisplay, 24);
     expect(VelaTypographyTokens.heroDisplay, 24);
     expect([VelaVisualTokens.radiusBadge, VelaVisualTokens.radiusControl,
-      VelaVisualTokens.radiusCard, VelaVisualTokens.radiusDialog], [6, 8, 12, 16]);
+      VelaVisualTokens.radiusCard, VelaVisualTokens.radiusDialog], [8.0, 10.0, 14.0, 18.0]);
   });
 }

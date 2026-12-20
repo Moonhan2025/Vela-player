@@ -232,6 +232,23 @@ void main() {
     expect(await settings.readAsString(), '{"version":1}');
   });
 
+  test('v4 schema keeps pending profile import journal recoverable', () async {
+    final profile = VelaProfileBackup.decodeAndValidate(await source.readAsString()).profile!;
+    await db.transaction((tx) => tx.prepareImport('v4-journal', profile));
+    await db.close();
+    db = await SqliteLibraryRepository.open(data);
+    expect(db.schemaVersion, 4);
+    expect((await db.readSnapshot((v) => v.pendingImport()))?.operationId, 'v4-journal');
+    final recovery = await service().recoverPendingImport();
+    expect(recovery.success, isTrue);
+    expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
+    expect((await service().importFromFile(source)).success, isTrue);
+    await db.readSnapshot((v) async {
+      expect(await v.pendingImport(), isNull);
+      expect((await v.watchHistory()).single.lastPositionMs, 88000);
+    });
+  });
+
   test('v1 round trip restores both binding types and exact pending match via repository', () async {
     final file = File(data.child('roundtrip.vela-profile'));
     expect((await service().exportToFile(file)).success, isTrue);

@@ -744,6 +744,7 @@ void main() {
       addTearDown(shortcuts.dispose);
       await tester.runAsync(() async {
         await appearance.load();
+        await appearance.setNavLayout(WorkspaceNavLayout.topBar);
         await shortcuts.load();
       });
 
@@ -898,13 +899,39 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Efficiency Grid by default: WorkspaceHomeView visible without Cinema Hero.
+      // Cinema Focus by default: WorkspaceHomeView visible with Cinema Hero.
       expect(find.byType(WorkspaceHomeView), findsOneWidget);
+      expect(find.byType(WorkspaceCinemaHero), findsOneWidget);
+
+      // Switch to Efficiency Grid via ControlCenter -> AppearanceSettingsPane.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('workspace-sidebar-settings')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('control-center-nav-appearance')),
+      );
+      await tester.pumpAndSettle();
+      final efficiencyChip = find.widgetWithText(ChoiceChip, '效率平铺');
+      await tester.ensureVisible(efficiencyChip);
+      await tester.pumpAndSettle();
+      await tester.tap(efficiencyChip);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(
+        appearance.preferences.homeLayoutMode,
+        HomeLayoutMode.efficiencyGrid,
+      );
       expect(find.byType(WorkspaceCinemaHero), findsNothing);
 
-      // Switch to Cinema Focus via ControlCenter -> AppearanceSettingsPane.
+      // Switch back to Cinema Focus.
       await tester.tap(
-        find.byKey(const ValueKey<String>('workspace-top-bar-settings-button')),
+        find.byKey(const ValueKey<String>('workspace-sidebar-settings')),
       );
       await tester.pumpAndSettle();
       await tester.tap(
@@ -928,10 +955,7 @@ void main() {
       // Navigate to 番剧库 tab -> pure local hides WebDAV/Emby/Jellyfin tabs,
       // and posters never display progress bars.
       await tester.tap(
-        find.descendant(
-          of: find.byType(WorkspaceTopBar),
-          matching: find.text('番剧库'),
-        ),
+        find.byKey(const ValueKey<String>('workspace-sidebar-tab-library')),
       );
       await tester.pumpAndSettle();
       expect(find.byType(WorkspaceLibraryView), findsOneWidget);
@@ -954,6 +978,18 @@ void main() {
         ),
         findsNothing,
       );
+      for (var i = 0; i < 60; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        final pending = tempDir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((file) => file.path.endsWith('.tmp'))
+            .toList();
+        if (pending.isEmpty) break;
+      }
     },
   );
 
@@ -1164,18 +1200,36 @@ void main() {
         reason: 'Click leaked through closing drawer scrim!',
       );
 
-      // After animation settles, clicking watchingCard starts playback normally.
+      // After animation settles, hovering watchingCard renders neither ▶ nor ···, and tapping re-opens detail/drawer.
       await tester.pumpAndSettle();
       expect(drawerState.isVisibleOrClosing, isFalse);
       await tester.ensureVisible(watchingCard);
       await tester.pumpAndSettle();
-      await tester.tapAt(tester.getCenter(watchingCard));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(watchingCard));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: watchingCard,
+          matching: find.byKey(const ValueKey<String>('vela-poster-quick-play')),
+        ),
+        findsNothing,
       );
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(backend.openRequests, hasLength(1));
-      expect(controller.mediaVisible, isTrue);
+      expect(
+        find.descendant(
+          of: watchingCard,
+          matching: find.byIcon(Icons.more_horiz_rounded),
+        ),
+        findsNothing,
+      );
+      await tester.tap(watchingCard);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('workspace-series-drawer-panel')),
+        findsOneWidget,
+      );
     },
   );
 

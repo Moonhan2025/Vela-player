@@ -139,7 +139,7 @@ void main() {
         final matrixState = tester.state<HomeMatrixBackgroundState>(
           find.byType(HomeMatrixBackground),
         );
-        await tester.tapAt(const Offset(40, 260));
+        await tester.tapAt(const Offset(120, 260));
         await tester.pump();
         expect(matrixState.isAnimating, isTrue);
 
@@ -164,7 +164,7 @@ void main() {
         expect(VelaAppearanceScope.of(shellCtx).reduceMotion, isFalse);
         expect(VelaAppearanceScope.of(homeCtx).reduceMotion, isFalse);
 
-        await tester.tapAt(const Offset(40, 260));
+        await tester.tapAt(const Offset(120, 260));
         await tester.pump();
         expect(matrixState.isAnimating, isTrue);
       },

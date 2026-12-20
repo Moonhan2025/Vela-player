@@ -165,7 +165,7 @@ void main() {
           await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         } else {
           await tester.tap(
-            find.byKey(const ValueKey('workspace-top-bar-search-trigger')),
+            find.byKey(const ValueKey('workspace-sidebar-search')),
           );
         }
         await tester.pump();

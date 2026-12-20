@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/quality/network_settings.dart';
 import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 
@@ -61,7 +62,7 @@ void main() {
       }
     });
 
-    test('environment HTTPS_PROXY > HTTP_PROXY > ALL_PROXY + NO_PROXY',
+    test('non-Windows environment HTTPS_PROXY > HTTP_PROXY > ALL_PROXY + NO_PROXY',
         () async {
       final resolver = WindowsProxyResolver(
         environment: <String, String>{
@@ -70,7 +71,7 @@ void main() {
           'ALL_PROXY': 'http://127.0.0.1:7892',
           'NO_PROXY': 'localhost, 127.*, *.internal.local',
         },
-        isWindowsOverride: true,
+        isWindowsOverride: false,
         registryReader: () async => const WindowsRegistryProxySettings(
           proxyEnable: true,
           proxyServer: '127.0.0.1:9999',
@@ -151,6 +152,149 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       expect(parsed!.proxyEnable, isTrue);
       expect(parsed.proxyServer, '127.0.0.1:7897');
       expect(parsed.proxyOverride, 'localhost;127.*;<local>');
+    });
+
+    test('coalesces concurrent in-flight registry queries and recovers after',
+        () async {
+      var calls = 0;
+      final resolver = WindowsProxyResolver(
+        environment: const <String, String>{},
+        isWindowsOverride: true,
+        registryReader: () async {
+          calls++;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return const WindowsRegistryProxySettings(
+            proxyEnable: true,
+            proxyServer: '127.0.0.1:7897',
+          );
+        },
+      );
+
+      final results = await Future.wait<ResolvedProxy>(<Future<ResolvedProxy>>[
+        resolver.resolve(),
+        resolver.resolve(),
+        resolver.resolve(),
+      ]);
+      expect(calls, 1);
+      for (final resolved in results) {
+        expect(resolved.source, ProxyResolutionSource.windowsRegistry);
+        expect(resolved.proxyUri?.port, 7897);
+      }
+
+      final next = await resolver.resolve();
+      expect(calls, 2);
+      expect(next.proxyUri?.port, 7897);
+    });
+
+    test('falls back safely to direct when registry reader throws', () async {
+      final resolver = WindowsProxyResolver(
+        environment: const <String, String>{},
+        isWindowsOverride: true,
+        registryReader: () async {
+          throw StateError('simulated FFI failure');
+        },
+      );
+
+      final resolved = await resolver.resolve();
+      expect(resolved.source, ProxyResolutionSource.direct);
+      expect(resolved.isDirect, isTrue);
+    });
+
+    test('live FFI registry reader executes without throwing on Windows',
+        () async {
+      final resolver = WindowsProxyResolver(
+        environment: const <String, String>{},
+      );
+      final resolved = await resolver.resolve();
+      expect(resolved.hasError, isFalse);
+      expect(
+        resolved.source,
+        anyOf(
+          ProxyResolutionSource.windowsRegistry,
+          ProxyResolutionSource.direct,
+        ),
+      );
+    });
+
+    test(
+      'Windows system mode returns direct when ProxyEnable is 0 even if HTTP_PROXY env exists',
+      () async {
+        final resolver = WindowsProxyResolver(
+          environment: const <String, String>{
+            'HTTP_PROXY': 'http://127.0.0.1:7897',
+            'HTTPS_PROXY': 'http://127.0.0.1:7897',
+          },
+          isWindowsOverride: true,
+          registryReader: () async => const WindowsRegistryProxySettings(
+            proxyEnable: false,
+            proxyServer: '127.0.0.1:7897',
+          ),
+        );
+
+        final resolved = await resolver.resolve(mode: VelaProxyMode.system);
+        expect(resolved.source, ProxyResolutionSource.direct);
+        expect(resolved.diagnosticMode, DiagnosticProxyMode.direct);
+        expect(resolved.isDirect, isTrue);
+        expect(resolved.proxyUri, isNull);
+      },
+    );
+
+    test('direct mode ignores both Windows registry and environment variables',
+        () async {
+      final resolver = WindowsProxyResolver(
+        environment: const <String, String>{
+          'HTTPS_PROXY': 'http://127.0.0.1:7897',
+        },
+        isWindowsOverride: true,
+        registryReader: () async => const WindowsRegistryProxySettings(
+          proxyEnable: true,
+          proxyServer: '127.0.0.1:7897',
+        ),
+      );
+
+      final resolved = await resolver.resolve(
+        mode: VelaProxyMode.direct,
+        proxyOverride: 'http://127.0.0.1:8888',
+      );
+      expect(resolved.source, ProxyResolutionSource.direct);
+      expect(resolved.isDirect, isTrue);
+    });
+
+    test('custom mode parses only proxyOverride and reports validationError when invalid',
+        () async {
+      final resolver = WindowsProxyResolver(
+        environment: const <String, String>{
+          'HTTPS_PROXY': 'http://127.0.0.1:7897',
+        },
+        isWindowsOverride: true,
+        registryReader: () async => const WindowsRegistryProxySettings(
+          proxyEnable: true,
+          proxyServer: '127.0.0.1:9999',
+        ),
+      );
+
+      final valid = await resolver.resolve(
+        mode: VelaProxyMode.custom,
+        proxyOverride: 'http://127.0.0.1:7897',
+      );
+      expect(valid.source, ProxyResolutionSource.override);
+      expect(valid.diagnosticMode, DiagnosticProxyMode.custom);
+      expect(valid.hasError, isFalse);
+      expect(valid.proxyUri?.port, 7897);
+
+      final empty = await resolver.resolve(
+        mode: VelaProxyMode.custom,
+        proxyOverride: '',
+      );
+      expect(empty.hasError, isTrue);
+      expect(empty.proxyUri, isNull);
+
+      final invalid = await resolver.resolve(
+        mode: VelaProxyMode.custom,
+        proxyOverride: 'socks5://127.0.0.1:1080',
+      );
+      expect(invalid.hasError, isTrue);
+      expect(invalid.proxyUri, isNull);
     });
   });
 
