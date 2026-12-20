@@ -20,6 +20,7 @@ String streamDiscoveryCoverUrl(String? raw) {
 final class StreamCoverCache {
   StreamCoverCache({
     this.dataDir,
+    this.urlRewriter,
     this.clientFactory,
     ProxyAwareHttpClientProvider? proxyProvider,
     this.maxConcurrentDownloads = 6,
@@ -32,6 +33,7 @@ final class StreamCoverCache {
   static StreamCoverCache instance = StreamCoverCache();
 
   final VelaDataDir? dataDir;
+  final Uri Function(Uri)? urlRewriter;
   final Future<http.Client> Function()? clientFactory;
   final ProxyAwareHttpClientProvider? _proxyProvider;
   final int maxConcurrentDownloads;
@@ -81,6 +83,19 @@ final class StreamCoverCache {
     final url = _normalize(rawUrl);
     if (url == null) return null;
     return _memoryOrDisk(url);
+  }
+
+  Future<void> evict(String? rawUrl, {File? failedFile}) async {
+    final url = _normalize(rawUrl);
+    if (url == null) return;
+    if (failedFile != null && !identical(_memory[url], failedFile)) return;
+    _failedUntil.remove(url);
+    final file = _memory.remove(url) ?? _fileFor(url);
+    try {
+      await file.delete();
+    } on FileSystemException {
+      // Already removed or temporarily locked.
+    }
   }
 
   Future<File?> resolve(String? rawUrl) {
@@ -210,7 +225,8 @@ final class StreamCoverCache {
 
   Future<http.StreamedResponse> _sendCoverRequest(String url) async {
     final client = await _ensureClient();
-    final request = http.Request('GET', Uri.parse(url))
+    final original = Uri.parse(url);
+    final request = http.Request('GET', urlRewriter?.call(original) ?? original)
       ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent
       ..headers['Accept'] =
           'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';

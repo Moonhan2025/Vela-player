@@ -885,11 +885,13 @@ void main() {
             chapters: <WorkChapterViewData>[
               WorkChapterViewData(
                 chapterKey: 'ep26',
+                seasonEpisodeNumber: 1,
                 episodeNumber: 26,
                 title: '第 26 集',
               ),
               WorkChapterViewData(
                 chapterKey: 'ep27',
+                seasonEpisodeNumber: 2,
                 episodeNumber: 27,
                 title: '第 27 集',
               ),

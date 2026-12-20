@@ -4,10 +4,7 @@ import '../work_detail_view.dart';
 
 /// Applies remote AniZip episode stills onto main-episode chapters.
 ///
-/// Supports cross-season Bangumi cumulative episode numbers (e.g., 26–37)
-/// mapped against AniZip's per-season relative episode numbers (1–12) by
-/// falling back through `episodeNumber` -> `seasonEpisodeNumber` -> 1-based
-/// main-episode index within each season.
+/// Only the catalogue alignment may translate cumulative episode numbers.
 List<WorkSeasonViewData> applyStreamEpisodeStills(
   List<WorkSeasonViewData> seasons,
   Map<int, String>? stills,
@@ -17,42 +14,20 @@ List<WorkSeasonViewData> applyStreamEpisodeStills(
   final mappedSeasons = <WorkSeasonViewData>[];
   for (final season in seasons) {
     var seasonChanged = false;
-    var mainEpisodeIndex = 0;
     final mappedChapters = <WorkChapterViewData>[];
     for (final chapter in season.chapters) {
       String? stillUrl;
-      if (chapter.kind == WorkChapterKind.main) {
-        mainEpisodeIndex++;
-        final epNum = chapter.episodeNumber;
-        final seasonEpNum = chapter.seasonEpisodeNumber;
-        stillUrl =
-            (epNum != null ? stills[epNum] : null) ??
-            (seasonEpNum != null ? stills[seasonEpNum] : null) ??
-            stills[mainEpisodeIndex];
+      if (chapter.kind == WorkChapterKind.main &&
+          !chapter.chapterKey.startsWith('local:')) {
+        final number = chapter.seasonEpisodeNumber ?? chapter.episodeNumber;
+        if (number != null && number > 0) stillUrl = stills[number];
       }
       if (stillUrl != null &&
           stillUrl.isNotEmpty &&
           (chapter.stillUrl == null || chapter.stillUrl!.isEmpty)) {
         seasonChanged = true;
         changed = true;
-        mappedChapters.add(
-          WorkChapterViewData(
-            chapterKey: chapter.chapterKey,
-            title: chapter.title,
-            episodeNumber: chapter.episodeNumber,
-            seasonEpisodeNumber: chapter.seasonEpisodeNumber,
-            kind: chapter.kind,
-            durationLabel: chapter.durationLabel,
-            stillUrl: stillUrl,
-            thumbnailFile: chapter.thumbnailFile,
-            progress: chapter.progress,
-            completed: chapter.completed,
-            isCurrent: chapter.isCurrent,
-            preferredSourceId: chapter.preferredSourceId,
-            preferredRouteId: chapter.preferredRouteId,
-            sources: chapter.sources,
-          ),
-        );
+        mappedChapters.add(chapter.copyWith(stillUrl: stillUrl));
       } else {
         mappedChapters.add(chapter);
       }

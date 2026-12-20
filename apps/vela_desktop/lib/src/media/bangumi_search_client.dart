@@ -44,6 +44,7 @@ class BangumiEpisodeEntry {
     required this.displayNumber,
     required this.order,
     required this.title,
+    this.airDate,
   });
 
   final int externalId;
@@ -52,6 +53,7 @@ class BangumiEpisodeEntry {
   final String displayNumber;
   final int order;
   final String title;
+  final DateTime? airDate;
 
   static String formatDisplayNumber(int type, num sort) {
     final text = _formatNumber(sort);
@@ -1248,6 +1250,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     final nameCn = nameCnRaw is String ? nameCnRaw : '';
     return BangumiEpisodeEntry(
       externalId: id,
+      airDate: _stillDate(raw['airdate']),
       type: type,
       rawSort: sort,
       displayNumber: BangumiEpisodeEntry.formatDisplayNumber(type, sort),
@@ -1477,171 +1480,306 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
-  final Map<int, Map<int, String>> _episodeStillsCache =
-      <int, Map<int, String>>{};
+  final _episodeStillsCache = <int, ({
+    DateTime expires,
+    int? finishedCount,
+    int lastNumber,
+    Map<int, ({String url, DateTime? date})> rows,
+  })>{};
 
-  static const String _aniListQuery =
-      'query (\$title: String) { Page(perPage: 3) { media(search: \$title, type: ANIME) { id idMal title { native romaji } } } }';
+  void clearEpisodeStillsCache(int subjectId) =>
+      _episodeStillsCache.remove(subjectId);
 
-  static String _normalizeStillTitle(String raw) => raw
-      .toLowerCase()
-      .replaceAll(RegExp(r'[\s\u3000\-_:：·・!！?？,，。.~～「」『』()（）\[\]]+'), '');
+  static DateTime? _stillDate(Object? value) {
+    if (value is! String || value.length < 10) return null;
+    final day = value.substring(0, 10);
+    final parsed = DateTime.tryParse(day);
+    return parsed != null && _formatDate(parsed) == day
+        ? DateTime.utc(parsed.year, parsed.month, parsed.day)
+        : null;
+  }
 
-  Future<int?> _resolveAniListId({
-    required http.Client client,
-    required List<String> candidates,
-    required _AbortWatcher watcher,
-    Future<void>? abortTrigger,
-  }) async {
-    for (final queryTitle in candidates) {
-      if (await watcher.settled()) return null;
-      final normalizedQuery = _normalizeStillTitle(queryTitle);
-      final request = http.AbortableRequest(
-        'POST',
-        Uri.parse('https://graphql.anilist.co'),
-        abortTrigger: abortTrigger,
-      )
-        ..headers['User-Agent'] = userAgent
-        ..headers['Accept'] = 'application/json'
-        ..headers['Content-Type'] = 'application/json'
-        ..body = jsonEncode(<String, Object?>{
-          'query': _aniListQuery,
-          'variables': <String, Object?>{'title': queryTitle},
-        });
-      final streamed = await client
-          .send(request)
-          .timeout(const Duration(seconds: 6));
-      if (streamed.statusCode != 200) {
-        unawaited(streamed.stream.listen((_) {}).cancel());
-        continue;
-      }
-      final bytes = await streamed.stream
-          .toBytes()
-          .timeout(const Duration(seconds: 6));
-      if (await watcher.settled()) return null;
-      final decoded = jsonDecode(utf8.decode(bytes));
-      if (decoded is! Map<Object?, Object?>) continue;
-      final data = decoded['data'];
-      if (data is! Map<Object?, Object?>) continue;
-      final page = data['Page'];
-      if (page is! Map<Object?, Object?>) continue;
-      final media = page['media'];
-      if (media is! List<Object?> || media.isEmpty) continue;
-
-      int? firstValidId;
-      for (final item in media) {
-        if (item is! Map<Object?, Object?>) continue;
-        final id = item['id'];
-        if (id is! int || id <= 0) continue;
-        firstValidId ??= id;
-        final titleMap = item['title'];
-        if (titleMap is Map<Object?, Object?>) {
-          final nativeTitle = titleMap['native'];
-          if (nativeTitle is String &&
-              normalizedQuery.isNotEmpty &&
-              _normalizeStillTitle(nativeTitle) == normalizedQuery) {
-            return id;
-          }
-          final romajiTitle = titleMap['romaji'];
-          if (romajiTitle is String &&
-              normalizedQuery.isNotEmpty &&
-              _normalizeStillTitle(romajiTitle) == normalizedQuery) {
-            return id;
-          }
+  static const _aniListQuery = r'''
+    query ($title: String) {
+      Page(perPage: 10) {
+        media(search: $title, type: ANIME) {
+          id seasonYear startDate { year } format episodes status synonyms
+          title { native romaji english }
         }
       }
-      if (firstValidId != null) return firstValidId;
+    }
+  ''';
+
+  static String _normalizeStillTitle(String raw) =>
+      DanmakuTextConverter.convert(
+        MediaTitleSanitizer.normalizeTitleSymbols(raw),
+        DanmakuScriptMode.toSimplified,
+      ).toLowerCase().replaceAll(
+        RegExp(r'[\s\u3000\-_:：·・!！?？,，。.~～「」『』()（）\[\]]+'),
+        '',
+      );
+
+  // Keep third-party POST failures out of the Bangumi search circuit breaker.
+  final _stillBudget = _BangumiBudget(spacing: Duration.zero);
+
+  Future<Object?> _stillJson(http.AbortableRequest request) async {
+    if (!await _stillBudget.enter(request.abortTrigger)) return null;
+    try {
+      return (await _send(request, _stillBudget)).body;
+    } on SocketException {
+      return (await _retryJsonAfterProxyRefresh(request)).body;
+    } on http.ClientException {
+      return (await _retryJsonAfterProxyRefresh(request)).body;
+    } finally {
+      _stillBudget.leave();
+    }
+  }
+
+  Future<({int id, int? count, bool finished})?> _resolveAniListId(
+    Set<String> candidates,
+    int? year,
+    int? count,
+    String? format,
+    _AbortWatcher watcher,
+    Future<void>? abortTrigger,
+  ) async {
+    final names = candidates.take(8).map(_normalizeStillTitle).toSet()
+      ..remove('');
+    for (final query in candidates.take(8)) {
+      if (await watcher.settled()) return null;
+      final request =
+          http.AbortableRequest(
+              'POST',
+              Uri.https('graphql.anilist.co'),
+              abortTrigger: abortTrigger,
+            )
+            ..headers['Content-Type'] = 'application/json; charset=utf-8'
+            ..body = jsonEncode({
+              'query': _aniListQuery,
+              'variables': {'title': query},
+            });
+      final body = await _stillJson(request);
+      if (body is Map && body['errors'] != null) {
+        throw const FormatException('AniList errors');
+      }
+      if (body case {'data': {'Page': {'media': final List<Object?> media}}}) {
+        var best = 0;
+        var tied = false;
+        ({int id, int? count, bool finished})? winner;
+        for (final item in media) {
+          if (item is! Map || item['id'] is! int) continue;
+          final id = item['id'] as int;
+          final titles = item['title'];
+          final aliases = item['synonyms'];
+          final start = item['startDate'];
+          final aired =
+              item['seasonYear'] ?? (start is Map ? start['year'] : null);
+          final type = item['format'];
+          if (id <= 0 || (year != null && aired != null && aired != year)) {
+            continue;
+          }
+          if (format != null &&
+              type != null &&
+              type != format &&
+              !(format == 'TV' && type == 'TV_SHORT')) {
+            continue;
+          }
+          bool matches(Iterable<Object?> values) => values
+              .whereType<String>()
+              .map(_normalizeStillTitle)
+              .any(names.contains);
+          final primary = titles is Map && matches(titles.values);
+          if (!primary && !(aliases is List && matches(aliases))) continue;
+          final eps = item['episodes'] as int?;
+          // Permit small catalogue differences (e.g. an inserted OVA).
+          if (count != null && count > 0 && eps != null &&
+              (count - eps).abs() > 1 && aired == null) {
+            continue;
+          }
+          final score =
+              (primary ? 5 : 4) +
+              (year != null && aired == year ? 4 : 0) +
+              (count != null && eps == count ? 2 : 0) +
+              (format != null && type == format ? 1 : 0);
+          if (score > best) {
+            best = score;
+            tied = false;
+            winner = (
+              id: id,
+              count: eps,
+              finished: item['status'] == 'FINISHED',
+            );
+          } else if (score == best && winner?.id != id) {
+            tied = true;
+          }
+        }
+        if (!tied && winner != null) return winner;
+      } else {
+        throw const FormatException('Invalid AniList response');
+      }
     }
     return null;
   }
 
-  /// Lightweight key-free 2-step episode still lookup:
-  /// 1. Resolve `anilist_id` via AniList GraphQL (`name` preferred, then `nameCn`).
-  /// 2. Fetch `episodes[ep].image` via AniZip (`?anilist_id=...`).
-  ///
-  /// Never throws or blocks callers: any timeout, network, or parse error
-  /// degrades silently to an empty map.
+  // Re-project cached rows on every catalogue change. A date can move a
+  // picture across numbers only when it identifies both episodes uniquely.
+  static Map<int, String> _alignStills(
+    Map<int, ({String url, DateTime? date})> rows,
+    Map<int, DateTime?> dates,
+    int? finishedCount,
+    int lastNumber,
+  ) {
+    if (dates.isEmpty) {
+      return Map.unmodifiable(rows.map((n, r) => MapEntry(n, r.url)));
+    }
+    final result = <int, String>{};
+    final used = <int>{};
+    int? divergence;
+    bool near(DateTime a, DateTime b) => a.difference(b).inDays.abs() <= 1;
+    for (final n in dates.keys.toList()..sort()) {
+      final date = dates[n];
+      if (date == null) continue;
+      final direct = rows[n]?.date;
+      if (direct != null && !near(direct, date)) divergence ??= n;
+      final matches = rows.keys.where((k) {
+        final day = rows[k]?.date;
+        return day != null && near(day, date);
+      });
+      if (matches.length != 1) continue;
+      final key = matches.first;
+      final row = rows[key]!;
+      if (dates.values
+              .whereType<DateTime>()
+              .where((d) => near(d, row.date!))
+              .length !=
+          1) {
+        continue;
+      }
+      if (key != n) divergence ??= n;
+      used.add(key);
+      result[n] = row.url;
+    }
+    // A finished shorter sequence may omit an inserted episode anywhere.
+    // Without a date anchor, the numeric suffix cannot identify that cut.
+    if (finishedCount != null && dates.length == finishedCount &&
+        lastNumber > 0 && lastNumber < finishedCount) {
+      return Map.unmodifiable(result);
+    }
+    for (final n in dates.keys) {
+      final row = rows[n];
+      if (row == null || used.contains(n) || result.containsKey(n)) continue;
+      if (divergence != null && n >= divergence) continue;
+      result[n] = row.url;
+    }
+    return Map.unmodifiable(result);
+  }
+
   Future<Map<int, String>> fetchEpisodeStills(
     int subjectId, {
     String? name,
     String? nameCn,
+    List<String> aliases = const [],
+    int? year,
+    int? episodeCount,
+    String? format,
+    Map<int, DateTime?> airDates = const {},
     Future<void>? abortTrigger,
   }) async {
-    if (subjectId <= 0) return const <int, String>{};
+    if (subjectId <= 0) return const {};
     final cached = _episodeStillsCache[subjectId];
-    if (cached != null) return cached;
-    final candidates = <String>[];
-    final trimmedName = name?.trim() ?? '';
-    final trimmedCn = nameCn?.trim() ?? '';
-    if (trimmedName.isNotEmpty) candidates.add(trimmedName);
-    if (trimmedCn.isNotEmpty && trimmedCn != trimmedName) {
-      candidates.add(trimmedCn);
-    }
-    if (candidates.isEmpty) return const <int, String>{};
-
-    final watcher = _AbortWatcher(abortTrigger);
-    if (await watcher.settled()) return const <int, String>{};
-    try {
-      final client = await _ensureClient();
-      final anilistId = await _resolveAniListId(
-        client: client,
-        candidates: candidates,
-        watcher: watcher,
-        abortTrigger: abortTrigger,
+    if (cached != null && _clock().isBefore(cached.expires)) {
+      return _alignStills(
+        cached.rows, airDates, cached.finishedCount, cached.lastNumber,
       );
-      if (anilistId == null || await watcher.settled()) {
-        return const <int, String>{};
-      }
-      final request = http.AbortableRequest(
-        'GET',
-        Uri.parse('https://api.ani.zip/mappings?anilist_id=$anilistId'),
-        abortTrigger: abortTrigger,
-      )
-        ..headers['User-Agent'] = userAgent
-        ..headers['Accept'] = 'application/json';
-      final streamed = await client
-          .send(request)
-          .timeout(const Duration(seconds: 6));
-      if (streamed.statusCode != 200) {
-        unawaited(streamed.stream.listen((_) {}).cancel());
-        return const <int, String>{};
-      }
-      final bytes = await streamed.stream
-          .toBytes()
-          .timeout(const Duration(seconds: 6));
-      if (await watcher.settled()) return const <int, String>{};
-      final decoded = jsonDecode(utf8.decode(bytes));
-      if (decoded is! Map<Object?, Object?>) return const <int, String>{};
-      final episodes = decoded['episodes'];
-      if (episodes is! Map<Object?, Object?>) return const <int, String>{};
-      final stills = <int, String>{};
-      for (final entry in episodes.entries) {
-        final value = entry.value;
-        if (value is! Map<Object?, Object?>) continue;
-        final rawImage = value['image'];
-        if (rawImage is! String) continue;
-        final imageUrl = rawImage.trim();
-        if (!imageUrl.startsWith('https://')) continue;
-        int? epNum;
-        final key = entry.key;
-        if (key is String) epNum = int.tryParse(key.trim());
-        if (epNum == null) {
-          final rawEpNum = value['episodeNumber'] ?? value['episode'];
-          if (rawEpNum is int) {
-            epNum = rawEpNum;
-          } else if (rawEpNum is String) {
-            epNum = int.tryParse(rawEpNum.trim());
+    }
+    final original = name?.trim() ?? '';
+    final short = original.split(RegExp(r'[～〜~：:―—]|\s[-－]\s')).first.trim();
+    final candidates = {
+      original,
+      if (short.length >= 3) short,
+      nameCn?.trim() ?? '',
+      ...aliases.map((a) => a.trim()),
+    }..remove('');
+    if (candidates.isEmpty) return const {};
+    final watcher = _AbortWatcher(abortTrigger);
+    try {
+      final match = await _resolveAniListId(
+        candidates,
+        year,
+        episodeCount,
+        format,
+        watcher,
+        abortTrigger,
+      );
+      if (await watcher.settled()) return const {};
+      final rows = <int, ({String url, DateTime? date})>{};
+      var lastNumber = 0;
+      if (match != null) {
+        final body = await _stillJson(
+          http.AbortableRequest(
+            'GET',
+            Uri.https('api.ani.zip', '/mappings', {
+              'anilist_id': match.id.toString(),
+            }),
+            abortTrigger: abortTrigger,
+          ),
+        );
+        if (await watcher.settled() || body is! Map || body['episodes'] is! Map) {
+          return const {};
+        }
+        for (final entry in (body['episodes'] as Map).entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (key is! String ||
+              !RegExp(r'^[1-9]\d*$').hasMatch(key) ||
+              value is! Map) {
+            continue;
           }
-        }
-        if (epNum != null && epNum > 0) {
-          stills.putIfAbsent(epNum, () => imageUrl);
+          final number = int.tryParse(key);
+          final season = value['seasonNumber'];
+          if (number == null ||
+              (season != null && (num.tryParse('$season') ?? 0) <= 0)) {
+            continue;
+          }
+          if (number > lastNumber) lastNumber = number;
+          final image = value['image'];
+          if (image is! String) continue;
+          final uri = Uri.tryParse(image.trim());
+          if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+            continue;
+          }
+          rows[number] = (
+            url: image.trim(),
+            date: _stillDate(value['airDate']),
+          );
         }
       }
-      final immutable = Map<int, String>.unmodifiable(stills);
-      _episodeStillsCache[subjectId] = immutable;
-      return immutable;
+      final expected = episodeCount ?? match?.count;
+      final finishedCount = match?.finished == true ? expected : null;
+      final complete =
+          match?.finished == true &&
+          expected != null &&
+          expected > 0 &&
+          rows.length == expected &&
+          rows.keys.every((n) => n <= expected);
+      final ttl = rows.isEmpty
+          ? const Duration(minutes: 15)
+          : complete
+          ? const Duration(days: 7)
+          : const Duration(hours: 1);
+      if (_episodeStillsCache.length >= 256 &&
+          !_episodeStillsCache.containsKey(subjectId)) {
+        _episodeStillsCache.remove(_episodeStillsCache.keys.first);
+      }
+      _episodeStillsCache[subjectId] = (
+        expires: _clock().add(ttl),
+        rows: rows,
+        finishedCount: finishedCount,
+        lastNumber: lastNumber,
+      );
+      return _alignStills(rows, airDates, finishedCount, lastNumber);
     } catch (_) {
-      return const <int, String>{};
+      return const {};
     }
   }
 
@@ -1780,7 +1918,10 @@ class BangumiDiscoveryStore {
   final BangumiDiscoveryCache? diskCache;
   final Map<String, Object> _cache = <String, Object>{};
 
-  void clearMemoryCache() => _cache.clear();
+  void clearMemoryCache() {
+    _cache.clear();
+    client._episodeStillsCache.clear();
+  }
 
   BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? readEpisodeCatalog(int subjectId) =>
       _cache['episodes:$subjectId'] as BangumiDiscoverySnapshot<BangumiEpisodeCatalog>?;

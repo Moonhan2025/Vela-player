@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import '../workspace_transition.dart';
 import '../../../app/stream_session_binding.dart';
 import '../stream_cover_image.dart';
+import '../stream_workspace/session.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 
@@ -15,6 +17,150 @@ import 'hero_widgets.dart';
 import 'models.dart';
 
 abstract class WorkChaptersState extends WorkHeroState {
+  final _cardKeys = <String, GlobalKey>{};
+  final _frames = <String, File>{};
+  final _attempted = <(String, String)>{};
+  final _failedUrls = <String>{};
+  (String, int)? _generation;
+  bool _visible = false;
+  bool _scheduled = false;
+  bool _busy = false;
+  bool _viewportChanged = false;
+
+  @override
+  void initState() {
+    super.initState();
+    scrollController.addListener(_scheduleFrames);
+  }
+
+  @override
+  void dispose() {
+    scrollController.removeListener(_scheduleFrames);
+    super.dispose();
+  }
+
+  void syncFrameViewport(bool visible) {
+    final generation = (widget.model.workId, widget.model.generation);
+    if (generation != _generation) {
+      _generation = generation;
+      _cardKeys.clear();
+      _frames.clear();
+      _attempted.clear();
+      _failedUrls.clear();
+    }
+    _visible = visible;
+    _scheduleFrames();
+  }
+
+  void _scheduleFrames() {
+    if (!_visible || _scheduled) return;
+    if (_busy) {
+      _viewportChanged = true;
+      return;
+    }
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (mounted) unawaited(_loadVisibleFrames());
+    });
+  }
+
+  bool _inViewport(String key) {
+    if (!mounted || !_visible || !episodeGridView || widget.playPhase != null) {
+      return false;
+    }
+    final viewport = viewportKey.currentContext?.findRenderObject();
+    final card = _cardKeys[key]?.currentContext?.findRenderObject();
+    if (viewport is! RenderBox ||
+        card is! RenderBox ||
+        !card.attached ||
+        !card.hasSize ||
+        !viewport.hasSize) {
+      return false;
+    }
+    final bounds =
+        card.localToGlobal(Offset.zero, ancestor: viewport) & card.size;
+    return bounds.overlaps(Offset.zero & viewport.size);
+  }
+
+  bool _needsFrame(WorkChapterViewData chapter) {
+    final url = chapter.stillUrl?.trim() ?? '';
+    return (url.isEmpty || _failedUrls.contains(url)) &&
+        chapter.thumbnailFile == null &&
+        !_frames.containsKey(chapter.chapterKey);
+  }
+
+  Future<void> _loadVisibleFrames() async {
+    if (_cardKeys.isEmpty || _busy || !_visible ||
+        widget.model.isLoading || !episodeGridView) {
+      return;
+    }
+    final session = context.findAncestorStateOfType<StreamSessionState>();
+    if (session != null && !session.framesReady) return;
+    final resolve = widget.resolveLocalFrame ?? session?.resolveChapterFrame;
+    if (resolve == null) return;
+    final generation = _generation;
+    _busy = true;
+    _viewportChanged = false;
+    try {
+      for (final chapter
+          in selectedSeason?.chapters ?? const <WorkChapterViewData>[]) {
+        if (!mounted ||
+            generation != _generation ||
+            !_visible ||
+            (session != null && !session.framesReady)) {
+          break;
+        }
+        final key = chapter.chapterKey;
+        bool current() =>
+            mounted &&
+            generation == _generation &&
+            _inViewport(key) &&
+            _needsFrame(widget.model.chapterByKey(key) ?? chapter);
+        if (!_cardKeys.containsKey(key) ||
+            !_needsFrame(chapter) ||
+            !current()) {
+          continue;
+        }
+        final sources = chapter.sources.where(
+          (s) =>
+              s.isLocal &&
+              s.isPlayable &&
+              s.effectiveRoutes.any((r) => r.available),
+        );
+        final source =
+            sources
+                .where((s) => s.sourceId == chapter.preferredSourceId)
+                .firstOrNull ??
+            sources.firstOrNull;
+        if (source == null || !_attempted.add((key, source.sourceId))) continue;
+        File? file;
+        try {
+          file = await resolve(chapter, source, current);
+        } catch (_) {
+          // A missing or unreadable local video leaves the poster in place.
+        }
+        if (!current() || (session != null && !session.framesReady)) {
+          if (generation == _generation) {
+            _attempted.remove((key, source.sourceId));
+          }
+          break;
+        }
+        if (file != null) {
+          final resolved = file;
+          if (session != null) {
+            session.applyChapterFrame(key, resolved);
+          } else {
+            setState(() => _frames[key] = resolved);
+          }
+        }
+      }
+    } finally {
+      _busy = false;
+      if (mounted && _viewportChanged) setState(() {});
+    }
+  }
+
   // The adjacent phase label conveys status. This static arc is decorative.
   Widget _phaseMark(VelaVisualTokens tokens) => ExcludeSemantics(
     child: CircularProgressIndicator(
@@ -102,6 +248,9 @@ abstract class WorkChaptersState extends WorkHeroState {
           children: <Widget>[
             for (final chapter in chapters)
               SizedBox(
+                key: chapter.sources.any((s) => s.isLocal && s.isPlayable)
+                    ? _cardKeys.putIfAbsent(chapter.chapterKey, GlobalKey.new)
+                    : null,
                 width: cardWidth,
                 child: _buildChapterGridCard(
                   tokens,
@@ -129,9 +278,11 @@ abstract class WorkChaptersState extends WorkHeroState {
 
     final isLoadingPhase = activePhase != null;
     final model = widget.model;
-    final ownStill = chapter.stillUrl?.trim();
+    final remote = chapter.stillUrl?.trim();
+    final ownStill = _failedUrls.contains(remote) ? null : remote;
+    final thumbnailFile = chapter.thumbnailFile ?? _frames[chapter.chapterKey];
     final fallback =
-        (ownStill == null || ownStill.isEmpty) && chapter.thumbnailFile == null;
+        (ownStill == null || ownStill.isEmpty) && thumbnailFile == null;
     final backdrop = model.subjectDetail?.coverUrl?.trim();
     final stillUrl = fallback
         ? (backdrop != null && backdrop.isNotEmpty
@@ -150,7 +301,7 @@ abstract class WorkChaptersState extends WorkHeroState {
     final hasRemoteStill = stillUrl != null && stillUrl.isNotEmpty;
     final localThumb = fallback
         ? model.posterFile ?? model.fallbackThumbnailFile
-        : chapter.thumbnailFile;
+        : thumbnailFile;
 
     final isHovered = hoveredChapterKey == chapter.chapterKey;
     final card = MouseRegion(
@@ -203,6 +354,13 @@ abstract class WorkChaptersState extends WorkHeroState {
                       'work-detail-chapter-still-${chapter.chapterKey}',
                     ),
                     url: stillUrl,
+                    onFailure: fallback
+                        ? null
+                        : () {
+                            if (mounted) {
+                              setState(() => _failedUrls.add(stillUrl));
+                            }
+                          },
                     fit: BoxFit.cover,
                     borderRadius: BorderRadius.zero,
                     placeholder: localThumb != null

@@ -1,0 +1,476 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
+import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/session.dart';
+import 'package:vela_desktop/src/media/stream_cover_cache.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/media/local_library/library_cover_resolver.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/episodes.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
+
+http.Response json(Object data) =>
+    http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
+
+HttpBangumiSearchClient clientFor(
+  Map<String, Object> episodes, {
+  String title = 'Test',
+  DateTime Function()? clock,
+  void Function()? onZip,
+  List<Map<String, Object>> Function(String)? search,
+}) => HttpBangumiSearchClient(
+  clock: clock ?? DateTime.now,
+  client: MockClient((r) async {
+    if (r.url.host == 'api.ani.zip') {
+      onZip?.call();
+      return json({'episodes': episodes});
+    }
+    final q = jsonDecode(r.body)['variables']['title'] as String;
+    return json({
+      'data': {
+        'Page': {
+          'media':
+              search?.call(q) ??
+              [
+                {
+                  'id': 1,
+                  'title': {'native': title},
+                },
+              ],
+        },
+      },
+    });
+  }),
+);
+
+Map<String, Object> image(int n) => {'image': 'https://images.example/$n'};
+
+final class _Frames implements ThumbnailFrameDecoder {
+  int opens = 0;
+  @override
+  bool isOpen = false;
+  @override
+  Future<bool> open(String locator) async {
+    opens++;
+    return isOpen = true;
+  }
+
+  @override
+  Future<Uint8List?> decodeFrameAt(
+    Duration position, {
+    required int width,
+    required int height,
+    bool exact = true,
+  }) async {
+    expect(width * 9, height * 16);
+    return Uint8List(width * height * 4)
+      ..fillRange(0, width * height * 2, 40)
+      ..fillRange(width * height * 2, width * height * 4, 210);
+  }
+
+  @override
+  Future<void> close() async {
+    isOpen = false;
+  }
+
+  @override
+  Future<void> dispose() => close();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('resolver reuses one still and invalidates on source, chapter or file change', () async {
+    final temp = await Directory.systemTemp.createTemp('episode-frames-');
+    addTearDown(() => temp.delete(recursive: true));
+    final file = await File('${temp.path}/episode.mkv').writeAsBytes([1]);
+    final decoder = _Frames();
+    final resolver = LibraryCoverResolver(
+      thumbCache: RecentThumbCache(
+        dataDir: VelaDataDir.resolve({'LOCALAPPDATA': temp.path}),
+      ),
+      frameDecoder: decoder,
+    );
+    addTearDown(resolver.dispose);
+    final model = WorkDetailViewModel(
+      workId: 'w',
+      title: 'Test',
+      gradientPlaceholder: CoverGradientSpec.fromTitle('Test'),
+    );
+    Future<File?> read({
+      String key = 'ep',
+      String source = 'a',
+      bool eligible = true,
+    }) => StreamSessionState.resolveLocalStill(
+      path: file.path,
+      model: model,
+      chapter: WorkChapterViewData(chapterKey: key, title: 'episode'),
+      source: WorkPlaySourceViewData(
+        sourceId: source,
+        displayName: 'local',
+        isLocal: true,
+      ),
+      eligible: () => eligible,
+      resolver: resolver,
+    );
+    expect(await read(eligible: false), isNull);
+    expect(decoder.opens, 0);
+    final first = await read();
+    expect(first, isNotNull);
+    expect((await read())?.path, first!.path);
+    expect(decoder.opens, 1);
+    expect((await read(key: 'ep2'))?.path, isNot(first.path));
+    expect((await read(source: 'b'))?.path, isNot(first.path));
+    await file.writeAsBytes([1, 2]);
+    final resized = await read();
+    expect(resized?.path, isNot(first.path));
+    await file.setLastModified(DateTime.utc(2020));
+    expect((await read())?.path, isNot(resized!.path));
+    expect(decoder.opens, 5);
+  });
+  test(
+    '药屋 49–60 isolates S keys, season zero and absolute collisions',
+    () async {
+      final rows = <String, Object>{
+        for (var i = 1; i <= 12; i++) '$i': image(i),
+        for (var i = 52; i <= 60; i++) 'S$i': {...image(i), 'episodeNumber': i},
+        '52': {...image(52), 'seasonNumber': 0},
+        '53': {...image(53), 'seasonNumber': '0'},
+        ' 54': image(54),
+        '+55': image(55),
+        '0': image(0),
+      };
+      final stills = await clientFor(rows).fetchEpisodeStills(1, name: 'Test');
+      expect(stills.length, 12);
+      final chapters = applyStreamEpisodeStills(
+        [
+          WorkSeasonViewData(
+            seasonKey: 's3',
+            label: 'S3',
+            chapters: [
+              for (var i = 1; i <= 12; i++)
+                WorkChapterViewData(
+                  chapterKey: 'ep$i',
+                  title: '',
+                  episodeNumber: i + 48,
+                  seasonEpisodeNumber: i,
+                  absoluteEpisodeNumber: i + 48,
+                ),
+              WorkChapterViewData(
+                chapterKey: 'unknown',
+                title: '',
+                episodeNumber: 99,
+              ),
+            ],
+          ),
+        ],
+        {...stills, for (var i = 52; i <= 60; i++) i: 'wrong', 13: 'index'},
+      ).single.chapters;
+      for (var i = 1; i <= 12; i++) {
+        expect(chapters[i - 1].stillUrl, image(i)['image']);
+        expect(chapters[i - 1].absoluteEpisodeNumber, i + 48);
+      }
+      expect(chapters.last.stillUrl, isNull);
+    },
+  );
+
+  test('美好世界 full width and traditional script normalize', () async {
+    final client = clientFor({'1': image(1)}, title: '為美好的世界獻上祝福！３');
+    expect(
+      await client.fetchEpisodeStills(1, name: '为美好的世界献上祝福!3'),
+      isNotEmpty,
+    );
+  });
+
+  test(
+    '凶乱令嬢 short title and alias follow weak results, year and format veto',
+    () async {
+      final queries = <String>[];
+      const short = '凶乱令嬢ニア・リストン';
+      final client = clientFor(
+        {'1': image(1)},
+        search: (q) {
+          queries.add(q);
+          return [
+            {
+              'id': 1,
+              'title': {'native': 'unrelated'},
+            },
+            {
+              'id': 2,
+              'seasonYear': 2001,
+              'title': {'native': short},
+            },
+            {
+              'id': 3,
+              'format': 'MOVIE',
+              'title': {'native': short},
+            },
+            if (q == 'Alias')
+              {
+                'id': 4,
+                'synonyms': ['Alias'],
+                'startDate': {'year': 2026},
+                'format': 'TV',
+              },
+          ];
+        },
+      );
+      expect(
+        await client.fetchEpisodeStills(
+          1,
+          name: '$short ～副題～',
+          nameCn: '中文',
+          aliases: ['Alias'],
+          year: 2026,
+          format: 'TV',
+        ),
+        isNotEmpty,
+      );
+      expect(queries, ['$short ～副題～', short, '中文', 'Alias']);
+      expect(
+        await client.fetchEpisodeStills(
+          2,
+          name: short,
+          year: 2026,
+          format: 'TV',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test('狼与香辛料 13 vs 12 realigns only with unique dates', () async {
+    String day(int n) => DateTime.utc(
+      2008,
+      1,
+      1,
+    ).add(Duration(days: 7 * n)).toIso8601String().substring(0, 10);
+    final catalog = await HttpBangumiSearchClient(
+      client: MockClient(
+        (_) async => json({
+          'total': 13,
+          'data': [
+            for (var i = 1; i <= 13; i++)
+              {
+                'id': i,
+                'sort': i,
+                'type': 0,
+                'name': 'ep$i',
+                'airdate': day(i),
+              },
+          ],
+        }),
+      ),
+    ).fetchEpisodeCatalog(1);
+    final dates = {
+      for (final e in catalog.episodes) e.rawSort.toInt(): e.airDate,
+    };
+    expect(dates[8], DateTime.parse('${day(8)}T00:00:00Z'));
+    final client = clientFor({
+      for (var i = 1; i <= 12; i++)
+        '$i': {...image(i), 'airDate': day(i >= 7 ? i + 1 : i)},
+    });
+    final result = await client.fetchEpisodeStills(
+      1,
+      name: 'Test',
+      airDates: dates,
+    );
+    expect(result[7], isNull);
+    for (var n = 1; n <= 12; n++) {
+      expect(result[n >= 7 ? n + 1 : n], image(n)['image']);
+    }
+  });
+
+  test(
+    'empty TTL 15 min, partial 1 h, explicit refresh and transport errors',
+    () async {
+      var now = DateTime.utc(2026);
+      var calls = 0;
+      final rows = <String, Object>{};
+      final client = clientFor(
+        rows,
+        clock: () => now,
+        onZip: () {
+          calls++;
+        },
+      );
+      Future<Map<int, String>> read() =>
+          client.fetchEpisodeStills(1, name: 'Test');
+      await read();
+      rows['1'] = image(1);
+      now = now.add(const Duration(minutes: 14));
+      expect(await read(), isEmpty);
+      now = now.add(const Duration(minutes: 1));
+      expect(await read(), hasLength(1));
+      rows['2'] = image(2);
+      now = now.add(const Duration(minutes: 59));
+      expect(await read(), hasLength(1));
+      now = now.add(const Duration(minutes: 1));
+      expect(await read(), hasLength(2));
+      client.clearEpisodeStillsCache(1);
+      await read();
+      expect(calls, 4);
+      final offline = HttpBangumiSearchClient(
+        client: MockClient((_) async {
+          calls++;
+          throw const SocketException('offline');
+        }),
+      );
+      for (var i = 0; i < 2; i++) {
+        expect(await offline.fetchEpisodeStills(2, name: 'Test'), isEmpty);
+      }
+      expect(calls, 6);
+    },
+  );
+
+  test('finished coverage lasts seven days and a short undated sequence cannot shift the catalogue', () async {
+    var now = DateTime.utc(2026);
+    var calls = 0;
+    final rows = <String, Object>{for (var i = 1; i <= 13; i++) '$i': image(i)};
+    final client = clientFor(
+      rows,
+      clock: () => now,
+      onZip: () => calls++,
+      search: (_) => [
+        {
+          'id': 1,
+          'status': 'FINISHED',
+          'episodes': 13,
+          'title': {'native': 'Test'},
+        },
+      ],
+    );
+    Future<Map<int, String>> read() => client.fetchEpisodeStills(
+      1,
+      name: 'Test',
+      airDates: {for (var i = 1; i <= 13; i++) i: null},
+    );
+    expect(await read(), hasLength(13));
+    now = now.add(const Duration(days: 6));
+    rows.remove('13');
+    expect(await read(), hasLength(13));
+    now = now.add(const Duration(days: 1));
+    expect(await read(), isEmpty);
+    expect(calls, 2);
+  });
+
+  testWidgets(
+    'corrupt file is evicted and redownloaded only once via rewritten URI',
+    (tester) async {
+      final original = StreamCoverCache.instance;
+      final temp = Directory.systemTemp.createTempSync('stills-');
+      const url = 'https://example.org/still.jpg';
+      final requests = <Uri>[];
+      final cache = StreamCoverCache.instance = StreamCoverCache(
+        dataDir: VelaDataDir.resolve({'LOCALAPPDATA': temp.path}),
+        urlRewriter: (uri) => uri.replace(host: 'mirror.example.org'),
+        clientFactory: () async => MockClient((request) async {
+          requests.add(request.url);
+          return http.Response('not an image', 200);
+        }),
+      );
+      addTearDown(() {
+        StreamCoverCache.instance = original;
+        temp.deleteSync(recursive: true);
+      });
+      await tester.runAsync(() => cache.resolve(url));
+      expect(cache.peek(url), isNotNull);
+      var failed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StreamCoverImage(url: url, onFailure: () => failed++),
+        ),
+      );
+      for (var i = 0; i < 100 && failed == 0; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(failed, 1);
+      expect(requests.map((uri) => uri.host), [
+        'mirror.example.org',
+        'mirror.example.org',
+      ]);
+      expect(cache.peek(url), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'only visible missing local cards extract serially and exit discards work',
+    (tester) async {
+      tester.view.physicalSize = const Size(1300, 950);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final pending = Completer<File?>();
+      final requested = <String>[];
+      final file = File('fake-still.png');
+      final model = WorkDetailViewModel(
+        workId: 'w',
+        title: 'Test',
+        gradientPlaceholder: CoverGradientSpec.fromTitle('Test'),
+        seasons: [
+          WorkSeasonViewData(
+            seasonKey: 's',
+            label: 'Season',
+            chapters: [
+              for (var i = 1; i <= 80; i++)
+                WorkChapterViewData(
+                  chapterKey: 'ep$i',
+                  title: 'Test',
+                  episodeNumber: i,
+                  thumbnailFile: i == 1 ? file : null,
+                  sources: const [
+                    WorkPlaySourceViewData(
+                      sourceId: 'source',
+                      displayName: 'Local',
+                      isLocal: true,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      );
+      bool Function()? current;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkDetailView(
+            model: model,
+            resolveLocalFrame: (chapter, source, visible) async {
+              requested.add(chapter.chapterKey);
+              current = visible;
+              return requested.length == 1 ? file : pending.future;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(requested, ['ep2', 'ep3']);
+      expect(
+        find.byKey(const ValueKey('work-detail-chapter-still-ep2')),
+        findsOneWidget,
+      );
+      expect(current!(), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(current!(), isFalse);
+      pending.complete(file);
+      await tester.pumpAndSettle();
+      expect(requested, hasLength(2));
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+}

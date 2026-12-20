@@ -12,6 +12,7 @@ class StreamCoverImage extends StatefulWidget {
     super.key,
     required this.url,
     this.placeholder,
+    this.onFailure,
     this.cacheWidth,
     this.fit = BoxFit.cover,
     this.alignment = Alignment.topCenter,
@@ -21,6 +22,7 @@ class StreamCoverImage extends StatefulWidget {
 
   final String? url;
   final Widget? placeholder;
+  final VoidCallback? onFailure;
   final int? cacheWidth;
   final BoxFit fit;
   final Alignment alignment;
@@ -36,6 +38,36 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   bool _failed = false;
   bool _instantInitial = false;
   int _generation = 0;
+  bool _retried = false;
+  File? _invalid;
+
+  void _decodeFailed(File file, int generation) {
+    if (generation != _generation || identical(file, _invalid)) return;
+    _invalid = file;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || generation != _generation) return;
+      final cache = StreamCoverCache.instance;
+      final url = widget.url;
+      final provider = ResizeImage.resizeIfNeeded(
+        widget.cacheWidth,
+        null,
+        FileImage(file),
+      );
+      await provider.evict();
+      await cache.evict(url, failedFile: file);
+      if (!mounted || generation != _generation) return;
+      if (_retried) {
+        setState(() {
+          _file = null;
+          _failed = true;
+        });
+        widget.onFailure?.call();
+        return;
+      }
+      _retried = true;
+      setState(() => _syncFromWidget(retry: true));
+    });
+  }
 
   @override
   void initState() {
@@ -51,7 +83,9 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     }
   }
 
-  void _syncFromWidget() {
+  void _syncFromWidget({bool retry = false}) {
+    if (!retry) _retried = false;
+    _invalid = null;
     final generation = ++_generation;
     final raw = widget.url?.trim() ?? '';
     if (raw.isEmpty) {
@@ -73,6 +107,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
           _file = file;
           _failed = file == null;
         });
+        if (file == null) widget.onFailure?.call();
       }),
     );
   }
@@ -87,16 +122,20 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   @override
   Widget build(BuildContext context) {
     final file = _file;
+    final generation = _generation;
     final Widget content;
     if (file != null) {
       content = Image.file(
         file,
-        key: ValueKey<String>('cover-image-${file.path}'),
+        key: ValueKey<String>('cover-image-$generation-${file.path}'),
         fit: widget.fit,
         alignment: widget.alignment,
         cacheWidth: widget.cacheWidth,
         gaplessPlayback: widget.gaplessPlayback,
-        errorBuilder: (_, _, _) => _errorFallback(),
+        errorBuilder: (_, _, _) {
+          _decodeFailed(file, generation);
+          return _errorFallback();
+        },
       );
     } else if (_failed) {
       content = KeyedSubtree(

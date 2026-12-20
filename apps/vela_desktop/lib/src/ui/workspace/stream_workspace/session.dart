@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -6,11 +8,14 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_discovery_cache.dart';
+import '../../../media/local_library/library_cover_resolver.dart';
 import '../../../media/bangumi_search_client.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../../../media/webview_media_sniffer.dart';
 import '../../../storage/sqlite_library_repository.dart';
+import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
+import '../stream_local_binding.dart';
 import '../stream_discovery_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_source_snapshot_binding.dart';
@@ -55,10 +60,136 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
 
   BangumiSubjectCandidate? activeSubject;
   BangumiSubjectDetail? activeSubjectDetail;
-  Map<int, String> activeEpisodeStills = const <int, String>{};
   WorkDetailViewModel? workModel;
   Completer<void>? workAbort;
   int workGeneration = 0;
+
+  // The shared chapter copyWith preserves thumbnailFile and cannot replace it.
+  void applyChapterFrame(String key, File file) {
+    final model = workModel;
+    if (model == null || !framesReady) return;
+    WorkChapterViewData attach(WorkChapterViewData row) => WorkChapterViewData(
+      chapterKey: row.chapterKey,
+      title: row.title,
+      episodeNumber: row.episodeNumber,
+      catalogComplete: row.catalogComplete,
+      year: row.year,
+      originalTitle: row.originalTitle,
+      seasonNumber: row.seasonNumber,
+      absoluteEpisodeNumber: row.absoluteEpisodeNumber,
+      resumePreferredRuleId: row.resumePreferredRuleId,
+      seasonEpisodeNumber: row.seasonEpisodeNumber,
+      kind: row.kind,
+      durationLabel: row.durationLabel,
+      thumbnailFile: file,
+      progress: row.progress,
+      completed: row.completed,
+      isCurrent: row.isCurrent,
+      preferredSourceId: row.preferredSourceId,
+      preferredRouteId: row.preferredRouteId,
+      sources: row.sources,
+    );
+    setState(() {
+      workModel = model.withSeasons([
+        for (final season in model.seasons)
+          WorkSeasonViewData(
+            seasonKey: season.seasonKey,
+            label: season.label,
+            chapters: [
+              for (final row in season.chapters)
+                row.chapterKey == key ? attach(row) : row,
+            ],
+          ),
+      ]);
+    });
+  }
+
+  void clearFrameTargets() => _targets = null;
+  Future<Map<(String, String), StreamLocalPlaybackTarget>>? _targets;
+
+  bool get framesReady =>
+      mounted &&
+      pane == StreamPane.work &&
+      !(context
+              .findAncestorWidgetOfExactType<VelaShellPage>()
+              ?.controller
+              .playbackState
+              .isPlaying ??
+          false) &&
+      !seriesGuideOpen &&
+      workAbort == null &&
+      playPhase == null &&
+      widget.localBinding != null;
+
+  Future<File?> resolveChapterFrame(
+    WorkChapterViewData chapter,
+    WorkPlaySourceViewData source,
+    bool Function() visible,
+  ) async {
+    final generation = workGeneration;
+    final subject = activeSubject;
+    final model = workModel;
+    final controller = context
+        .findAncestorWidgetOfExactType<VelaShellPage>()
+        ?.controller;
+    if (controller == null || subject == null || model == null) return null;
+    bool eligible() =>
+        framesReady &&
+        generation == workGeneration &&
+        visible();
+    if (!eligible()) return null;
+    final targets = await (_targets ??= widget.localBinding!.playbackTargets(
+      subject.id,
+    ));
+    if (!eligible()) return null;
+    final target = targets[(chapter.chapterKey, source.sourceId)]?.source;
+    final path = target?.locator;
+    if (target?.kind != MediaSourceKind.localFile ||
+        path == null ||
+        path.isEmpty) {
+      return null;
+    }
+    return resolveLocalStill(
+      path: path,
+      model: model,
+      chapter: chapter,
+      source: source,
+      eligible: eligible,
+      resolver: controller.workspaceLibrary.getCoverResolver(
+        libmpvPath: controller.runtimeConfig.resolveLibmpvPath(),
+      ),
+    );
+  }
+
+  static Future<File?> resolveLocalStill({
+    required String path,
+    required WorkDetailViewModel model,
+    required WorkChapterViewData chapter,
+    required WorkPlaySourceViewData source,
+    required bool Function() eligible,
+    required LibraryCoverResolver resolver,
+  }) async {
+    if (!eligible()) return null;
+    final stat = await File(path).stat();
+    if (stat.type != FileSystemEntityType.file || !eligible()) return null;
+    final frame = await resolver.resolveFrameThumbnail(
+      LibraryCoverRequest(
+        seriesCanonicalId: model.workId,
+        seriesTitle: model.title,
+        localVideoPath: path,
+        allowRemoteFetch: false,
+        cacheKeySeed: jsonEncode([
+          'episode_still_v1',
+          chapter.chapterKey,
+          source.sourceId,
+          stat.size,
+          stat.modified.microsecondsSinceEpoch,
+        ]),
+      ),
+    );
+    return eligible() ? frame.file : null;
+  }
+
   WebViewChallengeEvent? webViewChallenge;
   StreamPlayPhaseState? playPhase;
   String? selectedWorkChapterKey;

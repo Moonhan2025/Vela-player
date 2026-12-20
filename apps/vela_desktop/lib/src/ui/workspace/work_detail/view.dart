@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ class WorkDetailView extends StatefulWidget {
   const WorkDetailView({
     super.key,
     required this.model,
+    this.resolveLocalFrame,
     this.onBack,
     this.playPhase,
     this.onCancelPlayPhase,
@@ -38,6 +40,12 @@ class WorkDetailView extends StatefulWidget {
   });
 
   final WorkDetailViewModel model;
+  final Future<File?> Function(
+    WorkChapterViewData,
+    WorkPlaySourceViewData,
+    bool Function(),
+  )?
+  resolveLocalFrame;
   final VoidCallback? onBack;
   final StreamPlayPhaseState? playPhase;
   final VoidCallback? onCancelPlayPhase;
@@ -68,6 +76,10 @@ class WorkDetailViewState extends WorkChaptersState {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final model = widget.model;
+    syncFrameViewport(
+      TickerMode.valuesOf(context).enabled &&
+          (ModalRoute.isCurrentOf(context) ?? true),
+    );
     final selectedSeason = this.selectedSeason;
     final selectedChapter = this.selectedChapter;
     final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];
