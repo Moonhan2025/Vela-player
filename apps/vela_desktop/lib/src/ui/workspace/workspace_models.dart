@@ -9,6 +9,7 @@ import '../../media/local_library/library_cover_resolver.dart';
 /// Top-level workspace navigation tabs matching [WorkspaceStartTab].
 enum WorkspaceTab {
   home('首页'),
+  discovery('发现'),
   library('番剧库'),
   sources('片源');
 
@@ -17,15 +18,26 @@ enum WorkspaceTab {
 
   static WorkspaceTab fromStartTab(WorkspaceStartTab startTab) => switch (startTab) {
     WorkspaceStartTab.home => WorkspaceTab.home,
+    WorkspaceStartTab.discovery => WorkspaceTab.discovery,
     WorkspaceStartTab.library => WorkspaceTab.library,
     WorkspaceStartTab.sources => WorkspaceTab.sources,
   };
 
   WorkspaceStartTab toStartTab() => switch (this) {
     WorkspaceTab.home => WorkspaceStartTab.home,
+    WorkspaceTab.discovery => WorkspaceStartTab.discovery,
     WorkspaceTab.library => WorkspaceStartTab.library,
     WorkspaceTab.sources => WorkspaceStartTab.sources,
   };
+}
+
+/// Segmented sub-views inside the unified [WorkspaceTab.sources] tab.
+enum WorkspaceSourcesSegment {
+  online('在线片源'),
+  local('本地与媒体库');
+
+  const WorkspaceSourcesSegment(this.label);
+  final String label;
 }
 
 /// Source protocol filter tabs in the anime library poster wall.
@@ -177,6 +189,9 @@ final class WorkspaceContinueCardModel {
     required this.action,
     this.thumbnailFile,
     this.posterFile,
+    this.remoteCoverUrl,
+    this.discoverySubject,
+    this.isOnlineOnly = false,
     this.gradientPlaceholder,
     this.originalResolutionLabel,
     this.enhancementStatusLabel,
@@ -188,6 +203,9 @@ final class WorkspaceContinueCardModel {
   final SeriesPlaybackAction action;
   final File? thumbnailFile;
   final File? posterFile;
+  final String? remoteCoverUrl;
+  final BangumiSubjectCandidate? discoverySubject;
+  final bool isOnlineOnly;
   final CoverGradientSpec? gradientPlaceholder;
 
   /// Original media resolution (e.g. `1080p`, `4K`), kept strictly separate
@@ -220,6 +238,9 @@ final class WorkspaceSeriesCardModel {
     this.movieYearOrDuration,
     Set<MediaSourceProtocol> protocols = const <MediaSourceProtocol>{},
     this.posterFile,
+    this.remoteCoverUrl,
+    this.discoverySubject,
+    this.isOnlineOnly = false,
     this.fallbackThumbnailFile,
     this.gradientPlaceholder,
     this.originalResolutionLabel,
@@ -228,7 +249,9 @@ final class WorkspaceSeriesCardModel {
     this.addedAt,
   }) : protocols = Set.unmodifiable(protocols),
        alternateTitles = List.unmodifiable(alternateTitles),
-       hasCover = hasCover || posterFile != null;
+       hasCover = hasCover ||
+           posterFile != null ||
+           (remoteCoverUrl?.trim().isNotEmpty ?? false);
 
   final String? originalTitle;
   final List<String> alternateTitles;
@@ -243,12 +266,61 @@ final class WorkspaceSeriesCardModel {
     return needle.isEmpty || searchTitles.any((s) => s.toLowerCase().contains(needle));
   }
 
+  static int? _extractBangumiSubjectId(
+    String canonicalId,
+    BangumiSubjectCandidate? discoverySubject,
+  ) {
+    final direct = discoverySubject?.id;
+    if (direct != null && direct > 0) return direct;
+    if (canonicalId.startsWith('bangumi:')) {
+      final parsed = int.tryParse(canonicalId.substring('bangumi:'.length));
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    return null;
+  }
+
   /// Use the same ordering for the rendered shelf and its cover requests.
-  static List<WorkspaceSeriesCardModel> recentAdditions(Iterable<WorkspaceSeriesCardModel> items) {
+  static List<WorkspaceSeriesCardModel> recentAdditions(
+    Iterable<WorkspaceSeriesCardModel> items,
+  ) {
     final ids = <String>{};
     return items.where((item) => ids.add(item.canonicalId)).toList()
-      ..sort((a,b) => (b.addedAt?.millisecondsSinceEpoch ?? 0)
-          .compareTo(a.addedAt?.millisecondsSinceEpoch ?? 0));
+      ..sort(
+        (a, b) => (b.addedAt?.millisecondsSinceEpoch ?? 0).compareTo(
+          a.addedAt?.millisecondsSinceEpoch ?? 0,
+        ),
+      );
+  }
+
+  /// Filters out series already displayed in Continue Watching by both
+  /// `canonicalId` and Bangumi `subjectId` so adjacent Home shelves never
+  /// duplicate the same title.
+  static List<WorkspaceSeriesCardModel> recentAdditionsExcluding(
+    Iterable<WorkspaceSeriesCardModel> items,
+    Iterable<WorkspaceContinueCardModel> continueItems,
+  ) {
+    final excludedCanonicalIds = <String>{};
+    final excludedSubjectIds = <int>{};
+    for (final c in continueItems) {
+      if (!c.action.showInContinueWatching) continue;
+      excludedCanonicalIds.add(c.seriesCanonicalId);
+      final sid = _extractBangumiSubjectId(
+        c.seriesCanonicalId,
+        c.discoverySubject,
+      );
+      if (sid != null) excludedSubjectIds.add(sid);
+    }
+    return recentAdditions(
+      items.where((item) {
+        if (excludedCanonicalIds.contains(item.canonicalId)) return false;
+        final sid = _extractBangumiSubjectId(
+          item.canonicalId,
+          item.discoverySubject,
+        );
+        if (sid != null && excludedSubjectIds.contains(sid)) return false;
+        return true;
+      }),
+    );
   }
 
   static int compareActivity(WorkspaceSeriesCardModel a, WorkspaceSeriesCardModel b) {
@@ -273,6 +345,9 @@ final class WorkspaceSeriesCardModel {
   final SeriesPlaybackAction action;
   final Set<MediaSourceProtocol> protocols;
   final File? posterFile;
+  final String? remoteCoverUrl;
+  final BangumiSubjectCandidate? discoverySubject;
+  final bool isOnlineOnly;
   final File? fallbackThumbnailFile;
   final CoverGradientSpec? gradientPlaceholder;
   final String? originalResolutionLabel;
@@ -282,6 +357,7 @@ final class WorkspaceSeriesCardModel {
 
   /// Library posters never display progress bars or current episode numbers.
   String get librarySubtitle {
+    if (isOnlineOnly && episodeCount <= 0) return '在线追番';
     if (isMovie) {
       final detail = movieYearOrDuration?.trim();
       return detail == null || detail.isEmpty ? type.label : '${type.label} · $detail';
@@ -303,7 +379,7 @@ final class WorkspaceHeroItem {
     required this.title,
     required this.statusText,
     required this.primaryButtonLabel,
-    required this.action,
+    this.action,
     this.officialLandscapeBackdropFile,
     this.highResPosterFile,
     this.qualifiedVideoFrameFile,
@@ -311,6 +387,9 @@ final class WorkspaceHeroItem {
     File? posterOrThumbFile,
     this.switcherThumbFile,
     this.gradientPlaceholder,
+    this.remoteCoverUrl,
+    this.discoverySubject,
+    this.isOnlineOnly = false,
   }) : landscapeBackdropFile = officialLandscapeBackdropFile ??
            qualifiedVideoFrameFile ?? landscapeBackdropFile,
        posterOrThumbFile = highResPosterFile ?? posterOrThumbFile;
@@ -323,11 +402,16 @@ final class WorkspaceHeroItem {
   final String title;
   final String statusText;
   final String primaryButtonLabel;
-  final SeriesPlaybackAction action;
+  final SeriesPlaybackAction? action;
   final File? landscapeBackdropFile;
   final File? posterOrThumbFile;
   final File? switcherThumbFile;
   final CoverGradientSpec? gradientPlaceholder;
+  final String? remoteCoverUrl;
+  final BangumiSubjectCandidate? discoverySubject;
+  final bool isOnlineOnly;
+
+  bool get isOnlineDiscovery => isOnlineOnly && discoverySubject != null;
 }
 
 @immutable

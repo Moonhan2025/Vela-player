@@ -11,7 +11,10 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/appearance_store.dart';
+import '../../app/stream_session_binding.dart';
 import '../../app/vela_player_controller.dart';
+import '../../media/bangumi_discovery_cache.dart';
+import '../../media/bangumi_search_client.dart';
 import '../../media/local_file_media_source_provider.dart';
 import '../../media/local_library/library_cover_resolver.dart';
 import '../../media/local_library/local_media_classifier.dart';
@@ -19,11 +22,14 @@ import '../../media/recent_thumb_cache.dart';
 import '../../media/remote/common/remote_credentials.dart';
 import '../../app/workspace_library_coordinator.dart';
 import '../../config/versioned_file_store.dart';
+import '../../storage/sqlite_library_repository.dart';
 import '../../testing/vela_test_bridge.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_overlay_transition.dart';
 import '../vela_toast.dart';
+import '../workspace/stream_rule_binding.dart';
+import '../workspace/stream_source_snapshot_binding.dart';
 import '../workspace/workspace.dart';
 import 'shell_command_palette_helper.dart';
 
@@ -56,6 +62,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     this.onRequestCloseMediaForPalette,
     this.allowRemoteCoverFetch,
     this.allowFrameExtraction,
+    this.onlineDiscoveryHeroLoader,
+    this.discoveryCache,
+    this.clock,
   }) {
     _controller = controller;
     _matchGeneration = controller.workspaceLibrary.matchGeneration;
@@ -69,6 +78,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   final Future<void> Function()? onRequestCloseMediaForPalette;
   final bool? allowRemoteCoverFetch;
   final bool? allowFrameExtraction;
+  final Future<List<BangumiSubjectCandidate>> Function()?
+      onlineDiscoveryHeroLoader;
+  final BangumiDiscoveryCache? discoveryCache;
+  final DateTime Function()? clock;
 
   bool get _effectiveAllowRemoteCoverFetch =>
       allowRemoteCoverFetch ??
@@ -98,6 +111,11 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   late WorkspaceTab _activeTab;
   bool _userSelectedTab = false;
+  WorkspaceSourcesSegment? _userSelectedSourcesSegment;
+  bool _hasOnlineStreamRules = false;
+  List<StreamFavorite> _streamFavorites = const <StreamFavorite>[];
+  List<WorkspaceHeroItem> _onlineHeroItems = const <WorkspaceHeroItem>[];
+  bool _onlineHeroLoadStarted = false;
   WorkspaceSourceFilter _libraryFilter = WorkspaceSourceFilter.all;
   WorkspaceLibrarySort _librarySort = WorkspaceLibrarySort.lastWatched;
   WorkspaceLibraryViewMode _libraryViewMode = WorkspaceLibraryViewMode.grid;
@@ -149,6 +167,13 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   final _heroPosters = <String, File>{};
   final _heroFrames = <String, File>{};
   final _matchedAliases = <String, List<String>>{};
+  final Map<String, String> _backfilledLocalCoverUrls = <String, String>{};
+  final Map<String, BangumiSubjectCandidate> _backfilledLocalSubjects =
+      <String, BangumiSubjectCandidate>{};
+  final Set<String> _localCoverBackfillAttempted = <String>{};
+  final List<({String canonicalId, String title})> _localCoverBackfillQueue =
+      <({String canonicalId, String title})>[];
+  int _activeLocalCoverBackfills = 0;
   final _pendingRemoteCoverJobs = <String>{};
   final _running = <String, Object>{};
   final _attempted = <String>{};
@@ -183,6 +208,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _bridgeState;
 
   WorkspaceTab get activeTab => _activeTab;
+  WorkspaceSourcesSegment get activeSourcesSegment {
+    final selected = _userSelectedSourcesSegment;
+    if (selected != null) return selected;
+    if (_endpointCount > 0 && !_hasOnlineStreamRules) {
+      return WorkspaceSourcesSegment.local;
+    }
+    return WorkspaceSourcesSegment.online;
+  }
   WorkspaceSourceFilter get libraryFilter => _libraryFilter;
   WorkspaceLibrarySort get librarySort => _librarySort;
   WorkspaceLibraryViewMode get libraryViewMode => _libraryViewMode;
@@ -275,6 +308,140 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
     if (_disposed) return;
     await _upgradeAndRefresh();
+    if (_disposed) return;
+    unawaited(_refreshOnlineStreamRulesPresence());
+    unawaited(_loadOnlineHeroFallback());
+  }
+
+  Future<void> _refreshOnlineStreamRulesPresence() async {
+    if (_disposed) return;
+    final lib = _controller.library;
+    if (lib == null) return;
+    try {
+      final binding = StreamSourceSnapshotBinding(
+        repositoryResolver: lib.resolveRepository,
+        clock: clock,
+      );
+      final raw = await binding.readRuleSnapshot();
+      if (_disposed || raw == null || raw.trim().isEmpty) return;
+      final parsed = StreamRuleBindingSnapshot.parseSnapshot(raw);
+      var hasRules = parsed.rules.isNotEmpty;
+      if (!hasRules) {
+        final aggregate = StreamSourceSnapshotCodec.decode(raw);
+        hasRules = aggregate.collection.repositories.isNotEmpty ||
+            aggregate.collection.directItems.isNotEmpty;
+      }
+      setHasOnlineStreamRules(hasRules);
+    } catch (_) {
+      // Fail-open: default segment logic remains valid without blocking startup.
+    }
+  }
+
+  Future<void> _loadOnlineHeroFallback() async {
+    if (_disposed || _onlineHeroLoadStarted) return;
+    _onlineHeroLoadStarted = true;
+    final now = (clock ?? DateTime.now)();
+    final injected = onlineDiscoveryHeroLoader;
+    if (injected != null) {
+      try {
+        final subjects = await injected();
+        if (!_disposed && subjects.isNotEmpty) {
+          _applyOnlineHeroSubjects(subjects, now);
+        }
+      } catch (_) {}
+      return;
+    }
+    final cache = discoveryCache ?? BangumiDiscoveryCache.instance;
+    final quarter = ((now.month - 1) ~/ 3) + 1;
+    final key = 'season:${now.year}-$quarter:20:0';
+    try {
+      final cached = await cache.readSubjectPage(key);
+      if (_disposed) return;
+      if (cached != null && cached.value.items.isNotEmpty) {
+        _applyOnlineHeroSubjects(cached.value.items, now);
+        if (!cached.isExpiredAt(now)) return;
+      }
+    } catch (_) {}
+    if (!_effectiveAllowRemoteCoverFetch) return;
+    final client = HttpBangumiSearchClient();
+    try {
+      final store = BangumiDiscoveryStore(
+        client: client,
+        diskCache: cache,
+        clock: clock,
+      );
+      final refresh = await store.refreshCurrentSeason(
+        limit: 20,
+        offset: 0,
+        now: now,
+      );
+      if (_disposed) return;
+      final items =
+          (refresh.attemptedValue ?? refresh.snapshot?.value)?.items ??
+          const <BangumiSubjectCandidate>[];
+      if (items.isNotEmpty) {
+        _applyOnlineHeroSubjects(items, now);
+      }
+    } catch (_) {
+      // Online hero fallback is always fail-open; empty state remains intact.
+    } finally {
+      client.close();
+    }
+  }
+
+  void _applyOnlineHeroSubjects(
+    List<BangumiSubjectCandidate> subjects,
+    DateTime now,
+  ) {
+    final quarter = ((now.month - 1) ~/ 3) + 1;
+    final seasonName = switch (quarter) {
+      1 => '冬',
+      2 => '春',
+      3 => '夏',
+      _ => '秋',
+    };
+    final seasonLabel = '${now.year} 年 $seasonName季新番';
+    final built = <WorkspaceHeroItem>[];
+    final seenIds = <int>{};
+    for (final subject in subjects) {
+      if (subject.id <= 0 || !seenIds.add(subject.id)) continue;
+      final title = subject.nameCn.trim().isNotEmpty
+          ? subject.nameCn.trim()
+          : subject.name.trim();
+      if (title.isEmpty) continue;
+      final statusParts = <String>[
+        seasonLabel,
+        if (subject.episodeCount != null && subject.episodeCount! > 0)
+          '共 ${subject.episodeCount} 集'
+        else
+          '当季热播',
+      ];
+      built.add(
+        WorkspaceHeroItem(
+          seriesCanonicalId: 'bangumi:${subject.id}',
+          title: title,
+          statusText: statusParts.join(' · '),
+          primaryButtonLabel: '查看与播放',
+          remoteCoverUrl: subject.coverUrl,
+          discoverySubject: subject,
+          isOnlineOnly: true,
+          gradientPlaceholder: CoverGradientSpec.fromTitle(
+            title,
+            fallbackKey: 'bangumi:${subject.id}',
+          ),
+        ),
+      );
+      if (built.length >= 4) break;
+    }
+    _onlineHeroItems = List<WorkspaceHeroItem>.unmodifiable(built);
+    final nextHero = _buildHeroItems(_continueItems, _libraryItems);
+    if (!identical(nextHero, _heroItems)) {
+      _heroItems = nextHero;
+      if (_selectedHeroIndex >= _heroItems.length) {
+        _selectedHeroIndex = 0;
+      }
+      notifyListeners();
+    }
   }
 
   Future<void> _upgradeAndRefresh() async {
@@ -512,6 +679,22 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
+  void selectSourcesSegment(WorkspaceSourcesSegment segment) {
+    if (_userSelectedSourcesSegment == segment && activeSourcesSegment == segment) {
+      return;
+    }
+    _userSelectedSourcesSegment = segment;
+    notifyListeners();
+  }
+
+  void setHasOnlineStreamRules(bool value) {
+    if (_hasOnlineStreamRules == value) return;
+    _hasOnlineStreamRules = value;
+    if (_userSelectedSourcesSegment == null) {
+      notifyListeners();
+    }
+  }
+
   void setLibraryFilter(WorkspaceSourceFilter filter) {
     if (_libraryFilter == filter) return;
     _libraryFilter = filter;
@@ -585,6 +768,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_disposed) return;
     closeDrawer();
     _selectedEndpointId = endpointId;
+    _userSelectedSourcesSegment = WorkspaceSourcesSegment.local;
     selectTab(WorkspaceTab.sources);
   }
 
@@ -1344,7 +1528,16 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final data = repo is LibraryM4Repository
         ? await repo.readM4Snapshot(project)
         : await repo.readCatalogSnapshot(project);
+    var streamFavorites = const <StreamFavorite>[];
+    if (repo is SqliteLibraryRepository) {
+      try {
+        streamFavorites = await repo.listStreamFavorites(limit: 500);
+      } catch (_) {
+        streamFavorites = const <StreamFavorite>[];
+      }
+    }
     if (_disposed || rev != _refreshRevision) return;
+    _streamFavorites = streamFavorites;
     _catalog = data;
     _lastRefreshSnapshotCount = snapshots;
     _applyCatalogData(data);
@@ -1549,6 +1742,27 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           .map((e) => e.seasonNumber).whereType<int>().where((n) => n > 0).toSet();
       final shelfName = manualBinding == null
           ? WorkspaceMediaType.seriesName(series.displayTitle, seasons.length) : series.displayTitle;
+      final bgmSubjectId =
+          manualBinding?.bangumiSubjectId ??
+          int.tryParse(series.externalIds['bangumi']?.trim() ?? '');
+      final resolvedRemoteCoverUrl = _resolveLocalRemoteCoverUrl(
+        canonicalId: rootId,
+        bgmSubjectId: bgmSubjectId,
+        manualCoverUrl: manualBinding?.bangumiCoverUrl,
+        seriesCoverUri: series.coverUri,
+      );
+      final localDiscoverySubject =
+          bgmSubjectId != null && bgmSubjectId > 0
+          ? BangumiSubjectCandidate(
+              id: bgmSubjectId,
+              name: (series.originalTitle ?? shelfName).trim(),
+              nameCn: shelfName.trim(),
+              coverUrl: resolvedRemoteCoverUrl ??
+                  manualBinding?.bangumiCoverUrl ??
+                  series.coverUri,
+              episodeCount: featureCount == 0 ? episodes.length : featureCount,
+            )
+          : _backfilledLocalSubjects[rootId];
       final card = WorkspaceSeriesCardModel(
         seasonCount: seasons.length,
         mediaType: _category(series, isMovie, episodes.isNotEmpty && featureCount == 0),
@@ -1558,7 +1772,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         matchStatus: manualBinding != null ? WorkspaceMatchStatus.manual :
             (series.externalIds['bangumi']?.isNotEmpty == true
                 ? WorkspaceMatchStatus.matched : WorkspaceMatchStatus.unmatched),
-        hasCover: (manualBinding?.bangumiCoverUrl ?? series.coverUri)?.trim().isNotEmpty == true,
+        hasCover: resolvedRemoteCoverUrl != null ||
+            (manualBinding?.bangumiCoverUrl ?? series.coverUri)?.trim().isNotEmpty == true,
         canonicalId: rootId,
         title: shelfName,
         episodeCount: featureCount == 0 ? episodes.length : featureCount,
@@ -1566,6 +1781,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         action: action,
         protocols: protocols,
         posterFile: posterFile,
+        remoteCoverUrl: resolvedRemoteCoverUrl,
+        discoverySubject: localDiscoverySubject,
         fallbackThumbnailFile: thumbnailFile,
         gradientPlaceholder: gradient,
         originalResolutionLabel: originalRes,
@@ -1590,6 +1807,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
             title: shelfName,
             action: action,
             posterFile: posterFile,
+            remoteCoverUrl: resolvedRemoteCoverUrl,
+            discoverySubject: localDiscoverySubject,
             gradientPlaceholder: gradient,
             originalResolutionLabel: originalRes,
             enhancementStatusLabel: enhLabel,
@@ -1608,6 +1827,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       episodesByEndpoint[item.endpointId] =
           (episodesByEndpoint[item.endpointId] ?? 0) + 1;
     }
+
+    _mergeOnlineEntries(
+      rootRecords: rootRecords,
+      manualBindings: data.manualBindings,
+      historyBindings: historyBindings,
+      seriesList: seriesList,
+      continueList: continueList,
+    );
 
     continueList.sort(
       (a, b) => (b.watchedAt ?? DateTime.fromMillisecondsSinceEpoch(0))
@@ -1655,6 +1882,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     ]);
     _scheduleChapterGroups(data.allSourceItems);
     _scheduleLandingItems();
+    _scheduleLocalCoverBackfill(_libraryItems);
     if (_rematchLocal && _effectiveAllowRemoteCoverFetch && _controller.canInspectRecentBangumi) {
       _rematchLocal = false;
       // Visible cards always take priority. Backfill only metadata for the
@@ -1671,6 +1899,442 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     notifyListeners();
     if (_drawerOpen && _drawerSeriesId != null) {
       unawaited(_reloadDrawerModel(_drawerSeriesId!));
+    }
+  }
+
+  static String _bangumiSubjectLargeCoverUrl(int subjectId) => Uri.https(
+        'api.bgm.tv',
+        '/v0/subjects/$subjectId/image',
+        const <String, String>{'type': 'large'},
+      ).toString();
+
+  static bool _isHttpCoverUrl(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    return uri != null && (uri.scheme == 'https' || uri.scheme == 'http') && uri.host.isNotEmpty;
+  }
+
+  String? _resolveLocalRemoteCoverUrl({
+    required String canonicalId,
+    required int? bgmSubjectId,
+    required String? manualCoverUrl,
+    required String? seriesCoverUri,
+  }) {
+    for (final candidate in <String?>[
+      manualCoverUrl,
+      seriesCoverUri,
+      _backfilledLocalCoverUrls[canonicalId],
+    ]) {
+      if (_isHttpCoverUrl(candidate)) return candidate!.trim();
+    }
+    if (bgmSubjectId != null && bgmSubjectId > 0) {
+      return _bangumiSubjectLargeCoverUrl(bgmSubjectId);
+    }
+    return null;
+  }
+
+  void _scheduleLocalCoverBackfill(List<WorkspaceSeriesCardModel> cards) {
+    if (_disposed || !_effectiveAllowRemoteCoverFetch) return;
+    for (final card in cards) {
+      if (card.isOnlineOnly ||
+          card.posterFile != null ||
+          (card.remoteCoverUrl?.trim().isNotEmpty ?? false)) {
+        continue;
+      }
+      final title = card.title.trim();
+      if (title.isEmpty) continue;
+      if (!_localCoverBackfillAttempted.add(card.canonicalId)) continue;
+      _localCoverBackfillQueue.add((canonicalId: card.canonicalId, title: title));
+    }
+    _pumpLocalCoverBackfillQueue();
+  }
+
+  void _pumpLocalCoverBackfillQueue() {
+    if (_disposed || !_effectiveAllowRemoteCoverFetch) return;
+    while (_activeLocalCoverBackfills < 2 && _localCoverBackfillQueue.isNotEmpty) {
+      final job = _localCoverBackfillQueue.removeAt(0);
+      _activeLocalCoverBackfills++;
+      unawaited(_runLocalCoverBackfillJob(job));
+    }
+  }
+
+  Future<void> _runLocalCoverBackfillJob(
+    ({String canonicalId, String title}) job,
+  ) async {
+    final abort = Completer<void>();
+    _activeCoverAborts.add(abort);
+    final client = HttpBangumiSearchClient();
+    try {
+      final results = await client.searchAnime(
+        job.title,
+        abortTrigger: abort.future,
+      );
+      if (_disposed || results.isEmpty) return;
+      BangumiSubjectCandidate? picked;
+      String? coverUrl;
+      for (final candidate in results) {
+        if (_isHttpCoverUrl(candidate.coverUrl)) {
+          picked = candidate;
+          coverUrl = candidate.coverUrl!.trim();
+          break;
+        }
+        if (candidate.id > 0) {
+          picked = candidate;
+          coverUrl = _bangumiSubjectLargeCoverUrl(candidate.id);
+          break;
+        }
+      }
+      if (picked == null || coverUrl == null) return;
+      _backfilledLocalCoverUrls[job.canonicalId] = coverUrl;
+      final resolvedSubject = _isHttpCoverUrl(picked.coverUrl)
+          ? picked
+          : BangumiSubjectCandidate(
+              id: picked.id,
+              name: picked.name,
+              nameCn: picked.nameCn,
+              type: picked.type,
+              coverUrl: coverUrl,
+              episodeCount: picked.episodeCount,
+              aliases: picked.aliases,
+              score: picked.score,
+              rank: picked.rank,
+            );
+      _backfilledLocalSubjects[job.canonicalId] = resolvedSubject;
+      _applyBackfilledLocalCover(job.canonicalId, coverUrl, resolvedSubject);
+    } catch (_) {
+      // Fail-open: keep gradient placeholder when offline or unmatched.
+    } finally {
+      client.close();
+      _activeCoverAborts.remove(abort);
+      _activeLocalCoverBackfills = (_activeLocalCoverBackfills - 1).clamp(0, 2);
+      if (!_disposed) {
+        _pumpLocalCoverBackfillQueue();
+      }
+    }
+  }
+
+  void _applyBackfilledLocalCover(
+    String canonicalId,
+    String coverUrl,
+    BangumiSubjectCandidate subject,
+  ) {
+    if (_disposed) return;
+    var changed = false;
+    final updatedLibrary = <WorkspaceSeriesCardModel>[];
+    for (final card in _libraryItems) {
+      if (card.canonicalId == canonicalId &&
+          card.posterFile == null &&
+          (card.remoteCoverUrl?.trim().isEmpty ?? true)) {
+        changed = true;
+        updatedLibrary.add(
+          WorkspaceSeriesCardModel(
+            canonicalId: card.canonicalId,
+            title: card.title,
+            episodeCount: card.episodeCount,
+            action: card.action,
+            originalTitle: card.originalTitle,
+            alternateTitles: card.alternateTitles,
+            isPureSpecialOnly: card.isPureSpecialOnly,
+            matchStatus: card.matchStatus,
+            hasCover: true,
+            isMovie: card.isMovie,
+            seasonCount: card.seasonCount,
+            mediaType: card.mediaType,
+            movieYearOrDuration: card.movieYearOrDuration,
+            protocols: card.protocols,
+            posterFile: card.posterFile,
+            remoteCoverUrl: coverUrl,
+            discoverySubject: card.discoverySubject ?? subject,
+            isOnlineOnly: card.isOnlineOnly,
+            fallbackThumbnailFile: card.fallbackThumbnailFile,
+            gradientPlaceholder: card.gradientPlaceholder,
+            originalResolutionLabel: card.originalResolutionLabel,
+            enhancementStatusLabel: card.enhancementStatusLabel,
+            lastWatchedAt: card.lastWatchedAt,
+            addedAt: card.addedAt,
+          ),
+        );
+      } else {
+        updatedLibrary.add(card);
+      }
+    }
+    final updatedContinue = <WorkspaceContinueCardModel>[];
+    for (final card in _continueItems) {
+      if (card.seriesCanonicalId == canonicalId &&
+          card.posterFile == null &&
+          (card.remoteCoverUrl?.trim().isEmpty ?? true)) {
+        changed = true;
+        updatedContinue.add(
+          WorkspaceContinueCardModel(
+            seriesCanonicalId: card.seriesCanonicalId,
+            title: card.title,
+            action: card.action,
+            thumbnailFile: card.thumbnailFile,
+            posterFile: card.posterFile,
+            remoteCoverUrl: coverUrl,
+            discoverySubject: card.discoverySubject ?? subject,
+            isOnlineOnly: card.isOnlineOnly,
+            gradientPlaceholder: card.gradientPlaceholder,
+            originalResolutionLabel: card.originalResolutionLabel,
+            enhancementStatusLabel: card.enhancementStatusLabel,
+            sourceLabel: card.sourceLabel,
+          ),
+        );
+      } else {
+        updatedContinue.add(card);
+      }
+    }
+    if (!changed) return;
+    _libraryItems = List<WorkspaceSeriesCardModel>.unmodifiable(updatedLibrary);
+    _continueItems = List<WorkspaceContinueCardModel>.unmodifiable(updatedContinue);
+    _heroItems = _buildHeroItems(_continueItems, _libraryItems);
+    notifyListeners();
+  }
+
+  static String _normalizeOnlineTitleKey(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\-_·:：!！?？,，.。/\\()（）\[\]【】「」『』]+'), '');
+
+  static int? _parseBangumiIdFromWorkId(String workId) {
+    const prefix = 'bangumi:';
+    if (!workId.startsWith(prefix)) return null;
+    final id = int.tryParse(workId.substring(prefix.length).trim());
+    return id != null && id > 0 ? id : null;
+  }
+
+  static String? _parseStreamSeriesIdFromLocator(String locator) {
+    if (!locator.startsWith(kStreamRecentLocatorPrefix)) return null;
+    final rest = locator.substring(kStreamRecentLocatorPrefix.length);
+    final slash = rest.indexOf('/');
+    final encoded = slash < 0 ? rest : rest.substring(0, slash);
+    if (encoded.isEmpty) return null;
+    try {
+      return Uri.decodeComponent(encoded);
+    } catch (_) {
+      return encoded;
+    }
+  }
+
+  static BangumiSubjectCandidate? _subjectFromStreamFavorite(
+    StreamFavorite favorite,
+  ) {
+    final id = _parseBangumiIdFromWorkId(favorite.workId);
+    if (id == null) return null;
+    final payload = favorite.payload;
+    final nameRaw = payload['name'];
+    final label = favorite.label.trim();
+    final fallbackName = label.isNotEmpty ? label : '未命名作品';
+    final name = nameRaw is String && nameRaw.trim().isNotEmpty
+        ? nameRaw.trim()
+        : fallbackName;
+    final nameCnRaw = payload['nameCn'];
+    final nameCn = nameCnRaw is String ? nameCnRaw.trim() : '';
+    final typeRaw = payload['type'];
+    final episodeCountRaw = payload['episodeCount'];
+    final coverRaw = payload['coverUrl'];
+    final aliasesRaw = payload['aliases'];
+    return BangumiSubjectCandidate(
+      id: id,
+      name: name,
+      nameCn: nameCn,
+      type: typeRaw is int ? typeRaw : 2,
+      episodeCount: episodeCountRaw is int ? episodeCountRaw : null,
+      aliases: aliasesRaw is List
+          ? aliasesRaw.whereType<String>().toList(growable: false)
+          : const <String>[],
+      coverUrl: coverRaw is String && coverRaw.trim().isNotEmpty
+          ? coverRaw.trim()
+          : null,
+    );
+  }
+
+  void _mergeOnlineEntries({
+    required Map<String, LibrarySeriesRecord> rootRecords,
+    required Map<String, ManualBangumiSeriesBinding> manualBindings,
+    required Map<String, ManualBangumiSeriesBinding> historyBindings,
+    required List<WorkspaceSeriesCardModel> seriesList,
+    required List<({WorkspaceContinueCardModel card, DateTime? watchedAt})>
+    continueList,
+  }) {
+    if (_streamFavorites.isEmpty &&
+        !_controller.recentWatch.any(
+          (e) => e.locator.startsWith(kStreamRecentLocatorPrefix),
+        )) {
+      return;
+    }
+
+    // Build local deduplication indices (prefer local when local files exist).
+    final localBangumiIds = <int>{};
+    final localTitleKeys = <String>{};
+    for (final series in rootRecords.values) {
+      final bgmRaw = series.externalIds['bangumi'];
+      final bgmId = bgmRaw != null ? int.tryParse(bgmRaw.trim()) : null;
+      if (bgmId != null && bgmId > 0) localBangumiIds.add(bgmId);
+      final titleKey = _normalizeOnlineTitleKey(series.displayTitle);
+      if (titleKey.isNotEmpty) localTitleKeys.add(titleKey);
+      final origKey = _normalizeOnlineTitleKey(series.originalTitle ?? '');
+      if (origKey.isNotEmpty) localTitleKeys.add(origKey);
+    }
+    for (final binding in <ManualBangumiSeriesBinding>[
+      ...manualBindings.values,
+      ...historyBindings.values,
+    ]) {
+      if (binding.bangumiSubjectId > 0) {
+        localBangumiIds.add(binding.bangumiSubjectId);
+      }
+    }
+    for (final card in seriesList) {
+      for (final title in card.searchTitles) {
+        final key = _normalizeOnlineTitleKey(title);
+        if (key.isNotEmpty) localTitleKeys.add(key);
+      }
+    }
+
+    // 1. Index online favorites by canonical key (`bangumi:<id>`).
+    final favByKey = <String, ({StreamFavorite fav, BangumiSubjectCandidate subject})>{};
+    for (final fav in _streamFavorites) {
+      final subject = _subjectFromStreamFavorite(fav);
+      if (subject == null) continue;
+      favByKey['bangumi:${subject.id}'] = (fav: fav, subject: subject);
+    }
+
+    // 2. Index latest online watch progress (`vela-stream://...`) by canonical key.
+    final recentByKey = <String, RecentWatchEntry>{};
+    for (final entry in _controller.recentWatch) {
+      if (!entry.locator.startsWith(kStreamRecentLocatorPrefix)) continue;
+      final seriesId = _parseStreamSeriesIdFromLocator(entry.locator);
+      final bgmId =
+          entry.bangumiSubjectId ??
+          (seriesId != null ? _parseBangumiIdFromWorkId(seriesId) : null);
+      final key = bgmId != null && bgmId > 0
+          ? 'bangumi:$bgmId'
+          : (seriesId != null && seriesId.isNotEmpty
+                ? 'stream:$seriesId'
+                : null);
+      if (key == null) continue;
+      final prev = recentByKey[key];
+      if (prev == null || entry.lastOpenedAt.isAfter(prev.lastOpenedAt)) {
+        recentByKey[key] = entry;
+      }
+    }
+
+    final allKeys = <String>{...favByKey.keys, ...recentByKey.keys};
+    for (final key in allKeys) {
+      final favPair = favByKey[key];
+      final recent = recentByKey[key];
+      final subjectId =
+          favPair?.subject.id ??
+          recent?.bangumiSubjectId ??
+          _parseBangumiIdFromWorkId(key);
+
+      final rawTitle =
+          (favPair != null && favPair.subject.nameCn.trim().isNotEmpty
+              ? favPair.subject.nameCn.trim()
+              : null) ??
+          (favPair != null && favPair.subject.name.trim().isNotEmpty
+              ? favPair.subject.name.trim()
+              : null) ??
+          (recent?.bangumiChineseTitle?.trim().isNotEmpty == true
+              ? recent!.bangumiChineseTitle!.trim()
+              : null) ??
+          (recent?.displayTitle.trim().isNotEmpty == true
+              ? recent!.displayTitle.trim()
+              : null) ??
+          '在线番剧';
+
+      // Deduplicate against local library (local always wins).
+      if (subjectId != null && localBangumiIds.contains(subjectId)) continue;
+      final normTitle = _normalizeOnlineTitleKey(rawTitle);
+      if (normTitle.isNotEmpty && localTitleKeys.contains(normTitle)) continue;
+      if (favPair != null) {
+        final origNorm = _normalizeOnlineTitleKey(favPair.subject.name);
+        if (origNorm.isNotEmpty && localTitleKeys.contains(origNorm)) continue;
+      }
+
+      final rawCoverUrl =
+          favPair?.subject.coverUrl?.trim() ??
+          recent?.bangumiCoverUrl?.trim();
+      final coverUrl = (rawCoverUrl != null && rawCoverUrl.isNotEmpty)
+          ? rawCoverUrl
+          : (subjectId != null && subjectId > 0
+                ? 'https://api.bgm.tv/v0/subjects/$subjectId/image?type=large'
+                : null);
+      final candidate =
+          favPair?.subject ??
+          (subjectId != null && subjectId > 0
+              ? BangumiSubjectCandidate(
+                  id: subjectId,
+                  name: rawTitle,
+                  nameCn: rawTitle,
+                  coverUrl: coverUrl,
+                )
+              : null);
+
+      double? progress;
+      String? actionLabel;
+      if (recent != null) {
+        if (recent.duration.inMilliseconds > 0 &&
+            recent.lastPosition.inMilliseconds > 0) {
+          progress = (recent.lastPosition.inMilliseconds /
+                  recent.duration.inMilliseconds)
+              .clamp(0.0, 1.0);
+        }
+        final epNum = recent.episodeNumber;
+        actionLabel = epNum != null && epNum > 0
+            ? '继续观看 第 $epNum 集'
+            : '继续观看';
+      }
+
+      final action = SeriesPlaybackAction.online(
+        state: recent != null
+            ? SeriesPlaybackState.watching
+            : SeriesPlaybackState.unwatched,
+        label: actionLabel,
+        progress: progress,
+        startPositionMs: recent?.lastPosition.inMilliseconds ?? 0,
+      );
+      final gradient = CoverGradientSpec.fromTitle(
+        rawTitle,
+        fallbackKey: key,
+      );
+
+      seriesList.add(
+        WorkspaceSeriesCardModel(
+          canonicalId: key,
+          title: rawTitle,
+          originalTitle: favPair?.subject.name,
+          alternateTitles: favPair?.subject.aliases ?? const <String>[],
+          episodeCount: favPair?.subject.episodeCount ?? 0,
+          action: action,
+          remoteCoverUrl: coverUrl,
+          discoverySubject: candidate,
+          isOnlineOnly: true,
+          matchStatus: subjectId != null && subjectId > 0
+              ? WorkspaceMatchStatus.matched
+              : WorkspaceMatchStatus.unmatched,
+          gradientPlaceholder: gradient,
+          lastWatchedAt: recent?.lastOpenedAt,
+          addedAt: favPair?.fav.createdAt ?? recent?.lastOpenedAt,
+        ),
+      );
+
+      if (recent != null) {
+        continueList.add((
+          card: WorkspaceContinueCardModel(
+            seriesCanonicalId: key,
+            title: rawTitle,
+            action: action,
+            remoteCoverUrl: coverUrl,
+            discoverySubject: candidate,
+            isOnlineOnly: true,
+            gradientPlaceholder: gradient,
+            sourceLabel: '在线',
+          ),
+          watchedAt: recent.lastOpenedAt,
+        ));
+      }
     }
   }
 
@@ -1700,12 +2364,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
     void addFromSeries(WorkspaceSeriesCardModel s) {
       if (!seen.add(s.canonicalId) || items.length >= 4) return;
-      final buttonLabel = switch (s.action.state) {
-        SeriesPlaybackState.watching => '继续播放',
-        SeriesPlaybackState.upNext => '播放下一集',
-        SeriesPlaybackState.completed => '查看详情',
-        _ => '立即播放',
-      };
+      final buttonLabel = s.isOnlineOnly
+          ? (s.action.state == SeriesPlaybackState.watching ? '继续观看' : '查看与播放')
+          : switch (s.action.state) {
+              SeriesPlaybackState.watching => '继续播放',
+              SeriesPlaybackState.upNext => '播放下一集',
+              SeriesPlaybackState.completed => '查看详情',
+              _ => '立即播放',
+            };
       items.add(
         WorkspaceHeroItem(
           seriesCanonicalId: s.canonicalId,
@@ -1716,6 +2382,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           officialLandscapeBackdropFile: _landscapes[s.canonicalId],
           highResPosterFile: _heroPosters[s.canonicalId],
           qualifiedVideoFrameFile: _heroFrames[s.canonicalId],
+          remoteCoverUrl: s.remoteCoverUrl,
+          discoverySubject: s.discoverySubject,
+          isOnlineOnly: s.isOnlineOnly,
           switcherThumbFile: [
             _landscapes[s.canonicalId], _heroFrames[s.canonicalId],
             _heroPosters[s.canonicalId], s.posterFile, s.fallbackThumbnailFile,
@@ -1739,7 +2408,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       if (items.length == 4) break;
       addFromSeries(s);
     }
-    return List<WorkspaceHeroItem>.unmodifiable(items);
+    if (items.isNotEmpty) {
+      return List<WorkspaceHeroItem>.unmodifiable(items);
+    }
+    return _onlineHeroItems;
   }
 
   void _buildEndpointModels({
@@ -3221,6 +3893,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _appearanceStore.preferencesListenable.removeListener(_scheduleScenes);
     _cancelRetries();
     _pendingRemoteCoverJobs.clear();
+    _localCoverBackfillQueue.clear();
     _backgroundMatches = null;
     for (final abort in _activeCoverAborts.toList(growable: false)) {
       if (!abort.isCompleted) abort.complete();

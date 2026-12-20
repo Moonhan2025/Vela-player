@@ -14,6 +14,8 @@ import 'src/config/vela_runtime_config.dart';
 import 'src/danmaku/danmu_api_sidecar_client.dart';
 import 'src/danmaku/vela_danmaku_pipeline.dart';
 import 'src/media/recent_thumb_cache.dart';
+import 'src/media/stream_cover_cache.dart';
+import 'src/quality/network_settings.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
 import 'src/startup/startup_env_cache_store.dart';
@@ -26,6 +28,8 @@ import 'src/ui/vela_shell_page.dart';
 void main(List<String> args) {
   StartupTimingRecorder.instance.startMain();
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
+  StreamCoverCache.instance = StreamCoverCache();
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;
   final settings = AppSettingsStore();
@@ -49,6 +53,7 @@ void main(List<String> args) {
   }
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.
+  unawaited(VelaNetworkSettingsStore.instance.load());
   unawaited(settings.load().then((_) => syncPosterPolicy()));
   unawaited(
     settings.load().then((_) async {

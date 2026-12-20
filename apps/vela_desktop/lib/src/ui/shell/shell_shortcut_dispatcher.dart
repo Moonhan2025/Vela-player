@@ -37,6 +37,7 @@ final class ShellShortcutDispatcher {
     required this.onToggleCommandPalette,
     required this.onCloseControlCenter,
     this.onCloseSeriesDrawer,
+    this.onEscapeStreamWorkspace,
     required this.onToggleDiagnosticsCenter,
     required this.onCloseOsdPopover,
     required this.onCloseEpisodeQueue,
@@ -66,6 +67,7 @@ final class ShellShortcutDispatcher {
   final VoidCallback onToggleCommandPalette;
   final VoidCallback onCloseControlCenter;
   final VoidCallback? onCloseSeriesDrawer;
+  final bool Function()? onEscapeStreamWorkspace;
   final VoidCallback onToggleDiagnosticsCenter;
   final VoidCallback onCloseOsdPopover;
   final VoidCallback onCloseEpisodeQueue;
@@ -183,6 +185,8 @@ final class ShellShortcutDispatcher {
       }
     } else if (isSeriesDrawerOpen()) {
       onCloseSeriesDrawer?.call();
+    } else if (onEscapeStreamWorkspace?.call() ?? false) {
+      return KeyEventResult.handled;
     } else if (isOsdPopoverOpen()) {
       onCloseOsdPopover();
       if (textInputFocused && !isDanmakuFocused()) {

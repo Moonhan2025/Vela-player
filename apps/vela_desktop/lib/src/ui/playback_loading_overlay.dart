@@ -4,8 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../app/vela_player_controller.dart';
 
-import 'vela_loading_indicator.dart';
-
 /// Stage loading state. Safe to place above the native video cutout.
 class PlaybackLoadingOverlay extends StatelessWidget {
   const PlaybackLoadingOverlay({
@@ -24,31 +22,35 @@ class PlaybackLoadingOverlay extends StatelessWidget {
         valueListenable: openingMediaNotifier,
         builder: (context, state, _) {
           if (!state.isOpening) return const SizedBox.shrink();
-          final content = Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TickerMode(enabled: !suppressed, child: const VelaLoadingIndicator()),
-                  const SizedBox(height: 12),
-                  Text(state.phaseLabel, textAlign: TextAlign.center),
-                  if (state.displayTitle.isNotEmpty)
-                    Text(
-                      state.displayTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
-                ],
+          final spinner = Center(
+            child: Semantics(
+              label: '加载中',
+              child: SizedBox(
+                key: const ValueKey<String>('playback-loading-spinner'),
+                width: 28,
+                height: 28,
+                child: TickerMode(
+                  enabled: !suppressed,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: Colors.white.withValues(alpha: 0.82),
+                  ),
+                ),
               ),
             ),
           );
-          if (!suppressed) return content;
-          return Opacity(
-            key: const ValueKey<String>('playback-loading-suppressed-opacity'),
-            opacity: 0.0,
-            child: content,
+          if (suppressed) {
+            return Opacity(
+              key: const ValueKey<String>('playback-loading-suppressed-opacity'),
+              opacity: 0.0,
+              child: spinner,
+            );
+          }
+          return AnimatedOpacity(
+            opacity: 1.0,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            child: spinner,
           );
         },
       ),

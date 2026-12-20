@@ -95,7 +95,14 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
   void didUpdateWidget(covariant VelaLeftSlideToast oldWidget) {
     super.didUpdateWidget(oldWidget);
     final next = widget.toast;
-    if (next != null && next.id != oldWidget.toast?.id) {
+    if (next == null) {
+      if (_displayed != null) {
+        _hideTimer?.cancel();
+        unawaited(_anim.reverse());
+      }
+      return;
+    }
+    if (next.id != oldWidget.toast?.id) {
       _showToast(next);
     }
   }

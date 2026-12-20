@@ -23,8 +23,14 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   static const cardRadius = BorderRadius.all(
     Radius.circular(VelaVisualTokens.radiusCard),
   );
+  static const posterRadius = BorderRadius.all(
+    Radius.circular(VelaVisualTokens.radiusPoster),
+  );
   static const dialogRadius = BorderRadius.all(
     Radius.circular(VelaVisualTokens.radiusDialog),
+  );
+  static const stageRadius = BorderRadius.only(
+    topLeft: Radius.circular(VelaVisualTokens.radiusStage),
   );
   static const double heroDisplayFontSize = VelaTypographyTokens.heroDisplay;
 

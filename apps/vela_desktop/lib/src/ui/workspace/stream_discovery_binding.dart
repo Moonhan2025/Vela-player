@@ -1,0 +1,459 @@
+import 'package:vela_core/vela_core.dart';
+
+import '../../media/bangumi_search_client.dart';
+import 'stream_discovery_view.dart';
+import 'work_detail_view.dart';
+
+/// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
+/// (`StreamDiscoveryView`) and U1 (`WorkDetailView`). Keys embed the Bangumi
+/// subject ID so same-name works and movies never collide by title.
+String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
+
+String streamWorkChapterKey(int subjectId, int episodeId) =>
+    'bangumi:$subjectId:ep:$episodeId';
+
+typedef StreamWorkLocalChaptersLoader = Future<List<WorkChapterViewData>> Function(
+  BangumiSubjectCandidate subject,
+  List<BangumiEpisodeEntry> catalog,
+  Future<void>? abortTrigger,
+);
+
+/// Local chapters match catalogue chapters only by [streamWorkChapterKey];
+/// chapters returned with new keys are appended as real local chapters.
+typedef StreamWorkSourcesLoader = Future<List<WorkPlaySourceViewData>> Function(
+  BangumiSubjectCandidate subject,
+  BangumiEpisodeEntry episode,
+  Future<void>? abortTrigger,
+);
+
+/// Optional F6 overlay applied after the chapter catalogue and local/source
+/// callbacks are merged. It only supplies projected resume data and chapter
+/// view state for [loadStreamWorkDetail].
+class StreamWorkResumeOverlay {
+  const StreamWorkResumeOverlay({
+    required this.resume,
+    required this.chapters,
+  });
+
+  final WorkResumeViewData resume;
+  final List<WorkChapterViewData> chapters;
+}
+
+typedef StreamWorkResumeLoader = Future<StreamWorkResumeOverlay> Function(
+  BangumiSubjectCandidate subject,
+  String workId,
+  List<WorkChapterViewData> chapters,
+);
+
+/// F2 `StreamDiscoveryView` loader factories backed by F1's [BangumiDiscoveryStore].
+extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
+  StreamDiscoveryPageLoader currentSeasonLoader({DateTime? now}) =>
+      (request) async {
+        final refresh = await refreshCurrentSeason(
+          limit: request.pageSize,
+          offset: request.offset,
+          now: now,
+          forceRefresh: request.refresh,
+          abortTrigger: request.abortTrigger,
+        );
+        return _mapSubjectRefresh(refresh);
+      };
+
+  StreamDiscoveryPageLoader calendarLoader() => (request) async {
+        final refresh = await refreshCalendar(
+          forceRefresh: request.refresh,
+          abortTrigger: request.abortTrigger,
+        );
+        return _mapCalendarRefresh(refresh);
+      };
+
+  StreamDiscoveryPageLoader popularLoader() => (request) async {
+        final refresh = await refreshPopular(
+          limit: request.pageSize,
+          offset: request.offset,
+          forceRefresh: request.refresh,
+          abortTrigger: request.abortTrigger,
+        );
+        return _mapSubjectRefresh(refresh);
+      };
+
+  StreamDiscoveryPageLoader searchLoader() => (request) async {
+        final refresh = await refreshSearchPage(
+          request.query,
+          limit: request.pageSize,
+          offset: request.offset,
+          abortTrigger: request.abortTrigger,
+        );
+        return _mapSubjectRefresh(refresh);
+      };
+}
+
+StreamDiscoveryPageResult _mapSubjectRefresh(
+  BangumiDiscoveryRefresh<BangumiSubjectPage> refresh,
+) {
+  final issue = refresh.issue;
+  if (issue == BangumiFetchIssue.cancelled) {
+    return const StreamDiscoveryPageResult(
+      items: <BangumiSubjectCandidate>[],
+      status: StreamDiscoveryPageStatus.cancelled,
+      message: '已取消加载',
+    );
+  }
+  final attempted = refresh.attemptedValue;
+  final cached = refresh.snapshot?.value;
+  if (refresh.status == BangumiFetchStatus.complete) {
+    final page = attempted ?? cached;
+    return StreamDiscoveryPageResult(
+      items: page?.items ?? const <BangumiSubjectCandidate>[],
+      status: StreamDiscoveryPageStatus.complete,
+      hasMore: page != null && _pageHasMore(page),
+    );
+  }
+  if (refresh.status == BangumiFetchStatus.partial) {
+    final page = cached ?? attempted;
+    return StreamDiscoveryPageResult(
+      items: page?.items ?? const <BangumiSubjectCandidate>[],
+      status: StreamDiscoveryPageStatus.partial,
+      hasMore: page != null && _pageHasMore(page),
+      stale: cached != null && refresh.stale,
+      offline: issue == BangumiFetchIssue.offline,
+    );
+  }
+  final page = cached ?? attempted;
+  final items = page?.items ?? const <BangumiSubjectCandidate>[];
+  final hasCached = cached != null || items.isNotEmpty;
+  return StreamDiscoveryPageResult(
+    items: items,
+    status: StreamDiscoveryPageStatus.failed,
+    hasMore: page != null && _pageHasMore(page),
+    stale: items.isNotEmpty || refresh.stale,
+    offline: issue == BangumiFetchIssue.offline,
+    message: _discoveryFailureMessage(issue, hasCached: hasCached),
+  );
+}
+
+StreamDiscoveryPageResult _mapCalendarRefresh(
+  BangumiDiscoveryRefresh<BangumiCalendarResult> refresh,
+) {
+  final issue = refresh.issue;
+  if (issue == BangumiFetchIssue.cancelled) {
+    return const StreamDiscoveryPageResult(
+      items: <BangumiSubjectCandidate>[],
+      status: StreamDiscoveryPageStatus.cancelled,
+      message: '已取消加载',
+    );
+  }
+  final cached = refresh.snapshot?.value;
+  final attempted = refresh.attemptedValue;
+  final complete = refresh.status == BangumiFetchStatus.complete;
+  final result = complete ? (attempted ?? cached) : (cached ?? attempted);
+  final days = <StreamDiscoveryCalendarDay>[
+    if (result != null)
+      for (final day in result.days)
+        StreamDiscoveryCalendarDay(
+          label: _calendarDayLabel(day),
+          items: List<BangumiSubjectCandidate>.unmodifiable(day.items),
+        ),
+  ];
+  return StreamDiscoveryPageResult(
+    items: const <BangumiSubjectCandidate>[],
+    calendarDays: List<StreamDiscoveryCalendarDay>.unmodifiable(days),
+    status: complete
+        ? StreamDiscoveryPageStatus.complete
+        : StreamDiscoveryPageStatus.failed,
+    stale: !complete && cached != null,
+    offline: issue == BangumiFetchIssue.offline,
+    message: complete
+        ? null
+        : _discoveryFailureMessage(issue, hasCached: cached != null),
+  );
+}
+
+bool _pageHasMore(BangumiSubjectPage page) =>
+    page.items.isNotEmpty && page.offset + page.items.length < page.total;
+
+String _calendarDayLabel(BangumiCalendarDay day) {
+  final cn = day.weekdayCn.trim();
+  if (cn.isNotEmpty) return cn;
+  final en = day.weekdayEn.trim();
+  if (en.isNotEmpty) return en;
+  final ja = day.weekdayJa.trim();
+  if (ja.isNotEmpty) return ja;
+  return '星期${day.weekdayId}';
+}
+
+String _discoveryFailureMessage(
+  BangumiFetchIssue? issue, {
+  required bool hasCached,
+}) =>
+    switch (issue) {
+      BangumiFetchIssue.cancelled => '已取消加载',
+      BangumiFetchIssue.offline =>
+        hasCached ? '当前离线，展示本地缓存（可重试）' : '网络不可用，请检查连接',
+      BangumiFetchIssue.httpError =>
+        hasCached ? '当前离线，展示本地缓存（可重试）' : '服务暂时不可用，请稍后重试',
+      BangumiFetchIssue.invalidPayload =>
+        hasCached ? '当前离线，展示本地缓存（可重试）' : '返回数据格式异常',
+      BangumiFetchIssue.invalidArgument => '请求参数无效',
+      _ => hasCached ? '当前离线，展示本地缓存（可重试）' : '加载失败，请重试',
+    };
+
+WorkDetailViewModel buildStreamWorkLoadingModel({
+  required BangumiSubjectCandidate subject,
+  String? workId,
+  bool isMovie = false,
+  bool isFavorite = false,
+  WorkSourceMode sourceMode = WorkSourceMode.localFirst,
+  int generation = 0,
+  double initialScrollOffset = 0,
+  WorkResumeViewData resume = const WorkResumeViewData(),
+  String? subtitle,
+  String? selectedChapterKey,
+  List<String> metadata = const <String>[],
+  String loadingStageLabel = '正在加载完整章节…',
+}) {
+  return WorkDetailViewModel(
+    workId: _workIdFor(subject, workId),
+    title: _displayTitle(subject),
+    originalTitle: _originalTitle(subject),
+    subtitle: subtitle ?? '',
+    metadata: metadata,
+    posterUrl: subject.coverUrl,
+    isFavorite: isFavorite,
+    sourceMode: sourceMode,
+    selectedChapterKey: selectedChapterKey,
+    initialScrollOffset: initialScrollOffset,
+    resume: resume,
+    isMovie: isMovie,
+    generation: generation,
+    isLoading: true,
+    loadingStageLabel: loadingStageLabel,
+  );
+}
+
+/// Maps a full Bangumi episode catalogue (all types/pages) into U1's
+/// [WorkDetailViewModel]. [isMovie] is explicit, never inferred from title.
+/// Catalogue chapters always remain even when no source is available.
+Future<WorkDetailViewModel> loadStreamWorkDetail({
+  required BangumiDiscoveryStore store,
+  required BangumiSubjectCandidate subject,
+  String? workId,
+  bool isMovie = false,
+  bool isFavorite = false,
+  WorkSourceMode sourceMode = WorkSourceMode.localFirst,
+  int generation = 0,
+  int episodePageSize = 100,
+  int maxEpisodePages = 20,
+  WorkResumeViewData resume = const WorkResumeViewData(),
+  String? selectedChapterKey,
+  String? subtitle,
+  List<String> metadata = const <String>[],
+  Future<void>? abortTrigger,
+  StreamWorkLocalChaptersLoader? localChaptersLoader,
+  StreamWorkSourcesLoader? sourcesLoader,
+  StreamWorkResumeLoader? resumeLoader,
+}) async {
+  final seasonKey = streamWorkSeasonKey(subject.id);
+  final refresh = await store.refreshEpisodeCatalog(
+    subject.id,
+    pageSize: episodePageSize,
+    maxPages: maxEpisodePages,
+    abortTrigger: abortTrigger,
+  );
+  final cancelled = refresh.issue == BangumiFetchIssue.cancelled;
+  final cachedCatalog = refresh.snapshot?.value;
+  final attemptedCatalog = refresh.attemptedValue;
+  final catalog = refresh.status == BangumiFetchStatus.complete
+      ? (attemptedCatalog ?? cachedCatalog)
+      : (cachedCatalog ?? attemptedCatalog);
+  final episodes = List<BangumiEpisodeEntry>.unmodifiable(
+    catalog?.episodes ?? const <BangumiEpisodeEntry>[],
+  );
+  String? failure;
+  if (cancelled) {
+    failure = '已取消加载';
+  } else if (refresh.status == BangumiFetchStatus.partial) {
+    failure = '章节未能完整加载，请重试';
+  } else if (refresh.status == BangumiFetchStatus.failed) {
+    failure = _detailFailureMessage(
+      refresh.issue,
+      hasCached: cachedCatalog != null,
+    );
+  } else if (catalog == null) {
+    failure = '章节加载失败，请重试';
+  }
+
+  var localChapters = const <WorkChapterViewData>[];
+  if (!cancelled && localChaptersLoader != null) {
+    try {
+      final loaded = await localChaptersLoader(subject, episodes, abortTrigger);
+      localChapters = List<WorkChapterViewData>.unmodifiable(loaded);
+    } catch (_) {
+      failure ??= '部分本地数据加载失败';
+    }
+  }
+
+  final localByKey = <String, WorkChapterViewData>{};
+  for (final chapter in localChapters) {
+    localByKey.putIfAbsent(chapter.chapterKey, () => chapter);
+  }
+  final chapters = <WorkChapterViewData>[];
+  final catalogKeys = <String>{};
+  final mainEpisodes = <BangumiEpisodeEntry>[
+    for (final entry in episodes)
+      if (entry.type == 0) entry,
+  ]..sort((a, b) {
+      final bySort = a.rawSort.compareTo(b.rawSort);
+      return bySort != 0 ? bySort : a.externalId.compareTo(b.externalId);
+    });
+  final seasonEpisodeOrdinals = <int, int>{
+    for (var index = 0; index < mainEpisodes.length; index++)
+      mainEpisodes[index].externalId: index + 1,
+  };
+  for (final entry in episodes) {
+    final key = streamWorkChapterKey(subject.id, entry.externalId);
+    catalogKeys.add(key);
+    final local = localByKey[key];
+    var sources = local?.sources ?? const <WorkPlaySourceViewData>[];
+    if (!cancelled && sourcesLoader != null) {
+      try {
+        final loaded = await sourcesLoader(subject, entry, abortTrigger);
+        if (loaded.isNotEmpty) sources = loaded;
+      } catch (_) {
+        failure ??= '部分来源加载失败';
+        sources = local?.sources ?? const <WorkPlaySourceViewData>[];
+      }
+    }
+    chapters.add(_mergeCatalogChapter(
+      chapterKey: key,
+      entry: entry,
+      local: local,
+      sources: List<WorkPlaySourceViewData>.unmodifiable(sources),
+      seasonEpisodeNumber: seasonEpisodeOrdinals[entry.externalId],
+    ));
+  }
+  final emittedKeys = <String>{...catalogKeys};
+  for (final chapter in localChapters) {
+    if (catalogKeys.contains(chapter.chapterKey)) continue;
+    if (!emittedKeys.add(chapter.chapterKey)) continue;
+    chapters.add(chapter);
+  }
+  final resolvedWorkId = _workIdFor(subject, workId);
+  var appliedChapters = List<WorkChapterViewData>.unmodifiable(chapters);
+  var appliedResume = resume;
+  if (!cancelled && resumeLoader != null) {
+    try {
+      final overlay = await resumeLoader(
+        subject,
+        resolvedWorkId,
+        appliedChapters,
+      );
+      appliedChapters = List<WorkChapterViewData>.unmodifiable(overlay.chapters);
+      appliedResume = overlay.resume;
+    } catch (_) {
+      failure ??= '继续观看信息加载失败';
+    }
+  }
+  final orderedChapters = appliedChapters;
+  final season = WorkSeasonViewData(
+    seasonKey: seasonKey,
+    label: isMovie ? '正片' : '完整条目',
+    chapters: orderedChapters,
+  );
+  final chapterKeys = orderedChapters.map((c) => c.chapterKey).toSet();
+  final selected = selectedChapterKey != null &&
+          chapterKeys.contains(selectedChapterKey)
+      ? selectedChapterKey
+      : (appliedResume.chapterKey != null &&
+              chapterKeys.contains(appliedResume.chapterKey)
+          ? appliedResume.chapterKey
+          : (orderedChapters.isEmpty ? null : orderedChapters.first.chapterKey));
+  return WorkDetailViewModel(
+    workId: resolvedWorkId,
+    title: _displayTitle(subject),
+    originalTitle: _originalTitle(subject),
+    subtitle: subtitle ?? '',
+    metadata: metadata,
+    posterUrl: subject.coverUrl,
+    isFavorite: isFavorite,
+    sourceMode: sourceMode,
+    seasons: <WorkSeasonViewData>[season],
+    selectedSeasonKey: seasonKey,
+    selectedChapterKey: selected,
+    resume: appliedResume,
+    isMovie: isMovie,
+    generation: generation,
+    isLoading: false,
+    failureMessage: failure,
+  );
+}
+
+WorkChapterViewData _mergeCatalogChapter({
+  required String chapterKey,
+  required BangumiEpisodeEntry entry,
+  required WorkChapterViewData? local,
+  required List<WorkPlaySourceViewData> sources,
+  int? seasonEpisodeNumber,
+}) {
+  final catalogTitle = entry.title.trim();
+  final localTitle = local?.title.trim() ?? '';
+  final title = catalogTitle.isNotEmpty
+      ? catalogTitle
+      : (localTitle.isNotEmpty ? localTitle : entry.displayNumber);
+  return WorkChapterViewData(
+    chapterKey: chapterKey,
+    title: title,
+    episodeNumber: _strictEpisodeNumber(entry.rawSort),
+    seasonEpisodeNumber: seasonEpisodeNumber,
+    kind: entry.type == 0 ? WorkChapterKind.main : WorkChapterKind.special,
+    durationLabel: local?.durationLabel,
+    progress: local?.progress,
+    completed: local?.completed ?? false,
+    isCurrent: local?.isCurrent ?? false,
+    preferredSourceId: local?.preferredSourceId,
+    preferredRouteId: local?.preferredRouteId,
+    sources: sources,
+  );
+}
+
+int? _strictEpisodeNumber(num rawSort) {
+  if (!rawSort.isFinite || rawSort < 0) return null;
+  if (rawSort != rawSort.truncate()) return null;
+  return rawSort.toInt();
+}
+
+String _detailFailureMessage(
+  BangumiFetchIssue? issue, {
+  required bool hasCached,
+}) =>
+    switch (issue) {
+      BangumiFetchIssue.cancelled => '已取消加载',
+      BangumiFetchIssue.offline =>
+        hasCached ? '网络不可用，显示已缓存章节' : '网络不可用，请检查连接',
+      BangumiFetchIssue.httpError =>
+        hasCached ? '服务响应异常，显示已缓存章节' : '服务暂时不可用，请稍后重试',
+      BangumiFetchIssue.invalidPayload =>
+        hasCached ? '章节数据异常，显示已缓存章节' : '返回章节数据异常',
+      BangumiFetchIssue.invalidArgument => '请求参数无效',
+      _ => hasCached ? '章节加载失败，显示已缓存章节' : '章节加载失败，请重试',
+    };
+
+String _workIdFor(BangumiSubjectCandidate subject, String? workId) {
+  final trimmed = workId?.trim();
+  return trimmed != null && trimmed.isNotEmpty
+      ? trimmed
+      : 'bangumi:${subject.id}';
+}
+
+String _displayTitle(BangumiSubjectCandidate subject) {
+  final cn = subject.nameCn.trim();
+  if (cn.isNotEmpty) return cn;
+  final name = subject.name.trim();
+  return name.isNotEmpty ? name : '未命名作品';
+}
+
+String? _originalTitle(BangumiSubjectCandidate subject) {
+  final name = subject.name.trim();
+  if (name.isEmpty) return null;
+  return name == _displayTitle(subject) ? null : name;
+}

@@ -27,6 +27,7 @@ import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
 import 'enhancement_center_pane.dart';
 import 'general_update_pane.dart';
+import 'network_settings_pane.dart';
 import 'playback_settings_pane.dart';
 import 'shortcuts_settings_pane.dart';
 
@@ -42,6 +43,7 @@ enum ControlCenterSection {
   danmaku,
   shortcuts,
   library,
+  network,
   updatesAndDiagnostics,
   about,
 }
@@ -54,6 +56,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.video => '视频',
     ControlCenterSection.subtitles => '字幕',
     ControlCenterSection.library => '媒体库与历史',
+    ControlCenterSection.network => '网络与数据源',
     ControlCenterSection.audio => '音频',
     ControlCenterSection.danmaku => '弹幕',
     ControlCenterSection.shortcuts => '操作与快捷键',
@@ -73,6 +76,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.danmaku => '弹幕源 密度 透明度 屏蔽 缓存 代理 离线',
     ControlCenterSection.shortcuts => '鼠标 键盘 快进 快退 热键',
     ControlCenterSection.library => '最近观看 记录 番剧库 封面 备用来源 隐私 重置自动匹配 Bangumi',
+    ControlCenterSection.network => '网络 代理 直连 镜像 Bangumi 缓存',
     ControlCenterSection.updatesAndDiagnostics => '升级 日志 检查更新',
     ControlCenterSection.about => '版本 许可 开源',
   };
@@ -81,6 +85,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.startup => Icons.power_settings_new_rounded,
     ControlCenterSection.video => Icons.ondemand_video_rounded,
     ControlCenterSection.library => Icons.video_library_outlined,
+    ControlCenterSection.network => Icons.public_rounded,
     ControlCenterSection.subtitles => Icons.closed_caption_outlined,
     ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
     ControlCenterSection.playback => Icons.play_circle_outline_rounded,
@@ -664,6 +669,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
               onPressed: widget.onResetMatches),
         ])),
       ]),
+      ControlCenterSection.network => NetworkSettingsPane(
+        onToast: widget.controller.pushToast,
+      ),
       ControlCenterSection.audio => AudioSettingsPane(
         languageSettings: _preferences(PlaybackPage.audio),
         coordinator: widget.controller.audioCoordinator,
@@ -862,6 +870,15 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       } else {
         _updateTemporaryAppearance(
           _temporaryAppearance.value.copyWith(minimalHideTopBar: enabled),
+        );
+      }
+    },
+    onNavLayoutChanged: (layout) {
+      if (store != null) {
+        unawaited(store.setNavLayout(layout));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(navLayout: layout),
         );
       }
     },

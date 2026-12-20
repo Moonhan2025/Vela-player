@@ -40,6 +40,7 @@ class WorkspaceSourcesView extends StatefulWidget {
     this.onPlayPreviewSeries,
     this.onOpenPreviewDrawer,
     this.onViewLibraryForEndpoint,
+    this.onOpenOnlineSources,
   });
 
   final List<WorkspaceSourceEndpointModel> endpoints;
@@ -58,6 +59,7 @@ class WorkspaceSourcesView extends StatefulWidget {
   final ValueChanged<WorkspaceSeriesCardModel>? onPlayPreviewSeries;
   final ValueChanged<WorkspaceSeriesCardModel>? onOpenPreviewDrawer;
   final ValueChanged<String>? onViewLibraryForEndpoint;
+  final VoidCallback? onOpenOnlineSources;
 
   @override
   State<WorkspaceSourcesView> createState() => _WorkspaceSourcesViewState();
@@ -343,6 +345,88 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
               ],
             ),
           ),
+          if (widget.onOpenOnlineSources != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 0, 28, 14),
+              child: Container(
+                key: const ValueKey<String>(
+                  'workspace-sources-online-rules-entry',
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.accentColor.withValues(alpha: 0.10),
+                  borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                  border: Border.all(
+                    color: tokens.accentColor.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.travel_explore_rounded,
+                      size: 22,
+                      color: tokens.accentColor,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          const Text(
+                            '在线播放来源 / 规则仓库',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: VelaTypographyTokens.title,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '支持导入兼容规则或 HTTPS 仓库',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.72),
+                              fontSize: VelaTypographyTokens.label,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>(
+                        'workspace-sources-online-rules-open',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: BorderSide(
+                          color: tokens.accentColor.withValues(alpha: 0.75),
+                        ),
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                        ),
+                      ),
+                      onPressed: widget.onOpenOnlineSources,
+                      icon: const Icon(
+                        Icons.playlist_add_check_rounded,
+                        size: 16,
+                      ),
+                      label: const Text(
+                        '打开在线来源',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),

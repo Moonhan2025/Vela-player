@@ -11,6 +11,9 @@ import 'package:vela_core/vela_core.dart'
     show
         AppRuntimePreferences,
         AppearancePreferences,
+        BangumiSubjectCandidate,
+        CommandPaletteEntry,
+        CommandPaletteEntryKind,
         DanmakuOutboundProxyConfig,
         DanmakuSourceStatusSnapshot,
         DisplayHdrState,
@@ -19,7 +22,8 @@ import 'package:vela_core/vela_core.dart'
         PlaybackStatus,
         SidecarLifecycleState,
         UpdatePhase,
-        VelaVisualTokens;
+        VelaVisualTokens,
+        WorkspaceNavLayout;
 
 import '../app/appearance_store.dart';
 import '../app/shortcut_coordinator.dart';
@@ -27,11 +31,14 @@ import '../app/vela_player_controller.dart';
 import '../config/vela_profile_backup_service.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../media/bangumi_search_client.dart';
+import '../media/webview_media_sniffer.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
 import '../startup/startup_timing.dart';
+import '../storage/sqlite_library_repository.dart';
 import 'appearance_tokens_ext.dart';
 import 'cinema_curtain_transition.dart';
 import 'command_palette_overlay.dart';
@@ -55,6 +62,8 @@ import 'shell/workspace_shell_coordinator.dart';
 import 'vela_startup_splash.dart';
 import 'update_notice.dart';
 import 'vela_toast.dart';
+import 'workspace/stream_local_binding.dart';
+import 'workspace/stream_workspace.dart';
 import 'workspace/workspace.dart';
 
 /// Main Stage 1 desktop player shell hosting the Plan B transparent stage,
@@ -76,6 +85,9 @@ class VelaShellPage extends StatefulWidget {
     this.profileExportPicker,
     this.profileImportPicker,
     this.localDirectoryPicker,
+    this.streamStoreFactory,
+    this.streamRuleJsonPicker,
+    this.onlineDiscoveryHeroLoader,
   });
 
   final VelaPlayerController controller;
@@ -94,6 +106,10 @@ class VelaShellPage extends StatefulWidget {
   final Future<String?> Function()? profileExportPicker;
   final Future<String?> Function()? profileImportPicker;
   final Future<String?> Function()? localDirectoryPicker;
+  final BangumiDiscoveryStore Function()? streamStoreFactory;
+  final Future<List<String>?> Function()? streamRuleJsonPicker;
+  final Future<List<BangumiSubjectCandidate>> Function()?
+      onlineDiscoveryHeroLoader;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
@@ -104,6 +120,12 @@ class _VelaShellPageState extends State<VelaShellPage>
   final GlobalKey _stageKey = GlobalKey();
   final GlobalKey _homeBrandMarkKey = GlobalKey();
   final GlobalKey _topBrandKey = GlobalKey();
+  bool _discoveryTabMounted = false;
+  WorkspaceTab? _detailReturnTab;
+  final StreamWorkspaceController _discoveryStreamController =
+      StreamWorkspaceController();
+  final WebViewPrewarmScheduler _webViewPrewarm = WebViewPrewarmScheduler();
+  final ValueNotifier<int> _streamWorkspaceRefresh = ValueNotifier<int>(0);
   final FocusNode _shellFocusNode = FocusNode();
   final FocusNode _danmakuFocusNode = FocusNode();
 
@@ -186,6 +208,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         controller: widget.controller,
         appearanceStore: _appearance,
         localDirectoryPicker: widget.localDirectoryPicker,
+        onlineDiscoveryHeroLoader: widget.onlineDiscoveryHeroLoader,
       );
 
   late final ShellShortcutDispatcher _shortcutDispatcher =
@@ -211,6 +234,10 @@ class _VelaShellPageState extends State<VelaShellPage>
         onToggleCommandPalette: _toggleCommandPalette,
         onCloseControlCenter: _closeControlCenter,
         onCloseSeriesDrawer: _closeSeriesDrawer,
+        onEscapeStreamWorkspace: () =>
+            !widget.controller.mediaVisible &&
+            _workspaceCoordinator.activeTab == WorkspaceTab.discovery &&
+            _discoveryStreamController.handleEscape(),
         onToggleDiagnosticsCenter: _toggleDiagnosticsCenter,
         onCloseOsdPopover: _osdPopover.close,
         onCloseEpisodeQueue: _closeEpisodeQueue,
@@ -311,6 +338,11 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (!mounted) return;
       _syncImeWithFocus();
       _workspaceCoordinator.scheduleInitialSync();
+      if (widget.controller.webViewPrewarmAllowed &&
+          Platform.isWindows &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        _webViewPrewarm.schedule(widget.controller.prewarmWebView);
+      }
       if (_splashDone) unawaited(_warnIfStorageIsTemporary());
       unawaited(widget.controller.danmakuBlockRuleStore.load());
       if (_splashDone && widget.startupArgs.isEmpty) {
@@ -523,6 +555,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     widget.controller.skipSuggestionListenable
         .removeListener(_onSkipSuggestionChanged);
     widget.controller.cancelHoldCompare();
+    _webViewPrewarm.cancel();
     _osdHideTimer?.cancel();
     _osdVisible.dispose();
     _homeCovers.dispose();
@@ -535,6 +568,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _frameClock.dispose();
     _curtainSuppressesLoading.dispose();
     _mediaVisibleNotifier.dispose();
+    _streamWorkspaceRefresh.dispose();
     _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
     _danmakuFocusNode.dispose();
@@ -788,7 +822,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     _syncFrameTicker();
     final visibilityChanged = mediaVisible != _lastMediaVisible;
-    if (visibilityChanged && !mediaVisible) _workspaceCoordinator.resumeHomeMedia();
+    if (visibilityChanged && !mediaVisible) {
+      _workspaceCoordinator.resumeHomeMedia();
+      unawaited(_workspaceCoordinator.refresh());
+      if (_discoveryTabMounted) {
+        _streamWorkspaceRefresh.value++;
+      }
+    }
     if (mediaVisible != _lastMediaVisible || isPlaying != _lastIsPlaying) {
       _lastMediaVisible = mediaVisible;
       _lastIsPlaying = isPlaying;
@@ -1086,6 +1126,121 @@ class _VelaShellPageState extends State<VelaShellPage>
       _shellFocusNode.requestFocus();
     }
   }
+
+  void _openDiscoveryTab() {
+    if (widget.controller.mediaVisible) return;
+    _clearAltModifierAndSelection();
+    _shortcutDispatcher.cancelHeldShortcuts();
+    _osdPopover.close();
+    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+      _dismissTextInput();
+    }
+    _workspaceCoordinator.closeDrawer();
+    _discoveryTabMounted = true;
+    _workspaceCoordinator.selectTab(WorkspaceTab.discovery);
+  }
+
+  void _openDiscoverySubject(BangumiSubjectCandidate subject) {
+    if (widget.controller.mediaVisible) return;
+    final currentTab = _workspaceCoordinator.activeTab;
+    _detailReturnTab =
+        (currentTab == WorkspaceTab.home || currentTab == WorkspaceTab.library)
+            ? currentTab
+            : null;
+    _discoveryStreamController.openSubject(subject);
+    _openDiscoveryTab();
+  }
+
+  void _handleDiscoveryWorkBack() {
+    final returnTab = _detailReturnTab;
+    _detailReturnTab = null;
+    if (returnTab != null &&
+        returnTab != WorkspaceTab.discovery &&
+        _workspaceCoordinator.activeTab == WorkspaceTab.discovery) {
+      _workspaceCoordinator.selectTab(returnTab);
+    }
+  }
+
+  void _openOnlineSourcesSegment() {
+    if (widget.controller.mediaVisible) return;
+    _clearAltModifierAndSelection();
+    _shortcutDispatcher.cancelHeldShortcuts();
+    _osdPopover.close();
+    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+      _dismissTextInput();
+    }
+    _workspaceCoordinator.closeDrawer();
+    _workspaceCoordinator.selectSourcesSegment(WorkspaceSourcesSegment.online);
+    _workspaceCoordinator.selectTab(WorkspaceTab.sources);
+  }
+
+  static const List<CommandPaletteEntry> _streamPaletteEntries =
+      <CommandPaletteEntry>[
+        CommandPaletteEntry(
+          id: 'stream:discovery',
+          kind: CommandPaletteEntryKind.recentWatch,
+          title: '发现 / 在线番剧',
+          subtitle: '打开在线番剧发现与系列指南',
+          keywords: <String>['发现', '在线', '番剧', 'stream', 'discover'],
+        ),
+        CommandPaletteEntry(
+          id: 'stream:rules',
+          kind: CommandPaletteEntryKind.controlCenterSection,
+          title: '播放来源设置（导入规则/仓库）',
+          subtitle: '导入兼容规则或 HTTPS 仓库',
+          keywords: <String>[
+            '播放来源',
+            '规则',
+            '仓库',
+            'HTTPS',
+            'Kazumi',
+            'stream',
+            'rules',
+          ],
+        ),
+      ];
+
+  void _handleStreamPaletteEntry(CommandPaletteEntry entry) {
+    if (entry.id == 'stream:discovery') {
+      _openDiscoveryTab();
+    } else if (entry.id == 'stream:rules') {
+      _openOnlineSourcesSegment();
+    }
+  }
+
+  Future<SqliteLibraryRepository?> _resolveStreamRepository() async {
+    final library = widget.controller.library;
+    if (library == null) return null;
+    return library.resolveRepository();
+  }
+
+  StreamLocalBinding get _streamLocalBinding =>
+      StreamLocalBinding(workspaceLibrary: widget.controller.workspaceLibrary);
+
+  Widget _buildOnlineSourcesWorkspace(BuildContext context) => StreamWorkspace(
+    key: const ValueKey<String>('stream-workspace-rules'),
+    initialDestination: StreamWorkspaceDestination.rules,
+    embedded: true,
+    repositoryResolver: _resolveStreamRepository,
+    storeFactory: widget.streamStoreFactory,
+    pickRuleJsonFiles: widget.streamRuleJsonPicker,
+    localBinding: _streamLocalBinding,
+    webViewChallengeListenable: widget
+        .controller
+        .streamPlaybackSession
+        .streamWebViewChallenge,
+    onOpenWebViewChallenge: () => unawaited(
+      widget.controller.streamPlaybackSession.openStreamWebViewChallenge(),
+    ),
+    onCancelWebViewChallenge: () =>
+        widget.controller.cancelPendingStreamPlay(),
+    playPhaseListenable: widget
+        .controller
+        .streamPlaybackSession
+        .streamPlayPhase,
+    onCancelPlayPhase: () => widget.controller.cancelPendingStreamPlay(),
+    returnRefreshListenable: _streamWorkspaceRefresh,
+  );
 
   /// Opens the centered "Vela 控制中心" on [section].
   ///
@@ -1441,6 +1596,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     return ListenableBuilder(
       listenable: ctrl,
       builder: (context, _) {
+
         _scheduleStageSync();
         return Focus(
           focusNode: _shellFocusNode,
@@ -1461,90 +1617,63 @@ class _VelaShellPageState extends State<VelaShellPage>
                     ),
                   ),
                 ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: ctrl.mediaVisible
-                      ? ValueListenableBuilder<bool>(
-                          valueListenable: _osdVisible,
-                          child: CustomTitleBar(
-                            controller: ctrl,
-                            onBlankTap: () => _osdPopover.close(),
-                            onBarHover: _bumpOsdVisibility,
-                            onOpenInAppUpdate: () => _openControlCenter(
-                              ControlCenterSection.updatesAndDiagnostics,
-                            ),
-                          ),
-                          builder: (context, visible, titleBar) {
-                            final show = visible || !ctrl.mediaVisible;
-                            return IgnorePointer(
-                              key: const ValueKey<String>(
-                                'shell-title-bar-hit',
-                              ),
-                              ignoring: !show,
-                              child: AnimatedSlide(
-                                offset: show
-                                    ? Offset.zero
-                                    : const Offset(0, -1.1),
-                                duration: const Duration(milliseconds: 220),
-                                curve: Curves.easeOutCubic,
-                                child: AnimatedOpacity(
-                                  key: const ValueKey<String>(
-                                    'shell-title-bar-opacity',
-                                  ),
-                                  opacity: show ? 1.0 : 0.0,
-                                  duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeOutCubic,
-                                  child: titleBar,
-                                ),
-                              ),
-                            );
-                          },
-                        )
-                      : ValueListenableBuilder<AppearancePreferences>(
-                          valueListenable: _appearance.preferencesListenable,
-                          builder: (context, appearance, _) => ListenableBuilder(
-                            listenable: _workspaceCoordinator,
-                            builder: (context, _) => WorkspaceTopBar(
-                              activeTab: _workspaceCoordinator.activeTab,
-                              brandTarget: _topBrandKey,
-                              hideBrand: !_splashDone && !appearance.minimalHideTopBar &&
-                                  (ctrl.library != null || ctrl.workspaceLibrary.currentRepository != null),
-                              onTabSelected: _workspaceCoordinator.selectTab,
-                              onSearchTap: _openCommandPalette,
-                              onImportTap: () => unawaited(
-                                _workspaceCoordinator.openImportDialog(context),
-                              ),
-                              onOpenSettings: () => _openControlCenter(
-                                ControlCenterSection.playback,
-                              ),
-                              onBeginWindowDrag: () =>
-                                  unawaited(ctrl.beginWindowDrag()),
-                              onMinimizeWindow: () =>
-                                  unawaited(ctrl.minimizeWindow()),
-                              onToggleMaximize: () =>
-                                  unawaited(ctrl.toggleMaximizeWindow()),
-                              onCloseWindow: () =>
-                                  unawaited(ctrl.closeWindow()),
-                              isMaximized: ctrl.windowState.isMaximized,
-                              isFullscreen: ctrl.windowState.isFullscreen,
-                              minimalHideTopBar: appearance.minimalHideTopBar,
-                            ),
-                          ),
+                if (ctrl.mediaVisible)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _osdVisible,
+                      child: CustomTitleBar(
+                        controller: ctrl,
+                        onBlankTap: () => _osdPopover.close(),
+                        onBarHover: _bumpOsdVisibility,
+                        onOpenInAppUpdate: () => _openControlCenter(
+                          ControlCenterSection.updatesAndDiagnostics,
                         ),
-                ),
+                      ),
+                      builder: (context, visible, titleBar) {
+                        final show = visible || !ctrl.mediaVisible;
+                        return IgnorePointer(
+                          key: const ValueKey<String>('shell-title-bar-hit'),
+                          ignoring: !show,
+                          child: AnimatedSlide(
+                            offset: show ? Offset.zero : const Offset(0, -1.1),
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            child: AnimatedOpacity(
+                              key: const ValueKey<String>(
+                                'shell-title-bar-opacity',
+                              ),
+                              opacity: show ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              child: titleBar,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 if (!ctrl.mediaVisible)
                   Positioned.fill(
+                    key: const ValueKey<String>('shell-series-drawer-host'),
                     child: ListenableBuilder(
-                      listenable: _workspaceCoordinator,
+                      listenable: Listenable.merge(<Listenable>[
+                        _workspaceCoordinator,
+                        _appearance.preferencesListenable,
+                      ]),
                       builder: (context, _) => Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
                           WorkspaceSeriesDrawer(
                             isOpen: _workspaceCoordinator.isDrawerOpen,
                             model: _workspaceCoordinator.drawerModel,
-                            topOffset: WorkspaceTopBar.barHeight,
+                            topOffset:
+                                _appearance.preferences.navLayout ==
+                                    WorkspaceNavLayout.sidebar
+                                ? WorkspaceWindowChromeStrip.barHeight
+                                : WorkspaceTopBar.barHeight,
                             closeOnEscape:
                                 !_commandPaletteOpen && !_controlCenterOpen,
                             onClose: _closeSeriesDrawer,
@@ -1589,9 +1718,222 @@ class _VelaShellPageState extends State<VelaShellPage>
                       ),
                     ),
                   ),
-                // Centered split control centre (M5a). Mounted above the whole
-                // stage/title bar instead of the old right-hand drawers; it
-                // owns its own focus scope and is the single settings entry.
+                // Embedded "发现" tab host: lazily mounted on first visit and
+                // kept alive across tab switches and playback (TickerMode off
+                // whenever inactive or mediaVisible == true).
+                Positioned.fill(
+                  key: const ValueKey<String>('shell-discovery-workspace-host'),
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge(<Listenable>[
+                      _workspaceCoordinator,
+                      _appearance.preferencesListenable,
+                    ]),
+                    builder: (context, _) {
+                      final discoveryActive = !ctrl.mediaVisible &&
+                          _workspaceCoordinator.activeTab ==
+                              WorkspaceTab.discovery;
+                      if (discoveryActive) {
+                        _discoveryTabMounted = true;
+                      }
+                      if (!_discoveryTabMounted) {
+                        return const SizedBox.shrink();
+                      }
+                      final prefs = _appearance.preferences;
+                      final isSidebar =
+                          prefs.navLayout == WorkspaceNavLayout.sidebar;
+                      final tokens = VelaVisualTokens.fromPreferences(prefs);
+                      final streamWidget = StreamWorkspace(
+                        key: const ValueKey<String>(
+                          'stream-workspace-discovery',
+                        ),
+                        initialDestination:
+                            StreamWorkspaceDestination.discovery,
+                        embedded: true,
+                        topSafeInset: isSidebar
+                            ? WorkspaceWindowChromeStrip.barHeight
+                            : 0.0,
+                        controller: _discoveryStreamController,
+                        onWorkBack: _handleDiscoveryWorkBack,
+                        onOpenOnlineSources: _openOnlineSourcesSegment,
+                        repositoryResolver: _resolveStreamRepository,
+                        storeFactory: widget.streamStoreFactory,
+                        pickRuleJsonFiles: widget.streamRuleJsonPicker,
+                        localBinding: _streamLocalBinding,
+                        onPlayIntent: (intent) async {
+                          await widget.controller.openStreamPlay(intent);
+                        },
+                        onPlayLocalTarget: (target) async {
+                          await widget.controller.openLogicalEpisode(
+                            target.logicalEpisodeKey,
+                            preferredSource: target.source,
+                          );
+                        },
+                        webViewChallengeListenable: widget
+                            .controller
+                            .streamPlaybackSession
+                            .streamWebViewChallenge,
+                        onOpenWebViewChallenge: () => unawaited(
+                          widget.controller.streamPlaybackSession
+                              .openStreamWebViewChallenge(),
+                        ),
+                        onCancelWebViewChallenge: () =>
+                            widget.controller.cancelPendingStreamPlay(),
+                        playPhaseListenable: widget
+                            .controller
+                            .streamPlaybackSession
+                            .streamPlayPhase,
+                        onCancelPlayPhase: () =>
+                            widget.controller.cancelPendingStreamPlay(),
+                        returnRefreshListenable: _streamWorkspaceRefresh,
+                        onFavoritesChanged: () =>
+                            unawaited(_workspaceCoordinator.refresh()),
+                      );
+                      return Offstage(
+                        key: const ValueKey<String>('stream-workspace-host'),
+                        offstage: !discoveryActive,
+                        child: TickerMode(
+                          enabled: discoveryActive,
+                          child: isSidebar
+                              ? Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: WorkspaceSidebar.barWidth,
+                                  ),
+                                  child: ColoredBox(
+                                    color: tokens.oledPureBlack
+                                        ? Colors.black
+                                        : const Color(0xFF0F1117),
+                                    child: streamWidget,
+                                  ),
+                                )
+                              : Padding(
+                                  padding: EdgeInsets.only(
+                                    top: prefs.minimalHideTopBar
+                                        ? 0
+                                        : WorkspaceTopBar.barHeight,
+                                  ),
+                                  child: streamWidget,
+                                ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                if (!ctrl.mediaVisible)
+                  Positioned.fill(
+                    child: ValueListenableBuilder<AppearancePreferences>(
+                      valueListenable: _appearance.preferencesListenable,
+                      builder: (context, appearance, _) {
+                        void handleTabSelected(WorkspaceTab tab) {
+                          _detailReturnTab = null;
+                          if (_workspaceCoordinator.activeTab ==
+                                  WorkspaceTab.discovery &&
+                              tab != WorkspaceTab.discovery &&
+                              !ctrl.mediaVisible) {
+                            widget.controller.cancelPendingStreamPlay();
+                          }
+                          if (tab == WorkspaceTab.discovery) {
+                            _discoveryTabMounted = true;
+                          }
+                          _workspaceCoordinator.selectTab(tab);
+                        }
+
+                        final hideBrand =
+                            !_splashDone &&
+                            !appearance.minimalHideTopBar &&
+                            (ctrl.library != null ||
+                                ctrl.workspaceLibrary.currentRepository !=
+                                    null);
+                        if (appearance.navLayout ==
+                            WorkspaceNavLayout.sidebar) {
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                bottom: 0,
+                                width: WorkspaceSidebar.barWidth,
+                                child: ListenableBuilder(
+                                  listenable: _workspaceCoordinator,
+                                  builder: (context, _) => WorkspaceSidebar(
+                                    activeTab: _workspaceCoordinator.activeTab,
+                                    brandTarget: _topBrandKey,
+                                    hideBrand: hideBrand,
+                                    onTabSelected: handleTabSelected,
+                                    onSearchTap: _openCommandPalette,
+                                    onOpenSettings: () => _openControlCenter(
+                                      ControlCenterSection.playback,
+                                    ),
+                                    onBeginWindowDrag: () =>
+                                        unawaited(ctrl.beginWindowDrag()),
+                                    onToggleMaximize: () =>
+                                        unawaited(ctrl.toggleMaximizeWindow()),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 0,
+                                left: WorkspaceSidebar.barWidth,
+                                right: 0,
+                                child: WorkspaceWindowChromeStrip(
+                                  onBeginWindowDrag: () =>
+                                      unawaited(ctrl.beginWindowDrag()),
+                                  onMinimizeWindow: () =>
+                                      unawaited(ctrl.minimizeWindow()),
+                                  onToggleMaximize: () =>
+                                      unawaited(ctrl.toggleMaximizeWindow()),
+                                  onCloseWindow: () =>
+                                      unawaited(ctrl.closeWindow()),
+                                  isMaximized: ctrl.windowState.isMaximized,
+                                  isFullscreen: ctrl.windowState.isFullscreen,
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: <Widget>[
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: ListenableBuilder(
+                                listenable: _workspaceCoordinator,
+                                builder: (context, _) => WorkspaceTopBar(
+                                  activeTab: _workspaceCoordinator.activeTab,
+                                  brandTarget: _topBrandKey,
+                                  hideBrand: hideBrand,
+                                  onTabSelected: handleTabSelected,
+                                  onSearchTap: _openCommandPalette,
+                                  onImportTap: () => unawaited(
+                                    _workspaceCoordinator.openImportDialog(
+                                      context,
+                                    ),
+                                  ),
+                                  onOpenSettings: () => _openControlCenter(
+                                    ControlCenterSection.playback,
+                                  ),
+                                  onBeginWindowDrag: () =>
+                                      unawaited(ctrl.beginWindowDrag()),
+                                  onMinimizeWindow: () =>
+                                      unawaited(ctrl.minimizeWindow()),
+                                  onToggleMaximize: () =>
+                                      unawaited(ctrl.toggleMaximizeWindow()),
+                                  onCloseWindow: () =>
+                                      unawaited(ctrl.closeWindow()),
+                                  isMaximized: ctrl.windowState.isMaximized,
+                                  isFullscreen: ctrl.windowState.isFullscreen,
+                                  minimalHideTopBar:
+                                      appearance.minimalHideTopBar,
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
                 if (_controlCenterOpen)
                   Positioned.fill(
                     child: NotificationListener<PreviewUpdateRequest>(
@@ -1692,6 +2034,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         ctrl,
                         seriesItems: _workspaceCoordinator.paletteSeries,
                         sourceItems: _workspaceCoordinator.paletteSources,
+                        extraEntries: _streamPaletteEntries,
                       ),
                       onSelected: (entry) => handleShellCommandPaletteSelected(
                         controller: ctrl,
@@ -1707,6 +2050,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                             endpointId,
                           ),
                         ),
+                        onUnhandledEntry: _handleStreamPaletteEntry,
                       ),
                       onClose: _closeCommandPalette,
                     ),
@@ -1806,6 +2150,8 @@ class _VelaShellPageState extends State<VelaShellPage>
               onOpenCommandPalette: _openCommandPalette,
               onImportTap: () =>
                   unawaited(_workspaceCoordinator.openImportDialog(context)),
+              onOpenDiscoverySubject: _openDiscoverySubject,
+              onlineSourcesBuilder: _buildOnlineSourcesWorkspace,
             );
           },
           playbackBuilder: (context) => _buildPlaybackStage(ctrl),

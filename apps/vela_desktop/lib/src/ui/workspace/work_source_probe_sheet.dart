@@ -1,0 +1,837 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../../media/remote/auth/stream_transport.dart';
+import '../../media/stream_rule_adapter.dart';
+import '../../media/stream_source_probe_pool.dart';
+import '../appearance_tokens_ext.dart';
+import '../control_center/control_center_widgets.dart';
+
+/// Selected work item payload emitted when the user taps play on a probed
+/// source item inside [WorkSourceProbeSheet].
+@immutable
+final class WorkSourceProbePlaySelection {
+  const WorkSourceProbePlaySelection({
+    required this.ruleId,
+    required this.ruleName,
+    required this.keyword,
+    required this.workIndex,
+    required this.item,
+  });
+
+  final String ruleId;
+  final String ruleName;
+  final String keyword;
+  final int workIndex;
+  final StreamRuleSearchItem item;
+}
+
+typedef WorkSourceProbePlayCallback =
+    void Function(WorkSourceProbePlaySelection selection);
+
+typedef WorkSourceProbeSetPreferredCallback =
+    Future<void> Function(String ruleId, String ruleName);
+
+enum _SourceRowMenuAction { setPreferred, retryRule }
+
+/// Centered modal sheet aggregating live multi-source search results for a
+/// work detail page.
+class WorkSourceProbeSheet extends StatefulWidget {
+  const WorkSourceProbeSheet({
+    super.key,
+    required this.workTitle,
+    required this.rules,
+    required this.keywords,
+    required this.probePool,
+    required this.onPlayItem,
+    this.initialCachedResults,
+    this.onResultsUpdated,
+    this.onSetPreferredRule,
+    this.preferredRuleId,
+  });
+
+  final String workTitle;
+  final List<CompiledStreamRule> rules;
+  final List<String> keywords;
+  final StreamSourceProbePool probePool;
+  final WorkSourceProbePlayCallback onPlayItem;
+  final Map<String, StreamSourceProbeUpdate>? initialCachedResults;
+  final ValueChanged<Map<String, StreamSourceProbeUpdate>>? onResultsUpdated;
+  final WorkSourceProbeSetPreferredCallback? onSetPreferredRule;
+  final String? preferredRuleId;
+
+  @override
+  State<WorkSourceProbeSheet> createState() => _WorkSourceProbeSheetState();
+}
+
+class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
+  final Map<String, StreamSourceProbeUpdate> _results =
+      <String, StreamSourceProbeUpdate>{};
+  final Set<String> _expandedRuleIds = <String>{};
+  final Set<String> _manuallyToggledRuleIds = <String>{};
+
+  StreamRequestCancellation? _cancellation;
+  StreamSubscription<StreamSourceProbeUpdate>? _subscription;
+  final Map<String, StreamRequestCancellation> _singleCancellations =
+      <String, StreamRequestCancellation>{};
+  String? _preferredRuleId;
+  bool _autoExpandedFirstHit = false;
+  late final TextEditingController _searchController;
+  late List<String> _activeKeywords;
+  bool _usingManualQuery = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _preferredRuleId = widget.preferredRuleId;
+    _searchController = TextEditingController(text: widget.workTitle);
+    _activeKeywords = List<String>.of(widget.keywords);
+    final cached = widget.initialCachedResults;
+    if (cached != null && _cacheCoversRules(cached)) {
+      for (var i = 0; i < widget.rules.length; i++) {
+        final rule = widget.rules[i];
+        final entry = cached[rule.document.id];
+        if (entry != null) {
+          _results[rule.document.id] = entry;
+        }
+      }
+      _maybeAutoExpandFirstHit();
+    } else {
+      _startProbeAll();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelAllInFlight();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _submitManualSearch() {
+    final trimmed = _searchController.text.trim();
+    if (trimmed.isEmpty) {
+      _usingManualQuery = false;
+      _activeKeywords = List<String>.of(widget.keywords);
+    } else {
+      _usingManualQuery = true;
+      _activeKeywords = <String>[trimmed];
+    }
+    _startProbeAll();
+  }
+
+  bool _cacheCoversRules(Map<String, StreamSourceProbeUpdate> cached) {
+    if (widget.rules.isEmpty) return cached.isEmpty;
+    for (final rule in widget.rules) {
+      final entry = cached[rule.document.id];
+      if (entry == null || !entry.isDone) return false;
+    }
+    return true;
+  }
+
+  void _cancelAllInFlight() {
+    _cancellation?.cancel();
+    _cancellation = null;
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+    for (final cancel in _singleCancellations.values) {
+      cancel.cancel();
+    }
+    _singleCancellations.clear();
+  }
+
+  void _notifyCache() {
+    if (_usingManualQuery) return;
+    widget.onResultsUpdated?.call(
+      Map<String, StreamSourceProbeUpdate>.unmodifiable(_results),
+    );
+  }
+
+  void _startProbeAll() {
+    _cancelAllInFlight();
+    _results.clear();
+    _expandedRuleIds.clear();
+    _manuallyToggledRuleIds.clear();
+    _autoExpandedFirstHit = false;
+
+    for (var i = 0; i < widget.rules.length; i++) {
+      final rule = widget.rules[i];
+      _results[rule.document.id] = StreamSourceProbeUpdate(
+        ruleId: rule.document.id,
+        ruleName: _ruleDisplayName(rule),
+        ruleVersion: rule.document.version,
+        priorityIndex: i,
+        status: StreamSourceProbeStatus.probing,
+      );
+    }
+
+    if (widget.rules.isEmpty) {
+      if (mounted) setState(() {});
+      _notifyCache();
+      return;
+    }
+
+    final cancel = StreamRequestCancellation();
+    _cancellation = cancel;
+    final stream = widget.probePool.probeAll(
+      rules: widget.rules,
+      keywords: _activeKeywords,
+      cancellation: cancel,
+    );
+    _subscription = stream.listen(
+      (update) {
+        if (!mounted || cancel.isCancelled) return;
+        setState(() {
+          _results[update.ruleId] = update;
+          _maybeAutoExpandFirstHit();
+        });
+        _notifyCache();
+      },
+      onDone: () {
+        if (!mounted || cancel.isCancelled) return;
+        setState(() {});
+        _notifyCache();
+      },
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _retrySingleRule(CompiledStreamRule rule, int priorityIndex) async {
+    final ruleId = rule.document.id;
+    _singleCancellations.remove(ruleId)?.cancel();
+    final cancel = StreamRequestCancellation();
+    _singleCancellations[ruleId] = cancel;
+
+    setState(() {
+      _results[ruleId] = StreamSourceProbeUpdate(
+        ruleId: ruleId,
+        ruleName: _ruleDisplayName(rule),
+        ruleVersion: rule.document.version,
+        priorityIndex: priorityIndex,
+        status: StreamSourceProbeStatus.probing,
+      );
+    });
+
+    final update = await widget.probePool.probeSingle(
+      rule,
+      keywords: _activeKeywords,
+      priorityIndex: priorityIndex,
+      cancellation: cancel,
+    );
+    if (!mounted || cancel.isCancelled) return;
+    _singleCancellations.remove(ruleId);
+    setState(() {
+      _results[ruleId] = update;
+      _maybeAutoExpandFirstHit();
+    });
+    _notifyCache();
+  }
+
+  void _maybeAutoExpandFirstHit() {
+    if (_autoExpandedFirstHit) return;
+    final sorted = _sortedUpdates();
+    for (final update in sorted) {
+      if (update.status == StreamSourceProbeStatus.hit &&
+          update.items.isNotEmpty) {
+        if (!_manuallyToggledRuleIds.contains(update.ruleId)) {
+          _expandedRuleIds.add(update.ruleId);
+        }
+        _autoExpandedFirstHit = true;
+        break;
+      }
+    }
+  }
+
+  List<StreamSourceProbeUpdate> _sortedUpdates() {
+    final list = _results.values.toList(growable: false)
+      ..sort(compareStreamSourceProbeUpdates);
+    return list;
+  }
+
+  void _toggleExpanded(String ruleId) {
+    setState(() {
+      _manuallyToggledRuleIds.add(ruleId);
+      if (_expandedRuleIds.contains(ruleId)) {
+        _expandedRuleIds.remove(ruleId);
+      } else {
+        _expandedRuleIds.add(ruleId);
+      }
+    });
+  }
+
+  void _handleSelectPlayItem(
+    StreamSourceProbeUpdate update,
+    int workIndex,
+    StreamRuleSearchItem item,
+  ) {
+    final keyword = update.matchedKeyword?.trim();
+    final fallbackKeyword = _activeKeywords.isNotEmpty
+        ? _activeKeywords.first.trim()
+        : widget.workTitle.trim();
+    final effectiveKeyword = (keyword != null && keyword.isNotEmpty)
+        ? keyword
+        : fallbackKeyword;
+    _cancelAllInFlight();
+    Navigator.of(context).pop();
+    widget.onPlayItem(
+      WorkSourceProbePlaySelection(
+        ruleId: update.ruleId,
+        ruleName: update.ruleName,
+        keyword: effectiveKeyword,
+        workIndex: workIndex,
+        item: item,
+      ),
+    );
+  }
+
+  Future<void> _handleSetPreferred(String ruleId, String ruleName) async {
+    setState(() => _preferredRuleId = ruleId);
+    final callback = widget.onSetPreferredRule;
+    if (callback != null) {
+      await callback(ruleId, ruleName);
+    }
+  }
+
+  CompiledStreamRule? _findRule(String ruleId) {
+    for (final rule in widget.rules) {
+      if (rule.document.id == ruleId) return rule;
+    }
+    return null;
+  }
+
+  static String _ruleDisplayName(CompiledStreamRule rule) {
+    final name = rule.document.name.trim();
+    return name.isEmpty ? rule.document.id : name;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final viewport = MediaQuery.sizeOf(context);
+    final maxHeight = (viewport.height * 0.75).clamp(320.0, 680.0);
+    final sorted = _sortedUpdates();
+    final totalSources = widget.rules.length;
+    final doneSources = sorted.where((item) => item.isDone).length;
+    final totalItems = sorted.fold<int>(
+      0,
+      (sum, item) => sum + item.items.length,
+    );
+    final isProbing = totalSources > 0 && doneSources < totalSources;
+
+    final subtitle = isProbing
+        ? '$totalSources 个来源 · $totalItems 个结果 · 检索中 $doneSources/$totalSources'
+        : '$totalSources 个来源 · $totalItems 个结果';
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: viewport.width < 560 ? 300 : 520,
+          maxWidth: 560,
+          maxHeight: maxHeight,
+        ),
+        child: Container(
+          key: const ValueKey<String>('work-source-probe-sheet'),
+          decoration: BoxDecoration(
+            color: tokens.overlaySurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+            border: tokens.overlayBorder,
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _buildHeader(tokens, subtitle, isProbing),
+              _buildSearchBar(tokens),
+              if (isProbing)
+                LinearProgressIndicator(
+                  minHeight: 2,
+                  value: totalSources == 0 ? null : doneSources / totalSources,
+                  color: tokens.accentColor,
+                  backgroundColor: Colors.white10,
+                )
+              else
+                Divider(height: 1, color: tokens.hairlineBorderColor),
+              Flexible(
+                child: sorted.isEmpty
+                    ? _buildEmptyState()
+                    : ListView.separated(
+                        key: const ValueKey<String>('work-source-probe-list'),
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                        itemCount: sorted.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          return _buildSourceRow(tokens, sorted[index]);
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchBar(VelaVisualTokens tokens) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: SizedBox(
+              height: 36,
+              child: TextField(
+                key: const ValueKey<String>('work-source-probe-search-input'),
+                controller: _searchController,
+                textInputAction: TextInputAction.search,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _submitManualSearch(),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                ),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: '输入关键词重新检索源站…',
+                  hintStyle: const TextStyle(
+                    color: Colors.white38,
+                    fontSize: 12.5,
+                  ),
+                  filled: true,
+                  fillColor: Colors.white.withValues(alpha: 0.05),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  prefixIcon: const Icon(
+                    Icons.search_rounded,
+                    size: 16,
+                    color: Colors.white54,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  suffixIcon: _searchController.text.isEmpty
+                      ? null
+                      : IconButton(
+                          key: const ValueKey<String>(
+                            'work-source-probe-search-clear',
+                          ),
+                          tooltip: '清空关键词',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            size: 15,
+                            color: Colors.white54,
+                          ),
+                        ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    borderSide: BorderSide(color: tokens.hairlineBorderColor),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    borderSide: BorderSide(
+                      color: tokens.accentColor.withValues(alpha: 0.72),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            height: 36,
+            child: FilledButton(
+              key: const ValueKey<String>('work-source-probe-search-submit'),
+              onPressed: _submitManualSearch,
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.accentColor,
+                foregroundColor: tokens.onAccentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                ),
+              ),
+              child: const Text(
+                '搜索',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeader(
+    VelaVisualTokens tokens,
+    String subtitle,
+    bool isProbing,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  '播放来源',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: <Widget>[
+                    if (isProbing) ...<Widget>[
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: tokens.accentColor,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        subtitle,
+                        key: const ValueKey<String>(
+                          'work-source-probe-subtitle',
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: controlCenterSecondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const ValueKey<String>('work-source-probe-refresh'),
+            tooltip: '重新检索',
+            icon: const Icon(Icons.refresh_rounded, size: 19),
+            color: Colors.white70,
+            onPressed: _startProbeAll,
+          ),
+          IconButton(
+            key: const ValueKey<String>('work-source-probe-close'),
+            tooltip: '关闭',
+            icon: const Icon(Icons.close_rounded, size: 19),
+            color: Colors.white70,
+            onPressed: () {
+              _cancelAllInFlight();
+              Navigator.of(context).pop();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+      child: Text(
+        '尚未启用任何在线播放来源规则，请先在播放来源设置中导入并启用规则。',
+        textAlign: TextAlign.center,
+        style: controlCenterSecondaryText,
+      ),
+    );
+  }
+
+  Widget _buildSourceRow(
+    VelaVisualTokens tokens,
+    StreamSourceProbeUpdate update,
+  ) {
+    final hasItems =
+        update.status == StreamSourceProbeStatus.hit && update.items.isNotEmpty;
+    final isExpanded = hasItems && _expandedRuleIds.contains(update.ruleId);
+    final isPreferred = _preferredRuleId == update.ruleId;
+
+    return Container(
+      key: ValueKey<String>('work-source-probe-row-${update.ruleId}'),
+      decoration: BoxDecoration(
+        color: tokens.insetSurfaceColor,
+        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+        border: Border.all(
+          color: hasItems
+              ? tokens.accentColor.withValues(alpha: 0.28)
+              : tokens.hairlineBorderColor,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('work-source-probe-header-${update.ruleId}'),
+            onTap: hasItems ? () => _toggleExpanded(update.ruleId) : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            update.ruleName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (isPreferred) ...<Widget>[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accentColor.withValues(alpha: 0.18),
+                              borderRadius:
+                                  VelaVisualTokensFlutterX.badgeRadius,
+                            ),
+                            child: Text(
+                              '偏好',
+                              style: TextStyle(
+                                color: tokens.accentColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _buildStatusBadge(tokens, update),
+                  const SizedBox(width: 4),
+                  Icon(
+                    isExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: hasItems ? Colors.white70 : Colors.white24,
+                  ),
+                  PopupMenuButton<_SourceRowMenuAction>(
+                    key: ValueKey<String>(
+                      'work-source-probe-menu-${update.ruleId}',
+                    ),
+                    tooltip: '更多操作',
+                    icon: const Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: Colors.white60,
+                    ),
+                    color: tokens.surfaceColor,
+                    onSelected: (action) {
+                      switch (action) {
+                        case _SourceRowMenuAction.setPreferred:
+                          unawaited(
+                            _handleSetPreferred(update.ruleId, update.ruleName),
+                          );
+                          break;
+                        case _SourceRowMenuAction.retryRule:
+                          final rule = _findRule(update.ruleId);
+                          if (rule != null) {
+                            unawaited(
+                              _retrySingleRule(rule, update.priorityIndex),
+                            );
+                          }
+                          break;
+                      }
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<_SourceRowMenuAction>>[
+                      const PopupMenuItem<_SourceRowMenuAction>(
+                        value: _SourceRowMenuAction.setPreferred,
+                        child: Text(
+                          '设为本作品偏好来源',
+                          style: TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                      ),
+                      const PopupMenuItem<_SourceRowMenuAction>(
+                        value: _SourceRowMenuAction.retryRule,
+                        child: Text(
+                          '重新检索该源',
+                          style: TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (isExpanded) ...<Widget>[
+            Divider(height: 1, color: tokens.hairlineBorderColor),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (var i = 0; i < update.items.length; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(height: 6),
+                    _buildWorkItemCard(tokens, update, i, update.items[i]),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusBadge(
+    VelaVisualTokens tokens,
+    StreamSourceProbeUpdate update,
+  ) {
+    switch (update.status) {
+      case StreamSourceProbeStatus.hit:
+        return Text(
+          '${update.items.length} 个结果',
+          style: TextStyle(
+            color: tokens.accentColor,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        );
+      case StreamSourceProbeStatus.probing:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 11,
+              height: 11,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: Colors.white54,
+              ),
+            ),
+            const SizedBox(width: 5),
+            const Text(
+              '检索中…',
+              style: TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+          ],
+        );
+      case StreamSourceProbeStatus.empty:
+        return const Text(
+          '无结果',
+          style: TextStyle(color: Colors.white38, fontSize: 12),
+        );
+      case StreamSourceProbeStatus.failed:
+        final reason = update.failureReason?.trim();
+        final label = (reason == null || reason.isEmpty)
+            ? '检索失败'
+            : '检索失败 · $reason';
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 180),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kControlCenterWarning, fontSize: 12),
+          ),
+        );
+    }
+  }
+
+  Widget _buildWorkItemCard(
+    VelaVisualTokens tokens,
+    StreamSourceProbeUpdate update,
+    int workIndex,
+    StreamRuleSearchItem item,
+  ) {
+    return Material(
+      color: tokens.surfaceColor.withValues(alpha: 0.72),
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey<String>(
+          'work-source-probe-item-${update.ruleId}-$workIndex',
+        ),
+        onTap: () => _handleSelectPlayItem(update, workIndex, item),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(color: tokens.hairlineBorderColor),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  item.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                key: ValueKey<String>(
+                  'work-source-probe-play-${update.ruleId}-$workIndex',
+                ),
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: tokens.accentColor,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 17,
+                  color: tokens.onAccentColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

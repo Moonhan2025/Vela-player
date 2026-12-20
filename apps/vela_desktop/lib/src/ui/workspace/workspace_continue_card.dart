@@ -12,11 +12,13 @@ class WorkspaceContinueCard extends StatelessWidget {
     required this.model,
     required this.onTap,
     required this.onOpenDrawer,
+    this.onQuickPlay,
   });
 
   final WorkspaceContinueCardModel model;
   final VoidCallback onTap;
   final VoidCallback onOpenDrawer;
+  final VoidCallback? onQuickPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -26,12 +28,13 @@ class WorkspaceContinueCard extends StatelessWidget {
       title: model.title,
       subtitle: action.label,
       posterFile: model.posterFile,
+      remoteCoverUrl: model.remoteCoverUrl,
       gradientPlaceholder: model.gradientPlaceholder,
       progress: action.state == SeriesPlaybackState.upNext ? null : action.progress,
       badgeText: model.originalResolutionLabel?.trim(),
       topRightBadge: model.enhancementStatusLabel?.trim(),
+      persistentBadgeText: model.isOnlineOnly ? '在线' : null,
       onTap: onTap,
-      onMorePressed: onOpenDrawer,
       onSecondaryTapUp: (_) => onOpenDrawer(),
     );
   }

@@ -8,8 +8,8 @@ import '../vela_brand_mark.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
 
-/// Frameless 48px workspace top bar: brand mark, 3 navigation tabs
-/// (`首页` / `番剧库` / `片源`), draggable blank area + Ctrl+K search trigger,
+/// Frameless 48px workspace top bar: brand mark, 4 navigation tabs
+/// (`首页` / `发现` / `番剧库` / `片源`), draggable blank area + Ctrl+K search trigger,
 /// cold-grey outlined `+ 导入`, settings gear, and Win11 linear window controls.
 class WorkspaceTopBar extends StatefulWidget {
   const WorkspaceTopBar({
@@ -69,132 +69,173 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final barVisible = !widget.minimalHideTopBar || _hoveringBar;
-    final reduced = tokens.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final reduced =
+        tokens.reduceMotion || MediaQuery.disableAnimationsOf(context);
     final unit = MediaQuery.textScalerOf(context).scale(14);
     double width(WorkspaceTab tab) => unit * tab.label.length;
-    final left = WorkspaceTab.values.take(widget.activeTab.index)
+    final left = WorkspaceTab.values
+        .take(widget.activeTab.index)
         .fold<double>(14, (x, tab) => x + width(tab) + 32);
 
     final bar = DecoratedBox(
       key: const ValueKey<String>('workspace-top-bar-surface'),
       decoration: BoxDecoration(
         color: tokens.surfaceColor.withValues(alpha: 0.92),
-        border: Border(
-          bottom: BorderSide(color: tokens.hairlineBorderColor),
-        ),
+        border: Border(bottom: BorderSide(color: tokens.hairlineBorderColor)),
       ),
       child: SizedBox(
         height: WorkspaceTopBar.barHeight,
-        child: Row(
-          children: <Widget>[
-            const SizedBox(width: 16),
-            Opacity(key: widget.brandTarget, opacity: widget.hideBrand ? 0 : 1,
-                child: const VelaBrandMark(size: 24)),
-            const SizedBox(width: 10),
-            const Text(
-              'Vela',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.2,
-              ),
-            ),
-            const SizedBox(width: 24),
-            Stack(children: [
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                for (final tab in WorkspaceTab.values) ...[
-                  SizedBox(width: width(tab) + 28, child: _WorkspaceTopTab(
-                    tab: tab, selected: widget.activeTab == tab,
-                    onTap: () => widget.onTabSelected(tab),
-                  )),
-                  const SizedBox(width: 4),
-                ],
-              ]),
-              AnimatedPositioned(
-                duration: Duration(milliseconds: reduced ? 0 : 240),
-                curve: Curves.easeOutCubic,
-                left: left, bottom: 0, width: width(widget.activeTab), height: 2,
-                child: IgnorePointer(child: DecoratedBox(
-                  key: ValueKey('workspace-tab-underline-${widget.activeTab.name}'),
-                  decoration: BoxDecoration(color: tokens.accentColor,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(2))),
-                )),
-              ),
-            ]),
-            Expanded(
-              child: Stack(
-                alignment: Alignment.center,
-                children: <Widget>[
-                  Positioned.fill(
-                    child: GestureDetector(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final tabsNaturalWidth = WorkspaceTab.values.fold<double>(
+              0,
+              (sum, tab) => sum + width(tab) + 32,
+            );
+            final maxTabsWidth = (constraints.maxWidth - 420)
+                .clamp(96.0, tabsNaturalWidth)
+                .toDouble();
+            return Row(
+              children: <Widget>[
+                const SizedBox(width: 16),
+                Opacity(
+                  key: widget.brandTarget,
+                  opacity: widget.hideBrand ? 0 : 1,
+                  child: const VelaBrandMark(size: 24),
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'Vela',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                const SizedBox(width: 24),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxTabsWidth),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Stack(
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final tab in WorkspaceTab.values) ...[
+                              SizedBox(
+                                width: width(tab) + 28,
+                                child: _WorkspaceTopTab(
+                                  tab: tab,
+                                  selected: widget.activeTab == tab,
+                                  onTap: () => widget.onTabSelected(tab),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                          ],
+                        ),
+                        AnimatedPositioned(
+                          duration: Duration(milliseconds: reduced ? 0 : 240),
+                          curve: Curves.easeOutCubic,
+                          left: left,
+                          bottom: 0,
+                          width: width(widget.activeTab),
+                          height: 2,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              key: ValueKey(
+                                'workspace-tab-underline-${widget.activeTab.name}',
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accentColor,
+                                borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          key: const ValueKey<String>(
+                            'workspace-top-bar-drag-area',
+                          ),
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: (_) => widget.onBeginWindowDrag?.call(),
+                          onDoubleTap: widget.onToggleMaximize,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          child: _WorkspaceSearchTrigger(
+                            onTap: widget.onSearchTap,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                VelaFocusableButton(
+                  label: '设置与控制中心',
+                  onActivate: widget.onOpenSettings,
+                  child: ExcludeSemantics(
+                    child: VelaInteractiveIconButton(
                       key: const ValueKey<String>(
-                        'workspace-top-bar-drag-area',
+                        'workspace-top-bar-settings-button',
                       ),
-                      behavior: HitTestBehavior.opaque,
-                      onPanStart: (_) => widget.onBeginWindowDrag?.call(),
-                      onDoubleTap: widget.onToggleMaximize,
+                      icon: Icons.settings_outlined,
+                      iconSize: 18,
+                      color: Colors.white70,
+                      rotateOnHoverDegrees: -45,
+                      tooltip: '设置与控制中心',
+                      tooltipPreferBelow: true,
+                      enabled: widget.onOpenSettings != null,
+                      onTap: widget.onOpenSettings ?? () {},
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 320),
-                      child: _WorkspaceSearchTrigger(
-                        onTap: widget.onSearchTap,
-                      ),
+                ),
+                if (widget.showWindowControls) ...<Widget>[
+                  const SizedBox(width: 4),
+                  if (!widget.isFullscreen) ...<Widget>[
+                    _Win11WindowButton(
+                      key: const ValueKey<String>('workspace-window-minimize'),
+                      tooltip: '最小化',
+                      icon: Icons.remove,
+                      onTap: widget.onMinimizeWindow,
                     ),
+                    _Win11WindowButton(
+                      key: const ValueKey<String>('workspace-window-maximize'),
+                      tooltip: widget.isMaximized ? '还原' : '最大化',
+                      icon: widget.isMaximized
+                          ? Icons.filter_none
+                          : Icons.crop_square,
+                      iconSize: 13,
+                      onTap: widget.onToggleMaximize,
+                    ),
+                  ],
+                  _Win11WindowButton(
+                    key: const ValueKey<String>('workspace-window-close'),
+                    tooltip: '关闭',
+                    icon: Icons.close,
+                    hoverColor: const Color(0xFFC42B1C),
+                    onTap: widget.onCloseWindow,
                   ),
                 ],
-              ),
-            ),
-            _OutlinedImportButton(onTap: widget.onImportTap),
-            const SizedBox(width: 8),
-            VelaFocusableButton(
-              label: '设置与控制中心',
-              onActivate: widget.onOpenSettings,
-              child: ExcludeSemantics(
-                child: VelaInteractiveIconButton(
-                  key: const ValueKey<String>('workspace-top-bar-settings-button'),
-                  icon: Icons.settings_outlined,
-                  iconSize: 18,
-                  color: Colors.white70,
-                  rotateOnHoverDegrees: -45,
-                  tooltip: '设置与控制中心',
-                  tooltipPreferBelow: true,
-                  enabled: widget.onOpenSettings != null,
-                  onTap: widget.onOpenSettings ?? () {},
-                ),
-              ),
-            ),
-            if (widget.showWindowControls) ...<Widget>[
-              const SizedBox(width: 4),
-              if (!widget.isFullscreen) ...<Widget>[
-                _Win11WindowButton(
-                  key: const ValueKey<String>('workspace-window-minimize'),
-                  tooltip: '最小化',
-                  icon: Icons.remove,
-                  onTap: widget.onMinimizeWindow,
-                ),
-                _Win11WindowButton(
-                  key: const ValueKey<String>('workspace-window-maximize'),
-                  tooltip: widget.isMaximized ? '还原' : '最大化',
-                  icon: widget.isMaximized
-                      ? Icons.filter_none
-                      : Icons.crop_square,
-                  iconSize: 13,
-                  onTap: widget.onToggleMaximize,
-                ),
               ],
-              _Win11WindowButton(
-                key: const ValueKey<String>('workspace-window-close'),
-                tooltip: '关闭',
-                icon: Icons.close,
-                hoverColor: const Color(0xFFC42B1C),
-                onTap: widget.onCloseWindow,
-              ),
-            ],
-          ],
+            );
+          },
         ),
       ),
     );
@@ -252,11 +293,21 @@ class _WorkspaceTopTabState extends State<_WorkspaceTopTab> {
             height: WorkspaceTopBar.barHeight,
             child: Center(
               child: AnimatedDefaultTextStyle(
-                duration: Duration(milliseconds: VelaAppearanceScope.of(context).reduceMotion ||
-                    MediaQuery.disableAnimationsOf(context) ? 0 : 160),
+                duration: Duration(
+                  milliseconds:
+                      VelaAppearanceScope.of(context).reduceMotion ||
+                          MediaQuery.disableAnimationsOf(context)
+                      ? 0
+                      : 160,
+                ),
                 style: TextStyle(
-                  color: widget.selected || _hovered ? Colors.white : Colors.white60,
-                  fontSize: 13.5, fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                  color: widget.selected || _hovered
+                      ? Colors.white
+                      : Colors.white60,
+                  fontSize: 13.5,
+                  fontWeight: widget.selected
+                      ? FontWeight.w700
+                      : FontWeight.w500,
                 ),
                 child: Text(widget.tab.label, maxLines: 1, softWrap: false),
               ),
@@ -306,51 +357,60 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
                   : tokens.hairlineBorderColor,
             ),
           ),
-          child: SizedBox(
-            height: 30,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(
-                children: <Widget>[
-                  const Icon(
-                    Icons.search_rounded,
-                    size: 15,
-                    color: Colors.white54,
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      _label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0x14FFFFFF),
-                      borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                      border: Border.all(color: const Color(0x22FFFFFF)),
-                    ),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      child: Text(
-                        'Ctrl+K',
-                        style: TextStyle(
-                          color: Colors.white60,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w500,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 110;
+              return SizedBox(
+                height: 30,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+                  child: Row(
+                    children: <Widget>[
+                      if (!compact) ...<Widget>[
+                        const Icon(
+                          Icons.search_rounded,
+                          size: 15,
+                          color: Colors.white54,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      const Expanded(
+                        child: Text(
+                          _label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Colors.white54, fontSize: 12),
                         ),
                       ),
-                    ),
+                      if (!compact) ...<Widget>[
+                        const SizedBox(width: 8),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: const Color(0x14FFFFFF),
+                            borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                            border: Border.all(color: const Color(0x22FFFFFF)),
+                          ),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              'Ctrl+K',
+                              style: TextStyle(
+                                color: Colors.white60,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -363,70 +423,6 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
   }
 }
 
-class _OutlinedImportButton extends StatefulWidget {
-  const _OutlinedImportButton({this.onTap});
-
-  final VoidCallback? onTap;
-
-  @override
-  State<_OutlinedImportButton> createState() => _OutlinedImportButtonState();
-}
-
-class _OutlinedImportButtonState extends State<_OutlinedImportButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = VelaAppearanceScope.of(context);
-    final button = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        key: const ValueKey<String>('workspace-top-bar-import-button'),
-        excludeFromSemantics: true,
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: _hovered
-                ? const Color(0x18FFFFFF)
-                : const Color(0x0AFFFFFF),
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(
-              color: _hovered
-                  ? const Color(0x40FFFFFF)
-                  : tokens.hairlineBorderColor,
-            ),
-          ),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(Icons.add_rounded, size: 15, color: Colors.white70),
-                SizedBox(width: 4),
-                Text(
-                  '导入',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    return VelaFocusableButton(
-      label: '导入',
-      onActivate: widget.onTap,
-      child: ExcludeSemantics(child: button),
-    );
-  }
-}
 
 class _Win11WindowButton extends StatefulWidget {
   const _Win11WindowButton({

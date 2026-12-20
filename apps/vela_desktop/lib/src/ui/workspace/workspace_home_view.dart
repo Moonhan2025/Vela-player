@@ -128,10 +128,13 @@ class WorkspaceHomeView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final preview = WorkspaceSeriesCardModel.recentAdditions(libraryItems);
     final admittedContinue = continueItems
         .where((item) => item.action.showInContinueWatching)
         .toList(growable: false);
+    final preview = WorkspaceSeriesCardModel.recentAdditionsExcluding(
+      libraryItems,
+      admittedContinue,
+    );
 
     return ColoredBox(
       color: tokens.stageMaskColor,
@@ -203,14 +206,14 @@ class WorkspaceHomeView extends StatelessWidget {
                             'workspace-continue-card-${item.seriesCanonicalId}',
                           ),
                           model: item,
-                          onTap: () => onPlayContinue(item),
+                          onTap: () => onOpenContinueDrawer(item),
                           onOpenDrawer: () => onOpenContinueDrawer(item),
                         ),
                     ],
                   ),
                   const SizedBox(height: 24),
                 ],
-                if (libraryItems.isNotEmpty) ...<Widget>[
+                if (preview.isNotEmpty) ...<Widget>[
                   _SectionHeader(
                     title: '最近添加',
                     accentColor: tokens.accentColor,
@@ -243,17 +246,18 @@ class WorkspaceHomeView extends StatelessWidget {
                           // Library rule: NO progress bar, NO current episode number.
                           subtitle: series.librarySubtitle,
                           posterFile: series.posterFile,
+                          remoteCoverUrl: series.remoteCoverUrl,
+                          persistentBadgeText: series.isOnlineOnly ? '在线' : null,
                           fallbackThumbnailFile: series.fallbackThumbnailFile,
                           gradientPlaceholder: series.gradientPlaceholder,
                           progress: null,
                           onTap: () => handleWorkspaceSeriesTap(
                             context,
                             item: series,
-                            onPlaySeries: onPlaySeries,
+                            onPlaySeries: onOpenSeriesDrawer,
                             onOpenDrawer: onOpenSeriesDrawer,
                             onRetryUnavailable: onRetryUnavailable,
                           ),
-                          onMorePressed: () => onOpenSeriesDrawer(series),
                           onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
                         ),
                     ],

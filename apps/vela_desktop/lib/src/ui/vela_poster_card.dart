@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../media/local_library/library_cover_resolver.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
+import 'workspace/stream_cover_image.dart';
 
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// anime library poster wall.
@@ -18,13 +19,16 @@ class VelaPosterCard extends StatefulWidget {
     this.subtitle,
     this.homeShelf = false,
     this.posterFile,
+    this.remoteCoverUrl,
     this.fallbackThumbnailFile,
     this.progress,
     this.onDelete,
     this.onMorePressed,
+    this.onQuickPlay,
     this.gradientPlaceholder,
     this.badgeText,
     this.topRightBadge,
+    this.persistentBadgeText,
     this.posterAspectRatio = 0.72,
     this.enableCoverTransition = true,
     this.onSecondaryTapUp,
@@ -36,13 +40,16 @@ class VelaPosterCard extends StatefulWidget {
   final VoidCallback onTap;
   final String? subtitle;
   final File? posterFile;
+  final String? remoteCoverUrl;
   final File? fallbackThumbnailFile;
   final double? progress;
   final VoidCallback? onDelete;
   final VoidCallback? onMorePressed;
+  final VoidCallback? onQuickPlay;
   final CoverGradientSpec? gradientPlaceholder;
   final String? badgeText;
   final String? topRightBadge;
+  final String? persistentBadgeText;
   final double posterAspectRatio;
   final bool enableCoverTransition;
   final GestureTapUpCallback? onSecondaryTapUp;
@@ -52,7 +59,7 @@ class VelaPosterCard extends StatefulWidget {
 }
 
 class _VelaPosterCardState extends State<VelaPosterCard> {
-  static const BorderRadius _cardRadius = BorderRadius.all(Radius.circular(12));
+  static const BorderRadius _cardRadius = VelaVisualTokensFlutterX.cardRadius;
 
   final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
@@ -185,16 +192,27 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
           );
 
     final posterProvider = _posterProvider;
-    if (posterProvider == null) {
-      return fallback;
+    if (posterProvider != null) {
+      return Image(
+        image: posterProvider,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => fallback,
+      );
     }
-    return Image(
-      image: posterProvider,
-      fit: BoxFit.cover,
-      alignment: Alignment.topCenter,
-      gaplessPlayback: true,
-      errorBuilder: (_, _, _) => fallback,
-    );
+    final remoteUrl = widget.remoteCoverUrl?.trim();
+    if (remoteUrl != null && remoteUrl.isNotEmpty) {
+      return StreamCoverImage(
+        url: remoteUrl,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+        gaplessPlayback: true,
+        borderRadius: BorderRadius.zero,
+        placeholder: fallback,
+      );
+    }
+    return fallback;
   }
 
   Widget _buildCoverBadge(String label) => IgnorePointer(
@@ -237,11 +255,20 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
         fit: StackFit.expand,
         children: <Widget>[
           _buildPosterVisual(),
+          if (widget.persistentBadgeText case final badge?
+              when badge.trim().isNotEmpty)
+            Positioned(
+              left: 8,
+              top: 8,
+              child: _buildCoverBadge(badge.trim()),
+            ),
           if (home && _showActions) ...[
             Positioned(
               left: 8,
               right: 8,
-              top: 8,
+              top: widget.persistentBadgeText?.trim().isNotEmpty == true
+                  ? 34
+                  : 8,
               child: Wrap(
                 spacing: 6,
                 runSpacing: 4,
@@ -303,7 +330,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                 ),
               ),
             ),
-          if (_showActions && widget.onMorePressed != null)
+          if (!home && _showActions && widget.onMorePressed != null)
             Positioned(
               bottom: 8,
               right: 8,

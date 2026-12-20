@@ -10,6 +10,7 @@ import '../../media/local_library/hero_backdrop_builder.dart';
 import '../../media/local_library/library_cover_resolver.dart';
 import '../appearance_tokens_ext.dart';
 import '../vela_micro_widgets.dart';
+import 'stream_cover_image.dart';
 import 'workspace_models.dart';
 import 'workspace_transition.dart';
 
@@ -56,8 +57,12 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
   int _token = 0;
   Object? _pending;
 
-  Object _key(WorkspaceHeroItem item) =>
-      (item.seriesCanonicalId, item.landscapeBackdropFile?.path, item.highResPosterFile?.path);
+  Object _key(WorkspaceHeroItem item) => (
+    item.seriesCanonicalId,
+    item.landscapeBackdropFile?.path,
+    item.highResPosterFile?.path,
+    item.remoteCoverUrl,
+  );
 
   @override
   void initState() {
@@ -141,18 +146,26 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                                 WorkspaceTransition(
                                   identity: active.seriesCanonicalId, index: selectedClamped,
                                   expand: false, distance: 16, incomingKey: const ValueKey('hero-title-in'),
-                                  child: Text(
-                                    active.title,
-                                    key: const ValueKey<String>(
-                                      'workspace-hero-title',
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: VelaTypographyTokens.heroDisplay,
-                                      fontWeight: FontWeight.w700,
-                                      height: 1.2,
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onOpenDrawer(active),
+                                      child: Text(
+                                        active.title,
+                                        key: const ValueKey<String>(
+                                          'workspace-hero-title',
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize:
+                                              VelaTypographyTokens.heroDisplay,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.2,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -209,31 +222,31 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                                       key: const ValueKey<String>(
                                         'workspace-hero-drawer-button',
                                       ),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: Colors.white,
-                                        backgroundColor:
-                                            const Color(0x400F1117),
-                                        side: BorderSide(
-                                          color: tokens.hairlineBorderColor,
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: Colors.white,
+                                          backgroundColor:
+                                              const Color(0x400F1117),
+                                          side: BorderSide(
+                                            color: tokens.hairlineBorderColor,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 16,
+                                            vertical: 12,
+                                          ),
+                                          shape: const RoundedRectangleBorder(
+                                            borderRadius:
+                                                VelaVisualTokensFlutterX
+                                                    .controlRadius,
+                                          ),
+                                          textStyle: buttonLabel?.copyWith(
+                                            fontSize: VelaTypographyTokens.body,
+                                            fontWeight: FontWeight.w600,
+                                          ),
                                         ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 16,
-                                          vertical: 12,
-                                        ),
-                                        shape: const RoundedRectangleBorder(
-                                          borderRadius:
-                                              VelaVisualTokensFlutterX
-                                                  .controlRadius,
-                                        ),
-                                        textStyle: buttonLabel?.copyWith(
-                                          fontSize: VelaTypographyTokens.body,
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                        onPressed: () =>
+                                            widget.onOpenDrawer(active),
+                                        child: const Text('选集'),
                                       ),
-                                      onPressed: () =>
-                                          widget.onOpenDrawer(active),
-                                      child: const Text('选集'),
-                                    ),
                                   ],
                                 ),
                               ],
@@ -387,6 +400,8 @@ class _HeroArtworkState extends State<_HeroArtwork> {
     final official = active.officialLandscapeBackdropFile;
     final poster = active.highResPosterFile;
     final frame = active.qualifiedVideoFrameFile;
+    final remoteUrl = active.remoteCoverUrl?.trim();
+    final hasRemoteCover = remoteUrl != null && remoteUrl.isNotEmpty;
     final Widget base;
     if (official != null || frame != null) {
       base = Image.file(
@@ -402,7 +417,7 @@ class _HeroArtworkState extends State<_HeroArtwork> {
       base = Stack(
         fit: StackFit.expand,
         children: [
-          if (poster == null)
+          if (poster == null && !hasRemoteCover)
             KeyedSubtree(key: const ValueKey('workspace-hero-gradient'), child: fallbackGradient)
           else
             fallbackGradient,
@@ -430,6 +445,22 @@ class _HeroArtworkState extends State<_HeroArtwork> {
                   alignment: const Alignment(0, -0.25),
                   gaplessPlayback: true,
                   errorBuilder: (_, _, _) => fallbackGradient,
+                ),
+              ),
+            )
+          else if (hasRemoteCover)
+            FractionallySizedBox(
+              alignment: Alignment.centerRight,
+              widthFactor: 0.54,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: StreamCoverImage(
+                  key: const ValueKey('workspace-hero-remote-cover'),
+                  url: remoteUrl,
+                  fit: BoxFit.contain,
+                  alignment: const Alignment(0, -0.25),
+                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                  placeholder: fallbackGradient,
                 ),
               ),
             ),
@@ -551,6 +582,15 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
                         filterQuality: FilterQuality.high,
                         gaplessPlayback: true,
                         errorBuilder: (_, _, _) => _fallbackTile(spec),
+                      )
+                    else if (widget.item.remoteCoverUrl != null &&
+                        widget.item.remoteCoverUrl!.trim().isNotEmpty)
+                      StreamCoverImage(
+                        url: widget.item.remoteCoverUrl,
+                        fit: BoxFit.cover,
+                        alignment: Alignment.topCenter,
+                        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                        placeholder: _fallbackTile(spec),
                       )
                     else
                       _fallbackTile(spec),

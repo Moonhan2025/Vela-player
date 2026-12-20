@@ -152,6 +152,7 @@ class WorkspaceLibraryView extends StatefulWidget {
     required this.onOpenDrawer,
     this.onRetryUnavailable,
     this.onImportTap,
+    this.onPackageReview,
   });
 
   final List<WorkspaceSeriesCardModel> items;
@@ -166,6 +167,7 @@ class WorkspaceLibraryView extends StatefulWidget {
   final ValueChanged<WorkspaceSeriesCardModel> onOpenDrawer;
   final ValueChanged<WorkspaceSeriesCardModel>? onRetryUnavailable;
   final VoidCallback? onImportTap;
+  final ValueChanged<WorkspaceSeriesCardModel>? onPackageReview;
 
   @override
   State<WorkspaceLibraryView> createState() => _WorkspaceLibraryViewState();
@@ -225,6 +227,52 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     return filtered;
   }
 
+  Future<void> _triggerPackageReview(
+    BuildContext context,
+    List<WorkspaceSeriesCardModel> items,
+    ValueChanged<WorkspaceSeriesCardModel> onPackageReview,
+    VelaVisualTokens tokens,
+  ) async {
+    if (items.length == 1) {
+      onPackageReview(items.first);
+      return;
+    }
+    final picked = await showDialog<WorkspaceSeriesCardModel>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: tokens.surfaceColor,
+        title: const Text(
+          '选择要整理资源包的番剧',
+          style: TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.title),
+        ),
+        content: SizedBox(
+          width: 360,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: items.length,
+            itemBuilder: (_, index) {
+              final item = items[index];
+              return ListTile(
+                key: ValueKey<String>(
+                  'workspace-library-package-pick-${item.canonicalId}',
+                ),
+                title: Text(item.title, style: const TextStyle(color: Colors.white)),
+                onTap: () => Navigator.of(dialogContext).pop(item),
+              );
+            },
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (picked != null) onPackageReview(picked);
+  }
+
   int _columnsForWidth(double width) {
     if (width >= 1860) return 7;
     if (width >= 1560) return 6;
@@ -246,6 +294,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     final onOpenDrawer = widget.onOpenDrawer;
     final onRetryUnavailable = widget.onRetryUnavailable;
     final onImportTap = widget.onImportTap;
+    final onPackageReview = widget.onPackageReview;
     final catalog = _catalog;
     final visibleFilters = _visibleFilters;
     final effectiveFilter = visibleFilters.contains(activeFilter)
@@ -368,6 +417,36 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                           label: '排序方式',
                         ),
                       ),
+                      if (onPackageReview != null) ...<Widget>[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          key: const ValueKey<String>(
+                            'workspace-library-package-review',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: BorderSide(color: tokens.hairlineBorderColor),
+                            minimumSize: const Size(0, 36),
+                            shape: const RoundedRectangleBorder(
+                              borderRadius:
+                                  VelaVisualTokensFlutterX.controlRadius,
+                            ),
+                          ),
+                          onPressed: filteredItems.isEmpty
+                              ? null
+                              : () => _triggerPackageReview(
+                                  context,
+                                  filteredItems,
+                                  onPackageReview,
+                                  tokens,
+                                ),
+                          icon: const Icon(
+                            Icons.inventory_2_outlined,
+                            size: 16,
+                          ),
+                          label: const Text('整理资源包'),
+                        ),
+                      ],
                       const SizedBox(width: 8),
                       _ViewModeToggle(
                         viewMode: viewMode,
@@ -450,6 +529,8 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                             // NEVER progress bar, NEVER current episode number!
                             subtitle: item.librarySubtitle,
                             posterFile: item.posterFile,
+                            remoteCoverUrl: item.remoteCoverUrl,
+                            persistentBadgeText: item.isOnlineOnly ? '在线' : null,
                             fallbackThumbnailFile: item.fallbackThumbnailFile,
                             gradientPlaceholder: item.gradientPlaceholder,
                             progress: null,
@@ -668,16 +749,33 @@ class _LibraryListRow extends StatelessWidget {
                           fit: BoxFit.cover,
                           gaplessPlayback: true,
                         )
-                      : DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: tokens.insetSurfaceColor,
-                          ),
-                          child: const Icon(
-                            Icons.movie_outlined,
-                            size: 18,
-                            color: Colors.white24,
-                          ),
-                        ),
+                      : (item.remoteCoverUrl?.trim().isNotEmpty == true
+                            ? Image.network(
+                                item.remoteCoverUrl!.trim(),
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                filterQuality: FilterQuality.medium,
+                                errorBuilder: (_, _, _) => DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: tokens.insetSurfaceColor,
+                                  ),
+                                  child: const Icon(
+                                    Icons.movie_outlined,
+                                    size: 18,
+                                    color: Colors.white24,
+                                  ),
+                                ),
+                              )
+                            : DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: tokens.insetSurfaceColor,
+                                ),
+                                child: const Icon(
+                                  Icons.movie_outlined,
+                                  size: 18,
+                                  color: Colors.white24,
+                                ),
+                              )),
                 ),
               ),
               const SizedBox(width: 14),
@@ -685,15 +783,44 @@ class _LibraryListRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: VelaTypographyTokens.title,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: VelaTypographyTokens.title,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (item.isOnlineOnly) ...<Widget>[
+                          const SizedBox(width: 6),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0x20FFFFFF),
+                              borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              child: Text(
+                                '在线',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(

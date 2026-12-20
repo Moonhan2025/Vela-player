@@ -20,6 +20,7 @@ class AppearanceSettingsPane extends StatelessWidget {
     this.onHomeLayoutModeChanged,
     this.onDefaultStartTabChanged,
     this.onMinimalHideTopBarChanged,
+    this.onNavLayoutChanged,
   });
 
   final ValueListenable<AppearancePreferences> preferencesListenable;
@@ -31,6 +32,7 @@ class AppearanceSettingsPane extends StatelessWidget {
   final ValueChanged<HomeLayoutMode>? onHomeLayoutModeChanged;
   final ValueChanged<WorkspaceStartTab>? onDefaultStartTabChanged;
   final ValueChanged<bool>? onMinimalHideTopBarChanged;
+  final ValueChanged<WorkspaceNavLayout>? onNavLayoutChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -146,7 +148,8 @@ class AppearanceSettingsPane extends StatelessWidget {
                     ),
                 ],
               ),
-              if (onHomeLayoutModeChanged != null ||
+              if (onNavLayoutChanged != null ||
+                  onHomeLayoutModeChanged != null ||
                   onDefaultStartTabChanged != null ||
                   onMinimalHideTopBarChanged != null) ...[
                 const SizedBox(height: 28),
@@ -155,6 +158,38 @@ class AppearanceSettingsPane extends StatelessWidget {
                   color: cardColor,
                   borderColor: tokens.hairlineBorderColor,
                   children: [
+                    if (onNavLayoutChanged case final onNavChanged?)
+                      Padding(
+                        padding: rowPadding,
+                        child: VelaSettingRow(
+                          label: '导航布局',
+                          description: '在左侧窄侧边栏与经典顶部栏之间切换',
+                          control: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              _appearanceChip(
+                                label: '侧边栏（默认）',
+                                selected:
+                                    prefs.navLayout ==
+                                    WorkspaceNavLayout.sidebar,
+                                tokens: tokens,
+                                onSelected: () =>
+                                    onNavChanged(WorkspaceNavLayout.sidebar),
+                              ),
+                              _appearanceChip(
+                                label: '顶部栏',
+                                selected:
+                                    prefs.navLayout ==
+                                    WorkspaceNavLayout.topBar,
+                                tokens: tokens,
+                                onSelected: () =>
+                                    onNavChanged(WorkspaceNavLayout.topBar),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (onHomeLayoutModeChanged case final onLayoutChanged?)
                       Padding(
                         padding: rowPadding,
@@ -202,6 +237,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                                 _appearanceChip(
                                   label: switch (tab) {
                                     WorkspaceStartTab.home => '首页',
+                                    WorkspaceStartTab.discovery => '发现',
                                     WorkspaceStartTab.library => '番剧库',
                                     WorkspaceStartTab.sources => '片源',
                                   },
