@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
+import 'remote/auth/safe_redirect_guard.dart' show RestrictedAddressReason;
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
 import 'stream_rule_resolution.dart';
@@ -76,6 +78,7 @@ typedef SourceHealthResult = ({
   SourceHealth status,
   int elapsedMs,
   String reason,
+  RestrictedAddressReason? restriction,
 });
 
 /// Reusable bounded-concurrency multi-source search pool.
@@ -91,6 +94,7 @@ final class StreamSourceProbePool {
     this.transport,
     this.addressPolicy = const StreamAddressPolicy.desktop(),
     this.resolveProxyForTesting,
+    this.resolveHostForTesting,
   });
 
   static const int defaultMaxConcurrency = 4;
@@ -102,6 +106,7 @@ final class StreamSourceProbePool {
   final StreamRuleHttpClient? httpClient;
   final StreamTransport? transport;
   final StreamAddressPolicy addressPolicy;
+  final Future<List<InternetAddress>> Function(String)? resolveHostForTesting;
   final Future<ResolvedProxy> Function()? resolveProxyForTesting;
 
   // Check the declared landing page only. Never run rule code or follow links.
@@ -122,7 +127,18 @@ final class StreamSourceProbePool {
     );
     Future<int> request(Uri uri, StreamRequestCancellation token) async {
       if (requestForTesting != null) return requestForTesting(uri, token);
+      final literal = InternetAddress.tryParse(uri.host);
+      if (literal != null) throw RestrictedAddressReason.classify([literal]);
+      var restriction = RestrictedAddressReason.privateNetwork;
       final client = StreamTransport(
+        // Observe exactly the answer checked by the transport. Never filter,
+        // retry or resolve a second time to explain a blocked address.
+        resolveHostForTesting: (host) async {
+          final addresses =
+              await (resolveHostForTesting ?? InternetAddress.lookup)(host);
+          restriction = RestrictedAddressReason.classify(addresses);
+          return addresses;
+        },
         allowedHosts: {uri.host},
         timeout: requestTimeout,
         addressPolicy: StreamAddressPolicy.desktop(
@@ -150,6 +166,9 @@ final class StreamSourceProbePool {
             response.statusCode != null) {
           return response.statusCode!;
         }
+        if (response.status == StreamFetchStatus.blockedAddress) {
+          throw restriction;
+        }
         throw response.status;
       } finally {
         client.close();
@@ -164,6 +183,7 @@ final class StreamSourceProbePool {
         active.add(token);
         var status = SourceHealth.restricted;
         var reason = '';
+        RestrictedAddressReason? restriction;
         try {
           final uri = entry.value;
           if (uri == null ||
@@ -190,6 +210,11 @@ final class StreamSourceProbePool {
               reason = code == 403 ? '站点拒绝访问或要求验证' : '站点返回 $code';
             }
           }
+        } on RestrictedAddressReason catch (blocked) {
+          restriction = blocked;
+          reason = blocked.message;
+        } on ArgumentError {
+          reason = '站点域名不符合安全访问要求';
         } on TimeoutException {
           status = SourceHealth.dead;
           reason = '连接超时';
@@ -214,6 +239,7 @@ final class StreamSourceProbePool {
             status: status,
             elapsedMs: watch.elapsedMilliseconds,
             reason: reason,
+            restriction: restriction,
           );
         }
       }

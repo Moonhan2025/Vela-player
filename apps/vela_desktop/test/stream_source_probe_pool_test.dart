@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/media/remote/auth/safe_redirect_guard.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/media/stream_rule_import.dart';
 import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
+import 'package:vela_desktop/src/media/stream_source_health_store.dart';
 import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
 
 CompiledStreamRule _compileRule({
@@ -64,6 +67,51 @@ final class _ScriptedHttpClient implements StreamRuleHttpClient {
 }
 
 void main() {
+  test(
+    'health uses one verified DNS answer and never penalizes local blocks',
+    () async {
+      final history = StreamSourceHealthStore.shared;
+      final before = history.checkpoint();
+      for (final addresses in [
+        ['198.18.0.1'],
+        ['198.19.255.254'],
+        ['127.0.0.1'],
+        ['100.64.1.2'],
+        ['10.1.1.1'],
+        ['172.16.1.1'],
+        ['192.168.0.1'],
+        ['198.18.0.1', '10.0.0.1'],
+      ]) {
+        var lookups = 0;
+        final pool = StreamSourceProbePool(
+          addressPolicy: const StreamAddressPolicy.desktop(
+            useSystemProxy: false,
+          ),
+          resolveHostForTesting: (_) async {
+            lookups++;
+            return addresses.map(InternetAddress.new).toList();
+          },
+        );
+        final result = (await pool.checkHealth({
+          'fixture': Uri.https('probe.example.invalid', '/'),
+        }, cancellation: StreamRequestCancellation()))['fixture']!;
+        expect(lookups, 1);
+        expect(result.status, SourceHealth.restricted);
+        final fake =
+            addresses.length == 1 && addresses.first.startsWith('198.');
+        expect(
+          result.restriction,
+          fake
+              ? RestrictedAddressReason.fakeIpDns
+              : RestrictedAddressReason.privateNetwork,
+        );
+        expect(result.reason, contains(fake ? '跟随系统代理' : '私网'));
+        expect(result.reason, isNot(contains(addresses.first)));
+      }
+      expect(history.checkpoint(), before);
+    },
+  );
+
   group('StreamSourceProbePool', () {
     test('enforces maxConcurrency cap and streams per-rule updates', () async {
       final rules = List<CompiledStreamRule>.generate(

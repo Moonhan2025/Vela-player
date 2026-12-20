@@ -299,6 +299,51 @@ void main() {
     return result;
   }
 
+  test('manual collection order survives a database reopen and a reversed upstream update', () async {
+    var collection = await _applyEntries(
+      snapshot: _seedRepository(),
+      repositoryId: 'repo-a',
+      collectionId: 'col-a',
+      entries: _entries(),
+      now: _t0,
+    );
+    final group = collection.collectionOrNull('repo-a', 'col-a')!;
+    final order = group.orderedItems.map((item) => item.itemId).toList();
+    order.insert(0, order.removeAt(7));
+    order.add(order.removeAt(3));
+    collection = reorderSourceCollection(collection, 'repo-a', 'col-a', order);
+    await commit(
+      StreamSourceSnapshotAggregate.empty().copyWith(collection: collection),
+    );
+    await repo.close();
+    repo = await SqliteLibraryRepository.open(data);
+    final base = (await binding.read())!;
+    expect(
+      base.aggregate.collection.collectionOrNull('repo-a', 'col-a')!.itemOrder,
+      order,
+    );
+    final updated = await _applyEntries(
+      snapshot: base.aggregate.collection,
+      repositoryId: 'repo-a',
+      collectionId: 'col-a',
+      entries: [
+        for (final entry in _entries().reversed) {...entry, 'version': '2'},
+      ],
+      now: _t1,
+    );
+    await commit(
+      base.aggregate.copyWith(collection: updated),
+      base: base,
+      at: _t1,
+    );
+    final saved = (await binding.read())!.aggregate.collection.collectionOrNull(
+      'repo-a',
+      'col-a',
+    )!;
+    expect(saved.orderedItems.map((item) => item.itemId), order);
+    expect(saved.orderedItems.map((item) => item.version), everyElement('2'));
+  });
+
   test('reads legacy v4 U2 snapshot losslessly and keeps top-level rules readable', () async {
     final oldRule = _nativeRule(id: 'alpha-rule', name: 'Alpha Old');
     final newRule = _nativeRule(id: 'alpha-rule', name: 'Alpha New');

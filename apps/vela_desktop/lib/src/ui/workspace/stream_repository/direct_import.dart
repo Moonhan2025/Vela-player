@@ -74,7 +74,7 @@ mixin DirectImportActions on RepositoryBindingState {
       return;
     }
     if (!mounted || payloads == null || payloads.isEmpty) return;
-    await _directImport(payloads);
+    await previewDirectImport(payloads);
   }
 
   Future<void> repoPasteDirectRuleText() async {
@@ -92,7 +92,7 @@ mixin DirectImportActions on RepositoryBindingState {
       setState(() => repoErrorMessage = '未获取到粘贴的播放来源内容，未写入配置。');
       return;
     }
-    await _directImport(<String>[text.trim()]);
+    await previewDirectImport(<String>[text.trim()]);
   }
 
   String _ruleVersionLabel(StreamRuleDocument document) =>
@@ -323,7 +323,8 @@ mixin DirectImportActions on RepositoryBindingState {
     );
   }
 
-  Future<void> _directImport(List<String> payloads) async {
+  @override
+  Future<void> previewDirectImport(List<String> payloads) async {
     final token = ++repoGeneration;
     setState(() {
       repoBusy = true;
@@ -372,7 +373,7 @@ mixin DirectImportActions on RepositoryBindingState {
                       '新增 ${pending.addedCount} · 冲突 ${pending.conflictCount} · '
                       '重复 ${pending.duplicateCount} · 无效 ${pending.invalidCount} · '
                       '不支持 ${pending.unsupportedCount}。\n'
-                      '请核对差异与权限扩大；取消不会写入播放来源。',
+                      '仅导入当前内容，不添加订阅。请核对差异与权限扩大，取消不会写入播放来源。',
                       style: const TextStyle(
                         color: Colors.white70,
                         fontSize: VelaTypographyTokens.body,

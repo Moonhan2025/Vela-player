@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
+import 'stream_repository/order_buttons.dart';
 import 'stream_rule_diagnostic.dart';
 
 enum StreamRuleImportDisposition {
@@ -71,6 +72,7 @@ class StreamRuleEntryViewData {
     this.enabled = false,
     this.lastPlayedAt,
     this.canRollback = false,
+    this.orderGroup,
   });
 
   final String ruleId;
@@ -81,6 +83,7 @@ class StreamRuleEntryViewData {
   final bool enabled;
   final DateTime? lastPlayedAt;
   final bool canRollback;
+  final (String, String)? orderGroup;
 }
 
 @immutable
@@ -751,6 +754,10 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     VelaVisualTokens tokens,
     StreamRuleManagerViewModel model,
   ) {
+    final bounds = <(String, String)?, (int, int)>{};
+    for (final (index, rule) in model.rules.indexed) {
+      bounds[rule.orderGroup] = (bounds[rule.orderGroup]?.$1 ?? index, index);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -791,7 +798,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
           )
         else
           for (final (index, rule) in model.rules.indexed) ...<Widget>[
-            _buildRuleRow(tokens, model, rule, index),
+            _buildRuleRow(tokens, bounds[rule.orderGroup]!, rule, index),
             const SizedBox(height: 8),
           ],
       ],
@@ -800,7 +807,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
 
   Widget _buildRuleRow(
     VelaVisualTokens tokens,
-    StreamRuleManagerViewModel model,
+    (int, int) bounds,
     StreamRuleEntryViewData rule,
     int index,
   ) {
@@ -903,26 +910,16 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              IconButton(
-                key: ValueKey<String>('stream-rule-move-up-${rule.ruleId}'),
-                tooltip: '上移',
-                iconSize: 16,
-                visualDensity: VisualDensity.compact,
-                onPressed: index == 0 || widget.onMoveRule == null
+              ...ruleOrderButtons(
+                prefix: 'stream-rule-move',
+                id: rule.ruleId,
+                index: index,
+                first: bounds.$1,
+                last: bounds.$2,
+                style: _secondaryOutlinedStyle(tokens),
+                onMove: widget.onMoveRule == null
                     ? null
-                    : () => widget.onMoveRule!(index, index - 1),
-                icon: const Icon(Icons.arrow_upward_rounded),
-              ),
-              IconButton(
-                key: ValueKey<String>('stream-rule-move-down-${rule.ruleId}'),
-                tooltip: '下移',
-                iconSize: 16,
-                visualDensity: VisualDensity.compact,
-                onPressed:
-                    index == model.rules.length - 1 || widget.onMoveRule == null
-                    ? null
-                    : () => widget.onMoveRule!(index, index + 1),
-                icon: const Icon(Icons.arrow_downward_rounded),
+                    : (target) => widget.onMoveRule!(index, target),
               ),
               OutlinedButton(
                 key: ValueKey<String>('stream-rule-test-${rule.ruleId}'),

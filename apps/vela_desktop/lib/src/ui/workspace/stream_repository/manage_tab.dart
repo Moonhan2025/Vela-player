@@ -211,7 +211,7 @@ mixin RepositoryManageTab on RepositoryViewState {
         children: <Widget>[
           const ControlCenterSectionTitle(title: '添加来源仓库 / 直导播放来源'),
           const Text(
-            '输入 HTTPS 仓库目录或 index.json；仅在明确确认访问范围后才会发起网络请求。'
+            '输入 HTTPS 仓库目录、索引或单站 .json；仅在明确确认访问范围后才会发起网络请求。'
             '也可选择播放来源文件或显式粘贴直导。不会自动读取剪贴板。',
             style: controlCenterSecondaryText,
           ),
@@ -225,7 +225,7 @@ mixin RepositoryManageTab on RepositoryViewState {
             ),
             cursorColor: tokens.accentColor,
             decoration: InputDecoration(
-              hintText: 'https://仓库域名/目录 或 /index.json',
+              hintText: 'HTTPS 目录或 .json 文件地址',
               hintStyle: const TextStyle(
                 color: Colors.white38,
                 fontSize: VelaTypographyTokens.label,

@@ -194,7 +194,7 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
   }
 
   Future<void> moveItem(StreamRepositoryItemRef ref, int toIndex) async {
-    if (repoBusy) return;
+    if (repoBusy || healthToken != null) return;
     final collection = repoCollection.collectionOrNull(
       ref.repositoryId,
       ref.collectionId,
@@ -205,6 +205,10 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
     if (from < 0 || toIndex < 0 || toIndex >= order.length || from == toIndex) {
       return;
     }
+    setState(() {
+      repoBusy = true;
+      repoLoadingStage = '正在保存排序…';
+    });
     final id = order.removeAt(from);
     order.insert(toIndex, id);
     try {
@@ -214,9 +218,16 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
         ref.collectionId,
         order,
       );
-      await commitCollection(next, notice: '已保存排序。');
+      await commitCollection(next, notice: '已保存排序。', orderOnly: true);
     } on StreamSourceCollectionException catch (error) {
       if (mounted) setState(() => repoErrorMessage = error.message);
+    } finally {
+      if (mounted) {
+        setState(() {
+          repoBusy = false;
+          repoLoadingStage = null;
+        });
+      }
     }
   }
 
@@ -238,7 +249,11 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
       return;
     }
     await fetchRemote(location: location, repositoryId: repositoryId);
-    if (!mounted || repoBusy) return;
+    if (!mounted ||
+        repoBusy ||
+        repoStatus[repositoryId] != StreamRepositoryStatus.ready) {
+      return;
+    }
     final session = repoSessions[repositoryId];
     if (session == null) return;
     final refs = <StreamRepositoryCandidateRef>[];
@@ -306,6 +321,9 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
     repoCancellation = null;
     final refs = <StreamRepositoryCandidateRef>[];
     for (final target in targets) {
+      if (repoStatus[target.repositoryId] != StreamRepositoryStatus.ready) {
+        continue;
+      }
       final session = repoSessions[target.repositoryId];
       if (session == null) continue;
       for (final entry in session.index.entries) {
@@ -327,7 +345,15 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
       }
     }
     if (refs.isEmpty) {
-      finishBusy(error: '没有可更新的已安装来源。');
+      final failure = targets
+          .where(
+            (target) =>
+                repoStatus[target.repositoryId] != StreamRepositoryStatus.ready,
+          )
+          .firstOrNull;
+      finishBusy(
+        error: repoStatusMessage[failure?.repositoryId] ?? '没有可更新的已安装来源。',
+      );
       return;
     }
     finishBusy();

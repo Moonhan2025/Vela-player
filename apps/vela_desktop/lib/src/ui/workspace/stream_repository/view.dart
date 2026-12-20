@@ -328,7 +328,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
           tokens: tokens,
           icon: Icons.inventory_2_outlined,
           title: '尚未配置来源仓库',
-          body: '请输入 HTTPS 仓库目录或 index.json，或通过文件/粘贴直导播放来源。',
+          body: '请输入 HTTPS 仓库目录、索引或单站 .json，或通过文件/粘贴直导播放来源。',
         );
       case StreamRepositorySourceState.allDisabled:
         return _stateBanner(

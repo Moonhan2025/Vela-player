@@ -5,6 +5,29 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import 'stream_transport/transport_types.dart' show StreamAddressPolicy;
+
+/// Diagnostic only. The transport still validates and pins the entire answer.
+enum RestrictedAddressReason {
+  fakeIpDns('检测到代理或虚拟网卡合成 IP（Fake-IP），安全策略已拦截测活。请在代理中为该域名关闭合成解析，或改用跟随系统代理。'),
+  privateNetwork('目标包含私网、回环或保留地址，安全策略已拦截测活。请检查站点地址和 DNS 设置。');
+
+  const RestrictedAddressReason(this.message);
+  final String message;
+
+  static RestrictedAddressReason classify(List<InternetAddress> addresses) {
+    if (addresses.any(
+          (ip) =>
+              ip.type == InternetAddressType.IPv4 &&
+              StreamAddressPolicy.isTunFakeIpAddress(ip),
+        ) &&
+        addresses.every(StreamAddressPolicy.isTunFakeIpAddress)) {
+      return fakeIpDns;
+    }
+    return privateNetwork;
+  }
+}
+
 /// Invoke *inside* withSecret / withEndpointCredential. Never stringify the
 /// exception, its request, the endpoint or the borrowed bytes.
 Future<ConnectionReport> safeConnectionReport(

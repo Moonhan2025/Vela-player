@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -149,6 +150,8 @@ const String _repoBase = 'https://repo-a.example.invalid/rules/';
 final class _RepoFetcher implements StreamRepositoryFetcher {
   _RepoFetcher(this.routes);
 
+  int? status = 404;
+
   final Map<String, String> routes;
   final List<Uri> requests = <Uri>[];
 
@@ -161,10 +164,11 @@ final class _RepoFetcher implements StreamRepositoryFetcher {
     requests.add(uri);
     final body = routes[uri.toString()];
     if (body == null) {
+      if (status == null) throw TimeoutException('fixture');
       return StreamRepositoryFetchResponse.failure(
         'httpError',
         'not found',
-        statusCode: 404,
+        statusCode: status,
       );
     }
     return StreamRepositoryFetchResponse.success(
@@ -890,7 +894,7 @@ void main() {
   );
 
   testWidgets(
-    'network failures show distinct network failure source copy',
+    'workspace distinguishes HTTP 404 and 403 from transport timeouts',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1200, 1400));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -912,20 +916,30 @@ void main() {
         tester,
         find.byKey(const ValueKey<String>('stream-sources-tab-manage')),
       );
-      await _tapVisible(
-        tester,
-        find.byKey(const ValueKey<String>('repository-refresh-repo-a')),
-      );
-      expect(find.text('确认网络访问范围'), findsOneWidget);
-      await _tapVisible(
-        tester,
-        find.byKey(const ValueKey<String>('repository-network-confirm')),
-      );
-      expect(
-        find.byKey(const ValueKey<String>('repository-source-state-networkFailure')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('网络失败'), findsWidgets);
+      for (final status in [404, 403, null]) {
+        fetcher.status = status;
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey('repository-refresh-repo-a')),
+        );
+        expect(find.text('确认网络访问范围'), findsOneWidget);
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey('repository-network-confirm')),
+        );
+        expect(
+          find.byKey(const ValueKey('repository-source-state-networkFailure')),
+          status == null ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining(status == null ? '请求超时' : 'HTTP $status'),
+          findsWidgets,
+        );
+        expect(
+          find.textContaining('网络失败'),
+          status == null ? findsWidgets : findsNothing,
+        );
+      }
       await _flushRepo(tester, repo);
     },
     timeout: const Timeout(Duration(seconds: 30)),

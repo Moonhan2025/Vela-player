@@ -531,6 +531,162 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   EditableText.debugDeterministicCursor = true;
 
+  testWidgets(
+    'remote JSON shows HTTP and format errors then previews one rule before saving',
+    (tester) async {
+      final h = (await tester.runAsync(_openHarness))!;
+      addTearDown(() async {
+        await h.repo.close();
+        await h.root.delete(recursive: true);
+      });
+      const url = '${_baseA}v1/foo.json';
+      final f = _FakeFetcher({});
+      await _pumpBinding(tester, h, f, initialTab: StreamRepositoryTab.manage);
+      await tester.enterText(
+        find.byKey(const ValueKey('repository-https-field')),
+        url,
+      );
+      Future<void> review() async {
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey('repository-https-review')),
+        );
+        expect(find.textContaining('请求文件：$url'), findsOneWidget);
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey('repository-network-confirm')),
+        );
+        expect(f.requests.last.toString(), url);
+        expect(
+          find.byKey(const ValueKey('repository-source-state-networkFailure')),
+          findsNothing,
+        );
+      }
+
+      await review();
+      expect(find.textContaining('HTTP 404'), findsOneWidget);
+      f.routes[url] = '{"schemaVersion":1,"mediaSources":[]}';
+      await review();
+      expect(find.textContaining('仅支持 Kazumi'), findsOneWidget);
+      f.routes[url] = jsonEncode(_ruleJson('single'));
+      await review();
+      expect(
+        find.byKey(const ValueKey('repository-direct-preview')),
+        findsOneWidget,
+      );
+      expect(
+        await tester.runAsync(
+          () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+        ),
+        isNull,
+      );
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('repository-direct-confirm')),
+      );
+      final saved = await tester.runAsync(
+        () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+      );
+      final aggregate = StreamSourceSnapshotCodec.decode(
+        jsonEncode(saved!.rules),
+      );
+      expect(aggregate.ruleBinding.rules.single.document.name, 'single');
+      expect(aggregate.collection.repositories, isEmpty);
+      expect(f.requests, hasLength(3));
+    },
+  );
+
+  testWidgets(
+    'custom index keeps order, one snapshot per move and health across sorting',
+    (tester) async {
+      final h = (await tester.runAsync(_openHarness))!;
+      addTearDown(() async {
+        await h.repo.close();
+        await h.root.delete(recursive: true);
+      });
+      const url = '${_baseA}custom.json';
+      final entries = _entries().take(3).toList();
+      final f = _FakeFetcher(_routes(_baseA)..remove('${_baseA}index.json'));
+      f.routes[url] = jsonEncode(entries);
+      await _pumpBinding(tester, h, f);
+      await tester.enterText(
+        find.byKey(const ValueKey('repository-https-field')),
+        url,
+      );
+      Future<void> tap(String key) =>
+          _tapVisible(tester, find.byKey(ValueKey(key)));
+      for (final key in [
+        'https-review',
+        'network-confirm',
+        'select-all-eligible',
+        'preview-selected',
+        'confirm-preview',
+      ]) {
+        await tap('repository-$key');
+      }
+      Future<StreamSourceCollection> saved(int count) async {
+        final snapshots = await tester.runAsync(
+          () => h.repo.listStreamRuleSnapshots(kStreamSourceSnapshotScopeKey),
+        );
+        expect(snapshots, hasLength(count));
+        final latest = await tester.runAsync(
+          () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+        );
+        final repo = StreamSourceSnapshotCodec.decode(jsonEncode(latest!.rules))
+            .collection
+            .repositories
+            .single;
+        expect(repo.upstreamId, url);
+        return repo.collections.single;
+      }
+
+      final original = (await saved(1)).orderedItems;
+      Future<void> restart(String key) => _pumpBinding(
+        tester,
+        h,
+        f,
+        key: ValueKey(key),
+        initialTab: StreamRepositoryTab.installed,
+        healthRequest: (_, _) async => 200,
+      );
+      await restart('installed');
+      await _tapVisible(tester, find.text('一键本地测活'));
+      expect(find.textContaining('可用 ·'), findsNWidgets(3));
+      const group = 'repo-1::collection-1';
+      await tap('repository-installed-top-$group::${original.last.itemId}');
+      expect((await saved(2)).orderedItems.first.name, 'source03');
+      expect(find.textContaining('可用 ·'), findsNWidgets(3));
+      await tap('repository-installed-bottom-$group::${original.first.itemId}');
+      const expected = ['source03', 'source02', 'source01'];
+      expect((await saved(3)).orderedItems.map((e) => e.name), expected);
+      expect(find.textContaining('可用 ·'), findsNWidgets(3));
+      await restart('reloaded');
+      expect(
+        tester.getTopLeft(find.text('source03')).dy,
+        lessThan(tester.getTopLeft(find.text('source02')).dy),
+      );
+      for (final entry in entries) {
+        entry['version'] = '2';
+        final name = entry['name']! as String;
+        f.routes['$_baseA$name.json'] = jsonEncode(
+          _ruleJson(name, version: '2'),
+        );
+      }
+      f.routes[url] = jsonEncode(entries);
+      await tap('repository-collection-update-$group');
+      await tap('repository-network-confirm');
+      await tap('repository-confirm-preview');
+      final updated = (await saved(4)).orderedItems;
+      expect(updated.map((e) => e.name), expected);
+      expect(updated.map((e) => e.version), everyElement('2'));
+      expect(
+        f.requests.where((uri) => uri.toString() == url).length,
+        greaterThanOrEqualTo(4),
+      );
+    },
+    timeout: const Timeout(Duration(seconds: 75)),
+  );
+
   testWidgets('R1 health disables only dead sources in shared snapshot', (
     tester,
   ) async {

@@ -28,7 +28,19 @@ enum StreamRepositoryRuleStatus {
 }
 
 final class StreamRepositoryException implements Exception {
-  const StreamRepositoryException(this.code, [this.message = '']);
+  const StreamRepositoryException(
+    this.code, [
+    this.message = '',
+    this.statusCode,
+  ]);
+
+  final int? statusCode;
+  bool get isNetworkFailure => const {
+    'timeout',
+    'tlsError',
+    'unreachable',
+    'proxyUnavailable',
+  }.contains(code);
 
   final String code;
   final String message;
@@ -91,10 +103,11 @@ final class StreamRepositoryLocation {
       }
       segments.add(part);
     }
-    if (segments.isNotEmpty) {
-      final last = Uri.decodeComponent(segments.last);
-      if (last == 'index.json') segments.removeLast();
-    }
+    final isFile =
+        !rawPath.endsWith('/') &&
+        segments.isNotEmpty &&
+        Uri.decodeComponent(segments.last).toLowerCase().endsWith('.json');
+    if (isFile) segments.removeLast();
     final directoryPath =
         segments.isEmpty ? '/' : '/${segments.join('/')}/';
     final authority =
@@ -102,7 +115,7 @@ final class StreamRepositoryLocation {
     final directory = Uri.parse('http://$authority$directoryPath');
     return StreamRepositoryLocation._(
       directoryUri: directory,
-      indexUri: directory.resolve('index.json'),
+      indexUri: isFile ? directoryUri : directory.resolve('index.json'),
       host: directory.host.toLowerCase(),
       origin: directory.origin,
     );
@@ -112,6 +125,11 @@ final class StreamRepositoryLocation {
   final Uri indexUri;
   final String host;
   final String origin;
+
+  // Preserve existing directory identities, but distinguish sibling JSON files.
+  String get upstreamId => indexUri == directoryUri.resolve('index.json')
+      ? directoryUri.toString()
+      : indexUri.toString();
 
   static StreamRepositoryLocation parse(String raw) {
     final trimmed = raw.trim();
@@ -182,10 +200,11 @@ final class StreamRepositoryLocation {
       }
       segments.add(part);
     }
-    if (segments.isNotEmpty) {
-      final last = Uri.decodeComponent(segments.last);
-      if (last == 'index.json') segments.removeLast();
-    }
+    final isFile =
+        !rawPath.endsWith('/') &&
+        segments.isNotEmpty &&
+        Uri.decodeComponent(segments.last).toLowerCase().endsWith('.json');
+    if (isFile) segments.removeLast();
     final directoryPath =
         segments.isEmpty ? '/' : '/${segments.join('/')}/';
     final authority = uri.hasPort
@@ -194,7 +213,7 @@ final class StreamRepositoryLocation {
     final directoryUri = Uri.parse('https://$authority$directoryPath');
     return StreamRepositoryLocation._(
       directoryUri: directoryUri,
-      indexUri: directoryUri.resolve('index.json'),
+      indexUri: isFile ? uri : directoryUri.resolve('index.json'),
       host: directoryUri.host.toLowerCase(),
       origin: directoryUri.origin,
     );
@@ -330,6 +349,10 @@ abstract final class StreamRepositoryPayloadClassifier {
     } catch (_) {
       return StreamRepositoryPayloadKind.unknown;
     }
+    return _classifyDecoded(decoded);
+  }
+
+  static StreamRepositoryPayloadKind _classifyDecoded(Object? decoded) {
     if (decoded is List) {
       if (decoded.isEmpty) return StreamRepositoryPayloadKind.ruleIndex;
       var allMaps = true;
@@ -504,9 +527,6 @@ final class StreamRepositoryIndexParser {
   const StreamRepositoryIndexParser();
 
   StreamRepositoryIndex parseJson(String jsonText, {int maxEntries = 200}) {
-    if (maxEntries <= 0) {
-      throw ArgumentError.value(maxEntries, 'maxEntries');
-    }
     final kind = StreamRepositoryPayloadClassifier.classifyText(jsonText);
     if (kind == StreamRepositoryPayloadKind.webPage) {
       throw const StreamRepositoryException('webPageDetected', '检测到网页内容，已拒绝作为索引');
@@ -520,6 +540,11 @@ final class StreamRepositoryIndexParser {
     } catch (_) {
       throw const StreamRepositoryException('invalidJson', '索引 JSON 无效');
     }
+    return _parseDecoded(decoded, maxEntries);
+  }
+
+  StreamRepositoryIndex _parseDecoded(Object? decoded, int maxEntries) {
+    if (maxEntries <= 0) throw ArgumentError.value(maxEntries, 'maxEntries');
     final rawCollections = _extractCollections(decoded);
     var rawCount = 0;
     for (final collection in rawCollections) {
@@ -929,6 +954,57 @@ final class StreamRepositoryPayloadInspection {
 }
 
 abstract final class StreamRepositoryPayloadInspector {
+  static String? _unsupportedFormat(Object? value) {
+    if (value is Map) {
+      if (value.containsKey('schemaVersion') &&
+          value.containsKey('mediaSources')) {
+        return '外部订阅包（schemaVersion + mediaSources）';
+      }
+      if (value.containsKey('api_site')) return 'CMS 站点列表（api_site）';
+    }
+    bool isBt(Object? item) {
+      if (item is String) {
+        return item.trimLeft().toLowerCase().startsWith('magnet:');
+      }
+      if (item is! Map) return false;
+      const keys = {
+        'bt',
+        'magnet',
+        'magnets',
+        'magneturi',
+        'magneturl',
+        'torrent',
+        'torrents',
+        'torrenturl',
+        'infohash',
+        'btih',
+      };
+      final type = item['type'];
+      if (type is String &&
+          const {
+            'bt',
+            'magnet',
+            'torrent',
+            'bittorrent',
+          }.contains(type.toLowerCase())) {
+        return true;
+      }
+      return item.keys.whereType<String>().any(
+            (key) => keys.contains(key.toLowerCase().replaceAll('_', '')),
+          ) ||
+          item.values.whereType<String>().any(isBt);
+    }
+
+    if (isBt(value) || (value is List && value.any(isBt))) return 'BT / 磁力清单';
+    if (value is Map) {
+      for (final key in ['items', 'entries', 'rules', 'sources']) {
+        final items = value[key];
+        if (items is List && items.any(isBt)) return 'BT / 磁力清单';
+      }
+    }
+    return null;
+  }
+
   static StreamRepositoryPayloadInspection inspectBytes(
     List<int> bytes, {
     String? contentType,
@@ -944,26 +1020,59 @@ abstract final class StreamRepositoryPayloadInspector {
     String text, {
     String? contentType,
     int maxEntries = 200,
+    StreamRepositoryIndexParser parser = const StreamRepositoryIndexParser(),
+    bool remote = false,
+    StreamRuleImporter importer = const StreamRuleImporter(),
   }) {
-    final kind = StreamRepositoryPayloadClassifier.classifyText(
-      text,
-      contentType: contentType,
-    );
+    final trimmed = text.trimLeft();
+    if (contentType?.toLowerCase().contains('text/html') == true ||
+        StreamRepositoryPayloadClassifier._htmlStart.hasMatch(trimmed)) {
+      return const StreamRepositoryPayloadInspection._(
+        kind: StreamRepositoryPayloadKind.webPage,
+      );
+    }
+    if (trimmed.toLowerCase().startsWith('magnet:')) {
+      throw const StreamRepositoryException(
+        'unsupportedFormat',
+        '检测到 BT / 磁力链接，当前仅支持 Kazumi 标准声明式规则格式。',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } on FormatException {
+      if (remote) {
+        throw const StreamRepositoryException('invalidJson', '解析失败：JSON 语法错误。');
+      }
+      return const StreamRepositoryPayloadInspection._(
+        kind: StreamRepositoryPayloadKind.unknown,
+      );
+    }
+    final unsupported = _unsupportedFormat(decoded);
+    if (unsupported != null) {
+      throw StreamRepositoryException(
+        'unsupportedFormat',
+        '检测到$unsupported，当前仅支持 Kazumi 标准声明式规则格式。',
+      );
+    }
+    final kind = StreamRepositoryPayloadClassifier._classifyDecoded(decoded);
+    if (remote && kind == StreamRepositoryPayloadKind.ruleBatch) {
+      throw const StreamRepositoryException(
+        'notIndex',
+        '请提供 Kazumi 仓库索引或单站 JSON 规则。',
+      );
+    }
     switch (kind) {
       case StreamRepositoryPayloadKind.ruleIndex:
         return StreamRepositoryPayloadInspection._(
           kind: kind,
-          index: StreamRepositoryIndexParser().parseJson(
-            text,
-            maxEntries: maxEntries,
-          ),
+          index: parser._parseDecoded(decoded, maxEntries),
         );
       case StreamRepositoryPayloadKind.singleRule:
       case StreamRepositoryPayloadKind.ruleBatch:
-        final decoded = jsonDecode(text);
         return StreamRepositoryPayloadInspection._(
           kind: kind,
-          importBatch: const StreamRuleImporter().importPayload(decoded),
+          importBatch: importer.importPayload(decoded),
         );
       case StreamRepositoryPayloadKind.webPage:
       case StreamRepositoryPayloadKind.unknown:
@@ -1291,6 +1400,7 @@ final class StreamRepositoryRuleResult {
     required this.status,
     this.code = '',
     this.message = '',
+    this.statusCode,
     this.ruleUri,
     this.digest,
     this.byteLength,
@@ -1307,6 +1417,7 @@ final class StreamRepositoryRuleResult {
   final StreamRepositoryRuleStatus status;
   final String code;
   final String message;
+  final int? statusCode;
   final Uri? ruleUri;
   final String? digest;
   final int? byteLength;
@@ -1332,6 +1443,7 @@ final class StreamRepositoryRuleResult {
         'status': status.name,
         'code': code,
         if (message.isNotEmpty) 'message': message,
+        if (statusCode != null) 'statusCode': statusCode,
         if (ruleUri != null) 'requestHost': ruleUri!.host.toLowerCase(),
         if (ruleUri != null) 'requestUri': ruleUri.toString(),
         if (digest != null) 'digest': digest,
@@ -1419,6 +1531,19 @@ final class StreamRepositoryClient {
     StreamRepositoryLocation location, {
     StreamRequestCancellation? cancellation,
   }) async {
+    final preview = await loadPreview(location, cancellation: cancellation);
+    return preview.index ??
+        (throw const StreamRepositoryException(
+          'notIndex',
+          '这是单站规则，请使用“确认范围并读取”直导。更新仓库需要索引。',
+        ));
+  }
+
+  Future<({StreamRepositoryIndexSnapshot? index, String? singleRule})>
+  loadPreview(
+    StreamRepositoryLocation location, {
+    StreamRequestCancellation? cancellation,
+  }) async {
     if (_revokedDirectories.contains(location.directoryUri.toString())) {
       throw const StreamRepositoryException('revoked', '来源已撤销');
     }
@@ -1435,23 +1560,48 @@ final class StreamRepositoryClient {
       response.headers,
       limits.maxIndexBytes,
     );
-    final kind = StreamRepositoryPayloadClassifier.classifyBytes(
-      body,
-      contentType: _header(response.headers, 'content-type'),
-    );
-    if (kind == StreamRepositoryPayloadKind.webPage) {
-      throw const StreamRepositoryException('webPageDetected', '检测到网页内容，已拒绝作为索引');
-    }
-    if (kind != StreamRepositoryPayloadKind.ruleIndex) {
-      throw const StreamRepositoryException('notIndex', '响应不是规则索引');
-    }
     final String text;
     try {
       text = utf8.decode(body);
-    } catch (_) {
-      throw const StreamRepositoryException('invalidEncoding', '索引编码无效');
+    } on FormatException {
+      throw const StreamRepositoryException(
+        'invalidEncoding',
+        '响应解码失败，需要 UTF-8。',
+      );
     }
-    final index = parser.parseJson(text, maxEntries: limits.maxEntries);
+    final inspection = StreamRepositoryPayloadInspector.inspectText(
+      text,
+      contentType: _header(response.headers, 'content-type'),
+      maxEntries: limits.maxEntries,
+      parser: parser,
+      importer: importer,
+      remote: true,
+    );
+    if (inspection.kind == StreamRepositoryPayloadKind.webPage) {
+      throw const StreamRepositoryException(
+        'webPageDetected',
+        '收到 HTML 网页，请提供 JSON 文件地址。',
+      );
+    }
+    if (inspection.kind == StreamRepositoryPayloadKind.singleRule) {
+      if (body.length > limits.maxRuleBytes) {
+        throw const StreamRepositoryException('responseTooLarge', '单站规则超过大小限制');
+      }
+      if (inspection.importBatch!.persistedRules.length != 1) {
+        throw const StreamRepositoryException(
+          'invalidRule',
+          '单站规则验证失败，请检查 Kazumi 声明式规则字段和权限。',
+        );
+      }
+      return (index: null, singleRule: text);
+    }
+    final index = inspection.index;
+    if (index == null) {
+      throw const StreamRepositoryException(
+        'notIndex',
+        '无法识别该 JSON，当前仅支持 Kazumi 标准声明式规则格式。',
+      );
+    }
     final digest = sha256.convert(body).toString();
     final declaration = StreamRepositorySourceDeclaration(
       directoryUri: location.directoryUri,
@@ -1466,7 +1616,7 @@ final class StreamRepositoryClient {
       entries: index.entries,
       rejectedEntries: index.rejectedEntries,
     );
-    return StreamRepositoryIndexSnapshot._(
+    final snapshot = StreamRepositoryIndexSnapshot._(
       location: location,
       index: index,
       declaration: declaration,
@@ -1474,6 +1624,7 @@ final class StreamRepositoryClient {
       indexByteLength: body.length,
       indexBytes: body,
     );
+    return (index: snapshot, singleRule: null);
   }
 
   Future<StreamRepositoryDownloadBatch> downloadRules(
@@ -1752,6 +1903,7 @@ final class StreamRepositoryClient {
         status,
         code: error.code,
         message: error.message,
+        statusCode: error.statusCode,
         ruleUri: ruleUri,
         requiredCapabilities: entryCapabilities,
       );
@@ -1790,51 +1942,51 @@ final class StreamRepositoryClient {
         byteLength: decoded.length,
       );
     }
-    final contentType = _header(fetched.headers, 'content-type');
-    final kind = StreamRepositoryPayloadClassifier.classifyBytes(
-      decoded,
-      contentType: contentType,
-    );
-    if (kind == StreamRepositoryPayloadKind.webPage) {
-      return _result(
-        entry,
-        StreamRepositoryRuleStatus.rejected,
-        code: 'webPageDetected',
-        message: '检测到网页内容，已拒绝作为规则',
-        ruleUri: ruleUri,
-        digest: digest,
-        byteLength: decoded.length,
-        requiredCapabilities: entryCapabilities,
-      );
-    }
-    if (kind != StreamRepositoryPayloadKind.singleRule) {
-      return _result(
-        entry,
-        StreamRepositoryRuleStatus.rejected,
-        code: 'notSingleRule',
-        message: '规则文件不是单条声明式规则',
-        ruleUri: ruleUri,
-        digest: digest,
-        byteLength: decoded.length,
-        requiredCapabilities: entryCapabilities,
-      );
-    }
-    final Object? decodedJson;
+    final StreamRuleImportBatch importBatch;
     try {
-      decodedJson = jsonDecode(utf8.decode(decoded));
-    } catch (_) {
+      final inspection = StreamRepositoryPayloadInspector.inspectText(
+        utf8.decode(decoded),
+        contentType: _header(fetched.headers, 'content-type'),
+        remote: true,
+        importer: importer,
+        maxEntries: limits.maxEntries,
+      );
+      if (inspection.kind == StreamRepositoryPayloadKind.webPage) {
+        throw const StreamRepositoryException(
+          'webPageDetected',
+          '收到 HTML 网页，无法作为规则导入。',
+        );
+      }
+      if (inspection.kind != StreamRepositoryPayloadKind.singleRule) {
+        throw const StreamRepositoryException(
+          'notSingleRule',
+          '规则文件不是单条 Kazumi 声明式规则。',
+        );
+      }
+      importBatch = inspection.importBatch!;
+    } on StreamRepositoryException catch (error) {
       return _result(
         entry,
         StreamRepositoryRuleStatus.rejected,
-        code: 'invalidJson',
-        message: '规则 JSON 无效',
+        code: error.code,
+        message: error.message,
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,
         requiredCapabilities: entryCapabilities,
       );
+    } on FormatException {
+      return _result(
+        entry,
+        StreamRepositoryRuleStatus.rejected,
+        code: 'invalidEncoding',
+        message: '规则解码失败，需要 UTF-8。',
+        requiredCapabilities: entryCapabilities,
+        ruleUri: ruleUri,
+        digest: digest,
+        byteLength: decoded.length,
+      );
     }
-    final importBatch = importer.importPayload(decodedJson);
     if (importBatch.entries.length != 1) {
       return _result(
         entry,
@@ -2021,14 +2173,27 @@ final class StreamRepositoryClient {
       maxBytes: maxBytes,
       cancellation: cancellation,
     );
-    if (!response.ok) {
+    final status = response.statusCode;
+    if (!response.ok || status < 200 || status >= 300) {
+      final code =
+          response.failureCode ?? (response.ok ? 'httpError' : 'fetchFailed');
+      final detail = switch (code) {
+        'tlsError' => 'TLS 安全连接失败，请检查证书和系统时间。',
+        'timeout' => '请求超时，请稍后重试。',
+        'httpError' => switch (status) {
+          404 => '未找到文件，请核对地址。',
+          403 => '服务器拒绝访问，请检查读取权限。',
+          >= 500 => '服务器异常，请稍后重试。',
+          _ => '服务器未能提供文件。',
+        },
+        _ => response.failureMessage ?? '仓库请求失败',
+      };
+      final prefix = status > 0 ? 'HTTP $status · ' : '';
       throw StreamRepositoryException(
-        response.failureCode ?? 'fetchFailed',
-        response.failureMessage ?? '仓库请求失败',
+        code,
+        '请求失败：$prefix$detail',
+        status > 0 ? status : null,
       );
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw const StreamRepositoryException('httpError', '服务器返回错误状态');
     }
     final actual = response.uri;
     if (actual == null || !StreamRepositoryLocation.isSameExactUri(expectedUri, actual)) {
@@ -2078,6 +2243,10 @@ final class StreamRepositoryClient {
               return StreamRepositoryFetchResponse.failure('timeout', '请求超时');
             },
           );
+    } on TimeoutException {
+      return StreamRepositoryFetchResponse.failure('timeout', '请求超时');
+    } on TlsException {
+      return StreamRepositoryFetchResponse.failure('tlsError', 'TLS 安全连接失败');
     } catch (_) {
       if (cancellation?.isCancelled ?? false) {
         return StreamRepositoryFetchResponse.failure('cancelled', '请求已取消');
@@ -2234,6 +2403,7 @@ final class StreamRepositoryClient {
     StreamRepositoryRuleStatus status, {
     String code = '',
     String message = '',
+    int? statusCode,
     Uri? ruleUri,
     String? digest,
     int? byteLength,
@@ -2250,6 +2420,7 @@ final class StreamRepositoryClient {
         status: status,
         code: code,
         message: message,
+        statusCode: statusCode,
         ruleUri: ruleUri,
         digest: digest,
         byteLength: byteLength,

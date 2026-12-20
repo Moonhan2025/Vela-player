@@ -599,6 +599,67 @@ void main() {
   });
 
   group('StreamRuleBindingView composition', () {
+    testWidgets('local top and bottom persist once per click at narrow width', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(360, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final io = _TestIo();
+      final setup = _controller(io);
+      await setup.initialize();
+      for (final name in ['alpha', 'beta', 'gamma']) {
+        await _addRule(
+          setup,
+          _rule(id: '$name-rule', name: name, enabled: true),
+        );
+      }
+      setup.dispose();
+      final before = io.writes;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VelaAppearanceScope(
+            tokens: VelaVisualTokens.fromPreferences(
+              AppearancePreferences.defaults,
+            ),
+            child: Scaffold(
+              body: StreamRuleBindingView(
+                readSnapshot: io.read,
+                writeSnapshot: io.write,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder button(String op, String name) =>
+          find.byKey(ValueKey('stream-rule-move-$op-$name-rule'));
+      expect(
+        tester.widget<OutlinedButton>(button('top', 'alpha')).onPressed,
+        isNull,
+      );
+      expect(
+        tester.widget<OutlinedButton>(button('bottom', 'gamma')).onPressed,
+        isNull,
+      );
+      for (final (op, name) in [('top', 'gamma'), ('bottom', 'alpha')]) {
+        final target = button(op, name);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+      expect(io.writes, before + 2);
+      final restarted = _controller(io);
+      await restarted.initialize();
+      expect(restarted.snapshot.rules.map((r) => r.document.name), [
+        'gamma',
+        'beta',
+        'alpha',
+      ]);
+      restarted.dispose();
+    });
+
     testWidgets(
       'mounts U1 view with file picker callback and notifies/returns true only after persistence succeeds',
       (tester) async {

@@ -190,6 +190,7 @@ abstract class RepositoryBindingState
     StreamSourceCollectionSnapshot nextCollection, {
     String? notice,
     bool preservePendingInstall = false,
+    bool orderOnly = false,
     int? guardToken,
     StreamRuleBindingSnapshot? rules,
     Map<String, Object?>? preferences,
@@ -216,7 +217,7 @@ abstract class RepositoryBindingState
     final updated = await repoSnapshotBinding.read();
     if (repoDisposed) return false;
     setState(() {
-      health = {};
+      if (!orderOnly) health = {};
       repoDocument = updated ?? repoDocument;
       if (!preservePendingInstall) {
         repoPendingInstall = null;
@@ -245,6 +246,8 @@ abstract class RepositoryBindingState
 
   // ----------------------------------------------------------------- HTTPS
 
+  Future<void> previewDirectImport(List<String> payloads);
+
   Future<void> reviewHttps(String raw) async {
     if (repoBusy) return;
     final StreamRepositoryLocation location;
@@ -268,7 +271,7 @@ abstract class RepositoryBindingState
     for (final location in locations) {
       lines.add(
         Text(
-          '${location.host} · ${location.directoryUri}\n索引：${location.indexUri}\n播放来源文件：同目录 <name>.json',
+          '${location.host} · ${location.directoryUri}\n请求文件：${location.indexUri}\n播放来源文件：同目录 <name>.json',
           style: const TextStyle(
             color: Colors.white70,
             fontSize: VelaTypographyTokens.label,
@@ -303,7 +306,7 @@ abstract class RepositoryBindingState
               children: <Widget>[
                 ...lines,
                 const Text(
-                  '确认后仅访问上述 HTTPS 同域同目录的 index.json 与播放来源文件；'
+                  '确认后仅读取上述 HTTPS 文件。若为索引，仅按选择访问同域同目录的规则文件。单站规则仅直导，不会订阅。'
                   '不访问播放来源内站点，不注册系统协议，不提供默认仓库或推荐。',
                   style: controlCenterSecondaryText,
                 ),
@@ -334,6 +337,15 @@ abstract class RepositoryBindingState
     );
   }
 
+  Future<void> _previewSingle(String text) async {
+    repoNetworkFailure = false;
+    repoLastFailedLocation = null;
+    repoLastFailedRepositoryId = null;
+    clearPendingInstallState();
+    repoInstallResult = null;
+    await previewDirectImport([text]);
+  }
+
   Future<void> fetchRemote({
     required StreamRepositoryLocation location,
     String? repositoryId,
@@ -347,7 +359,7 @@ abstract class RepositoryBindingState
     if (mounted) {
       setState(() {
         repoBusy = true;
-        repoLoadingStage = '正在读取仓库索引…';
+        repoLoadingStage = '正在读取索引或单站规则…';
         repoErrorMessage = null;
       });
       if (repositoryId != null) {
@@ -356,11 +368,22 @@ abstract class RepositoryBindingState
     }
     final client = sharedClient ?? clientFor(location);
     try {
-      final index = await client.loadIndex(
-        location.directoryUri.toString(),
+      final preview = await client.loadPreview(
+        location,
         cancellation: cancellation,
       );
       if (repoDisposed || token != repoGeneration) return;
+      final index = preview.index;
+      if (index == null) {
+        if (repositoryId != null) {
+          throw const StreamRepositoryException(
+            'notIndex',
+            '仓库更新需要索引，收到的是单站规则。',
+          );
+        }
+        await _previewSingle(preview.singleRule!);
+        return;
+      }
       final session = _prepareSession(
         location: location,
         index: index,
@@ -390,11 +413,13 @@ abstract class RepositoryBindingState
       }
     } on StreamRepositoryException catch (error) {
       if (repoDisposed || token != repoGeneration) return;
-      repoNetworkFailure = true;
+      repoNetworkFailure = error.isNetworkFailure;
       repoLastFailedLocation = location;
       repoLastFailedRepositoryId = repositoryId;
       if (repositoryId != null) {
-        repoStatus[repositoryId] = StreamRepositoryStatus.networkFailure;
+        repoStatus[repositoryId] = error.isNetworkFailure
+            ? StreamRepositoryStatus.networkFailure
+            : StreamRepositoryStatus.idle;
         repoStatusMessage[repositoryId] = error.message;
       }
       if (!cancelAfter) {
@@ -402,8 +427,13 @@ abstract class RepositoryBindingState
       }
     } catch (_) {
       if (repoDisposed || token != repoGeneration) return;
-      repoNetworkFailure = true;
-      if (!cancelAfter) finishBusy(error: '仓库请求失败');
+      repoNetworkFailure = false;
+      const message = '处理仓库响应失败，请检查索引和规则格式。';
+      if (repositoryId != null) {
+        repoStatus[repositoryId] = StreamRepositoryStatus.idle;
+        repoStatusMessage[repositoryId] = message;
+      }
+      if (!cancelAfter) finishBusy(error: message);
     }
   }
 
@@ -418,7 +448,7 @@ abstract class RepositoryBindingState
       existing = collection.repositoryOrNull(existingRepositoryId);
     } else {
       for (final repo in collection.repositories) {
-        if (repo.upstreamId == location.directoryUri.toString() &&
+        if (repo.upstreamId == location.upstreamId &&
             (repo.sourceOrigin == null || repo.sourceOrigin == index.origin)) {
           existing = repo;
           break;
@@ -454,7 +484,7 @@ abstract class RepositoryBindingState
       );
     }
     final previous = repoSessions.values
-        .where((s) => s.location.directoryUri == location.directoryUri)
+        .where((s) => s.location.indexUri == location.indexUri)
         .firstOrNull;
     final repoIds = <String>{
       for (final repo in collection.repositories) repo.repositoryId,
@@ -469,7 +499,7 @@ abstract class RepositoryBindingState
     probe = addSourceRepository(
       probe,
       repositoryId: repositoryId,
-      upstreamId: location.directoryUri.toString(),
+      upstreamId: location.upstreamId,
       sourceOrigin: index.origin,
       name: repoName,
       kind: StreamSourceRepositoryKind.k1Index,
@@ -513,7 +543,7 @@ abstract class RepositoryBindingState
   }
 
   String _suggestName(StreamRepositoryLocation location) {
-    final path = location.directoryUri.path;
+    final path = Uri.parse(location.upstreamId).path;
     return path == '/' || path.isEmpty
         ? location.host
         : '${location.host}${path.endsWith('/') ? path.substring(0, path.length - 1) : path}';
@@ -529,7 +559,7 @@ abstract class RepositoryBindingState
       snapshot = addSourceRepository(
         snapshot,
         repositoryId: session.repositoryId,
-        upstreamId: session.location.directoryUri.toString(),
+        upstreamId: session.location.upstreamId,
         sourceOrigin: session.index.origin,
         name: session.repositoryName,
         kind: StreamSourceRepositoryKind.k1Index,
@@ -656,7 +686,7 @@ abstract class RepositoryBindingState
       setState(() => repoErrorMessage = e.message);
       return;
     }
-    final url = location.directoryUri.toString();
+    final url = location.upstreamId;
     if (url.length > 128) {
       setState(() => repoErrorMessage = '请使用不超过 128 个字符的仓库目录地址。');
       return;
@@ -680,14 +710,25 @@ abstract class RepositoryBindingState
     final cancel = repoCancellation = StreamRequestCancellation();
     setState(() {
       repoBusy = true;
+      repoNetworkFailure = false;
+      repoErrorMessage = null;
       repoLoadingStage = '正在检查订阅…';
     });
     try {
-      final index = await clientFor(location)
-          .loadIndex(url, cancellation: cancel);
+      final preview = await clientFor(location)
+          .loadPreview(location, cancellation: cancel);
       if (repoDisposed || token != repoGeneration) return;
       if (base != repoDocument) {
         finishBusy(error: '配置已改变，请重试。');
+        return;
+      }
+      final index = preview.index;
+      if (index == null) {
+        if (id != null) {
+          finishBusy(error: '订阅更新需要仓库索引，单站规则请单独直导。');
+          return;
+        }
+        await _previewSingle(preview.singleRule!);
         return;
       }
       final session = _prepareSession(
@@ -729,7 +770,7 @@ abstract class RepositoryBindingState
         return;
       }
       repoSessions.removeWhere(
-        (_, s) => s.location.directoryUri == location.directoryUri,
+        (_, s) => s.location.indexUri == location.indexUri,
       );
       repoSessions[key] = session;
       repoNetworkFailure = false;

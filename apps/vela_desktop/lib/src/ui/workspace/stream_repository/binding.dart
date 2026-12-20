@@ -458,13 +458,17 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       onToggleInstalledPaused: (ref, paused) =>
           unawaited(toggleItemPaused(ref, paused)),
       onOverrideInstalled: (ref) => unawaited(overrideItem(ref)),
-      onMoveInstalled: (ref, toIndex) => unawaited(moveItem(ref, toIndex)),
+      onMoveInstalled: repoBusy || healthToken != null
+          ? null
+          : (ref, toIndex) => unawaited(moveItem(ref, toIndex)),
       onOpenShare: () => unawaited(_openShare()),
       onExportShare: () => unawaited(_openShare()),
       onRetryNetwork: () => unawaited(retryNetwork()),
       onAddSourceAndContinue: _addSourceAndContinue,
       onCancelMissingSource: _cancelMissingSource,
-      onCancelLoading: () => unawaited(cancelLoading()),
+      onCancelLoading: repoCancellation == null
+          ? null
+          : () => unawaited(cancelLoading()),
       onContinueResult: () => unawaited(continueFromResult()),
       onDismissResult: () => unawaited(dismissResult()),
     );

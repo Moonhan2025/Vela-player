@@ -12,6 +12,7 @@ import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import 'stream_rule_diagnostic.dart';
 import 'stream_rule_view.dart' as ui;
+import 'stream_source_snapshot_binding.dart';
 
 const String streamRuleBindingSnapshotSchema = 'vela.stream_rule_binding.v1';
 
@@ -483,6 +484,9 @@ class StreamRuleBindingController extends ChangeNotifier {
   String? _loadingStageLabel;
   double? _loadingProgress;
   String? _errorMessage;
+  // Native rules, each repository collection and projected direct items
+  // are distinct ranges in the persisted snapshot.
+  Map<String, (String, String)> _orderGroups = {};
   bool _saving = false;
   bool _disposed = false;
   int _loadToken = 0;
@@ -505,6 +509,7 @@ class StreamRuleBindingController extends ChangeNotifier {
           enabled: rule.enabled,
           lastPlayedAt: _snapshot.recentFor(rule.document),
           canRollback: rule.history.isNotEmpty,
+          orderGroup: _orderGroups[rule.ruleId],
         ),
     ],
     autoSelectSource: _snapshot.autoSelectSource,
@@ -547,6 +552,25 @@ class StreamRuleBindingController extends ChangeNotifier {
     try {
       final raw = await readSnapshot();
       if (_disposed || token != _loadToken) return;
+      final collection = StreamSourceSnapshotCodec.decode(raw).collection;
+      _orderGroups = {
+        for (final repo in collection.repositories)
+          for (final group in repo.collections)
+            for (final item in group.items)
+              StreamSourceSnapshotCodec.projectedRepositoryRuleId(
+                repositoryId: repo.repositoryId,
+                collectionId: group.collectionId,
+                itemId: item.itemId,
+              ): (
+                repo.repositoryId,
+                group.collectionId,
+              ),
+        for (final item in collection.directItems)
+          StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId): (
+            '',
+            '',
+          ),
+      };
       _snapshot = StreamRuleBindingSnapshot.parseSnapshot(
         raw,
         importer: importer,
@@ -733,7 +757,10 @@ class StreamRuleBindingController extends ChangeNotifier {
     }
 
     final next = _snapshot.copyWith(
-      rules: rules,
+      rules: [
+        ...rules.where((rule) => !_orderGroups.containsKey(rule.ruleId)),
+        ...rules.where((rule) => _orderGroups.containsKey(rule.ruleId)),
+      ],
       recentPlayback: _pruneRecentPlayback(_snapshot.recentPlayback, rules),
     );
     return _persist(next, importResult: true, clearPreview: true);
@@ -759,7 +786,9 @@ class StreamRuleBindingController extends ChangeNotifier {
         fromIndex >= length ||
         toIndex < 0 ||
         toIndex >= length ||
-        fromIndex == toIndex) {
+        fromIndex == toIndex ||
+        _orderGroups[_snapshot.rules[fromIndex].ruleId] !=
+            _orderGroups[_snapshot.rules[toIndex].ruleId]) {
       return false;
     }
     final rules = List<StreamRuleStoredRule>.from(_snapshot.rules);
@@ -843,6 +872,7 @@ class StreamRuleBindingController extends ChangeNotifier {
   }) async {
     if (_saving || _disposed) return false;
     _saving = true;
+    _notify();
     final previousSignature = _enabledSnapshotSignature(_snapshot);
     var ok = false;
     try {
@@ -1204,8 +1234,10 @@ class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
                 }
                 await widget.onRunRuleDiagnostic!(stored, input, progress);
               },
-        onMoveRule: (fromIndex, toIndex) =>
-            unawaited(_controller.moveRule(fromIndex, toIndex)),
+        onMoveRule: _controller.isSaving
+            ? null
+            : (fromIndex, toIndex) =>
+                  unawaited(_controller.moveRule(fromIndex, toIndex)),
         onRollbackRule: (ruleId) => unawaited(_controller.rollbackRule(ruleId)),
         onAutoSelectSourceChanged: (value) =>
             unawaited(_controller.setAutoSelectSource(value)),

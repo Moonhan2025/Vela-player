@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import 'models.dart';
+import 'order_buttons.dart';
 import 'view_state.dart';
 import 'manage_tab.dart';
 
@@ -425,9 +426,14 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
       children.add(const SizedBox(height: 4));
     }
     if (items.isNotEmpty) {
-      for (final (index, item) in items.indexed) {
+      final counts = {
+        for (final group in collections)
+          (group.repositoryId, group.collectionId): group.itemCount,
+      };
+      for (final item in items) {
+        final total = counts[(item.repositoryId, item.collectionId)] ?? 0;
         children.add(
-          _buildInstalledItemCard(tokens, item, index, items.length),
+          _buildInstalledItemCard(tokens, item, item.entry.sourceOrder, total),
         );
         children.add(const SizedBox(height: 8));
       }
@@ -570,7 +576,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
               if (item.preferred)
                 tag(tokens, '已覆盖', color: tokens.accentSoftColor),
               if (item.readOnly) tag(tokens, '直导播放来源'),
-              if (manage) tag(tokens, '排序 ${index + 1}'),
+              if (manage && total > 0) tag(tokens, '集合排序 ${index + 1}/$total'),
             ],
           ),
           const SizedBox(height: 8),
@@ -604,26 +610,16 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                       : () => widget.onOverrideInstalled!(ref),
                   child: const Text('单项覆盖'),
                 ),
-                IconButton(
-                  key: ValueKey<String>('repository-installed-up-$key'),
-                  tooltip: '上移',
-                  iconSize: 16,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: index == 0 || widget.onMoveInstalled == null
+                ...ruleOrderButtons(
+                  prefix: 'repository-installed',
+                  id: key,
+                  index: index,
+                  first: 0,
+                  last: total - 1,
+                  style: secondaryStyle(tokens),
+                  onMove: widget.onMoveInstalled == null
                       ? null
-                      : () => widget.onMoveInstalled!(ref, index - 1),
-                  icon: const Icon(Icons.arrow_upward_rounded),
-                ),
-                IconButton(
-                  key: ValueKey<String>('repository-installed-down-$key'),
-                  tooltip: '下移',
-                  iconSize: 16,
-                  visualDensity: VisualDensity.compact,
-                  onPressed:
-                      index == total - 1 || widget.onMoveInstalled == null
-                      ? null
-                      : () => widget.onMoveInstalled!(ref, index + 1),
-                  icon: const Icon(Icons.arrow_downward_rounded),
+                      : (target) => widget.onMoveInstalled!(ref, target),
                 ),
               ],
             ),

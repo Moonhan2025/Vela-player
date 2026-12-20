@@ -183,6 +183,107 @@ StreamTransport _loopbackRepositoryTransport() => StreamTransport(
     );
 
 void main() {
+  test('JSON files preserve exact requests and sibling scope', () async {
+    const file = '${_repoDirectory}v1/Foo.JSON';
+    final location = StreamRepositoryLocation.parse(file);
+    expect(location.indexUri.toString(), file);
+    expect(location.upstreamId, file);
+    expect(
+      location.ruleUriFor('Other').toString(),
+      '${_repoDirectory}v1/Other.json',
+    );
+    expect(
+      StreamRepositoryLocation.parse('$file/').indexUri.toString(),
+      '$file/index.json',
+    );
+    final routes = <String, _Route>{
+      file: (uri, _) async => _ok(uri, jsonEncode(_k1Rule(name: 'Single'))),
+    };
+    final fetcher = _FakeFetcher(routes);
+    final client = StreamRepositoryClient(fetcher: fetcher);
+    final preview = await client.loadPreview(location);
+    expect(preview.index, isNull);
+    expect(jsonDecode(preview.singleRule!)['name'], 'Single');
+    routes[file] = (uri, _) async =>
+        _ok(uri, jsonEncode([_indexEntry('Other')]));
+    expect((await client.loadIndex(file)).entries.single.name, 'Other');
+    expect(fetcher.requests.map((u) => u.toString()), [file, file]);
+  });
+
+  test('HTTP response codes survive the real loopback transport', () async {
+    final paths = <String>[];
+    final server = await _serveLoopback((request) async {
+      paths.add(request.uri.path);
+      request.response.statusCode = int.parse(request.uri.pathSegments.first);
+      await request.response.close();
+    });
+    final transport = _loopbackRepositoryTransport();
+    addTearDown(transport.close);
+    final client = StreamRepositoryClient(
+      fetcher: StreamTransportRepositoryFetcher(transport),
+    );
+    for (final status in [403, 404, 502]) {
+      final location = StreamRepositoryLocation.isolatedLoopbackForTesting(
+        Uri.parse('http://127.0.0.1:${server.port}/$status/foo.json'),
+      );
+      await expectLater(
+        client.loadPreview(location),
+        throwsA(
+          isA<StreamRepositoryException>()
+              .having((e) => e.statusCode, 'status', status)
+              .having((e) => e.message, 'message', contains('HTTP $status')),
+        ),
+      );
+      expect(paths.last, '/$status/foo.json');
+    }
+  });
+
+  test(
+    'remote inspection separates transport, syntax and incompatible formats',
+    () async {
+      final routes = <String, _Route>{};
+      final client = StreamRepositoryClient(fetcher: _FakeFetcher(routes));
+      for (final (body, label) in [
+        ('{"schemaVersion":1,"mediaSources":[],"items":[]}', '外部订阅包'),
+        ('{"api_site":{}}', 'CMS'),
+        (
+          '[{"name":"x","version":"1","magnet":"magnet:?xt=fixture"}]',
+          'BT / 磁力',
+        ),
+        ('{"torrents":[]}', 'BT / 磁力'),
+        ('<html>fixture</html>', 'HTML'),
+        ('{"invalid":}', 'JSON 语法错误'),
+        ('{"other":0}', 'Kazumi'),
+      ]) {
+        routes[_repoIndex] = (uri, _) async => _ok(uri, body);
+        await expectLater(
+          client.loadIndex(_repoIndex),
+          throwsA(
+            isA<StreamRepositoryException>()
+                .having((e) => e.isNetworkFailure, 'network', false)
+                .having((e) => e.message, 'message', contains(label)),
+          ),
+        );
+      }
+      for (final (error, label) in [
+        (TimeoutException('fixture'), '超时'),
+        (const TlsException(), 'TLS'),
+      ]) {
+        routes[_repoIndex] = (_, _) async => throw error;
+        await expectLater(
+          client.loadIndex(_repoIndex),
+          throwsA(
+            isA<StreamRepositoryException>().having(
+              (e) => e.message,
+              'stage',
+              contains(label),
+            ),
+          ),
+        );
+      }
+    },
+  );
+
   group('repository location and payload recognition', () {
     test('normalizes HTTPS directory and index URLs strictly', () {
       final fromDirectory =
@@ -622,6 +723,8 @@ void main() {
       final failed = batch.resultFor('default/$failName')!;
       expect(failed.status, StreamRepositoryRuleStatus.failed);
       expect(failed.code, 'httpError');
+      expect(failed.statusCode, 404);
+      expect(failed.message, contains('HTTP 404'));
       expect(batch.resultFor('default/$pageName')!.code, 'webPageDetected');
       expect(batch.resultFor('default/$pageName')!.status,
           StreamRepositoryRuleStatus.rejected);

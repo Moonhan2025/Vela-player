@@ -639,7 +639,8 @@ mixin InstallPreviewActions on RepositoryBindingState {
           if ((fresh.status != StreamRepositoryRuleStatus.pendingConfirmation &&
                   fresh.status != StreamRepositoryRuleStatus.confirmed) ||
               fresh.digest == null) {
-            rejectPendingInstall('复核失败：部分播放来源正文获取或校验失败，请重新预览或重试。');
+            final detail = fresh.message.isEmpty ? '正文获取或校验失败' : fresh.message;
+            rejectPendingInstall('复核失败：${entry.name} · $detail');
             return;
           }
           final oldDigest = group.expectedDigests[entry.key];

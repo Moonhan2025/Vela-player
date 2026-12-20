@@ -130,7 +130,7 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
     final text = repoHttpsController.text.trim();
     if (text.isEmpty) {
       setState(() {
-        repoHttpsError = '请输入 HTTPS 仓库目录或 index.json 地址';
+        repoHttpsError = '请输入 HTTPS 仓库目录、索引或单站 .json 地址';
       });
       return;
     }

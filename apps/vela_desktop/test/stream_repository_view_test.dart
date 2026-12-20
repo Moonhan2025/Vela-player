@@ -201,6 +201,63 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('installed actions use collection positions at narrow width', (
+    tester,
+  ) async {
+    final entries = _entries();
+    final moves = <(String, int)>[];
+    await _pumpView(
+      tester,
+      StreamRepositoryViewModel(
+        initialTab: StreamRepositoryTab.installed,
+        collections: [
+          for (final n in [1, 3])
+            StreamRepositoryCollectionViewData(
+              repositoryId: _repoA,
+              repositoryName: 'Fixture',
+              collectionId: 'c$n',
+              name: 'Group $n',
+              paused: false,
+              enabled: true,
+              itemCount: n,
+            ),
+        ],
+        installed: [
+          for (final n in [1, 3])
+            for (var i = 0; i < n; i++)
+              _source(
+                entries[i],
+                collectionId: 'c$n',
+                itemId: 'i$i',
+                installedVersion: '1',
+              ),
+        ],
+      ),
+      size: const Size(360, 760),
+      onMoveInstalled: (ref, i) => moves.add((ref.key, i)),
+    );
+    Finder action(String group, int i, String op) =>
+        find.byKey(ValueKey('repository-installed-$op-$_repoA::$group::i$i'));
+    for (final n in [1, 3]) {
+      for (var i = 0; i < n; i++) {
+        for (final op in ['top', 'bottom', 'up', 'down']) {
+          final button = tester.widget(action('c$n', i, op));
+          final enabled = button is IconButton
+              ? button.onPressed != null
+              : (button as OutlinedButton).onPressed != null;
+          expect(enabled, op == 'top' || op == 'up' ? i > 0 : i < n - 1);
+        }
+      }
+    }
+    for (final op in ['up', 'down', 'top', 'bottom']) {
+      await _tapVisible(tester, action('c3', 1, op));
+    }
+    expect(moves, [
+      for (final i in [0, 2, 0, 2]) ('$_repoA::c3::i1', i),
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'empty state offers HTTPS review, direct file/paste entries and help without auto callbacks',
     (tester) async {
