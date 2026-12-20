@@ -38,6 +38,10 @@ Uri? extractDirectMedia(String body, Uri? base) {
   }
 
   final trimmed = body.trimLeft();
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('/')) {
+    final direct = validate(trimmed);
+    if (direct != null) return direct;
+  }
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return config(trimmed);
   if (!RegExp(r'<(?:video|source|script)\b', caseSensitive: false).hasMatch(body)) return null;
   final doc = html.parse(body);

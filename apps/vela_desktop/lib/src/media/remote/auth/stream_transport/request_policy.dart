@@ -63,7 +63,10 @@ final class RequestPolicy {
         normalized.add(host);
         continue;
       }
-      if (host.contains(':')) {
+      // Reject alternate numeric IPv4 forms before DNS or proxy selection.
+      if (host.contains(':') ||
+          RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
+              .hasMatch(host)) {
         throw ArgumentError.value(raw, 'allowedHosts');
       }
       final labels = host.split('.');

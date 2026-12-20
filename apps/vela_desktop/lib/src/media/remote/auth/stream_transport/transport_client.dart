@@ -686,7 +686,11 @@ final class StreamTransport {
       }
       final HopTarget target;
       try {
-        target = await _hops.resolveHopTarget(currentUri, context);
+        target = await _hops.resolveHopTarget(
+          currentUri,
+          context,
+          repository: !followRedirects && currentUri.scheme == 'https',
+        );
       } on TransportFailure catch (error) {
         if (redirects > 0) {
           throw const TransportFailure(StreamFetchStatus.blockedRedirect);

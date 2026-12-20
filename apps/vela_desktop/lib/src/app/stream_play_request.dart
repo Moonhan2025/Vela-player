@@ -8,6 +8,7 @@ import '../media/remote/auth/stream_range_lease.dart';
 import '../media/remote/auth/stream_transport.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../media/stream_episode_match.dart' show StreamSegmentPart;
+import '../media/stream_rule_adapter.dart' show CompiledStreamRule;
 import '../media/stream_rule_resolution.dart';
 import '../media/webview_media_sniffer.dart';
 import '../media/stream_source_health_store.dart';
@@ -97,12 +98,7 @@ final class StreamPlayIssuedLease {
 
 @immutable
 final class StreamPlayOpenHandoff {
-  const StreamPlayOpenHandoff({
-    required this.identity,
-    required this.source,
-    required this.request,
-    required this.release,
-  });
+  const StreamPlayOpenHandoff({required this.identity, required this.source, required this.request, required this.release});
 
   final StreamIdentity identity;
   final SourceItemRef source;
@@ -111,6 +107,65 @@ final class StreamPlayOpenHandoff {
 
   @override
   String toString() => 'StreamPlayOpenHandoff(source: ${source.key})';
+}
+
+/// High-level inline loading phase exposed to [WorkDetailView] during online
+/// stream startup so episode cards can show live progress without blocking UI.
+enum StreamPlayPhase {
+  matchingRoute('匹配线路'),
+  sniffingStream('嗅探视频流'),
+  openingStream('建立代理与缓冲');
+
+  const StreamPlayPhase(this.label);
+  final String label;
+}
+
+@immutable
+final class StreamPlayPhaseState {
+  const StreamPlayPhaseState({
+    required this.workId,
+    required this.chapterKey,
+    required this.phase,
+    required this.startedAt,
+    this.subjectId,
+    this.episodeNumber,
+    this.detailLabel,
+  });
+
+  final String workId;
+  final String chapterKey;
+  final StreamPlayPhase phase;
+  final DateTime startedAt;
+  final int? subjectId;
+  final int? episodeNumber;
+  final String? detailLabel;
+
+  String get label => detailLabel == null ? phase.label : '${phase.label} $detailLabel';
+
+  StreamPlayPhaseState copyWith({StreamPlayPhase? phase, String? detailLabel}) => StreamPlayPhaseState(
+    workId: workId,
+    chapterKey: chapterKey,
+    phase: phase ?? this.phase,
+    startedAt: startedAt,
+    subjectId: subjectId,
+    episodeNumber: episodeNumber,
+    detailLabel: detailLabel ?? this.detailLabel,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StreamPlayPhaseState &&
+          workId == other.workId &&
+          chapterKey == other.chapterKey &&
+          phase == other.phase &&
+          startedAt == other.startedAt &&
+          subjectId == other.subjectId &&
+          episodeNumber == other.episodeNumber &&
+          detailLabel == other.detailLabel;
+
+  @override
+  int get hashCode => Object.hash(workId, chapterKey, phase, startedAt, subjectId, episodeNumber, detailLabel);
 }
 
 @immutable
@@ -151,7 +206,7 @@ typedef StreamStartupTimingCallback = void Function(StreamStartupTimingRecord re
 final class StreamPlayRequest extends StreamEpisodeProbeInput {
   StreamPlayRequest({
     required this.lifecycle,
-    required super.rules,
+    required Iterable<CompiledStreamRule> rules,
     required super.work,
     required super.episode,
     required this.open,
@@ -181,10 +236,16 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.onWebViewChallengeRequired,
     super.httpRequestTimeout,
     this.onStartupTiming,
+    this.onSourceAttempt,
+    this.onWebViewSessionEnded,
     this.healthStore,
     this.prefetcher,
     super.next,
-  });
+  }) : super(
+         rules: (manualRuleId?.trim().isNotEmpty ?? false)
+             ? rules
+             : (healthStore ?? StreamSourceHealthStore.shared).rank(rules, (r) => r.document.id),
+       );
 
   final StreamOpenLifecycle lifecycle;
   final StreamPlayOpenCallback open;
@@ -199,6 +260,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   final StreamPlayCancelCallback? onCancel;
   final StreamWebViewSniffer? webViewSniffer;
   final StreamStartupTimingCallback? onStartupTiming;
+  final void Function(String name, int index, int total)? onSourceAttempt;
+  final void Function(String sessionId)? onWebViewSessionEnded;
   final StreamSourceHealthStore? healthStore;
   final StreamNextEpisodePrefetcher? prefetcher;
 }
@@ -229,9 +292,7 @@ Future<StreamOpenResult> openStreamPlayRequest(StreamPlayRequest request) async 
 final class _OpenState {
   _OpenState(this.request, [PreparedStreamEpisode? prepared]) {
     final manual = request.manualRuleId?.trim() ?? '';
-    final rules = manual.isNotEmpty
-        ? request.rules.where((r) => r.document.id == manual).toList()
-        : health.rank(request.rules, (r) => r.document.id);
+    final rules = manual.isNotEmpty ? request.rules.where((r) => r.document.id == manual).toList() : request.rules.toList();
     if (prepared != null && rules.remove(prepared.match.rule)) rules.insert(0, prepared.match.rule);
     for (final rule in rules) {
       final initial = SourceItemRef(
@@ -313,11 +374,20 @@ final class _OpenState {
   final _startSecond = Completer<void>();
   final _qualified = Completer<StreamProbeResult>();
   Timer? _delay;
-  late final bool _paired =
-      _order.length > 1 && request.budgetConfig.maxConcurrentProbes == 2 && request.budgetConfig.maxProbes > 1;
+  late final bool _paired = _order.length > 1 && request.budgetConfig.maxConcurrentProbes == 2 && request.budgetConfig.maxProbes > 1;
   late final health = request.healthStore ?? StreamSourceHealthStore.shared;
-  late final probe = StreamEpisodeProbe(request, sniffer);
-  late final sniffer = request.webViewSniffer == null ? null : _ExclusiveSniffer(request.webViewSniffer!);
+  Future<void> _webTail = Future.value();
+
+  void _announce(_RuleCandidate b) {
+    if (b.cancel.isCancelled || _order.length < 2) return;
+    final doc = b.rule.document;
+    request.onSourceAttempt?.call(doc.name.trim().isEmpty ? doc.id : doc.name, _order.indexOf(b) + 1, _order.length);
+  }
+
+  StreamEpisodeProbe _probeFor(_RuleCandidate b) {
+    final inner = request.webViewSniffer;
+    return StreamEpisodeProbe(request, inner == null ? null : _ExclusiveSniffer(inner, this, b));
+  }
 
   void _advance() {
     _delay?.cancel();
@@ -375,7 +445,7 @@ final class _OpenState {
       if (!b.probe.isCompleted) b.probe.complete(const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout));
     });
     if (first) {
-      if (b.rule.requiresWebview && _order[1].rule.playReady && b.cached == null) {
+      if (b.rule.requiresWebview && b.cached == null) {
         _launchSecond();
       } else {
         _delay = Timer(const Duration(milliseconds: 2500), _launchSecond);
@@ -407,11 +477,10 @@ final class _OpenState {
 
   Future<void> _probeOne(_RuleCandidate b, {required bool first, required bool second}) async {
     b.watch.start();
+    if (!second) _announce(b);
     StreamProbeResult result;
     try {
-      final outcome = b.cached == null
-          ? await probe.runProbe(b, b.cancel)
-          : StreamEpisodeProbeOutcome.matched(b.cached!.match);
+      final outcome = b.cached == null ? await _probeFor(b).runProbe(b, b.cancel) : StreamEpisodeProbeOutcome.matched(b.cached!.match);
       b.match = outcome.match;
       result = outcome.probe;
     } catch (_) {
@@ -446,9 +515,7 @@ final class _OpenState {
         b.sniff.start();
         final cached = b.cached;
         final useCache = cached != null && cached.lease.isValid && !force && selection == match.chapterSelection;
-        final result = useCache
-            ? cached.result
-            : await probe.resolvePage(b, match, selection, cancellation, force: force);
+        final result = useCache ? cached.result : await _probeFor(b).resolvePage(b, match, selection, cancellation, force: force);
         b.sniff.stop();
         b.sniffCode = result.diagnosticCode ?? b.sniffCode;
         if (cancellation.isCancelled) break;
@@ -457,13 +524,11 @@ final class _OpenState {
           code = result.diagnosticCode ?? result.status.name;
           failure ??= _ResolveFailure(
             result.status,
-            hint: _resolutionFailureHint(
-              result.status,
-              diagnosticCode: result.diagnosticCode,
-              episodeNumber: request.work.episodeNumber,
-            ),
+            hint: _resolutionFailureHint(result.status, diagnosticCode: result.diagnosticCode, episodeNumber: request.work.episodeNumber),
           );
-          if (code == 'challenge_window_closed' || result.status == StreamRuleResolutionStatus.cancelled) {
+          if ((_order.length > 1 && result.status == StreamRuleResolutionStatus.timeout) ||
+              code == 'challenge_window_closed' ||
+              result.status == StreamRuleResolutionStatus.cancelled) {
             _report(b, false, code);
             throw failure;
           }
@@ -480,12 +545,7 @@ final class _OpenState {
                   cancellation: cancellation,
                   resolveProxyForTesting: request.resolveProxyForTesting,
                 )
-              : await factory(
-                  grant,
-                  transport: b.session.transport,
-                  addressPolicy: request.addressPolicy,
-                  cancellation: cancellation,
-                );
+              : await factory(grant, transport: b.session.transport, addressPolicy: request.addressPolicy, cancellation: cancellation);
           final ownership = _LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce);
           if (cancellation.isCancelled) {
             await ownership.release();
@@ -495,7 +555,7 @@ final class _OpenState {
           b.ownership = ownership;
           return (binding: b, grant: grant, issued: issued, ownership: ownership);
         } catch (error) {
-          if (!force && match.rule.requiresWebview && sniffer != null) {
+          if (!force && match.rule.requiresWebview && request.webViewSniffer != null) {
             force = true;
             continue;
           }
@@ -538,6 +598,7 @@ final class _OpenState {
           return;
         }
         _delay?.cancel();
+        _announce(b);
         ready.complete(acquired);
         for (final other in lanes) {
           if (other != b && other.watch.isRunning) {
@@ -545,7 +606,6 @@ final class _OpenState {
             unawaited(other.ownership?.release());
           }
         }
-        _report(b, true);
       } catch (error) {
         firstError ??= error;
         _report(b, false, 'resolve_error');
@@ -619,10 +679,7 @@ final class _OpenState {
     );
   }
 
-  Future<StreamPlayAssetEvidence?> _resolveEvidence(
-    StreamPlayEvidenceCallback? callback,
-    StreamPlayEvidenceContext context,
-  ) async {
+  Future<StreamPlayAssetEvidence?> _resolveEvidence(StreamPlayEvidenceCallback? callback, StreamPlayEvidenceContext context) async {
     if (callback == null || context.cancellation.isCancelled) return null;
     try {
       return await callback(context);
@@ -631,21 +688,18 @@ final class _OpenState {
     }
   }
 
-  Future<StreamOpenAttemptResult> _open(
-    SourceItemRef candidate,
-    StreamResolvedRequest resolved,
-    StreamOpenTaskControl control,
-  ) async {
+  Future<StreamOpenAttemptResult> _open(SourceItemRef candidate, StreamResolvedRequest resolved, StreamOpenTaskControl control) async {
     final result = await _openOne(candidate, resolved, control);
-    if (result.kind != StreamOpenAttemptKind.opened) _advance();
+    final accepted = result.kind == StreamOpenAttemptKind.opened;
+    if (resolved.payload case final _ResolvedStreamPlay play) {
+      final failure = control.cancelled ? 'cancelled' : 'open_failed';
+      _report(play.binding, accepted, accepted ? null : failure);
+    }
+    if (!accepted) _advance();
     return result;
   }
 
-  Future<StreamOpenAttemptResult> _openOne(
-    SourceItemRef candidate,
-    StreamResolvedRequest resolved,
-    StreamOpenTaskControl control,
-  ) async {
+  Future<StreamOpenAttemptResult> _openOne(SourceItemRef candidate, StreamResolvedRequest resolved, StreamOpenTaskControl control) async {
     final payload = resolved.payload;
     if (payload is! _ResolvedStreamPlay ||
         resolved.sourceKey != candidate.key ||
@@ -751,7 +805,12 @@ final class _OpenState {
 // A second rule can still succeed statically while a page is being sniffed.
 // Neither a probe capture nor a resolver may open a second native session.
 final class _ExclusiveSniffer extends StreamWebViewSniffer {
-  _ExclusiveSniffer(this.inner);
+  _ExclusiveSniffer(this.inner, this.owner, this.source);
+  final _OpenState owner;
+  final _RuleCandidate source;
+  Duration get _limit =>
+      owner._order.length > 1 ? const Duration(milliseconds: 6500) - source.nativeTime.elapsed : owner.request.webViewTimeout;
+  Completer<void>? _stopped;
   final StreamWebViewSniffer inner;
   String? active;
 
@@ -765,46 +824,87 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
   Future<void> hideChallengeWindow(String id) => inner.hideChallengeWindow(id);
   @override
   Future<void> cancelSession(String id) async {
-    if (id != active) return;
+    final stopped = _stopped;
+    if (stopped == null || stopped.isCompleted || active != id) return;
     try {
-      await inner.cancelSession(id);
+      if (_started) await inner.cancelSession(id).timeout(const Duration(milliseconds: 400));
     } finally {
-      if (active == id) active = null;
+      if (!stopped.isCompleted) stopped.complete();
+    }
+  }
+
+  bool _started = false;
+
+  // Queue only native operations. HTTP probes and static extraction remain
+  // concurrent, and time spent waiting does not consume the native deadline.
+  Future<T> _run<T>(String id, Future<T> Function() start, T timeout) async {
+    final stopped = _stopped = Completer<void>();
+    active = id;
+    final previous = owner._webTail;
+    final released = Completer<void>();
+    owner._webTail = released.future;
+    await previous;
+    try {
+      if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
+      final remaining = _limit;
+      if (remaining <= Duration.zero) return timeout;
+      _started = true;
+      source.nativeTime.start();
+      owner._announce(source);
+      return await Future.any([start(), stopped.future.then((_) => timeout)]).timeout(
+        remaining,
+        onTimeout: () async {
+          try {
+            await cancelSession(id);
+          } catch (_) {}
+          return timeout;
+        },
+      );
+    } finally {
+      source.nativeTime.stop();
+      _started = false;
+      active = null;
+      released.complete();
+      owner.request.onWebViewSessionEnded?.call(id);
     }
   }
 
   @override
-  Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
-    if (active != null) return const WebViewSniffResult.error(errorCode: 'busy');
-    active = request.sessionId;
-    try {
-      return await inner.sniff(request);
-    } finally {
-      if (active == request.sessionId) active = null;
-    }
-  }
+  Future<WebViewSniffResult> sniff(WebViewSniffRequest r) => _run(
+    r.sessionId,
+    () => inner.sniff(
+      WebViewSniffRequest(
+        sessionId: r.sessionId,
+        url: r.url,
+        headers: r.headers,
+        interactiveChallengeAllowed: r.interactiveChallengeAllowed,
+        timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
+      ),
+    ),
+    const WebViewSniffResult.error(errorCode: 'timeout'),
+  );
 
   @override
-  Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
-    if (active != null) return const WebViewPageResult.error(errorCode: 'busy');
-    active = request.sessionId;
-    try {
-      return await inner.capturePage(request);
-    } finally {
-      if (active == request.sessionId) active = null;
-    }
-  }
+  Future<WebViewPageResult> capturePage(WebViewPageRequest r) => _run(
+    r.sessionId,
+    () => inner.capturePage(
+      WebViewPageRequest(
+        sessionId: r.sessionId,
+        url: r.url,
+        headers: r.headers,
+        interactiveChallengeAllowed: r.interactiveChallengeAllowed,
+        timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
+      ),
+    ),
+    const WebViewPageResult.error(errorCode: 'timeout'),
+  );
 }
 
-typedef _Acquired = ({
-  _RuleCandidate binding,
-  StreamMediaLeaseGrant grant,
-  StreamPlayIssuedLease issued,
-  _LeaseOwnership ownership,
-});
+typedef _Acquired = ({_RuleCandidate binding, StreamMediaLeaseGrant grant, StreamPlayIssuedLease issued, _LeaseOwnership ownership});
 
 final class _RuleCandidate extends StreamProbeSource {
   final cancel = StreamRequestCancellation();
+  final nativeTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
   final probe = Completer<StreamProbeResult>();
   final done = Completer<void>();
@@ -892,9 +992,7 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
   if (diagnosticCode == 'challenge_window_closed') {
     return '人机验证未完成，请重试';
   }
-  if (status == StreamRuleResolutionStatus.timeout &&
-      diagnosticCode != null &&
-      diagnosticCode.startsWith('webview_timeout:iframe:')) {
+  if (status == StreamRuleResolutionStatus.timeout && diagnosticCode != null && diagnosticCode.startsWith('webview_timeout:iframe:')) {
     final depth = int.tryParse(diagnosticCode.substring('webview_timeout:iframe:'.length));
     if (depth != null && depth > 0) {
       return '嗅探超时（已跟进 $depth 层嵌套页）';
@@ -953,9 +1051,7 @@ String _leaseFailureHint(Object error) {
       StreamRangeLeaseError.blockedAddress ||
       StreamRangeLeaseError.blockedHeader ||
       StreamRangeLeaseError.forbiddenRequest => '媒体地址或请求头被拒绝',
-      StreamRangeLeaseError.entityChanged ||
-      StreamRangeLeaseError.protocolError ||
-      StreamRangeLeaseError.shortRead => '媒体分片响应异常',
+      StreamRangeLeaseError.entityChanged || StreamRangeLeaseError.protocolError || StreamRangeLeaseError.shortRead => '媒体分片响应异常',
       _ => '固定媒体租约失败',
     };
   }
@@ -997,11 +1093,7 @@ String _sourceSeed(SourceItemRef sourceRef) => '${sourceRef.endpointId}\u0000${s
 String? _normalizeStrongEtag(String? raw) {
   if (raw == null) return null;
   final value = raw.trim();
-  if (value.length < 2 ||
-      value.startsWith('W/') ||
-      value.startsWith('w/') ||
-      !value.startsWith('"') ||
-      !value.endsWith('"')) {
+  if (value.length < 2 || value.startsWith('W/') || value.startsWith('w/') || !value.startsWith('"') || !value.endsWith('"')) {
     return null;
   }
   if (RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)) return null;
@@ -1036,9 +1128,7 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
   final mediaTransport = StreamTransport(
     allowedHosts: publicCdn ? const <String>{} : <String>{grant.mediaUri.host},
     addressPolicy: addressPolicy,
-    hostPolicy: publicCdn
-        ? StreamTransportHostPolicy.publicHttpsMediaOnly
-        : StreamTransportHostPolicy.explicitAllowlist,
+    hostPolicy: publicCdn ? StreamTransportHostPolicy.publicHttpsMediaOnly : StreamTransportHostPolicy.explicitAllowlist,
     resolveProxyForTesting: resolveProxyForTesting,
   );
   StreamRangeLeaseManager? rangeManager;
@@ -1068,11 +1158,7 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
         final strongEtag = lease.validatedStrongEtag;
         final evidence = strongEtag == null
             ? null
-            : StreamPlayAssetEvidence(
-                strongEtag: strongEtag,
-                etagOrigin: grant.mediaUri.origin,
-                etagResourcePath: grant.mediaUri.path,
-              );
+            : StreamPlayAssetEvidence(strongEtag: strongEtag, etagOrigin: grant.mediaUri.origin, etagResourcePath: grant.mediaUri.path);
         return StreamPlayIssuedLease(
           uri: lease.uri,
           evidence: evidence,

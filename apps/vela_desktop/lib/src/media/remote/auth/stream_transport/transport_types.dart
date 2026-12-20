@@ -12,9 +12,11 @@ final class StreamAddressPolicy {
     this._allowInsecureHttp, {
     this._allowTunFakeIp = false,
     this._useSystemProxy = false,
+    this.useRepositoryProxy = false,
   });
 
-  const StreamAddressPolicy.production() : this._(false, false);
+  const StreamAddressPolicy.production()
+    : this._(false, false, useRepositoryProxy: true);
 
   const StreamAddressPolicy.desktop({
     bool allowTunFakeIp = true,
@@ -24,6 +26,7 @@ final class StreamAddressPolicy {
          false,
          allowTunFakeIp: allowTunFakeIp,
          useSystemProxy: useSystemProxy,
+         useRepositoryProxy: useSystemProxy,
        );
 
   const StreamAddressPolicy.isolatedLoopbackForTesting({
@@ -34,6 +37,9 @@ final class StreamAddressPolicy {
   final bool _allowInsecureHttp;
   final bool _allowTunFakeIp;
   final bool _useSystemProxy;
+  /// Opt into the user's proxy for HTTPS no-redirect fetches only.
+  /// Ordinary production playback keeps its direct-only policy.
+  final bool useRepositoryProxy;
 
   bool get isLoopbackTest => _loopbackTest;
   bool get allowsInsecureHttp => _loopbackTest && _allowInsecureHttp;

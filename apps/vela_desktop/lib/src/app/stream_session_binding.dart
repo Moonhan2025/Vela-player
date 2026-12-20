@@ -13,17 +13,24 @@ import '../media/webview_media_sniffer.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_open_budget.dart';
 import 'stream_play_request.dart';
+import 'stream_next_episode_prefetcher.dart' show StreamPlayChapter;
+
+export 'stream_next_episode_prefetcher.dart'
+    show
+        StreamPlayChapter,
+        stripStreamSeasonBaseAlias,
+        expandStreamSearchAliases,
+        encodeStreamRuleSourceId,
+        decodeStreamRuleSourceId,
+        encodeStreamRoadRouteId,
+        decodeStreamRoadRouteId;
+export 'stream_play_request.dart' show StreamPlayPhase, StreamPlayPhaseState;
 
 enum StreamSessionOutcome { opened, failed, cancelled, superseded, selectionRequired }
 
 @immutable
 final class StreamSessionResult {
-  const StreamSessionResult({
-    required this.outcome,
-    this.message,
-    this.openedSource,
-    this.stats,
-  });
+  const StreamSessionResult({required this.outcome, this.message, this.openedSource, this.stats});
 
   final StreamSessionOutcome outcome;
   final String? message;
@@ -31,103 +38,6 @@ final class StreamSessionResult {
   final StreamOpenStats? stats;
 
   bool get opened => outcome == StreamSessionOutcome.opened;
-}
-
-/// High-level inline loading phase exposed to [WorkDetailView] during online
-/// stream startup so episode cards can show live progress without blocking UI.
-enum StreamPlayPhase {
-  matchingRoute('匹配线路'),
-  sniffingStream('嗅探视频流'),
-  openingStream('建立代理与缓冲');
-
-  const StreamPlayPhase(this.label);
-  final String label;
-}
-
-@immutable
-final class StreamPlayPhaseState {
-  const StreamPlayPhaseState({
-    required this.workId,
-    required this.chapterKey,
-    required this.phase,
-    required this.startedAt,
-    this.subjectId,
-    this.episodeNumber,
-    this.detailLabel,
-  });
-
-  final String workId;
-  final String chapterKey;
-  final StreamPlayPhase phase;
-  final DateTime startedAt;
-  final int? subjectId;
-  final int? episodeNumber;
-  final String? detailLabel;
-
-  String get label => phase.label;
-
-  StreamPlayPhaseState copyWith({
-    StreamPlayPhase? phase,
-    String? detailLabel,
-  }) => StreamPlayPhaseState(
-    workId: workId,
-    chapterKey: chapterKey,
-    phase: phase ?? this.phase,
-    startedAt: startedAt,
-    subjectId: subjectId,
-    episodeNumber: episodeNumber,
-    detailLabel: detailLabel ?? this.detailLabel,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is StreamPlayPhaseState &&
-          workId == other.workId &&
-          chapterKey == other.chapterKey &&
-          phase == other.phase &&
-          startedAt == other.startedAt &&
-          subjectId == other.subjectId &&
-          episodeNumber == other.episodeNumber &&
-          detailLabel == other.detailLabel;
-
-  @override
-  int get hashCode => Object.hash(
-    workId,
-    chapterKey,
-    phase,
-    startedAt,
-    subjectId,
-    episodeNumber,
-    detailLabel,
-  );
-}
-
-@immutable
-final class StreamPlayChapter {
-  const StreamPlayChapter({
-    required this.episode,
-    required this.query,
-    required this.displayTitle,
-    required this.seriesTitle,
-    this.subjectId,
-    this.resolveLocalEpisode,
-    this.seasonNumber,
-    this.episodeNumber,
-    this.isNonMainFeature = false,
-    this.duration,
-  });
-
-  final LogicalEpisodeKey episode;
-  final StreamEpisodeQuery query;
-  final String displayTitle;
-  final String seriesTitle;
-  final int? subjectId;
-  final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
-  final int? seasonNumber;
-  final int? episodeNumber;
-  final bool isNonMainFeature;
-  final Duration? duration;
 }
 
 @immutable
@@ -171,11 +81,7 @@ final class StreamPlayIntent {
 
   /// Called only after the backend reports real advancing output for the
   /// opened stream; never on open-request completion or handoff acceptance.
-  final Future<void> Function(
-    String ruleId,
-    String ruleVersion,
-    Uri outputUri,
-  )? onVerifiedPlayback;
+  final Future<void> Function(String ruleId, String ruleVersion, Uri outputUri)? onVerifiedPlayback;
 
   /// Optional recent-entry guard evaluated against the resolved stream
   /// identity before handoff. Returning a non-empty message aborts the open.
@@ -184,17 +90,14 @@ final class StreamPlayIntent {
 
 const String kStreamRecentLocatorPrefix = 'vela-stream://';
 
-bool isStreamRecentLocator(String locator) =>
-    locator.startsWith(kStreamRecentLocatorPrefix);
+bool isStreamRecentLocator(String locator) => locator.startsWith(kStreamRecentLocatorPrefix);
 
 String encodeStreamRecentLocator(LogicalEpisodeKey episode) =>
     '$kStreamRecentLocatorPrefix'
     '${Uri.encodeComponent(episode.resolvedSeriesId)}/'
     '${Uri.encodeComponent(episode.episodeKey)}';
 
-({String seriesId, String episodeKey})? parseStreamRecentLocator(
-  String locator,
-) {
+({String seriesId, String episodeKey})? parseStreamRecentLocator(String locator) {
   if (!isStreamRecentLocator(locator)) return null;
   final rest = locator.substring(kStreamRecentLocatorPrefix.length);
   if (rest.isEmpty || rest.contains('?') || rest.contains('#')) return null;
@@ -211,119 +114,13 @@ String encodeStreamRecentLocator(LogicalEpisodeKey episode) =>
   }
 }
 
-final RegExp _streamSeasonSuffixPattern = RegExp(
-  r'(?:[\(（\[【]\s*)?(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*[季期]|'
-  r'[Ss](?:eason)?\s*0*[0-9]{1,2}|'
-  r'[0-9]{1,2}(?:st|nd|rd|th)\s+[Ss]eason)(?:\s*[\)）\]】])?\s*$',
-  caseSensitive: false,
-);
-
-final RegExp _streamLatinSeasonSuffix = RegExp(
-  r'^(?:[Ss](?:eason)?\s*0*[0-9]{1,2}|'
-  r'[0-9]{1,2}(?:st|nd|rd|th)\s+[Ss]eason)',
-  caseSensitive: false,
-);
-
-bool _isStreamAsciiAlphaNumeric(int codeUnit) =>
-    (codeUnit >= 0x30 && codeUnit <= 0x39) ||
-    (codeUnit >= 0x41 && codeUnit <= 0x5A) ||
-    (codeUnit >= 0x61 && codeUnit <= 0x7A);
-
-/// Strips trailing season suffixes repeatedly while preserving ASCII word
-/// boundaries. Shared with stream discovery/recent-resume alias expansion.
-String? stripStreamSeasonBaseAlias(String? raw) {
-  final trimmed = raw?.trim();
-  if (trimmed == null || trimmed.isEmpty) return null;
-  var working = trimmed;
-  var stripped = false;
-  while (true) {
-    final match = _streamSeasonSuffixPattern.firstMatch(working);
-    if (match == null) break;
-    final before = working.substring(0, match.start);
-    final token = match.group(0)!;
-    final unprefixed = token.replaceFirst(RegExp(r'^[\(（\[【]\s*'), '');
-    if (_streamLatinSeasonSuffix.hasMatch(unprefixed) &&
-        before.isNotEmpty &&
-        _isStreamAsciiAlphaNumeric(before.codeUnitAt(before.length - 1))) {
-      break;
-    }
-    final next = before.trimRight();
-    if (next.isEmpty || next == working) break;
-    working = next;
-    stripped = true;
-  }
-  return stripped ? working : null;
-}
-
-/// Expands aliases by placing stripped base aliases first, then raw trimmed
-/// aliases, preserving order and uniqueness.
-List<String> expandStreamSearchAliases(Iterable<String?> rawAliases) {
-  final values = rawAliases.toList(growable: false);
-  final seen = <String>{};
-  final aliases = <String>[];
-  void add(String? value) {
-    final trimmed = value?.trim();
-    if (trimmed == null || trimmed.isEmpty) return;
-    if (seen.add(trimmed)) aliases.add(trimmed);
-  }
-
-  for (final raw in values) {
-    add(stripStreamSeasonBaseAlias(raw));
-  }
-  for (final raw in values) {
-    add(raw);
-  }
-  return List<String>.unmodifiable(aliases);
-}
-
-String encodeStreamRuleSourceId(String ruleId, String version) =>
-    'stream-rule:${Uri.encodeComponent(ruleId)}:${Uri.encodeComponent(version)}';
-
-({String ruleId, String version})? decodeStreamRuleSourceId(String? sourceId) {
-  if (sourceId == null) return null;
-  const prefix = 'stream-rule:';
-  if (!sourceId.startsWith(prefix)) return null;
-  final rest = sourceId.substring(prefix.length);
-  final split = rest.indexOf(':');
-  if (split <= 0 || split >= rest.length - 1) return null;
-  try {
-    final ruleId = Uri.decodeComponent(rest.substring(0, split));
-    final version = Uri.decodeComponent(rest.substring(split + 1));
-    if (ruleId.trim().isEmpty || version.trim().isEmpty) return null;
-    return (ruleId: ruleId, version: version);
-  } catch (_) {
-    return null;
-  }
-}
-
-String encodeStreamRoadRouteId(String roadName) =>
-    'stream-road:${base64Url.encode(utf8.encode(roadName.trim()))}';
-
-String? decodeStreamRoadRouteId(String? routeId) {
-  if (routeId == null || !routeId.startsWith('stream-road:')) return null;
-  try {
-    final value = utf8.decode(
-      base64Url.decode(base64Url.normalize(routeId.substring('stream-road:'.length))),
-    ).trim();
-    return value.isEmpty ? null : value;
-  } catch (_) {
-    return null;
-  }
-}
-
 final class _PendingStreamHandoff {
-  _PendingStreamHandoff({
-    required this.attempt,
-    required this.handoff,
-    required this.rule,
-    required this.onVerifiedPlayback,
-  });
+  _PendingStreamHandoff({required this.attempt, required this.handoff, required this.rule, required this.onVerifiedPlayback});
 
   final int attempt;
   final StreamPlayOpenHandoff handoff;
   final CompiledStreamRule? rule;
-  final Future<void> Function(String ruleId, String ruleVersion, Uri outputUri)?
-  onVerifiedPlayback;
+  final Future<void> Function(String ruleId, String ruleVersion, Uri outputUri)? onVerifiedPlayback;
   final Completer<bool> output = Completer<bool>();
   int? generation;
   int? startPositionMs;
@@ -361,8 +158,7 @@ final class _ActiveStreamPlayback {
   final String? ruleId;
   final String? ruleVersion;
   final Uri? outputUri;
-  final Future<void> Function(String ruleId, String ruleVersion, Uri outputUri)?
-  onVerifiedPlayback;
+  final Future<void> Function(String ruleId, String ruleVersion, Uri outputUri)? onVerifiedPlayback;
   bool confirmed = false;
   bool invalidated = false;
   Future<void>? _releaseFuture;
@@ -393,8 +189,7 @@ final class StreamSessionBinding {
     StreamAddressPolicy addressPolicy = const StreamAddressPolicy.desktop(),
     StreamOpenBudgetConfig budgetConfig = const StreamOpenBudgetConfig(),
     DateTime Function()? clock,
-    Future<void> Function(int generation, Duration timeout)?
-    abortUnconfirmedPlayback,
+    Future<void> Function(int generation, Duration timeout)? abortUnconfirmedPlayback,
     StreamWebViewSniffer? webViewSniffer,
     Duration webViewTimeout = const Duration(seconds: 90),
     void Function(WebViewChallengeEvent? event)? onWebViewChallengeChanged,
@@ -419,8 +214,7 @@ final class StreamSessionBinding {
   final bool Function()? skipNonMainFeatureOnAutoNext;
   final MultiSourcePlaybackCoordinator _coordinator;
   final void Function(String message) _onFeedback;
-  final Future<LogicalEpisodeKey?> Function(StreamPlayChapter, int)?
-  _lookupLocalEpisode;
+  final Future<LogicalEpisodeKey?> Function(StreamPlayChapter, int)? _lookupLocalEpisode;
   final void Function(MediaItem, bool Function())? _preloadDanmaku;
   final VoidCallback? _discardDanmakuPreload;
   final StreamRuleHttpClient? _httpClient;
@@ -430,8 +224,7 @@ final class StreamSessionBinding {
   final StreamOpenBudgetConfig _budgetConfig;
   StreamOpenBudgetConfig _activeAttemptBudget;
   final DateTime Function()? _clock;
-  final Future<void> Function(int generation, Duration timeout)?
-  _abortUnconfirmedPlayback;
+  final Future<void> Function(int generation, Duration timeout)? _abortUnconfirmedPlayback;
   final StreamWebViewSniffer _webViewSniffer;
   final Duration _webViewTimeout;
   final void Function(WebViewChallengeEvent? event)? _onWebViewChallengeChanged;
@@ -465,8 +258,7 @@ final class StreamSessionBinding {
   bool _webViewChallengeWindowShown = false;
   StreamPlayPhaseState? _activePlayPhase;
   static const int _maxStartupDiagnosticEntries = 20;
-  final List<StreamStartupTimingRecord> _startupDiagnostics =
-      <StreamStartupTimingRecord>[];
+  final List<StreamStartupTimingRecord> _startupDiagnostics = <StreamStartupTimingRecord>[];
 
   StreamPlayIntent? get lastIntent => _lastIntent;
   bool get hasPendingOpen => _pendingHandoff != null || _opening;
@@ -499,10 +291,9 @@ final class StreamSessionBinding {
   void _clearPlayPhase() {
     _publishPlayPhase(null);
   }
-  List<StreamStartupTimingRecord> get recentStartupDiagnostics =>
-      List<StreamStartupTimingRecord>.unmodifiable(_startupDiagnostics);
-  StreamStartupTimingRecord? get lastStartupTiming =>
-      _startupDiagnostics.isEmpty ? null : _startupDiagnostics.last;
+
+  List<StreamStartupTimingRecord> get recentStartupDiagnostics => List<StreamStartupTimingRecord>.unmodifiable(_startupDiagnostics);
+  StreamStartupTimingRecord? get lastStartupTiming => _startupDiagnostics.isEmpty ? null : _startupDiagnostics.last;
 
   void _recordStartupTiming(StreamStartupTimingRecord record) {
     if (_disposed) return;
@@ -548,20 +339,12 @@ final class StreamSessionBinding {
     return StreamOpenBudgetConfig(
       maxConcurrentProbes: _budgetConfig.maxConcurrentProbes,
       maxProbes: _budgetConfig.maxProbes,
-      queryTimeout: _budgetConfig.queryTimeout > resolveFloor
-          ? _budgetConfig.queryTimeout
-          : resolveFloor,
+      queryTimeout: _budgetConfig.queryTimeout > resolveFloor ? _budgetConfig.queryTimeout : resolveFloor,
       maxOpenAttempts: _budgetConfig.maxOpenAttempts,
       maxAuthRefreshes: _budgetConfig.maxAuthRefreshes,
-      resolveTimeout: _budgetConfig.resolveTimeout > resolveFloor
-          ? _budgetConfig.resolveTimeout
-          : resolveFloor,
-      outputTimeout: _budgetConfig.outputTimeout > outputFloor
-          ? _budgetConfig.outputTimeout
-          : outputFloor,
-      totalTimeout: _budgetConfig.totalTimeout > totalFloor
-          ? _budgetConfig.totalTimeout
-          : totalFloor,
+      resolveTimeout: _budgetConfig.resolveTimeout > resolveFloor ? _budgetConfig.resolveTimeout : resolveFloor,
+      outputTimeout: _budgetConfig.outputTimeout > outputFloor ? _budgetConfig.outputTimeout : outputFloor,
+      totalTimeout: _budgetConfig.totalTimeout > totalFloor ? _budgetConfig.totalTimeout : totalFloor,
       feedbackDelay: _budgetConfig.feedbackDelay,
     );
   }
@@ -608,10 +391,7 @@ final class StreamSessionBinding {
 
   Future<StreamSessionResult> play(StreamPlayIntent intent) async {
     if (_disposed) {
-      return const StreamSessionResult(
-        outcome: StreamSessionOutcome.cancelled,
-        message: '播放器已关闭',
-      );
+      return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
     // Revoke the outgoing request before waiting for its lease. Another tap
     // during release owns the newer attempt even if this await finishes last.
@@ -622,9 +402,7 @@ final class StreamSessionBinding {
       previousPending.completeOutput(false);
       await previousPending.releaseOnce();
       if (_disposed || attempt != _attemptSeq) {
-        return const StreamSessionResult(
-          outcome: StreamSessionOutcome.superseded,
-        );
+        return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
       }
     }
     if (_opening) {
@@ -653,10 +431,7 @@ final class StreamSessionBinding {
       if (_activePlayback == null && previousContext != null) {
         _contextIntent = previousContext;
       }
-      return const StreamSessionResult(
-        outcome: StreamSessionOutcome.failed,
-        message: '未找到对应的完整章节',
-      );
+      return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '未找到对应的完整章节');
     }
     final selection = _selectRules(intent);
     if (selection.failureOutcome != null) {
@@ -665,10 +440,7 @@ final class StreamSessionBinding {
       if (_activePlayback == null && previousContext != null) {
         _contextIntent = previousContext;
       }
-      return StreamSessionResult(
-        outcome: selection.failureOutcome!,
-        message: selection.failureMessage,
-      );
+      return StreamSessionResult(outcome: selection.failureOutcome!, message: selection.failureMessage);
     }
     final rules = selection.rules;
     final manualRuleId = selection.manualRuleId;
@@ -689,9 +461,7 @@ final class StreamSessionBinding {
     bool current() =>
         !_disposed &&
         attempt == _attemptSeq &&
-        (_opening ||
-            (_activePlayback?.attempt == attempt &&
-                _activePlayback?.invalidated == false));
+        (_opening || (_activePlayback?.attempt == attempt && _activePlayback?.invalidated == false));
     // The optional catalog projection is shared by the preload and handoff.
     // Network matching never blocks the media request or mutates the queue.
     Future<LogicalEpisodeKey?> prepare() async {
@@ -708,10 +478,7 @@ final class StreamSessionBinding {
         // No confirmed local mapping. Retain the online subject identity.
       }
       if (current()) {
-        _preloadDanmaku?.call(
-          _queueEntry(chapter, intent.workId, local: local).item,
-          current,
-        );
+        _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
       }
       return local;
     }
@@ -724,21 +491,13 @@ final class StreamSessionBinding {
         .firstOrNull;
     final request = StreamPlayRequest(
       prefetcher: prefetcher,
-      next: following == null
-          ? null
-          : (episode: following.episode, work: following.query),
+      next: following == null ? null : (episode: following.episode, work: following.query),
       lifecycle: lifecycle,
       rules: rules,
       work: chapter.query,
       episode: chapter.episode,
-      open: (handoff) async => _handleHandoff(
-        local: await projection,
-        handoff: handoff,
-        attempt: attempt,
-        intent: intent,
-        chapter: chapter,
-        rules: rules,
-      ),
+      open: (handoff) async =>
+          _handleHandoff(local: await projection, handoff: handoff, attempt: attempt, intent: intent, chapter: chapter, rules: rules),
       manualRuleId: manualRuleId,
       manualRoadName: intent.manualRoadName,
       manualRoadIndex: intent.manualRoadIndex,
@@ -751,15 +510,18 @@ final class StreamSessionBinding {
       transport: _transport,
       addressPolicy: _addressPolicy,
       leaseFactory: _leaseFactory,
+      onSourceAttempt: (name, index, total) {
+        final phase = _activePlayPhase;
+        if (attempt != _attemptSeq || phase == null || _disposed) return;
+        _publishPlayPhase(phase.copyWith(detailLabel: '($index/$total) $name'));
+      },
       onFeedback: (feedback) => _handleFeedback(attempt, feedback),
       awaitUnloadBarrier: _handleUnloadBarrier,
       onCancel: _handleOpenCancel,
       budgetConfig: effectiveBudget,
       clock: _clock,
-      webViewSniffer: _SessionAwareWebViewSniffer(
-        _webViewSniffer,
-        _handleWebViewSessionEnded,
-      ),
+      webViewSniffer: _webViewSniffer,
+      onWebViewSessionEnded: _handleWebViewSessionEnded,
       webViewTimeout: _webViewTimeout,
       httpRequestTimeout: _budgetConfig.resolveTimeout,
       onStartupTiming: _recordStartupTiming,
@@ -791,10 +553,7 @@ final class StreamSessionBinding {
         _lastFeedbackPhase = null;
         _clearPlayPhase();
       }
-      return const StreamSessionResult(
-        outcome: StreamSessionOutcome.failed,
-        message: '在线播放准备失败，请重试',
-      );
+      return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '在线播放准备失败，请重试');
     }
     if (attempt == _attemptSeq && !_disposed) {
       _attemptWatch.stop();
@@ -805,17 +564,10 @@ final class StreamSessionBinding {
       _cancelActiveWebViewSession();
     }
     if (_disposed || attempt != _attemptSeq) {
-      if (result.outcome == StreamOpenOutcome.cancelled &&
-          _cancelledAttempt == attempt) {
-        return StreamSessionResult(
-          outcome: StreamSessionOutcome.cancelled,
-          stats: result.stats,
-        );
+      if (result.outcome == StreamOpenOutcome.cancelled && _cancelledAttempt == attempt) {
+        return StreamSessionResult(outcome: StreamSessionOutcome.cancelled, stats: result.stats);
       }
-      return StreamSessionResult(
-        outcome: StreamSessionOutcome.superseded,
-        stats: result.stats,
-      );
+      return StreamSessionResult(outcome: StreamSessionOutcome.superseded, stats: result.stats);
     }
     _opening = false;
     _lastFeedbackPhase = null;
@@ -836,32 +588,19 @@ final class StreamSessionBinding {
       return StreamSessionResult(
         outcome: outcome,
         message: outcome == StreamSessionOutcome.failed
-            ? (_attemptRejectionMessage ??
-                  _failureMessage(
-                    result,
-                    episodeNumber: chapter.episodeNumber,
-                  ))
+            ? (_attemptRejectionMessage ?? _failureMessage(result, episodeNumber: chapter.episodeNumber))
             : null,
         openedSource: result.openedSource,
         stats: result.stats,
       );
     }
-    return StreamSessionResult(
-      outcome: StreamSessionOutcome.opened,
-      openedSource: result.openedSource,
-      stats: result.stats,
-    );
+    return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: result.openedSource, stats: result.stats);
   }
 
   Future<StreamSessionResult> retryLast() {
     final intent = _lastIntent;
     if (intent == null) {
-      return Future<StreamSessionResult>.value(
-        const StreamSessionResult(
-          outcome: StreamSessionOutcome.failed,
-          message: '没有可重试的在线播放',
-        ),
-      );
+      return Future<StreamSessionResult>.value(const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '没有可重试的在线播放'));
     }
     return play(intent);
   }
@@ -877,10 +616,7 @@ final class StreamSessionBinding {
       pending.aborted = true;
       pending.completeOutput(false);
       unawaited(
-        _terminatePending(
-          pending,
-          stopBackend: pending.generation != null,
-        ).whenComplete(() {
+        _terminatePending(pending, stopBackend: pending.generation != null).whenComplete(() {
           if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
         }),
       );
@@ -920,10 +656,7 @@ final class StreamSessionBinding {
     }
   }
 
-  Future<void> onStreamGenerationAssigned(
-    int generation, {
-    int? startPositionMs,
-  }) async {
+  Future<void> onStreamGenerationAssigned(int generation, {int? startPositionMs}) async {
     if (_activeWebViewChallenge != null) {
       _cancelActiveWebViewSession();
     }
@@ -931,8 +664,7 @@ final class StreamSessionBinding {
     if (_disposed || pending == null || pending.attempt != _attemptSeq) return;
     pending.generation = generation;
     pending.startPositionMs = startPositionMs;
-    if (_activePlayback?.attempt == pending.attempt &&
-        _activePlayback?.generation == generation) {
+    if (_activePlayback?.attempt == pending.attempt && _activePlayback?.generation == generation) {
       return;
     }
     final previous = _activePlayback;
@@ -941,10 +673,7 @@ final class StreamSessionBinding {
       _activePlayback = null;
       await previous.releaseOnce();
     }
-    if (_disposed ||
-        pending.attempt != _attemptSeq ||
-        pending.aborted ||
-        !identical(_pendingHandoff, pending)) {
+    if (_disposed || pending.attempt != _attemptSeq || pending.aborted || !identical(_pendingHandoff, pending)) {
       return;
     }
     _activePlayback = _ActiveStreamPlayback(
@@ -965,17 +694,11 @@ final class StreamSessionBinding {
     if (active == null || active.generation != generation) return;
     if (!active.confirmed) {
       final pending = _pendingHandoff;
-      if (pending == null ||
-          pending.generation != generation ||
-          !await pending.output.future) {
+      if (pending == null || pending.generation != generation || !await pending.output.future) {
         return;
       }
     }
-    if (!_disposed &&
-        identical(active, _activePlayback) &&
-        active.confirmed &&
-        !active.invalidated &&
-        active.attempt == _attemptSeq) {
+    if (!_disposed && identical(active, _activePlayback) && active.confirmed && !active.invalidated && active.attempt == _attemptSeq) {
       publish();
     }
   }
@@ -983,18 +706,11 @@ final class StreamSessionBinding {
   Future<void> onVerifiedOutput(int generation) async {
     if (_disposed) return;
     final active = _activePlayback;
-    if (active == null ||
-        active.generation != generation ||
-        active.confirmed ||
-        active.invalidated ||
-        active.attempt != _attemptSeq) {
+    if (active == null || active.generation != generation || active.confirmed || active.invalidated || active.attempt != _attemptSeq) {
       return;
     }
     final pending = _pendingHandoff;
-    if (pending != null &&
-        (pending.attempt != active.attempt ||
-            pending.generation != generation ||
-            pending.aborted)) {
+    if (pending != null && (pending.attempt != active.attempt || pending.generation != generation || pending.aborted)) {
       return;
     }
     active.confirmed = true;
@@ -1003,10 +719,7 @@ final class StreamSessionBinding {
     final ruleVersion = active.ruleVersion;
     final outputUri = active.outputUri;
     final callback = active.onVerifiedPlayback;
-    if (ruleId == null ||
-        ruleVersion == null ||
-        outputUri == null ||
-        callback == null) {
+    if (ruleId == null || ruleVersion == null || outputUri == null || callback == null) {
       return;
     }
     try {
@@ -1033,10 +746,7 @@ final class StreamSessionBinding {
     await active.releaseOnce();
   }
 
-  Future<void> releaseForClose({
-    required bool cancelPending,
-    bool clearContext = true,
-  }) async {
+  Future<void> releaseForClose({required bool cancelPending, bool clearContext = true}) async {
     _cancelActiveWebViewSession();
     if (cancelPending) {
       _cancelledAttempt = _attemptSeq;
@@ -1064,10 +774,7 @@ final class StreamSessionBinding {
     }
   }
 
-  Future<bool> openLogicalEpisode(
-    LogicalEpisodeKey episode, {
-    required bool automatic,
-  }) async {
+  Future<bool> openLogicalEpisode(LogicalEpisodeKey episode, {required bool automatic}) async {
     final context = _contextIntent;
     if (_disposed || context == null) return false;
     final chapter = _chapterFor(context, episode);
@@ -1186,18 +893,11 @@ final class StreamSessionBinding {
       }
     }
     final rule = _ruleForSource(rules, handoff.source);
-    final pending = _PendingStreamHandoff(
-      attempt: attempt,
-      handoff: handoff,
-      rule: rule,
-      onVerifiedPlayback: intent.onVerifiedPlayback,
-    );
+    final pending = _PendingStreamHandoff(attempt: attempt, handoff: handoff, rule: rule, onVerifiedPlayback: intent.onVerifiedPlayback);
     _pendingHandoff = pending;
     final currentPhase = _activePlayPhase;
     if (currentPhase != null && attempt == _attemptSeq) {
-      _publishPlayPhase(
-        currentPhase.copyWith(phase: StreamPlayPhase.openingStream),
-      );
+      _publishPlayPhase(currentPhase.copyWith(phase: StreamPlayPhase.openingStream));
     }
     final queue = _buildQueue(intent, chapter, handoff.source, local);
     MultiSourcePlaybackResult result;
@@ -1216,66 +916,38 @@ final class StreamSessionBinding {
     } catch (_) {
       if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
       _invalidateActiveFor(pending);
-      await _terminatePending(
-        pending,
-        stopBackend: pending.generation != null,
-      );
+      await _terminatePending(pending, stopBackend: pending.generation != null);
       return false;
     }
-    if (!identical(_pendingHandoff, pending) ||
-        _disposed ||
-        attempt != _attemptSeq ||
-        pending.aborted ||
-        !result.succeeded) {
+    if (!identical(_pendingHandoff, pending) || _disposed || attempt != _attemptSeq || pending.aborted || !result.succeeded) {
       if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
       _invalidateActiveFor(pending);
-      await _terminatePending(
-        pending,
-        stopBackend: result.succeeded && pending.generation != null,
-      );
+      await _terminatePending(pending, stopBackend: result.succeeded && pending.generation != null);
       return false;
     }
     final remaining = _remainingAttemptBudget();
-    final waitLimit = remaining < _activeAttemptBudget.outputTimeout
-        ? remaining
-        : _activeAttemptBudget.outputTimeout;
+    final waitLimit = remaining < _activeAttemptBudget.outputTimeout ? remaining : _activeAttemptBudget.outputTimeout;
     var confirmed = false;
     if (pending.generation != null && waitLimit > Duration.zero) {
       try {
-        confirmed = await pending.output.future.timeout(
-          waitLimit,
-          onTimeout: () => false,
-        );
+        confirmed = await pending.output.future.timeout(waitLimit, onTimeout: () => false);
       } catch (_) {
         confirmed = false;
       }
     }
-    if (!confirmed ||
-        pending.aborted ||
-        _disposed ||
-        attempt != _attemptSeq ||
-        !identical(_pendingHandoff, pending)) {
+    if (!confirmed || pending.aborted || _disposed || attempt != _attemptSeq || !identical(_pendingHandoff, pending)) {
       pending.aborted = true;
       pending.completeOutput(false);
       if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
       _invalidateActiveFor(pending);
-      await _terminatePending(
-        pending,
-        stopBackend: pending.generation != null,
-      );
+      await _terminatePending(pending, stopBackend: pending.generation != null);
       return false;
     }
     final active = _activePlayback;
-    if (active == null ||
-        active.attempt != pending.attempt ||
-        active.generation != pending.generation ||
-        active.invalidated) {
+    if (active == null || active.attempt != pending.attempt || active.generation != pending.generation || active.invalidated) {
       if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
       _invalidateActiveFor(pending);
-      await _terminatePending(
-        pending,
-        stopBackend: pending.generation != null,
-      );
+      await _terminatePending(pending, stopBackend: pending.generation != null);
       return false;
     }
     _pendingHandoff = null;
@@ -1300,10 +972,7 @@ final class StreamSessionBinding {
     return remaining.isNegative ? Duration.zero : remaining;
   }
 
-  Future<void> _terminatePending(
-    _PendingStreamHandoff pending, {
-    required bool stopBackend,
-  }) {
+  Future<void> _terminatePending(_PendingStreamHandoff pending, {required bool stopBackend}) {
     final existing = pending.terminateFuture;
     if (existing != null) return existing;
     _terminatingHandoff = pending;
@@ -1312,24 +981,16 @@ final class StreamSessionBinding {
     return future;
   }
 
-  Future<void> _runTerminatePending(
-    _PendingStreamHandoff pending, {
-    required bool stopBackend,
-  }) async {
+  Future<void> _runTerminatePending(_PendingStreamHandoff pending, {required bool stopBackend}) async {
     pending.aborted = true;
     pending.completeOutput(false);
     final active = _activePlayback;
-    final matchingActive =
-        active != null && active.attempt == pending.attempt ? active : null;
+    final matchingActive = active != null && active.attempt == pending.attempt ? active : null;
     if (matchingActive != null) matchingActive.invalidated = true;
     final generation = pending.generation;
     final abort = _abortUnconfirmedPlayback;
     final remaining = _remainingAttemptBudget();
-    if (stopBackend &&
-        generation != null &&
-        abort != null &&
-        !_disposed &&
-        remaining > Duration.zero) {
+    if (stopBackend && generation != null && abort != null && !_disposed && remaining > Duration.zero) {
       try {
         await abort(generation, remaining);
       } catch (_) {}
@@ -1347,8 +1008,7 @@ final class StreamSessionBinding {
   Future<void> _handleUnloadBarrier(SourceItemRef candidate) async {
     final pending = _pendingHandoff ?? _terminatingHandoff;
     if (pending == null || _disposed) return;
-    if (pending.handoff.source.key != candidate.key &&
-        pending.handoff.source.endpointId != candidate.endpointId) {
+    if (pending.handoff.source.key != candidate.key && pending.handoff.source.endpointId != candidate.endpointId) {
       return;
     }
     final activeTermination = pending.terminateFuture;
@@ -1359,17 +1019,13 @@ final class StreamSessionBinding {
     pending.aborted = true;
     pending.completeOutput(false);
     _invalidateActiveFor(pending);
-    await _terminatePending(
-      pending,
-      stopBackend: pending.generation != null,
-    );
+    await _terminatePending(pending, stopBackend: pending.generation != null);
   }
 
   void _handleOpenCancel(SourceItemRef candidate) {
     final pending = _pendingHandoff;
     if (pending == null || _disposed) return;
-    if (pending.handoff.source.key != candidate.key &&
-        pending.handoff.source.endpointId != candidate.endpointId) {
+    if (pending.handoff.source.key != candidate.key && pending.handoff.source.endpointId != candidate.endpointId) {
       return;
     }
     pending.aborted = true;
@@ -1377,46 +1033,12 @@ final class StreamSessionBinding {
     _invalidateActiveFor(pending);
   }
 
-  ({
-    List<CompiledStreamRule> rules,
-    String? manualRuleId,
-    StreamSessionOutcome? failureOutcome,
-    String? failureMessage,
-  })
-  _selectRules(StreamPlayIntent intent) {
-    final available = <CompiledStreamRule>[
-      for (final rule in intent.rules)
-        if (rule.compatible &&
-            (rule.playReady || rule.requiresWebview))
-          rule,
-    ];
+  ({List<CompiledStreamRule> rules, String? manualRuleId, StreamSessionOutcome? failureOutcome, String? failureMessage}) _selectRules(
+    StreamPlayIntent intent,
+  ) {
     final manual = intent.manualRuleId?.trim();
-    if (manual != null && manual.isNotEmpty) {
-      CompiledStreamRule? selected;
-      for (final rule in intent.rules) {
-        if (rule.document.id == manual) {
-          selected = rule;
-          break;
-        }
-      }
-      if (selected == null ||
-          !selected.compatible ||
-          (!selected.playReady && !selected.requiresWebview)) {
-        return (
-          rules: const <CompiledStreamRule>[],
-          manualRuleId: null,
-          failureOutcome: StreamSessionOutcome.failed,
-          failureMessage: '手选的播放来源不可用，请重新选择',
-        );
-      }
-      return (
-        rules: <CompiledStreamRule>[selected],
-        manualRuleId: manual,
-        failureOutcome: null,
-        failureMessage: null,
-      );
-    }
-    if (!intent.autoSelectSource) {
+    final locked = manual != null && manual.isNotEmpty;
+    if (!locked && !intent.autoSelectSource) {
       return (
         rules: const <CompiledStreamRule>[],
         manualRuleId: null,
@@ -1424,45 +1046,26 @@ final class StreamSessionBinding {
         failureMessage: '请选择播放来源',
       );
     }
+    final available = [
+      for (final rule in intent.rules)
+        if ((!locked || rule.document.id == manual) && rule.compatible && (rule.playReady || rule.requiresWebview)) rule,
+    ];
     if (available.isEmpty) {
       return (
-        rules: const <CompiledStreamRule>[],
+        rules: available,
         manualRuleId: null,
         failureOutcome: StreamSessionOutcome.failed,
-        failureMessage: '没有可用的在线播放来源，请先在播放来源设置中启用规则',
+        failureMessage: locked ? '手选的播放来源不可用，请重新选择' : '没有可用的在线播放来源，请先在播放来源设置中启用规则',
       );
     }
-    return (
-      rules: available,
-      manualRuleId: null,
-      failureOutcome: null,
-      failureMessage: null,
-    );
+    return (rules: available, manualRuleId: locked ? manual : null, failureOutcome: null, failureMessage: null);
   }
 
-  StreamPlayChapter? _chapterFor(
-    StreamPlayIntent intent,
-    LogicalEpisodeKey episode,
-  ) {
-    for (final chapter in intent.chapters) {
-      if (chapter.episode == episode) return chapter;
-    }
-    return null;
-  }
+  StreamPlayChapter? _chapterFor(StreamPlayIntent intent, LogicalEpisodeKey episode) =>
+      intent.chapters.where((chapter) => chapter.episode == episode).firstOrNull;
 
-  CompiledStreamRule? _ruleForSource(
-    List<CompiledStreamRule> rules,
-    SourceItemRef source,
-  ) {
-    const prefix = 'stream-rule:';
-    final endpointId = source.endpointId;
-    if (!endpointId.startsWith(prefix)) return null;
-    final id = endpointId.substring(prefix.length);
-    for (final rule in rules) {
-      if (rule.document.id == id) return rule;
-    }
-    return null;
-  }
+  CompiledStreamRule? _ruleForSource(List<CompiledStreamRule> rules, SourceItemRef source) =>
+      rules.where((rule) => 'stream-rule:${rule.document.id}' == source.endpointId).firstOrNull;
 
   StreamIdentity? _playableIdentity(StreamIdentity identity) {
     if (identity.isolated || identity.conflicted || identity.revoked) {
@@ -1484,32 +1087,14 @@ final class StreamSessionBinding {
         _queueEntry(chapter, intent.workId),
   ]);
 
-  PlaybackQueueEntry _queueEntry(
-    StreamPlayChapter target,
-    String workId, {
-    SourceItemRef? source,
-    LogicalEpisodeKey? local,
-  }) {
+  PlaybackQueueEntry _queueEntry(StreamPlayChapter target, String workId, {SourceItemRef? source, LogicalEpisodeKey? local}) {
     final seriesId = target.episode.resolvedSeriesId;
     final subjectId = _subjectId(target, workId);
-    final structured = RegExp(
-      r'^s([0-9]+)e([0-9]+)$',
-      caseSensitive: false,
-    ).firstMatch(target.episode.episodeKey);
-    final season =
-        target.seasonNumber ??
-        target.query.seasonNumber ??
-        int.tryParse(structured?[1] ?? '');
-    final number =
-        target.episodeNumber ??
-        target.query.episodeNumber ??
-        int.tryParse(structured?[2] ?? '');
-    final seriesTitle = target.seriesTitle.trim().isNotEmpty
-        ? target.seriesTitle.trim()
-        : target.displayTitle.trim();
-    final title = target.displayTitle.trim().isNotEmpty
-        ? target.displayTitle.trim()
-        : target.episode.episodeKey;
+    final structured = RegExp(r'^s([0-9]+)e([0-9]+)$', caseSensitive: false).firstMatch(target.episode.episodeKey);
+    final season = target.seasonNumber ?? target.query.seasonNumber ?? int.tryParse(structured?[1] ?? '');
+    final number = target.episodeNumber ?? target.query.episodeNumber ?? int.tryParse(structured?[2] ?? '');
+    final seriesTitle = target.seriesTitle.trim().isNotEmpty ? target.seriesTitle.trim() : target.displayTitle.trim();
+    final title = target.displayTitle.trim().isNotEmpty ? target.displayTitle.trim() : target.episode.episodeKey;
     final item = MediaItem(
       id: source?.providerItemId ?? target.episode.episodeKey,
       providerId: source?.endpointId ?? 'stream-rule:queue',
@@ -1519,11 +1104,8 @@ final class StreamSessionBinding {
       metadata: Map.unmodifiable({
         'aliases': jsonEncode(target.query.aliases),
         if (season != null) 'seasonNumber': '$season',
-        if (target.query.seasonEpisodeNumber case final ordinal?)
-          'seasonEpisodeNumber': '$ordinal',
-        if (target.query.kind != StreamEpisodeKind.episode ||
-            target.isNonMainFeature)
-          'nonMain': 'true',
+        if (target.query.seasonEpisodeNumber case final ordinal?) 'seasonEpisodeNumber': '$ordinal',
+        if (target.query.kind != StreamEpisodeKind.episode || target.isNonMainFeature) 'nonMain': 'true',
         if (local != null) 'danmakuEpisodeKey': local.episodeKey,
       }),
       duration: target.duration,
@@ -1534,9 +1116,7 @@ final class StreamSessionBinding {
           title: seriesTitle.isEmpty ? title : seriesTitle,
           librarySeriesId: local?.resolvedSeriesId,
           bangumiId: subjectId,
-          externalIds: Map.unmodifiable({
-            if (subjectId != null) 'bangumi': '$subjectId',
-          }),
+          externalIds: Map.unmodifiable({if (subjectId != null) 'bangumi': '$subjectId'}),
         ),
         episodeIndex: number ?? 1,
         episodeNumber: number,
@@ -1558,15 +1138,11 @@ final class StreamSessionBinding {
   String _failureMessage(StreamOpenResult result, {int? episodeNumber}) {
     final hint = result.failureHint?.trim();
     final business = result.businessFailures;
-    if (business.contains(StreamOpenBusinessFailure.wrongWork) ||
-        business.contains(StreamOpenBusinessFailure.wrongSeason)) {
+    if (business.contains(StreamOpenBusinessFailure.wrongWork) || business.contains(StreamOpenBusinessFailure.wrongSeason)) {
       return '片源未收录该番';
     }
-    if (business.contains(StreamOpenBusinessFailure.wrongEpisode) ||
-        business.contains(StreamOpenBusinessFailure.noQualifiedCandidate)) {
-      return episodeNumber != null
-          ? '片源中未匹配到第$episodeNumber集'
-          : '片源中未找到匹配的当前章节';
+    if (business.contains(StreamOpenBusinessFailure.wrongEpisode) || business.contains(StreamOpenBusinessFailure.noQualifiedCandidate)) {
+      return episodeNumber != null ? '片源中未匹配到第$episodeNumber集' : '片源中未找到匹配的当前章节';
     }
     if (business.contains(StreamOpenBusinessFailure.authenticationRequired) ||
         business.contains(StreamOpenBusinessFailure.authenticationRefreshFailed)) {
@@ -1579,9 +1155,7 @@ final class StreamSessionBinding {
       return '播放规则不可用或版本不兼容';
     }
     if (business.contains(StreamOpenBusinessFailure.unavailable)) {
-      return hint != null && hint.isNotEmpty
-          ? hint
-          : '站点拦截或来源暂时不可用（403/503）';
+      return hint != null && hint.isNotEmpty ? hint : '站点拦截或来源暂时不可用（403/503）';
     }
     final shards = result.shardFailures;
     if (shards.contains(StreamOpenShardFailure.totalTimeout) ||
@@ -1596,10 +1170,8 @@ final class StreamSessionBinding {
         shards.contains(StreamOpenShardFailure.resolveTransport)) {
       final stage = hint == null || hint.isEmpty
           ? switch (shards) {
-              final set when set.contains(StreamOpenShardFailure.probeTransport) =>
-                '搜索请求失败',
-              final set when set.contains(StreamOpenShardFailure.outputInvalid) =>
-                '播放器输出异常',
+              final set when set.contains(StreamOpenShardFailure.probeTransport) => '搜索请求失败',
+              final set when set.contains(StreamOpenShardFailure.outputInvalid) => '播放器输出异常',
               _ => '媒体解析失败',
             }
           : hint;
@@ -1607,54 +1179,8 @@ final class StreamSessionBinding {
     }
     final total = result.stats.qualifiedAttempts;
     if (total > 0) {
-      return hint == null || hint.isEmpty
-          ? '在线播放准备失败，请重试'
-          : '在线播放准备失败（$hint），请重试';
+      return hint == null || hint.isEmpty ? '在线播放准备失败，请重试' : '在线播放准备失败（$hint），请重试';
     }
     return '没有可用的在线播放来源，请检查规则与线路';
   }
-}
-
-final class _SessionAwareWebViewSniffer extends StreamWebViewSniffer {
-  _SessionAwareWebViewSniffer(this._inner, this._onSessionEnded);
-
-  final StreamWebViewSniffer _inner;
-  final void Function(String sessionId) _onSessionEnded;
-
-  @override
-  Stream<WebViewChallengeEvent> get challengeRequired =>
-      _inner.challengeRequired;
-
-  @override
-  Stream<String> get challengeWindowClosed => _inner.challengeWindowClosed;
-
-  @override
-  Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
-    try {
-      return await _inner.sniff(request);
-    } finally {
-      _onSessionEnded(request.sessionId);
-    }
-  }
-
-  @override
-  Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
-    try {
-      return await _inner.capturePage(request);
-    } finally {
-      _onSessionEnded(request.sessionId);
-    }
-  }
-
-  @override
-  Future<bool> showChallengeWindow(String sessionId) =>
-      _inner.showChallengeWindow(sessionId);
-
-  @override
-  Future<void> hideChallengeWindow(String sessionId) =>
-      _inner.hideChallengeWindow(sessionId);
-
-  @override
-  Future<void> cancelSession(String sessionId) =>
-      _inner.cancelSession(sessionId);
 }

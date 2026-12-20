@@ -124,6 +124,11 @@ final class StreamSourceProbePool {
       final client = StreamTransport(
         allowedHosts: {uri.host},
         timeout: requestTimeout,
+        addressPolicy: StreamAddressPolicy.desktop(
+          allowTunFakeIp: false,
+          useSystemProxy: addressPolicy.useRepositoryProxy,
+        ),
+        resolveProxyForTesting: resolveProxyForTesting,
       );
       try {
         final response = await client.getNoRedirect(

@@ -15,8 +15,7 @@ import 'danmu_api_transport.dart';
 /// vendored `danmu_api/server.js` folder and a flat `server.js` next to the
 /// launcher. The launcher root stays the working directory so `config/` and
 /// sibling resources resolve exactly like `start_danmu_api.ps1`.
-Future<({String serverEntry, String workingDirectory})?>
-    resolveSidecarServerEntry(String sidecarDir) async {
+Future<({String serverEntry, String workingDirectory})?> resolveSidecarServerEntry(String sidecarDir) async {
   final nested = p.join(sidecarDir, 'danmu_api', 'server.js');
   if (await File(nested).exists()) {
     return (serverEntry: nested, workingDirectory: sidecarDir);
@@ -55,22 +54,21 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
     required this._resetBreaker,
     required this._clearBreakers,
     required this._closeClient,
-    DanmakuOutboundProxyConfig initialOutboundProxy =
-        DanmakuOutboundProxyConfig.defaults,
+    DanmakuOutboundProxyConfig initialOutboundProxy = DanmakuOutboundProxyConfig.defaults,
     Future<DanmuResolvedOutboundProxy> Function()? resolveSystemProxy,
     SidecarProcessStarter? processStarter,
     Future<void> Function(String adminToken)? onManagedStarted,
     Map<String, String>? parentEnvironmentOverride,
     IOSink Function(String logPath)? logSinkFactory,
     String? sidecarLogPathOverride,
-  })  : _createIdleTimer = idleTimer,
-        _outboundProxy = initialOutboundProxy,
-        _resolveSystemProxyOverride = resolveSystemProxy,
-        _customProcessStarter = processStarter,
-        _managedStartedCallback = onManagedStarted,
-        _parentEnvOverride = parentEnvironmentOverride,
-        _customLogSinkFactory = logSinkFactory,
-        _sidecarLogPath = sidecarLogPathOverride ?? '';
+  }) : _createIdleTimer = idleTimer,
+       _outboundProxy = initialOutboundProxy,
+       _resolveSystemProxyOverride = resolveSystemProxy,
+       _customProcessStarter = processStarter,
+       _managedStartedCallback = onManagedStarted,
+       _parentEnvOverride = parentEnvironmentOverride,
+       _customLogSinkFactory = logSinkFactory,
+       _sidecarLogPath = sidecarLogPathOverride ?? '';
 
   final String _primary;
   final Iterable<DanmuServer> _otherServers;
@@ -85,8 +83,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   final Future<bool> Function()? _probePort;
   final SidecarPortOccupied? _portOccupied;
   final Duration _startupTimeout;
-  final Future<DanmuResolvedOutboundProxy> Function()?
-      _resolveSystemProxyOverride;
+  final Future<DanmuResolvedOutboundProxy> Function()? _resolveSystemProxyOverride;
   final SidecarProcessStarter? _customProcessStarter;
   final Future<void> Function(String adminToken)? _managedStartedCallback;
   final Map<String, String>? _parentEnvOverride;
@@ -116,8 +113,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   SidecarFailureKind _failureKind = SidecarFailureKind.none;
 
   int? get activePort => _activePort;
-  bool get usingFallbackPort =>
-      _spawnedProcess != null && _activePort != null && _activePort != _sidecarPort;
+  bool get usingFallbackPort => _spawnedProcess != null && _activePort != null && _activePort != _sidecarPort;
   bool get unhardenedSidecarDetected => _unhardened;
   bool get inFailureBackoff => _retryAt?.isAfter(_clock()) ?? false;
   SidecarFailureKind get lastFailureKind => _failureKind;
@@ -126,19 +122,14 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   // when dispatching a request, including requests from the binding cache.
   String endpointFor(String url) {
     final port = _activePort;
-    if (port == null || _spawnedProcess == null ||
-        url.toLowerCase() != _primary.toLowerCase()) {
+    if (port == null || _spawnedProcess == null || url.toLowerCase() != _primary.toLowerCase()) {
       return url;
     }
     return _managedEndpoint(port);
   }
 
-  String _managedEndpoint(int port) => Uri(
-    scheme: 'http',
-    host: '127.0.0.1',
-    port: port,
-    path: Uri.parse(_primary).path,
-  ).toString();
+  String _managedEndpoint(int port) =>
+      Uri(scheme: 'http', host: '127.0.0.1', port: port, path: Uri.parse(_primary).path).toString();
 
   void clearFailureBackoff() {
     _retryAt = null;
@@ -155,6 +146,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
     _setState(SidecarLifecycleState.stopped);
     _appendLog('[vela] $reason');
   }
+
   String _lastError = '';
   String _sidecarLogPath;
   DanmakuOutboundProxyConfig _outboundProxy;
@@ -175,21 +167,15 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
 
   int get generation => _generation;
   bool get isDisposed => _disposed;
-  bool get isManagedRunning =>
-      !_disposed &&
-      _state == SidecarLifecycleState.running &&
-      _spawnedProcess != null;
+  bool get isManagedRunning => !_disposed && _state == SidecarLifecycleState.running && _spawnedProcess != null;
   bool get isRunningOrExternal =>
-      !_disposed &&
-      (_state == SidecarLifecycleState.running ||
-          _state == SidecarLifecycleState.external);
+      !_disposed && (_state == SidecarLifecycleState.running || _state == SidecarLifecycleState.external);
   String? get adminToken =>
       (!_disposed &&
-              _adminToken != null &&
-              (_state == SidecarLifecycleState.running ||
-                  _state == SidecarLifecycleState.starting))
-          ? _adminToken
-          : null;
+          _adminToken != null &&
+          (_state == SidecarLifecycleState.running || _state == SidecarLifecycleState.starting))
+      ? _adminToken
+      : null;
   DanmakuOutboundProxyConfig get outboundProxy => _outboundProxy;
   String? get lastProxyWarningCode => _lastProxyWarningCode;
   String? get lastProxyNotice => _lastProxyNotice;
@@ -229,24 +215,18 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   void _scheduleIdleStop() {
     _idleTimer?.cancel();
     final lastActivity = _lastActivity;
-    if (state != SidecarLifecycleState.running ||
-        _activeRequests > 0 || lastActivity == null) {
+    if (state != SidecarLifecycleState.running || _activeRequests > 0 || lastActivity == null) {
       return;
     }
-    final window = _lowMemoryMode
-        ? const Duration(minutes: 1)
-        : const Duration(minutes: 5);
+    final window = _lowMemoryMode ? const Duration(minutes: 1) : const Duration(minutes: 5);
     final remaining = window - _clock().difference(lastActivity);
-    _idleTimer = _createIdleTimer(
-      remaining.isNegative ? Duration.zero : remaining,
-      () {
-        if (_clock().difference(lastActivity) < window) {
-          _scheduleIdleStop();
-        } else {
-          unawaited(stop());
-        }
-      },
-    );
+    _idleTimer = _createIdleTimer(remaining.isNegative ? Duration.zero : remaining, () {
+      if (_clock().difference(lastActivity) < window) {
+        _scheduleIdleStop();
+      } else {
+        unawaited(stop());
+      }
+    });
   }
 
   /// Human-readable reason the sidecar could not be started, empty if none.
@@ -289,15 +269,20 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       _failureKind = SidecarFailureKind.none;
       _activePort = null;
       final primary = Uri.parse(_primary);
-      final local = primary.host == 'localhost' ||
-          InternetAddress.tryParse(primary.host)?.isLoopback == true;
+      final local = primary.host == 'localhost' || InternetAddress.tryParse(primary.host)?.isLoopback == true;
       final remoteOnly = !local && launcherPath.isEmpty && _startProcess == null;
       // A refused connection on Windows can consume the entire HTTP timeout.
       // Only skip probing a known-free local port before a real managed launch.
-      final checkLocalPort = Platform.isWindows && primary.host == '127.0.0.1' &&
-          launcherPath.isNotEmpty && _startProcess == null &&
-          _customProcessStarter == null && _portOccupied == null &&
-          _probePort == null && primary.port > 0 && primary.port != 5321;
+      final checkLocalPort =
+          Platform.isWindows &&
+          primary.host == '127.0.0.1' &&
+          launcherPath.isNotEmpty &&
+          _startProcess == null &&
+          _customProcessStarter == null &&
+          _portOccupied == null &&
+          _probePort == null &&
+          primary.port > 0 &&
+          primary.port != 5321;
       final knownFree = checkLocalPort && !await _isOccupied(primary.port);
       if (!isCurrent(generation)) return false;
       String? healthyEndpoint;
@@ -306,15 +291,15 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       } else if (isCurrent(generation) && remoteOnly && _otherServers.isNotEmpty) {
         // A remote-only installation has no child to start. One unreachable
         // provider must not suppress the other configured search providers.
-        final replies = await Future.wait(_otherServers.map((server) async {
-          final uri = Uri.parse(server.url);
-          if (uri.host == 'localhost' ||
-              InternetAddress.tryParse(uri.host)?.isLoopback == true) {
-            return null;
-          }
-          return await _transport.probeHealth(server.url, requireApi: false)
-              ? server.url : null;
-        }));
+        final replies = await Future.wait(
+          _otherServers.map((server) async {
+            final uri = Uri.parse(server.url);
+            if (uri.host == 'localhost' || InternetAddress.tryParse(uri.host)?.isLoopback == true) {
+              return null;
+            }
+            return await _transport.probeHealth(server.url, requireApi: false) ? server.url : null;
+          }),
+        );
         healthyEndpoint = replies.nonNulls.firstOrNull;
       }
       if (!isCurrent(generation)) return false;
@@ -334,14 +319,15 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       // Never revisit a failed candidate or run an unbounded spawn loop.
       final excluded = <int>{5321};
       final preferred = _sidecarPort;
-      final busy = preferred <= 0 || preferred > 65535 || excluded.contains(preferred) ||
+      final busy =
+          preferred <= 0 ||
+          preferred > 65535 ||
+          excluded.contains(preferred) ||
           (!knownFree && await _isOccupied(preferred));
       if (!isCurrent(generation)) return false;
       excluded.add(preferred);
       for (var attempt = 0; attempt < 3; attempt++) {
-        final port = attempt == 0 && !busy
-            ? preferred
-            : await _findFallback(generation, excluded);
+        final port = attempt == 0 && !busy ? preferred : await _findFallback(generation, excluded);
         if (!isCurrent(generation)) return false;
         if (port == null) break;
         excluded.add(port);
@@ -404,22 +390,20 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
     if (process == null) return SidecarFailureKind.launch;
     _spawnedProcess = process;
     var conflict = false;
-    final drained = _attachProcess(process, mirrorLogs: start == null,
-        onConflict: () => conflict = true);
+    final drained = _attachProcess(process, mirrorLogs: start == null, onConflict: () => conflict = true);
     if (!isCurrent(generation)) {
       await _stopOwnedProcess();
       return SidecarFailureKind.launch;
     }
     final startup = Stopwatch()..start();
-    while (startup.elapsed < _startupTimeout && isCurrent(generation) &&
-        !conflict && identical(_spawnedProcess, process)) {
+    while (startup.elapsed < _startupTimeout &&
+        isCurrent(generation) &&
+        !conflict &&
+        identical(_spawnedProcess, process)) {
       final probe = _probePort;
       final remaining = _startupTimeout - startup.elapsed;
       if (remaining <= Duration.zero) break;
-      final ready = await (probe != null
-          ? probe()
-          : _probeManaged(port))
-          .timeout(remaining, onTimeout: () => false);
+      final ready = await (probe != null ? probe() : _probeManaged(port)).timeout(remaining, onTimeout: () => false);
       if (conflict || !identical(_spawnedProcess, process)) break;
       if (ready) return SidecarFailureKind.none;
       final pause = _startupTimeout - startup.elapsed;
@@ -432,12 +416,10 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       await drained.timeout(const Duration(milliseconds: 250), onTimeout: () {});
     }
     if (conflict || _spawnExitCode == 10048) return SidecarFailureKind.portConflict;
-    return _spawnExitCode == null
-        ? SidecarFailureKind.timeout : SidecarFailureKind.processExit;
+    return _spawnExitCode == null ? SidecarFailureKind.timeout : SidecarFailureKind.processExit;
   }
 
-  static bool _addressInUse(ProcessException e) =>
-      e.message.contains('EADDRINUSE') || e.errorCode == 10048;
+  static bool _addressInUse(ProcessException e) => e.message.contains('EADDRINUSE') || e.errorCode == 10048;
 
   // Windows Process.kill terminates Node without running its signal handlers.
   // EOF on the owned child's stdin invokes the server's normal cleanup path,
@@ -450,7 +432,14 @@ const { Server } = require('node:net');
 const listen = Server.prototype.listen;
 Server.prototype.listen = function (options, ...args) {
   const port = typeof options === 'object' ? options?.port : options;
-  if (Number(port) === 5321) throw new Error('Legacy proxy disabled by Vela');
+  if (Number(port) === 5321) {
+    // Satisfy legacy startup without a socket. Ordinary close() on this
+    // unbound server still emits close, including on parent stdin EOF.
+    const callback = args.at(-1);
+    if (typeof callback === 'function') this.once('listening', callback);
+    process.nextTick(() => this.emit('listening'));
+    return this;
+  }
   return listen.call(this, options, ...args);
 };
 const ready = import(pathToFileURL(process.argv[1]).href);
@@ -482,14 +471,10 @@ ready.catch((error) => {
     }
     final source = await File(server.serverEntry).readAsString();
     if (!isCurrent(generation)) return null;
-    _unhardened = !source.contains('process.env.DANMU_API_ENABLE_PROXY') ||
-        source.contains('proxyConfigRaw.length > 0 ||');
+    _unhardened =
+        !source.contains('process.env.DANMU_API_ENABLE_PROXY') || source.contains('proxyConfigRaw.length > 0 ||');
     final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
-    final candidates = <String>[
-      p.join(sidecarDir, 'node.exe'),
-      if (envNode.isNotEmpty) envNode,
-      'node.exe',
-    ];
+    final candidates = <String>[p.join(sidecarDir, 'node.exe'), if (envNode.isNotEmpty) envNode, 'node.exe'];
     var failedToStart = false;
     final childEnv = await _buildChildEnvironment(port);
     if (!isCurrent(generation)) return null;
@@ -500,11 +485,7 @@ ready.catch((error) => {
       if (!isCurrent(generation)) return null;
       try {
         final starter = _customProcessStarter;
-        const args = <String>[
-          '--input-type=commonjs',
-          '--eval',
-          _nodeBootstrap,
-        ];
+        const args = <String>['--input-type=commonjs', '--eval', _nodeBootstrap];
         final processArgs = <String>[...args, '--', server.serverEntry];
         if (starter != null) {
           final started = await starter(
@@ -530,21 +511,15 @@ ready.catch((error) => {
         failedToStart = true;
       }
     }
-    _lastError = failedToStart
-        ? 'Node 启动失败'
-        : '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）';
+    _lastError = failedToStart ? 'Node 启动失败' : '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）';
     _appendLog('[vela] $_lastError');
     return null;
   }
 
-  Future<void> _attachProcess(Process process, {
-    required bool mirrorLogs,
-    required void Function() onConflict,
-  }) {
+  Future<void> _attachProcess(Process process, {required bool mirrorLogs, required void Function() onConflict}) {
     if (mirrorLogs) {
       if (_sidecarLogPath.isEmpty) {
-        _sidecarLogPath =
-            p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
+        _sidecarLogPath = p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
       }
       try {
         final factory = _customLogSinkFactory;
@@ -559,9 +534,8 @@ ready.catch((error) => {
     }
     Future<void> mirror(Stream<List<int>> stream, String name) async {
       try {
-        await for (final line in stream
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .transform(const LineSplitter())) {
+        await for (final line
+            in stream.transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter())) {
           if (line.contains('EADDRINUSE')) onConflict();
           _appendLog('[$name] $line');
         }
@@ -569,6 +543,7 @@ ready.catch((error) => {
         // A closing pipe must not disrupt cleanup.
       }
     }
+
     final streams = [mirror(process.stdout, 'out'), mirror(process.stderr, 'err')];
     unawaited(
       process.exitCode.then((code) {
@@ -606,8 +581,11 @@ ready.catch((error) => {
     // TCP alone must never mark an unrelated listener as a healthy sidecar.
     if (Platform.isWindows && _startProcess == null && _customProcessStarter == null) {
       try {
-        final socket = await Socket.connect(InternetAddress.loopbackIPv4, port,
-            timeout: const Duration(milliseconds: 100));
+        final socket = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          port,
+          timeout: const Duration(milliseconds: 100),
+        );
         socket.destroy();
       } on SocketException {
         return false;
@@ -630,8 +608,7 @@ ready.catch((error) => {
 
   static Future<bool> _bindOccupied(InternetAddress host, int port) async {
     try {
-      final socket = await ServerSocket.bind(host, port,
-          v6Only: host.type == InternetAddressType.IPv6);
+      final socket = await ServerSocket.bind(host, port, v6Only: host.type == InternetAddressType.IPv6);
       await socket.close();
       return false;
     } on SocketException catch (e) {
@@ -691,8 +668,7 @@ ready.catch((error) => {
   void _registerSecret(String raw, {required bool caseSensitive}) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
-    final targetSet =
-        caseSensitive ? _redactedSensitiveTokens : _redactedSensitiveStrings;
+    final targetSet = caseSensitive ? _redactedSensitiveTokens : _redactedSensitiveStrings;
     targetSet.add(trimmed);
     targetSet.add(Uri.encodeComponent(trimmed));
     targetSet.add(Uri.encodeQueryComponent(trimmed));
@@ -740,9 +716,7 @@ ready.catch((error) => {
     if (uri.host.isNotEmpty) {
       final portPart = uri.hasPort ? ':${uri.port}' : '';
       final hostLower = uri.host.toLowerCase();
-      final isLoopback = hostLower == '127.0.0.1' ||
-          hostLower == 'localhost' ||
-          hostLower == '::1';
+      final isLoopback = hostLower == '127.0.0.1' || hostLower == 'localhost' || hostLower == '::1';
       if (!isLoopback) {
         _registerSecret('${uri.host}$portPart', caseSensitive: false);
         _registerSecret(uri.host, caseSensitive: false);
@@ -771,8 +745,7 @@ ready.catch((error) => {
     }
 
     if (_redactedSensitiveTokens.isNotEmpty) {
-      final sorted = _redactedSensitiveTokens.toList(growable: false)
-        ..sort((a, b) => b.length.compareTo(a.length));
+      final sorted = _redactedSensitiveTokens.toList(growable: false)..sort((a, b) => b.length.compareTo(a.length));
       for (final secret in sorted) {
         if (secret.isEmpty) continue;
         out = out.replaceAll(secret, '<redacted>');
@@ -780,36 +753,37 @@ ready.catch((error) => {
     }
 
     if (_redactedSensitiveStrings.isNotEmpty) {
-      final sorted = _redactedSensitiveStrings.toList(growable: false)
-        ..sort((a, b) => b.length.compareTo(a.length));
+      final sorted = _redactedSensitiveStrings.toList(growable: false)..sort((a, b) => b.length.compareTo(a.length));
       for (final secret in sorted) {
         if (secret.isEmpty) continue;
-        out = out.replaceAll(
-          RegExp(RegExp.escape(secret), caseSensitive: false),
-          '<redacted>',
-        );
+        out = out.replaceAll(RegExp(RegExp.escape(secret), caseSensitive: false), '<redacted>');
       }
     }
 
-    out = out.replaceAll(
-      RegExp(r'\bBasic\s+[A-Za-z0-9+/=_-]{6,}', caseSensitive: false),
-      'Basic <redacted>',
-    );
+    out = out.replaceAll(RegExp(r'\bBasic\s+[A-Za-z0-9+/=_-]{6,}', caseSensitive: false), 'Basic <redacted>');
     out = out.replaceAllMapped(
       RegExp(
-        r'\b((?:https?|socks5h?|socks4):(?:\\?\/){2})[^/\s"' "'" r'<>@\\]+:[^@\s"' "'" r'<>\\]+@([^\s"' "'" r'<>]+)',
+        r'\b((?:https?|socks5h?|socks4):(?:\\?\/){2})[^/\s"'
+        "'"
+        r'<>@\\]+:[^@\s"'
+        "'"
+        r'<>\\]+@([^\s"'
+        "'"
+        r'<>]+)',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}<redacted>@<redacted-proxy>',
     );
     out = out.replaceAll(
-      RegExp(r'(?<=\burl=)[^&\s"' "'" r'<>]+', caseSensitive: false),
+      RegExp(
+        r'(?<=\burl=)[^&\s"'
+        "'"
+        r'<>]+',
+        caseSensitive: false,
+      ),
       '[redacted-url]',
     );
-    out = out.replaceAll(
-      RegExp(r'\bVELA_ADMIN_TOKEN=[^\s,;]+', caseSensitive: false),
-      'VELA_ADMIN_TOKEN=<redacted>',
-    );
+    out = out.replaceAll(RegExp(r'\bVELA_ADMIN_TOKEN=[^\s,;]+', caseSensitive: false), 'VELA_ADMIN_TOKEN=<redacted>');
     out = out.replaceAll(
       RegExp(r'\bVELA_OUTBOUND_PROXY_URL=[^\s,;]+', caseSensitive: false),
       'VELA_OUTBOUND_PROXY_URL=<redacted>',
@@ -819,9 +793,7 @@ ready.catch((error) => {
 
   /// Resolves the active [DanmakuOutboundProxyConfig] into a validated child env value
   /// without ever throwing raw credentials or proxy URLs.
-  Future<DanmuResolvedOutboundProxy> resolveEffectiveOutboundProxy([
-    DanmakuOutboundProxyConfig? configOverride,
-  ]) async {
+  Future<DanmuResolvedOutboundProxy> resolveEffectiveOutboundProxy([DanmakuOutboundProxyConfig? configOverride]) async {
     final config = configOverride ?? _outboundProxy;
     switch (config.mode) {
       case DanmakuOutboundProxyMode.off:
@@ -833,24 +805,19 @@ ready.catch((error) => {
             ? Uri.tryParse(validation.normalizedUrl!)
             : Uri.tryParse((config.customProxyUrl ?? '').trim());
         if (!validation.isValid || uri == null || uri.userInfo.isNotEmpty) {
-          final isAuth = uri?.userInfo.isNotEmpty == true ||
+          final isAuth =
+              uri?.userInfo.isNotEmpty == true ||
               validation.errorCode == 'proxy_credentials_forbidden' ||
               validation.errorCode == 'embedded_credentials_forbidden';
           return DanmuResolvedOutboundProxy(
-            warningCode: isAuth
-                ? 'proxy_credentials_forbidden'
-                : (validation.errorCode ?? 'invalid_proxy'),
-            notice: isAuth
-                ? '自定义代理不允许内嵌用户名或密码，已拒绝应用。'
-                : (validation.errorMessage ?? '自定义代理地址无效，已拒绝应用。'),
+            warningCode: isAuth ? 'proxy_credentials_forbidden' : (validation.errorCode ?? 'invalid_proxy'),
+            notice: isAuth ? '自定义代理不允许内嵌用户名或密码，已拒绝应用。' : (validation.errorMessage ?? '自定义代理地址无效，已拒绝应用。'),
           );
         }
         return DanmuResolvedOutboundProxy(proxyUrl: validation.normalizedUrl!);
       case DanmakuOutboundProxyMode.system:
         final override = _resolveSystemProxyOverride;
-        final resolved = override != null
-            ? await override()
-            : await _defaultResolveSystemProxy();
+        final resolved = override != null ? await override() : await _defaultResolveSystemProxy();
         if (resolved.hasProxy) {
           _registerProxySecrets(resolved.proxyUrl!);
           final parsed = Uri.tryParse(resolved.proxyUrl!);
@@ -894,9 +861,7 @@ ready.catch((error) => {
 
   /// Parses `reg query HKCU\...\Internet Settings` stdout, detecting PAC scripts,
   /// Windows manual HTTP/HTTPS/SOCKS proxy strings, and unsupported credentials.
-  DanmuResolvedOutboundProxy parseWindowsRegistrySystemProxyOutput(
-    String stdoutText,
-  ) {
+  DanmuResolvedOutboundProxy parseWindowsRegistrySystemProxyOutput(String stdoutText) {
     final autoConfigMatch = RegExp(
       r'^\s*AutoConfigURL\s+REG_[A-Z_]+\s*(.*)$',
       caseSensitive: false,
@@ -916,15 +881,10 @@ ready.catch((error) => {
     }
 
     _registerProxySecrets(settings.proxyServer);
-    var parsed = WindowsProxyResolver.parseWindowsProxyServer(
-      settings.proxyServer,
-    );
+    var parsed = WindowsProxyResolver.parseWindowsProxyServer(settings.proxyServer);
     parsed ??= _parseWindowsSocksProxyServer(settings.proxyServer);
     if (parsed == null) {
-      return const DanmuResolvedOutboundProxy(
-        warningCode: 'invalid_system_proxy',
-        notice: '系统代理配置格式无效，已安全回退为直连。',
-      );
+      return const DanmuResolvedOutboundProxy(warningCode: 'invalid_system_proxy', notice: '系统代理配置格式无效，已安全回退为直连。');
     }
     if (parsed.userInfo.isNotEmpty) {
       return const DanmuResolvedOutboundProxy(
