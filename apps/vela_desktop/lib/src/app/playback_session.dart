@@ -398,7 +398,11 @@ class PlaybackSession {
       updatePreference: updatePlaybackPreference,
       readEngineProperty: readEngineProperty,
     );
+    final prefetcher = StreamNextEpisodePrefetcher(
+      preferences: settings.runtimePreferencesListenable,
+    );
     events = PlaybackEventCoordinator(
+      onStreamPrefetch: prefetcher.prefetch,
       playerBackend: playerBackend,
       runtimeConfig: runtimeConfig,
       audioCoordinator: audioCoordinator,
@@ -520,6 +524,9 @@ class PlaybackSession {
     _streamWebViewChallenge = ValueNotifier<WebViewChallengeEvent?>(null);
     _streamPlayPhase = ValueNotifier<StreamPlayPhaseState?>(null);
     streamSessionBinding = StreamSessionBinding(
+      prefetcher: prefetcher,
+      skipNonMainFeatureOnAutoNext: () =>
+          _playbackPreferences.value.skipNonMainFeatureOnAutoNext,
       coordinator: multiSourcePlaybackCoordinator,
       onFeedback: (message) =>
           pushToast(message, kind: VelaToastKind.info),

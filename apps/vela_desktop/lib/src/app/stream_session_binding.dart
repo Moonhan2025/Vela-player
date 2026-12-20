@@ -382,6 +382,8 @@ final class StreamSessionBinding {
   StreamSessionBinding({
     required MultiSourcePlaybackCoordinator coordinator,
     required void Function(String message) onFeedback,
+    this.prefetcher,
+    this.skipNonMainFeatureOnAutoNext,
     this._lookupLocalEpisode,
     this._discardDanmakuPreload,
     void Function(MediaItem, bool Function())? preloadDanmaku,
@@ -413,6 +415,8 @@ final class StreamSessionBinding {
        _onWebViewChallengeChanged = onWebViewChallengeChanged,
        _onPlayPhaseChanged = onPlayPhaseChanged;
 
+  final StreamNextEpisodePrefetcher? prefetcher;
+  final bool Function()? skipNonMainFeatureOnAutoNext;
   final MultiSourcePlaybackCoordinator _coordinator;
   final void Function(String message) _onFeedback;
   final Future<LogicalEpisodeKey?> Function(StreamPlayChapter, int)?
@@ -713,7 +717,16 @@ final class StreamSessionBinding {
     }
 
     final projection = prepare();
+    final skipExtras = skipNonMainFeatureOnAutoNext?.call() ?? true;
+    final following = intent.chapters
+        .skip(intent.chapters.indexOf(chapter) + 1)
+        .where((candidate) => !skipExtras || !candidate.isNonMainFeature)
+        .firstOrNull;
     final request = StreamPlayRequest(
+      prefetcher: prefetcher,
+      next: following == null
+          ? null
+          : (episode: following.episode, work: following.query),
       lifecycle: lifecycle,
       rules: rules,
       work: chapter.query,
@@ -855,6 +868,7 @@ final class StreamSessionBinding {
 
   void cancelPending() {
     if (_disposed) return;
+    prefetcher?.cancel();
     _cancelActiveWebViewSession();
     _cancelledAttempt = _attemptSeq;
     _advanceAttempt();
@@ -1004,6 +1018,7 @@ final class StreamSessionBinding {
     final pending = _pendingHandoff;
     if (pending != null && pending.generation == generation) {
       pending.completeOutput(false);
+      prefetcher?.cancel();
       final active = _activePlayback;
       if (active != null && active.generation == generation) {
         active.invalidated = true;
@@ -1013,6 +1028,7 @@ final class StreamSessionBinding {
     final active = _activePlayback;
     if (active == null || active.generation != generation) return;
     active.invalidated = true;
+    prefetcher?.cancel();
     _activePlayback = null;
     await active.releaseOnce();
   }
@@ -1083,6 +1099,7 @@ final class StreamSessionBinding {
       _onPlayPhaseChanged?.call(null);
     }
     _disposed = true;
+    prefetcher?.dispose();
     _cancelActiveWebViewSession();
     _advanceAttempt();
     final pending = _pendingHandoff;
@@ -1108,6 +1125,7 @@ final class StreamSessionBinding {
   }
 
   Future<void> _releaseActive() async {
+    prefetcher?.cancel();
     final active = _activePlayback;
     _activePlayback = null;
     if (active != null) {

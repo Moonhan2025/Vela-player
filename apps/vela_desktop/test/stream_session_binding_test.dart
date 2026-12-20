@@ -114,6 +114,7 @@ CompiledStreamRule _compileRule({
 final class _RuleServer implements StreamRuleHttpClient {
   final List<StreamRuleTransportRequest> requests =
       <StreamRuleTransportRequest>[];
+  StreamRequestCancellation? lastCancellation;
   String searchTitle = 'Target Work 第二季';
   String? requiredSearchKeyword;
   String episodeName = '第二季 第1集';
@@ -128,6 +129,7 @@ final class _RuleServer implements StreamRuleHttpClient {
     StreamRuleTransportRequest request, {
     required StreamRequestCancellation cancellation,
   }) async {
+    lastCancellation = cancellation;
     requests.add(request);
     final gate = this.gate;
     if (gate != null) {
@@ -758,6 +760,18 @@ final class _MemoryWorkspaceStore implements StreamWorkspaceStore {
     return true;
   }
 }
+
+// Shared production-session fixtures for stream_prefetch_bridge_test.dart.
+final streamFixtures = (
+  start: _Harness.start,
+  sidecar: _DelayedSidecar.new,
+  chapter: _chapter,
+  rule: _compileRule,
+  intent: _intent,
+  open: _openWithVideoOutput,
+  video: _videoState,
+  wait: _waitUntil,
+);
 
 void main() {
   test(
