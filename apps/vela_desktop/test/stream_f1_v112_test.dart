@@ -57,18 +57,21 @@ void main() {
     var now = DateTime.utc(2026);
     final cache = StreamCatalogCache(capacity: 2, clock: () => now)
       ..syncRules('v1');
+    final rule = source('ttl');
     Future<void> load(String key) async {
-      await cache.load(
-        key,
-        StreamRequestCancellation(),
-        (_) async => fixtureOk(key),
-      );
+      final client = StreamCatalogClient(cache, key, (_) => key, (r, _) async => respond(r));
+      const adapter = StreamRuleAdapter();
+      final request = adapter.buildSearchRequest(rule, keyword: key, page: 1);
+      final result = await client.send(request, cancellation: StreamRequestCancellation());
+      final item = adapter.parseSearchResponse(rule, result.response!).single;
+      client.confirm(rule, item, const StreamRuleChapterSelection(roadIndex: 0, episodeIndex: 0),
+        const StreamRuleChapter(name: '第1集'));
     }
 
     await load('A');
     await load('B');
     now = now.add(const Duration(minutes: 14));
-    expect(cache.read('A')?.response?.bodyText, 'A');
+    expect(cache.read('A')?.response?.bodyText, contains('Target Work'));
     await load('C');
     expect(cache.read('B'), isNull);
     now = now.add(const Duration(minutes: 1));

@@ -44,19 +44,11 @@ Future<StreamOpenResult> openStreamPlayRequest(StreamPlayRequest request) async 
 final class _OpenState {
   _OpenState(this.request, [PreparedStreamEpisode? prepared]) : probes = StreamProbeCoordinator(request) {
     final manual = request.manualRuleId?.trim() ?? '';
-    final rules = manual.isNotEmpty ? request.rules.where((r) => r.document.id == manual).toList() : request.rules.toList();
-    if (manual.isEmpty) {
-      final api = rules.where((r) => r.preferHttpApi).toList();
-      rules.removeWhere(api.contains);
-      rules.insertAll(0, api);
-      if (prepared != null && rules.remove(prepared.match.rule)) rules.insert(0, prepared.match.rule);
-      final last = probes.catalog.winner(probes.workKey);
-      final sticky = rules.where((r) => r.document.id == last?.ruleId && catalogRuleRevision(r) == last?.revision).firstOrNull;
-      if (sticky != null) {
-        rules.remove(sticky);
-        rules.insert(0, sticky);
-      }
-    }
+    probes.catalog.syncRules(request.ruleSetRevision ?? catalogRulesRevision(request.originalRules));
+    final rules = manual.isNotEmpty
+        ? request.rules.where((r) => r.document.id == manual).toList()
+        : prioritizeCatalog(request, probes.catalog, request.rules,
+            prepared: prepared?.match.rule, preferred: request.preferredRuleId);
     for (final rule in rules) {
       final initial = SourceItemRef(
         endpointId: 'stream-rule:${rule.document.id}',
@@ -96,6 +88,7 @@ final class _OpenState {
         isPlaying: request.isPlaying,
       ),
       callbacks: StreamOpenCallbacks(
+        elapsedBeforeOpen: request.elapsedBeforeOpen,
         probe: _probe,
         trackHttpSearch: true,
         singleWinner: true,
@@ -185,14 +178,13 @@ final class _OpenState {
               b.cancel,
               probes.catalog,
               control: control,
-              onSource: (source) => b.catalogSource = source,
+              onSource: b.directories.add,
               onHit: (hit) => b.catalogHit = hit,
             )
           : StreamEpisodeProbeOutcome.matched(b.cached!.match);
       if (control.cancelled || b.cancel.isCancelled) {
         return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
       }
-      if (b.cached != null) b.catalogHit = true;
       b.match = outcome.match;
       final match = b.match;
       final last = probes.catalog.winner(probes.workKey);
@@ -275,6 +267,7 @@ final class _OpenState {
         final primary = result.lease?.consume().grant;
         if (primary == null) {
           code = result.diagnosticCode ?? result.status.name;
+          if (result.status == StreamRuleResolutionStatus.timeout && failure?.leaseFailed != true) failure = null;
           failure ??= ResolveFailure(
             result.status,
             hint: _resolutionFailureHint(
@@ -295,7 +288,7 @@ final class _OpenState {
           if (cancellation.isCancelled) break;
           if (b.failedMedia.contains(grant.mediaUri)) continue;
           probes.announce(b, '代理租约');
-          b.issue.start();
+          b.issue..reset()..start();
           try {
             final factory = request.leaseFactory;
             final issued = factory == null
@@ -328,7 +321,9 @@ final class _OpenState {
           } catch (error) {
             b.failedMedia.add(grant.mediaUri);
             code = _leaseFailureCode(error);
-            failure ??= ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error));
+            if (failure?.leaseFailed != true) {
+              failure = ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error), leaseFailed: true);
+            }
           } finally {
             b.issue.stop();
             if (!b.issued.isCompleted) b.issued.complete();
@@ -343,8 +338,22 @@ final class _OpenState {
   }
 
   Future<StreamResolvedRequest> _resolve(SourceItemRef candidate, StreamOpenTaskControl control) async {
-    final b = _bindings[candidate.key]!;
-    if (b.cancel.isCancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
+    var b = _bindings[candidate.key]!;
+    if (b.cancel.isCancelled) {
+      final old = b;
+      final match = old.match;
+      if (match == null || control.cancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
+      old.session.closeOwnedOnce();
+      b = RuleCandidate(request, old.rule, candidate)
+        ..match = match
+        ..catalogHit = old.catalogHit
+        ..directories.addAll(old.directories);
+      b.failedMedia.addAll(old.failedMedia);
+      b.watch.start();
+      b.admitted.complete();
+      probes.order[probes.order.indexOf(old)] = b;
+      _bindings[candidate.key] = b;
+    }
     b.retry = false;
     b.resolution = control;
     control.registerClose(() async {

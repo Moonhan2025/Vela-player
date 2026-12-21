@@ -421,7 +421,7 @@ void WebViewSnifferHost::Impl::OnTimeout(Session* session) {
   }
   if (session->pending_media_active) {
     OnPendingMediaTimeout(session);
-    return;
+    if (session->media_found || session->completing) return;
   }
   flutter::EncodableMap error = ErrorMap("timeout");
   error[flutter::EncodableValue("stage")] = flutter::EncodableValue(
@@ -705,6 +705,8 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         CancelPendingMedia(s);
         s->candidates.clear();
         s->transient_failures.clear();
+        s->short_media.clear();
+        s->resource_requests.clear();
         s->quiet_after = 0;
         if (s->cookie_timer_active) KillTimer(s->hwnd, s->TimerId(kCookieTimerId));
         s->cookie_timer_active = s->cookie_fetch_pending = s->media_found = false;
@@ -733,7 +735,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         s->main = {};
         s->frames_created = s->frame_failures = s->script_failures = s->frame_samples = 0;
         s->videos = s->blobs = s->streams = s->ready = s->mse = 0;
-        s->loaded_at = 0;
+        s->loaded_at = s->incomplete_since = 0;
         s->discovered.clear();
         s->truncated = false;
         s->active_media.clear();
@@ -1169,7 +1171,7 @@ void WebViewSnifferHost::Impl::Sniff(
   const auto now = GetTickCount64();
   session->hard_deadline = now + timeout_ms;
   session->verification_deadline = now + std::clamp(
-      ReadIntArg(args, "verificationTimeoutMs", timeout_ms), timeout_ms, kMaxSniffTimeoutMs);
+      ReadIntArg(args, "verificationTimeoutMs", timeout_ms), initial_timeout_ms, timeout_ms);
   session->stage_deadline = now + initial_timeout_ms;
   const auto excluded = args.find(flutter::EncodableValue("excludedUrls"));
   if (excluded != args.end()) {
@@ -1204,6 +1206,10 @@ void WebViewSnifferHost::Impl::Sniff(
       raw->timeout_timer_active = true;
     }
   }
+  if (!raw->timeout_timer_active) {
+    RequestCompletion(raw, ErrorMap("timeout"));
+    return;
+  }
   CreateEnvironment(raw);
 }
 
@@ -1232,11 +1238,11 @@ bool WebViewSnifferHost::Impl::ShowChallenge(
   // The interactive allowance starts at admission too. Reopening the
   // window cannot reset or extend either absolute deadline.
   const auto now = GetTickCount64();
-  if (session->verification_deadline > session->hard_deadline &&
+  if (session->verification_deadline > session->stage_deadline &&
       session->verification_deadline > now &&
       SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
                static_cast<UINT>(session->verification_deadline - now), nullptr)) {
-    session->stage_deadline = session->hard_deadline = session->verification_deadline;
+    session->stage_deadline = session->verification_deadline;
   }
   return true;
 }

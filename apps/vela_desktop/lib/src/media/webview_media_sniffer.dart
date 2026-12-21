@@ -59,6 +59,7 @@ StreamMediaKind? classifyWebViewMediaUrl(String rawUrl, {String? contentType}) {
     'googletagmanager',
     'prebid',
     '/banner',
+    '/preroll', '/pre-roll', '/trailer', '/preview', '/teaser',
   ];
   if (adMarkers.any(path.contains)) return null;
   if (path.endsWith('.m3u8')) return StreamMediaKind.hls;
@@ -190,7 +191,7 @@ final class WebViewSniffRequest {
     ..._proxyArguments(),
     'headers': sanitizeWebViewSniffHeaders(headers),
     'excludedUrls': excludedUrls.take(32).toList(),
-    'initialTimeoutMs': timeoutMs,
+    'initialTimeoutMs': verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,
@@ -258,6 +259,7 @@ final class WebViewPageRequest {
     required this.url,
     this.headers = const <String, String>{},
     this.timeoutMs = 30000,
+    this.adBlocker = true,
     this.verificationTimeoutMs,
     this.interactiveChallengeAllowed = true,
   });
@@ -266,6 +268,7 @@ final class WebViewPageRequest {
   final Uri url;
   final Map<String, String> headers;
   final int timeoutMs;
+  final bool adBlocker;
   final int? verificationTimeoutMs;
   final bool interactiveChallengeAllowed;
 
@@ -276,10 +279,11 @@ final class WebViewPageRequest {
     'headers': sanitizeWebViewSniffHeaders(headers),
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
-    'initialTimeoutMs': timeoutMs,
+    'initialTimeoutMs': verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'captureHtml': true,
+    'adBlocker': adBlocker,
   };
 }
 
@@ -422,7 +426,11 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     if (routes.containsKey(id)) return const {'errorCode': 'busy'};
     routes[id] = this;
     try {
-      return await _channel.invokeMethod<Object?>(method, args);
+      final timeout = Duration(milliseconds: args['timeoutMs']! as int);
+      return await _channel.invokeMethod<Object?>(method, args).timeout(timeout, onTimeout: () {
+        unawaited(cancelSession(id));
+        return const {'errorCode': 'timeout'};
+      });
     } finally {
       if (identical(routes[id], this)) routes.remove(id);
       if (routes.isEmpty && identical(_routes[key], routes)) {
@@ -687,6 +695,10 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       final statusCode = codeRaw is int
           ? codeRaw
           : int.tryParse(codeRaw?.toString() ?? '') ?? 0;
+      if (raw['truncated'] == true) {
+        return WebViewPageResult.error(errorCode: 'page_truncated', truncated: true,
+            statusCode: statusCode, htmlLength: raw['htmlLength'] as int?);
+      }
       return WebViewPageResult.page(
         html: html,
         text: text,

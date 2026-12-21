@@ -22,6 +22,7 @@ enum StreamOpenShardFailure {
   probeTransport,
   probeTimeout,
   resolveTransport,
+  leaseTransport,
   resolveTimeout,
   outputTimeout,
   outputInvalid,
@@ -109,7 +110,7 @@ final class StreamOpenStats {
   final int selectableCandidates;
   final int queriedCandidates;
   final int completedProbes, startedProbes, directoryRequests;
-  int get unattemptedCandidates => selectableCandidates - startedProbes;
+  int get unattemptedCandidates => (selectableCandidates - startedProbes).clamp(0, selectableCandidates);
   int get unfinishedCandidates => startedProbes - completedProbes;
   int get failedProbes => completedProbes - qualifiedCandidates;
   final int qualifiedCandidates;
@@ -196,6 +197,11 @@ abstract interface class StreamOpenFailureHint {
   String get userHint;
 }
 
+abstract interface class StreamResolveFailureHint implements StreamOpenFailureHint {
+  bool get timedOut;
+  bool get leaseFailed;
+}
+
 @immutable
 final class StreamOpenIntent {
   const StreamOpenIntent({
@@ -214,7 +220,8 @@ final class StreamOpenIntent {
 }
 
 final class StreamOpenTaskControl {
-  StreamOpenTaskControl._(this._session);
+  StreamOpenTaskControl._(this._session, this._key);
+  final SourceItemKey _key;
 
   final _StreamOpenSession _session;
   final List<Future<void> Function()> _closers = <Future<void> Function()>[];
@@ -243,10 +250,9 @@ final class StreamOpenTaskControl {
 
   /// Sample only after native admission. Queue time counts against total
   /// elapsed time but never against the active resolve slice.
-  ({Duration active, Duration verification, bool shorter}) browserBudget(
+  Duration browserBudget(
     Duration requested, {
     required bool competing,
-    required StreamOpenBudgetConfig? interactive,
   }) {
     final total = _session._totalLimit - _session._elapsed.elapsed;
     final stage = _remainingStage?.call() ?? _session.config.queryTimeout;
@@ -254,32 +260,12 @@ final class StreamOpenTaskControl {
     // Reserve one third of a resolve slice for a lease or recovery while
     // another source competes. A lone source can use the full active slice.
     final share = competing ? _session.config.resolveTimeout * 2 ~/ 3 : requested;
-    final outer = min(stage, total);
+    final outer = min(_session.config.resolveTimeout, min(stage, total));
     final active = min(outer, min(requested, share));
-    final verification = interactive == null ? active : min(requested,
-        min(interactive.resolveTimeout, interactive.totalTimeout - _session._elapsed.elapsed));
-    return (active: active, verification: verification, shorter: active < outer);
+    return active;
   }
 
   void Function(bool)? _pauseDeadline;
-  void Function(Duration)? _extendStage;
-
-  // Only a confirmed visible verification window may restore the original
-  // interactive allowance. Repeated show/hide never restarts a deadline.
-  void allowVerification(StreamOpenBudgetConfig interactive) {
-    if (cancelled || _session._verification) return;
-    _session._verification = true;
-    if (interactive.totalTimeout > _session.config.totalTimeout) {
-      _session._totalLimit = interactive.totalTimeout;
-      _session._totalTimer?.cancel();
-      _session._totalTimer = Timer(interactive.totalTimeout - _session._elapsed.elapsed,
-          () => _session.requestStop(_StopReason.totalTimeout));
-    }
-    _extendStage?.call(interactive.resolveTimeout);
-    if (interactive.queryTimeout > _session.config.queryTimeout) {
-      _session._extendQuery?.call(interactive.queryTimeout);
-    }
-  }
   int _waiting = 0;
   Future<void> waitForSlot(Future<void> available) async {
     if (++_waiting == 1) _pauseDeadline?.call(true);
@@ -306,7 +292,7 @@ final class StreamOpenTaskControl {
   void markSearchStarted() {
     if (_searched || cancelled) return;
     _searched = true;
-    _session._stats.queriedCandidates++;
+    if (_session._searchedKeys.add(_key)) _session._stats.queriedCandidates++;
   }
 
   bool get cancelled => _closed || _session.isStopped;
@@ -353,6 +339,7 @@ final class StreamOpenCallbacks {
     required this.resolve,
     required this.open,
     this.refreshAuth,
+    this.elapsedBeforeOpen = Duration.zero,
     this.trackHttpSearch = false,
     this.singleWinner = false,
     this.immediatePhases = false,
@@ -362,6 +349,7 @@ final class StreamOpenCallbacks {
     this.onFeedback,
   });
 
+  final Duration elapsedBeforeOpen;
   final bool trackHttpSearch, deferPlayerAttempt, singleWinner;
   final bool immediatePhases;
   final bool Function(SourceItemRef)? hasRemainingRoad;
@@ -436,6 +424,10 @@ Future<StreamOpenResult> openStreamWithBudget({
     );
   }
   session._stats.configuredCandidates = intent.candidates.length;
+  if (session._totalLimit <= Duration.zero) {
+    session.requestStop(_StopReason.totalTimeout);
+    return session._stopResult();
+  }
 
   var selected = intent.selection.candidates(intent.episode, intent.candidates);
   if (intent.automatic && intent.isPlaying) {
@@ -473,20 +465,22 @@ Future<StreamOpenResult> openStreamWithBudget({
   final eligible = selected.take(config.maxProbes ?? selected.length).toList();
   var probes = eligible;
   final exhausted = <SourceItemKey>{};
+  final started = <SourceItemKey>{};
+  // Preserve the order in which directories qualified, independently of
+  // active resolvers and their disposable leases.
+  final qualified = <SourceItemKey, SourceItemRef>{};
   var roundDone = Completer<void>();
   // Leave time for later batches even if every initial server hangs.
   final batches = (probes.length / config.maxConcurrentProbes).ceil();
-  final slice = batches > 1 ? config.queryTimeout ~/ batches : null;
+  const floor = Duration(seconds: 5);
+  final share = config.queryTimeout ~/ batches;
+  // The absolute query timer still ends the last (possibly partial) batch.
+  final slice = batches <= 1 ? null : (share < floor ? floor : share);
   final signal = _ProbeSignal();
   final done = Completer<void>();
   final expired = Completer<void>();
   final queryWatch = Stopwatch()..start();
-  var queryTimer = Timer(config.queryTimeout, expired.complete);
-  session._extendQuery = (limit) {
-    if (!queryTimer.isActive) return;
-    queryTimer.cancel();
-    queryTimer = Timer(limit - queryWatch.elapsed, expired.complete);
-  };
+  final queryTimer = Timer(config.queryTimeout, expired.complete);
   final matched = <SourceItemRef>[];
   final ready = <(SourceItemRef, StreamResolvedRequest)>[];
   var cursor = 0, probing = 0, resolving = 0, native = 0;
@@ -501,7 +495,7 @@ Future<StreamOpenResult> openStreamWithBudget({
           cursor < probes.length &&
           session._stats.directoryRequests < config.maxDirectoryRequests) {
         final candidate = probes[cursor++];
-        session._stats.startedProbes++;
+        if (started.add(candidate.key)) session._stats.startedProbes++;
         final op = session._newOp(candidate);
         if (!callbacks.trackHttpSearch) op.control.markSearchStarted();
         op.control._remainingStage = () => config.queryTimeout - queryWatch.elapsed;
@@ -535,6 +529,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         if (result?.matched != true) exhausted.add(candidate.key);
         if (result?.matched == true) {
           session._stats.qualifiedCandidates++;
+          qualified[candidate.key] = candidate;
           matched.add(candidate);
         } else if (result?.businessFailure != null) {
           session._recordBusiness(result!.businessFailure!);
@@ -592,8 +587,15 @@ Future<StreamOpenResult> openStreamWithBudget({
       }
       if (race.isFailure) {
         exhausted.add(candidate.key);
-        session._recordShard(StreamOpenShardFailure.resolveTransport);
-        if (race.error case final StreamOpenFailureHint error) session._recordFailureHint(error.userHint);
+        final error = race.error;
+        final timedOut = error is StreamResolveFailureHint && error.timedOut;
+        final lease = error is StreamResolveFailureHint && error.leaseFailed;
+        session._recordShard(lease
+            ? StreamOpenShardFailure.leaseTransport
+            : timedOut ? StreamOpenShardFailure.resolveTimeout : StreamOpenShardFailure.resolveTransport);
+        if (error is StreamOpenFailureHint) {
+          session._recordFailureHint(error.userHint, priority: lease ? 2 : timedOut ? 1 : 0);
+        }
         return;
       }
       final request = race.value!;
@@ -622,7 +624,7 @@ Future<StreamOpenResult> openStreamWithBudget({
   Future<void> schedule() async {
     await session.priorCleanup;
     while (!stopped()) {
-      while (matched.isNotEmpty &&
+      while (!(callbacks.singleWinner && opening) && matched.isNotEmpty &&
           (!manualPending || probing == 0) &&
           resolving - native < config.maxConcurrentResolves &&
           (!opening || resolving - native < 1) &&
@@ -662,7 +664,8 @@ Future<StreamOpenResult> openStreamWithBudget({
       // Freeze admission before handing the sole prepared lease to the player.
       roundDone.complete();
       cursor = probes.length;
-      matched.clear();
+      // Ready losers and interrupted resolvers still have a directory
+      // descriptor in qualified. Their leases cannot cross this round.
       ready.clear();
     }
     opening = true;
@@ -704,8 +707,12 @@ Future<StreamOpenResult> openStreamWithBudget({
         candidateFinished = true;
         break;
       }
-      session._releaseOp(openOp);
       final attempt = openRace.value!;
+      if (callbacks.singleWinner && attempt.kind != StreamOpenAttemptKind.opened &&
+          attempt.kind != StreamOpenAttemptKind.authRequired) {
+        await openOp.abort();
+      }
+      session._releaseOp(openOp);
       if (attempt.kind == StreamOpenAttemptKind.opened) {
         await stopProbesAndWait();
         if (session.isStopped) return session._stopResult();
@@ -755,30 +762,34 @@ Future<StreamOpenResult> openStreamWithBudget({
       candidateFinished = true;
       break;
     }
+    if (session._shardFailures.contains(StreamOpenShardFailure.unloadBarrierFailed)) break;
+    final retryRoad = callbacks.hasRemainingRoad?.call(candidate) == true;
     if (callbacks.singleWinner && !session.isStopped) {
-      // A rejected output starts a new race under the same total/open
-      // budgets. Never revive cancelled operations or reuse their leases.
       await Future.wait(workers);
-      exhausted.add(candidate.key);
-      probes = eligible.where((c) => !exhausted.contains(c.key)).toList();
-      if (!session.isStopped && session._stats.openAttempts < config.maxOpenAttempts &&
-          probes.isNotEmpty && !expired.isCompleted) {
-        roundDone = Completer<void>();
+      if (session.isStopped || session._stats.openAttempts >= config.maxOpenAttempts) break;
+      qualified.remove(candidate.key);
+      if (retryRoad) {
+        qualified[candidate.key] = candidate;
+      } else {
+        exhausted.add(candidate.key);
+      }
+      qualified.removeWhere((key, _) => exhausted.contains(key));
+      matched
+        ..clear()
+        ..addAll(qualified.values);
+      roundDone = Completer<void>();
+      // The directory deadline applies only to unqualified probes.
+      probes = eligible.where((c) => !exhausted.contains(c.key) && !qualified.containsKey(c.key)).toList();
+      if (!expired.isCompleted) {
         cursor = 0;
         for (var i = 0; i < config.maxConcurrentProbes && i < probes.length; i++) {
           workers.add(probeWorker());
         }
       }
+    } else if (retryRoad) {
+      matched.add(candidate);
     }
     opening = false;
-    if (!session.isStopped &&
-        session._stats.openAttempts < config.maxOpenAttempts &&
-        callbacks.hasRemainingRoad?.call(candidate) == true) {
-      if (!callbacks.singleWinner || probes.isEmpty || expired.isCompleted) {
-        if (roundDone.isCompleted) roundDone = Completer<void>();
-        matched.add(candidate);
-      }
-    }
     signal.fire();
   }
 
@@ -834,7 +845,7 @@ Future<_RaceOutcome<T>> _race<T>(
   Timer? timer;
   if (timeout != null) {
     final active = Stopwatch();
-    var limit = timeout;
+    final limit = timeout;
     void arm(bool paused) {
       active.stop();
       timer?.cancel();
@@ -847,11 +858,6 @@ Future<_RaceOutcome<T>> _race<T>(
       });
     }
 
-    control?._extendStage = (duration) {
-      if (duration <= limit) return;
-      limit = duration;
-      arm(control._waiting > 0);
-    };
     control?._remainingStage = () => limit - active.elapsed;
     control?._pauseDeadline = arm;
     arm((control?._waiting ?? 0) > 0);
@@ -888,7 +894,7 @@ final class _ActiveOp {
   final _StreamOpenSession session;
   final SourceItemRef candidate;
   StreamUnloadBarrierCallback? barrier;
-  late final StreamOpenTaskControl control = StreamOpenTaskControl._(session);
+  late final StreamOpenTaskControl control = StreamOpenTaskControl._(session, candidate.key);
   Future<void>? _abortFuture;
 
   Future<void> abort() {
@@ -915,7 +921,7 @@ final class _ActiveOp {
 
 final class _StreamOpenSession {
   _StreamOpenSession({required this.lifecycle, required this.config, required this.callbacks, required this.priorCleanup}) {
-    _totalTimer = Timer(config.totalTimeout, () {
+    _totalTimer = Timer(_totalLimit, () {
       requestStop(_StopReason.totalTimeout);
     });
     if (!callbacks.immediatePhases) {
@@ -929,14 +935,18 @@ final class _StreamOpenSession {
   final Future<void> priorCleanup;
 
   final _stats = _StatsCounter();
+  final _searchedKeys = <SourceItemKey>{};
   final Set<StreamOpenBusinessFailure> _businessFailures = <StreamOpenBusinessFailure>{};
   final Set<StreamOpenShardFailure> _shardFailures = <StreamOpenShardFailure>{};
   String? _failureHint;
 
-  void _recordFailureHint(String hint) {
+  int _hintPriority = -1;
+
+  void _recordFailureHint(String hint, {int priority = 0}) {
     final trimmed = hint.trim();
-    if (trimmed.isEmpty) return;
-    _failureHint ??= trimmed;
+    if (trimmed.isEmpty || priority <= _hintPriority) return;
+    _hintPriority = priority;
+    _failureHint = trimmed;
   }
 
   final Completer<void> _stopCompleter = Completer<void>();
@@ -944,9 +954,7 @@ final class _StreamOpenSession {
   _StopReason? _stopReason;
   Future<void>? _cleanupFuture;
   final _elapsed = Stopwatch()..start();
-  bool _verification = false;
-  void Function(Duration)? _extendQuery;
-  late Duration _totalLimit = config.totalTimeout;
+  late final Duration _totalLimit = config.totalTimeout - callbacks.elapsedBeforeOpen;
   Timer? _totalTimer;
   Timer? _feedbackTimer;
   bool _completed = false;

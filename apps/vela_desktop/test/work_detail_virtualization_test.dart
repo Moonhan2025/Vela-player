@@ -6,6 +6,41 @@ import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 
 void main() {
+  testWidgets('one-time source is consumed by the first play request', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final plays = <WorkPlayRequest>[];
+    final chapter = WorkChapterViewData(
+      chapterKey: 'ep1',
+      title: 'EP1',
+      episodeNumber: 1,
+      sources: const [WorkPlaySourceViewData(sourceId: 'stream-rule:r:1', displayName: 'source')],
+    );
+    final model = WorkDetailViewModel(
+      workId: 'w',
+      title: 'Work',
+      seasons: [
+        WorkSeasonViewData(seasonKey: 's', label: 'season', chapters: [chapter]),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkDetailView(model: model, onPlayChapter: plays.add),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final state = tester.state<WorkDetailViewState>(find.byType(WorkDetailView));
+    final choice = state.openSourcePicker(chapter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('work-detail-source-confirm')));
+    await tester.pumpAndSettle();
+    await choice;
+    state.tapChapter(chapter);
+    state.tapChapter(chapter);
+    await tester.pumpAndSettle();
+    expect(plays.map((p) => p.sourceId), ['stream-rule:r:1', null]);
+  });
+
   testWidgets('1200 episodes keep only viewport cards and isolate hover', (
     tester,
   ) async {

@@ -105,9 +105,11 @@ seg.ts
       expect(record.fastPathKind, 'httpApi');
       expect(record.raceWinnerIndex, 1);
       expect(record.queryFallbackTier, 1);
-      expect(record.catalogCacheHit, cached);
+      // An empty first query must go back to the network even when the
+      // successful alias and chapter are cached.
+      expect(record.catalogCacheHit, isFalse);
       expect(record.leaseHeaderCacheHit, cached);
-      expect(record.searchMs, cached ? 0 : greaterThan(0));
+      expect(record.searchMs, greaterThan(0));
       expect(record.chapterMs, cached ? 0 : greaterThan(0));
       expect(record.sniffMs, greaterThan(0));
       expect(record.leaseMs, greaterThan(0));

@@ -83,10 +83,24 @@ constexpr wchar_t kMediaScript[] =
       const streams=list.filter(v=>!!v.srcObject).length;
       const mse=list.filter(v=>(window.MediaSource && v.srcObject instanceof MediaSource) ||
           window.__velaIsMediaSource?.(v.currentSrc||v.src)).length;
-      const ready=list.reduce((n,v)=>Math.max(n,v.readyState),0);
+      const ready=list.reduce((n,v)=>v.error || v.ended || !v.currentSrc ||
+        (v.duration>0 && v.duration<60) || !v.videoWidth || !v.videoHeight ||
+        v.clientWidth<80 || v.clientHeight<80 ? n : Math.max(n,v.readyState),0);
       const state=!list.length?'no_video':list.some(v=>!v.paused)?'play_started':
         list.find(v=>v.__velaOutcome)?.__velaOutcome || (ready?'paused':'initializing');
-      return {mediaUrls:out,iframeUrls:iframeUrls,playback:state,
+      // A network response may be a pre-roll. Correlate the primary
+      // visible, advancing video with the exact response URL.
+      const area=v=>v.clientWidth*v.clientHeight;
+      const main=list.filter(v=>v.currentSrc && v.videoWidth && v.videoHeight &&
+        v.clientWidth>=240 && v.clientHeight>=135 && v.readyState>=2 &&
+        !v.error && !v.ended && getComputedStyle(v).visibility==='visible')
+        .sort((a,b)=>area(b)-area(a))[0];
+      const playing=main && !main.paused && main.currentTime>0 &&
+        Number.isFinite(main.duration) && main.duration>=120 &&
+        main.currentSrc.length<=4096 ? main.currentSrc : '';
+      const short=list.filter(v=>v.currentSrc && v.currentSrc.length<=4096 &&
+        v.duration>0 && v.duration<60).slice(0,16).map(v=>v.currentSrc);
+      return {mediaUrls:out,iframeUrls:iframeUrls,playback:state,playing,short,
         video:[list.length,blobs,streams,ready,mse].map(String)};
     })())";
 
@@ -331,7 +345,9 @@ inline bool ParseMediaResult(const std::wstring& json,
                              std::vector<std::wstring>* media,
                              std::vector<std::wstring>* frames,
                              std::wstring* playback,
-                             std::vector<std::wstring>* video) {
+                             std::vector<std::wstring>* video,
+                             std::wstring* playing,
+                             std::vector<std::wstring>* short_urls) {
   size_t i = 0;
   auto take = [&](wchar_t c) {
     SkipJsonWhitespace(json, &i);
@@ -353,6 +369,12 @@ inline bool ParseMediaResult(const std::wstring& json,
     } else if (field == L"playback" && !(seen & 4)) {
       if (!ParseJsonStringAt(json, &i, playback)) return false;
       seen |= 4;
+    } else if (field == L"playing" && !(seen & 16)) {
+      if (!ParseJsonStringAt(json, &i, playing) || playing->size() > 4096) return false;
+      seen |= 16;
+    } else if (field == L"short" && !(seen & 32)) {
+      if (!ParseJsonStringArray(json, short_urls, &i) || short_urls->size() > 16) return false;
+      seen |= 32;
     } else if (field == L"video" && !(seen & 8)) {
       if (!ParseJsonStringArray(json, video, &i) || video->size() != 5) return false;
       for (const auto& value : *video) {
@@ -367,7 +389,7 @@ inline bool ParseMediaResult(const std::wstring& json,
     if (i >= json.size() || json[i] != L',') break;
     ++i;
   } while (true);
-  return take(L'}') && seen == 15;
+  return take(L'}') && seen == 63;
 }
 
 inline bool ParseJsonStringLiteral(const std::wstring& json, std::wstring* out) {

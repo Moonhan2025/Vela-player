@@ -1022,7 +1022,47 @@ void main() {
     expect(h.leases.issued, 1);
   });
 
-  for (final mode in ['reuse', 'fallback', 'locked']) {
+  test('only rejected definitions produce the rule compatibility message', () async {
+    final h = await _Harness.start();
+    addTearDown(h.close);
+    final valid = _compileRule(name: 'Alpha', host: 'alpha');
+    final broken = CompiledStreamRule(
+      document: valid.document,
+      stages: const {},
+      baseUri: valid.baseUri,
+      diagnostics: const [StreamRuleDiagnostic(code: 'missing_stage', message: 'missing search')],
+    );
+    final result = await h.controller.openStreamPlay(_intent(rules: [broken]));
+    expect(result.message, '播放规则不可用或版本不兼容');
+    expect(h.server.requests, isEmpty);
+    final empty = await h.controller.openStreamPlay(_intent(rules: []));
+    expect(empty.message, isNot(contains('版本不兼容')));
+    h.server.searchTitle = '';
+    final runtime = await h.controller.openStreamPlay(_intent(rules: [valid]));
+    expect(runtime.opened, isFalse);
+    expect(runtime.message, isNot(contains('版本不兼容')));
+    expect(h.server.requests, isNotEmpty);
+  });
+
+  test('navigation replaces disabled rules and never reuses the previous road', () async {
+    final h = await _Harness.start();
+    addTearDown(h.close);
+    final a = _compileRule(name: 'Alpha', host: 'alpha');
+    final b = _compileRule(name: 'Beta', host: 'beta');
+    final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+    binding.readEnabledRules = () async => [b];
+    expect((await _openWithVideoOutput(h, _intent(rules: [a]))).opened, isTrue);
+    h.server.requests.clear();
+    h.server.episodeName = '第二季 第2集';
+    final next = h.controller.playNextLocalEpisode();
+    await _waitUntil(() => h.backend.openRequests.length == 2);
+    h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+    await next;
+    expect(h.server.requests.map((r) => r.uri.host).toSet(), {b.baseUri!.host});
+    expect(binding.roads.keys, [b.document.id]);
+  });
+
+  for (final mode in ['reuse', 'fallback', 'locked', 'once']) {
     test('Q07 current source first, $mode', () async {
       final h = await _Harness.start();
       addTearDown(h.close);
@@ -1031,7 +1071,7 @@ void main() {
       ];
       final first = await _openWithVideoOutput(
         h,
-        _intent(rules: rules, manualRuleId: mode == 'locked' ? rules.first.document.id : null),
+        _intent(rules: rules, manualRuleId: ['locked', 'once'].contains(mode) ? rules.first.document.id : null, autoSelectSource: mode != 'locked'),
       );
       expect(first.opened, isTrue);
       final host = rules
@@ -1051,7 +1091,7 @@ void main() {
       final result = h.controller.streamPlaybackSession.streamSessionBinding.navigationResult.value!;
       expect(result.opened, mode != 'locked');
       expect(h.server.requests.first.uri.host, host);
-      expect(h.server.requests.map((r) => r.uri.host).toSet().length, mode == 'fallback' ? greaterThan(1) : equals(1));
+      expect(h.server.requests.map((r) => r.uri.host).toSet().length, ['fallback', 'once'].contains(mode) ? greaterThan(1) : equals(1));
       if (mode == 'locked') {
         expect(result.message, isNotEmpty);
         expect(h.controller.localQueueSnapshot().currentIndex, 0);
@@ -3892,7 +3932,7 @@ void main() {
   );
 
   test(
-    'webview sniff longer than base totalTimeout still waits for confirmation using effective budget',
+    'manual webview sniff obeys totalTimeout and cancels native',
     () async {
       final sniffer = _BindingSniffer();
       final h = await _Harness.start(
@@ -3921,33 +3961,13 @@ void main() {
           );
         };
         final future = h.controller.openStreamPlay(
-          _intent(rules: <CompiledStreamRule>[rule]),
+          _intent(manualRuleId: rule.document.id, rules: <CompiledStreamRule>[rule]),
         );
-        await _waitUntil(
-          () => h.backend.openRequests.isNotEmpty,
-          reason: 'effective budget webview sniff opens stream',
-          timeout: const Duration(seconds: 10),
-        );
-        final request = h.backend.openRequests.last;
-        h.backend.emitState(
-          _videoState(request.uri, const Duration(milliseconds: 600)),
-        );
-        final result = await future.timeout(const Duration(seconds: 5));
-        expect(
-          result.opened,
-          isTrue,
-          reason:
-              'outcome=${result.outcome} message=${result.message} '
-              'stats=${result.stats?.configuredCandidates}/'
-              '${result.stats?.qualifiedAttempts}/'
-              '${result.stats?.openAttempts}/'
-              '${result.stats?.shardFailures}',
-        );
-        expect(h.leases.grants, hasLength(1));
-        expect(
-          h.leases.grants.single.mediaUri.toString(),
-          'https://media.cdn.test/ep1.m3u8',
-        );
+        final result = await future.timeout(const Duration(seconds: 2));
+        expect(result.opened, isFalse);
+        expect(sniffer.cancelled, contains(sniffer.requests.single.sessionId));
+        expect(result.message, contains('超时'));
+        expect(h.backend.openRequests, isEmpty);
       } finally {
         await h.close();
         await sniffer.dispose();
@@ -4017,7 +4037,7 @@ void main() {
   );
 
   test(
-    'webview rule probe query timeout is raised by resolve floor',
+    'webview rule probe query timeout remains bounded',
     () async {
       final sniffer = _BindingSniffer();
       final h = await _Harness.start(
@@ -4053,23 +4073,10 @@ void main() {
         );
         await _settle(150);
         gate.complete();
-        await _waitUntil(
-          () => h.backend.openRequests.isNotEmpty,
-          reason: 'webview probe budget backend open',
-          timeout: const Duration(seconds: 10),
-        );
-        final request = h.backend.openRequests.last;
-        h.backend.emitState(
-          _videoState(request.uri, const Duration(milliseconds: 600)),
-        );
-        final result = await future.timeout(const Duration(seconds: 5));
-        expect(
-          result.opened,
-          isTrue,
-          reason:
-              'outcome=${result.outcome} message=${result.message} '
-              'shard=${result.stats?.shardFailures}',
-        );
+        final result = await future.timeout(const Duration(seconds: 2));
+        expect(result.opened, isFalse);
+        expect(result.message, contains('超时'));
+        expect(h.backend.openRequests, isEmpty);
       } finally {
         await h.close();
         await sniffer.dispose();

@@ -67,7 +67,7 @@ inline constexpr int kDefaultSniffTimeoutMs = 30000;
 inline constexpr int kMaxSniffTimeoutMs = 600000;
 inline constexpr int kHttpBlockPollTicksThreshold = 10;
 inline constexpr int kIframeFollowPollTicksThreshold = 12;
-inline constexpr int kMaxIframeFollowDepth = 1;
+inline constexpr int kMaxIframeFollowDepth = 3;
 inline constexpr size_t kMaxCookieHeaderLength = 4096;
 inline constexpr int64_t kLargeMediaStreamMinBytes = 5LL * 1024 * 1024;
 
@@ -171,6 +171,7 @@ struct WebViewSnifferHost::Impl {
       int videos = 0, blobs = 0, streams = 0, ready = 0, mse = 0;
       std::string state = "no_video";
       std::wstring player;
+      std::wstring playing_url;
     };
     struct Frame {
       ComPtr<ICoreWebView2Frame2> view;
@@ -205,7 +206,7 @@ struct WebViewSnifferHost::Impl {
     int frame_failures = 0, script_failures = 0, frame_samples = 0;
     int videos = 0, blobs = 0, streams = 0, ready = 0, mse = 0;
     int original_status = 0, original_frames = 0;
-    ULONGLONG loaded_at = 0;
+    ULONGLONG loaded_at = 0, incomplete_since = 0;
     std::set<std::wstring> discovered;
     std::set<UINT64> loading_frames;
     std::multiset<std::wstring> active_media;
@@ -216,6 +217,7 @@ struct WebViewSnifferHost::Impl {
       size_t outstanding;
     };
     std::map<std::pair<size_t, size_t>, ResourceRequest> resource_requests;
+    std::set<std::wstring> short_media;
     std::set<std::wstring> transient_failures;
     ULONGLONG quiet_after = 0, capture_started = 0;
     int html_length = 0;

@@ -34,6 +34,7 @@ bool IsAdOrTrackerUrl(const std::wstring& uri) {
       L"umeng.com",
       L"pagead",
       L"/ads/", L"/ad/", L"/banner", L"advert",
+      L"/preroll", L"/pre-roll", L"/trailer", L"/preview", L"/teaser",
       L"adserver",
       L"taboola",
       L"outbrain",
@@ -186,21 +187,37 @@ void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
   }
   session->pending_media_timer_active = false;
   if (!session->pending_media_active || session->candidates.empty()) return;
+  // For fastStart the short collection timer is not proof. Keep
+  // collecting until the normal deadline unless the player confirms.
+  if (session->fast_start && GetTickCount64() + 20 < session->stage_deadline) return;
   session->pending_media_active = false;
-  const auto& best = session->candidates.front();
-  OnMediaFound(session, best.url, best.match, best.referer, best.origin,
-               best.user_agent, best.cookie);
+  const auto& pool = session->candidates;
+  auto best = pool.begin();
+  if (session->fast_start) {
+    best = std::find_if(pool.begin(), pool.end(), [](const auto& candidate) {
+      return candidate.verified && candidate.status && ValidateWebViewUrl(candidate.url);
+    });
+    if (best == pool.end()) return;
+  }
+  OnMediaFound(session, best->url, best->match, best->referer, best->origin,
+               best->user_agent, best->cookie);
 }
 
 void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) {
   if (session->capture_html || session->completing || session->media_found ||
-      session->excluded.count(item.url) || IsAdOrTrackerUrl(item.url) ||
+      session->short_media.count(item.url) || session->excluded.count(item.url) || IsAdOrTrackerUrl(item.url) ||
       !IsSupportedMediaMatch(item.match) ||
       vela_webview_internal::IsUnsupportedMedia(item.url, L"") ||
       (item.status && item.status != 200 && item.status != 206)) return;
   if (!item.status && session->transient_failures.count(item.url)) return;
   if (item.status) session->transient_failures.erase(item.url);
+  auto playing = [&](const Session::Snapshot& sample) {
+    return sample.valid && sample.ready >= 2 && sample.state == "play_started" &&
+           sample.playing_url == item.url;
+  };
   if (session->fast_start && item.status && item.verified &&
+      (playing(session->main) || std::any_of(session->frames.begin(), session->frames.end(),
+          [&](const auto& frame) { return playing(frame.second.snapshot); })) &&
       vela_webview_internal::ValidateWebViewUrl(item.url)) {
     OnMediaFound(session, item.url, item.match, item.referer, item.origin,
                  item.user_agent, item.cookie);
@@ -353,8 +370,6 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
   if (requests.size() >= 512 && !requests.count(key)) return;
   auto& observed = requests.try_emplace(key, Session::ResourceRequest{session->epoch, 0}).first->second;
   ++observed.outstanding;
-  // Overlapping requests indistinguishable across navigations are unsafe
-  // in either arrival order. Ignore both until the outstanding group drains.
   if (observed.epoch != session->epoch) return;
   if ((context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
        IsLikelyMediaSegmentPath(uri)) && session->active_media.size() < 128) {
@@ -645,6 +660,7 @@ void WebViewSnifferHost::Impl::ObserveFrame(
   auto destroyed = Microsoft::WRL::Callback<ICoreWebView2FrameDestroyedEventHandler>(
       [current, key](ICoreWebView2Frame*, IUnknown*) -> HRESULT {
         if (auto* s = current()) {
+          s->quiet_after = GetTickCount64() + 1800;
           s->frames.at(key).MarkDestroyed();
           s->frames.erase(key);
         }
@@ -869,10 +885,10 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     session->media_script_in_flight = false;
   }
   if (session->completing || session->media_found) return;
-  std::vector<std::wstring> urls, frames, video;
-  std::wstring playback;
+  std::vector<std::wstring> urls, frames, video, short_urls;
+  std::wstring playback, playing;
   if (FAILED(payload->hr) ||
-      !ParseMediaResult(payload->json, &urls, &frames, &playback, &video)) {
+      !ParseMediaResult(payload->json, &urls, &frames, &playback, &video, &playing, &short_urls)) {
     snapshot->valid = false;
     ++session->script_failures;
     return;
@@ -880,7 +896,23 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   if (payload->frame_id) ++session->frame_samples;
   *snapshot = {true, _wtoi(video[0].c_str()), _wtoi(video[1].c_str()),
                _wtoi(video[2].c_str()), _wtoi(video[3].c_str()),
-               _wtoi(video[4].c_str()), WideToUtf8(playback), {}};
+               _wtoi(video[4].c_str()), WideToUtf8(playback), {}, playing};
+  for (const auto& url : short_urls) {
+    if (session->short_media.size() < 64) session->short_media.insert(url);
+  }
+  auto& pool = session->candidates;
+  pool.erase(std::remove_if(pool.begin(), pool.end(), [&](const auto& c) {
+    return session->short_media.count(c.url) != 0;
+  }), pool.end());
+  if (pool.empty()) CancelPendingMedia(session);
+  if (session->fast_start && !playing.empty()) {
+    const auto found = std::find_if(pool.begin(), pool.end(),
+        [&](const auto& c) { return c.url == playing && c.verified; });
+    if (found != pool.end()) {
+      Offer(session, *found);
+      if (session->media_found) return;
+    }
+  }
   for (const auto& url : urls) {
     const auto match = ClassifyMediaUrl(url, L"");
     if (match) {
@@ -921,17 +953,24 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   if (session->use_legacy_parser) merge(session->main);
   session->playback = states[best];
   if (!complete && !best) session->playback = "observing";
-  if (!session->has_frame_created || !complete || session->videos || session->page_has_video || best ||
+  // Missing Frame2 support, an empty tag, or an unrelated child's
+  // failed script must not veto a validated player in another frame.
+  if (session->ready >= 2 || session->mse || session->streams || session->blobs ||
       session->fallback_iframe_url.empty() || !session->document_loaded ||
       session->follow_pending || session->follow_attempts >= kMaxIframeFollowDepth ||
       (!session->use_legacy_parser &&
-       (session->poll_ticks < kIframeFollowPollTicksThreshold ||
-        GetTickCount64() < session->loaded_at + 4500)) ||
+       (session->poll_ticks < (session->follow_attempts ? 4 : kIframeFollowPollTicksThreshold) ||
+        GetTickCount64() < session->loaded_at + (session->follow_attempts ? 1800 : 4500))) ||
       session->challenge_window_visible || session->challenge_required_emitted ||
       session->play_prompt_in_flight ||
-      session->pending_media_active || !session->candidates.empty() ||
-      !session->active_media.empty() || !session->loading_frames.empty() ||
+      std::any_of(pool.begin(), pool.end(), [](const auto& c) { return c.verified; }) ||
+      ((!session->active_media.empty() || !session->loading_frames.empty()) &&
+       GetTickCount64() < session->loaded_at + 5500) ||
       GetTickCount64() < session->quiet_after) return;
+  // Give the current poll a bounded chance to report a late MSE
+  // player. A stuck sibling cannot stall subsequent polls indefinitely.
+  if (!complete && !session->incomplete_since) session->incomplete_since = GetTickCount64();
+  if (!complete && GetTickCount64() < session->incomplete_since + kPollIntervalMs) return;
   const auto url = session->fallback_iframe_url;
   session->visited_iframe_urls.insert(url);
   session->original_status = session->document_status;

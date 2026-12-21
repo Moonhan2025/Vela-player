@@ -130,6 +130,7 @@ final class StreamPlayHandoff {
     final handoff = StreamPlayOpenHandoff(
       beginPlayerOpen: control.beginPlayerOpen,
       onBackendOpen: () {
+        if (control.cancelled) return;
         binding.openedAtMs = probes.elapsedMs;
         binding.frameAtMs = null;
       },
@@ -145,11 +146,9 @@ final class StreamPlayHandoff {
     try {
       accepted = await request.open(handoff);
     } catch (_) {
-      if (!control.cancelled) await ownership.release();
       return const StreamOpenAttemptResult.shard(StreamOpenShardFailure.unexpected);
     }
     if (!accepted || control.cancelled) {
-      if (!control.cancelled) await ownership.release();
       return const StreamOpenAttemptResult.shard(StreamOpenShardFailure.outputInvalid);
     }
     ownership.transfer();

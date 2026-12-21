@@ -13,7 +13,7 @@ import '../media/webview_media_sniffer.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_open_budget.dart';
 import 'stream_play_request.dart';
-import 'stream_play/probe_coordinator.dart' show StreamCatalogPreheat;
+import 'stream_play/probe_coordinator.dart' show StreamCatalogPreheat, catalogRuleRevision, catalogRulesRevision;
 import 'stream_next_episode_prefetcher.dart' show StreamPlayChapter;
 
 export 'stream_next_episode_prefetcher.dart'
@@ -70,6 +70,7 @@ final class StreamSessionBinding {
 
   final StreamNextEpisodePrefetcher? prefetcher;
   final Future<String?> Function(String)? preferredRuleForWork;
+  Future<List<CompiledStreamRule>?> Function()? readEnabledRules;
   // Hold only the confirmed directory entry. Never persist a URL or a lease.
   ({String work, String rule, String version, int? season, String keyword, int index, StreamRuleSearchItem item})? _confirmed;
   final _roads = <String, List<StreamRuleChapterRoad>>{};
@@ -203,26 +204,6 @@ final class StreamSessionBinding {
     try {
       await _webViewSniffer.hideChallengeWindow(challenge.sessionId);
     } catch (_) {}
-  }
-
-  StreamOpenBudgetConfig _effectiveBudget(List<CompiledStreamRule> rules) {
-    if (rules.length != 1 || !rules.single.requiresWebview) return _budgetConfig;
-    final resolveFloor = _webViewTimeout + const Duration(seconds: 15);
-    final totalFloor = _webViewTimeout + const Duration(seconds: 30);
-    const outputFloor = Duration(seconds: 18);
-    return StreamOpenBudgetConfig(
-      maxConcurrentProbes: _budgetConfig.maxConcurrentProbes,
-      maxProbes: _budgetConfig.maxProbes,
-      maxDirectoryRequests: _budgetConfig.maxDirectoryRequests,
-      maxConcurrentResolves: _budgetConfig.maxConcurrentResolves,
-      queryTimeout: _budgetConfig.queryTimeout > resolveFloor ? _budgetConfig.queryTimeout : resolveFloor,
-      maxOpenAttempts: _budgetConfig.maxOpenAttempts,
-      maxAuthRefreshes: _budgetConfig.maxAuthRefreshes,
-      resolveTimeout: _budgetConfig.resolveTimeout > resolveFloor ? _budgetConfig.resolveTimeout : resolveFloor,
-      outputTimeout: _budgetConfig.outputTimeout > outputFloor ? _budgetConfig.outputTimeout : outputFloor,
-      totalTimeout: _budgetConfig.totalTimeout > totalFloor ? _budgetConfig.totalTimeout : totalFloor,
-      feedbackDelay: _budgetConfig.feedbackDelay,
-    );
   }
 
   void _handleWebViewChallenge(int attempt, WebViewChallengeEvent event) {
@@ -384,6 +365,22 @@ final class StreamSessionBinding {
         return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '仅本地模式下，本集没有可用的本地文件');
       }
     }
+    _roads.clear();
+    final read = readEnabledRules;
+    if (navigating && read != null) {
+      try {
+        final latest = await read().timeout(const Duration(seconds: 1));
+        if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+        if (latest == null) throw StateError('No snapshot');
+        intent = _withLatestRules(intent, latest);
+        _lastIntent = intent;
+      } catch (_) {
+        if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+        _opening = false;
+        _clearPlayPhase();
+        return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '读取播放来源失败，请重试');
+      }
+    }
     final selection = _selectRules(intent);
     if (selection.failureOutcome != null) {
       _opening = false;
@@ -394,7 +391,6 @@ final class StreamSessionBinding {
     final manualRuleId = selection.manualRuleId;
     final lifecycle = StreamOpenLifecycle();
     _lifecycle = lifecycle;
-    final effectiveBudget = _effectiveBudget(rules);
     unawaited(projection.then((local) {
       if (current()) _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
     }));
@@ -403,7 +399,6 @@ final class StreamSessionBinding {
         .skip(intent.chapters.indexOf(chapter) + 1)
         .where((candidate) => !skipExtras || !candidate.isNonMainFeature)
         .firstOrNull;
-    _roads.clear();
     final primary = navigating && manualRuleId == null
         ? rules.where((r) => r.document.id == _currentRuleId).firstOrNull : null;
     final resumeRule = primary?.document.id ?? chapter.resumePreferredRuleId;
@@ -423,7 +418,7 @@ final class StreamSessionBinding {
         intent.manualWorkItem == null &&
         (intent.manualWorkIndex == null || (intent.manualWorkIndex == saved.index && intent.manualWorkKeyword == saved.keyword)) &&
         (manualRuleId == null || manualRuleId == saved.rule) &&
-        rules.any((r) => r.document.id == saved.rule && r.document.version == saved.version);
+        rules.any((r) => r.document.id == saved.rule && catalogRuleRevision(r) == saved.version);
     StreamEpisodeQuery queryFor(StreamPlayChapter target) {
       final query = target.query;
       final relative = query.seasonEpisodeNumber;
@@ -449,7 +444,7 @@ final class StreamSessionBinding {
           _confirmed = (
             work: intent.workId,
             rule: manualRuleId,
-            version: winner.rule.document.version,
+            version: catalogRuleRevision(winner.rule),
             season: chapter.query.seasonNumber,
             keyword: winner.keyword,
             index: winner.workIndex,
@@ -502,7 +497,9 @@ final class StreamSessionBinding {
       onCancel: (candidate) {
         if (attempt == _attemptSeq) _handleOpenCancel(candidate);
       },
-      budgetConfig: effectiveBudget,
+      budgetConfig: _budgetConfig,
+      elapsedBeforeOpen: _lastConfigDuration,
+      ruleSetRevision: catalogRulesRevision(intent.rules),
       clock: _clock,
       webViewSniffer: _webViewSniffer,
       onWebViewSessionEnded: _handleWebViewSessionEnded,
@@ -522,15 +519,7 @@ final class StreamSessionBinding {
       ..start();
     StreamOpenResult result;
     try {
-      result = await openStreamPlayRequest(requestFor(primary == null ? rules : [primary]));
-      if (primary != null && rules.length > 1 && current() &&
-          result.outcome == StreamOpenOutcome.failed && _attemptRejectionMessage == null) {
-        final remaining = rules.where((r) => r.document.id != primary.document.id).toList();
-        if (remaining.isNotEmpty) {
-          _attemptWatch.reset();
-          result = await openStreamPlayRequest(requestFor(remaining));
-        }
-      }
+      result = await openStreamPlayRequest(requestFor(rules));
     } catch (_) {
       if (attempt == _attemptSeq) {
         _discardDanmakuPreload?.call();
@@ -582,7 +571,7 @@ final class StreamSessionBinding {
         message: outcome == StreamSessionOutcome.selectionRequired
             ? "季集编号不明确，请手动确认作品与线路"
             : outcome == StreamSessionOutcome.failed
-            ? (_attemptRejectionMessage ?? _failureMessage(result, episodeNumber: chapter.episodeNumber))
+            ? (_attemptRejectionMessage ?? failureMessage(result, episodeNumber: chapter.episodeNumber))
             : null,
         openedSource: result.openedSource,
         stats: result.stats,
@@ -593,6 +582,27 @@ final class StreamSessionBinding {
     return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: result.openedSource, stats: result.stats);
   }
 
+  StreamPlayIntent _withLatestRules(StreamPlayIntent previous, List<CompiledStreamRule> latest) {
+    // Preserve object identity for a still-valid single-use prefetch.
+    final old = {for (final rule in previous.rules) catalogRuleRevision(rule): rule};
+    final rules = [for (final rule in latest) old[catalogRuleRevision(rule)] ?? rule];
+    final unchanged = rules.any((r) => r.document.id == previous.manualRuleId && previous.rules.contains(r));
+    return StreamPlayIntent(
+      workId: previous.workId, chapters: previous.chapters, selectedEpisode: previous.selectedEpisode,
+      rules: rules, sourceMode: previous.sourceMode, initialLocalTarget: previous.initialLocalTarget,
+      autoSelectSource: previous.autoSelectSource, manualRuleId: previous.manualRuleId,
+      manualRoadName: unchanged ? previous.manualRoadName : null,
+      manualRoadIndex: unchanged ? previous.manualRoadIndex : null,
+      manualWorkKeyword: unchanged ? previous.manualWorkKeyword : null,
+      manualWorkIndex: unchanged ? previous.manualWorkIndex : null,
+      manualWorkItem: unchanged ? previous.manualWorkItem : null,
+      useSeasonNumbering: unchanged ? previous.useSeasonNumbering : null,
+      explicitNearbyAttempt: previous.explicitNearbyAttempt, automatic: previous.automatic,
+      isPlaying: previous.isPlaying, startPositionMs: previous.startPositionMs,
+      onVerifiedPlayback: previous.onVerifiedPlayback, recentResumeGuard: previous.recentResumeGuard,
+    );
+  }
+
   Future<StreamSessionResult> retryLast() {
     final intent = _lastIntent;
     if (intent == null) {
@@ -600,7 +610,7 @@ final class StreamSessionBinding {
         const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '没有可重试的在线播放'),
       );
     }
-    return play(intent);
+    return navigate(intent);
   }
 
   void cancelPending() {
@@ -804,6 +814,10 @@ final class StreamSessionBinding {
     // Explicit retries and source selection can also originate outside the queue.
     if (automatic && hasPendingOpen) return true;
     final sameSeason = _chapterFor(context, context.selectedEpisode)?.query.seasonNumber == chapter.query.seasonNumber;
+    final locked = !context.autoSelectSource;
+    final confirmedOnly = sameSeason && context.manualWorkItem != null && context.rules.length == 1 &&
+        context.manualRoadName == null && context.manualRoadIndex == null;
+    final keepWork = sameSeason && (locked || confirmedOnly);
     final next = StreamPlayIntent(
       workId: context.workId,
       sourceMode: context.sourceMode,
@@ -811,13 +825,13 @@ final class StreamSessionBinding {
       selectedEpisode: episode,
       rules: context.rules,
       autoSelectSource: context.autoSelectSource,
-      manualRuleId: context.manualRuleId,
+      manualRuleId: locked || confirmedOnly ? context.manualRuleId : null,
       useSeasonNumbering: sameSeason ? context.useSeasonNumbering : null,
-      manualRoadName: context.manualRoadName,
-      manualRoadIndex: context.manualRoadIndex,
-      manualWorkKeyword: sameSeason ? context.manualWorkKeyword : null,
-      manualWorkIndex: sameSeason ? context.manualWorkIndex : null,
-      manualWorkItem: sameSeason ? context.manualWorkItem : null,
+      manualRoadName: locked && sameSeason ? context.manualRoadName : null,
+      manualRoadIndex: locked && sameSeason ? context.manualRoadIndex : null,
+      manualWorkKeyword: keepWork ? context.manualWorkKeyword : null,
+      manualWorkIndex: keepWork ? context.manualWorkIndex : null,
+      manualWorkItem: keepWork ? context.manualWorkItem : null,
       explicitNearbyAttempt: false,
       automatic: automatic,
       isPlaying: false,
@@ -835,7 +849,7 @@ final class StreamSessionBinding {
     final expected = _attemptSeq + 1;
     final result = await _play(intent, navigating: true);
     if (_disposed) return result;
-    if (_cancelledAttempt == expected && _attemptSeq == expected + 1 && identical(_lastIntent, intent)) {
+    if (_cancelledAttempt == expected && _attemptSeq == expected + 1) {
       const cancelled = StreamSessionResult(outcome: StreamSessionOutcome.cancelled);
       navigationResult.value = cancelled;
       return cancelled;
@@ -855,6 +869,7 @@ final class StreamSessionBinding {
     _disposed = true;
     navigationResult.dispose();
     challenge.dispose();
+    readEnabledRules = null;
     _confirmed = null;
     _roads.clear();
     prefetcher?.dispose();
@@ -979,7 +994,7 @@ final class StreamSessionBinding {
       await _terminatePending(pending);
       return false;
     }
-    // StreamOpenBudget owns both deadlines, including any WebView extension.
+    // Only verified output confirms the provisional player handoff.
     // Cancellation and the unload barrier both wake this waiter.
     final confirmed = pending.generation != null && await pending.output.future;
     if (!confirmed || pending.aborted || _disposed || attempt != _attemptSeq || !identical(_pendingHandoff, pending)) {
@@ -1073,16 +1088,26 @@ final class StreamSessionBinding {
         failureMessage: '请选择播放来源',
       );
     }
+    // Only definition errors known before any network request count as
+    // incompatible. A runtime rejection can also mean an empty HTML shell.
+    final participating = intent.rules.where((rule) => !locked || rule.document.id == manual);
     final available = [
-      for (final rule in intent.rules)
-        if ((!locked || rule.document.id == manual) && rule.compatible && (rule.playReady || rule.requiresWebview)) rule,
+      for (final rule in participating)
+        if (rule.compatible &&
+            !rule.diagnostics.any((entry) => entry.isError) &&
+            rule.stages.containsKey(StreamRuleStageKind.search) &&
+            rule.stages.containsKey(StreamRuleStageKind.chapter) &&
+            (rule.playReady || rule.requiresWebview))
+          rule,
     ];
     if (available.isEmpty) {
       return (
         rules: available,
         manualRuleId: null,
         failureOutcome: StreamSessionOutcome.failed,
-        failureMessage: locked ? '手选的播放来源不可用，请重新选择' : '没有可用的在线播放来源，请先在播放来源设置中启用规则',
+        failureMessage: participating.isNotEmpty
+            ? '播放规则不可用或版本不兼容'
+            : locked ? '手选的播放来源不可用，请重新选择' : '没有可用的在线播放来源，请先在播放来源设置中启用规则',
       );
     }
     return (rules: available, manualRuleId: locked ? manual : null, failureOutcome: null, failureMessage: null);
@@ -1172,11 +1197,26 @@ final class StreamSessionBinding {
     );
   }
 
-  String _failureMessage(StreamOpenResult result, {int? episodeNumber}) {
+  static String failureMessage(StreamOpenResult result, {int? episodeNumber}) {
     final hint = result.failureHint?.trim();
-    final business = result.businessFailures;
-    if (result.shardFailures.isEmpty &&
-        !business.contains(StreamOpenBusinessFailure.unavailable) &&
+    final business = result.businessFailures.toSet();
+    if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);
+    final shards = result.shardFailures;
+    if (shards.contains(StreamOpenShardFailure.outputTimeout)) return '播放器输出超时，请重试';
+    if (shards.contains(StreamOpenShardFailure.outputInvalid)) return '播放器输出异常，请重试或换源';
+    if (shards.contains(StreamOpenShardFailure.unloadBarrierFailed)) return '播放器卸载失败，请重试';
+    if (shards.contains(StreamOpenShardFailure.leaseTransport)) {
+      return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
+    }
+    if (shards.contains(StreamOpenShardFailure.totalTimeout)) return '在线播放准备超时，请重试';
+    if (shards.contains(StreamOpenShardFailure.resolveTimeout)) return '在线播放准备超时（嗅探超时），请重试';
+    if (shards.contains(StreamOpenShardFailure.resolveTransport)) {
+      return hint == null || hint.isEmpty ? '媒体解析失败，请重试或换源' : '在线播放地址解析失败（$hint），请重试';
+    }
+    if (shards.contains(StreamOpenShardFailure.probeTimeout)) return '目录查询超时，请重试或换源';
+    if (shards.contains(StreamOpenShardFailure.probeTransport)) return '搜索请求失败，来源暂时不可用';
+    if (shards.isNotEmpty) return '在线播放失败，请重试或换源';
+    if (!business.contains(StreamOpenBusinessFailure.unavailable) &&
         !business.contains(StreamOpenBusinessFailure.rejected)) {
       if (business.contains(StreamOpenBusinessFailure.wrongSeason) && !business.contains(StreamOpenBusinessFailure.wrongEpisode)) {
         return '仅找到其他季，请手动选择作品';
@@ -1194,31 +1234,11 @@ final class StreamSessionBinding {
     if (business.contains(StreamOpenBusinessFailure.crossVersionBlocked)) {
       return '当前版本无法安全继承播放进度';
     }
-    if (business.contains(StreamOpenBusinessFailure.rejected)) {
-      return '播放规则不可用或版本不兼容';
-    }
     if (business.contains(StreamOpenBusinessFailure.unavailable)) {
       return hint != null && hint.isNotEmpty ? hint : '站点拦截或来源暂时不可用（403/503）';
     }
-    final shards = result.shardFailures;
-    if (shards.contains(StreamOpenShardFailure.totalTimeout) ||
-        shards.contains(StreamOpenShardFailure.probeTimeout) ||
-        shards.contains(StreamOpenShardFailure.resolveTimeout) ||
-        shards.contains(StreamOpenShardFailure.outputTimeout)) {
-      final stage = hint == null || hint.isEmpty ? '嗅探超时' : hint;
-      return '在线播放准备超时（$stage），请重试';
-    }
-    if (shards.contains(StreamOpenShardFailure.outputInvalid) ||
-        shards.contains(StreamOpenShardFailure.probeTransport) ||
-        shards.contains(StreamOpenShardFailure.resolveTransport)) {
-      final stage = hint == null || hint.isEmpty
-          ? switch (shards) {
-              final set when set.contains(StreamOpenShardFailure.probeTransport) => '搜索请求失败',
-              final set when set.contains(StreamOpenShardFailure.outputInvalid) => '播放器输出异常',
-              _ => '媒体解析失败',
-            }
-          : hint;
-      return '在线播放地址解析失败（$stage），请重试';
+    if (business.contains(StreamOpenBusinessFailure.rejected)) {
+      return '来源暂时不可用，请重试或换源';
     }
     final total = result.stats.qualifiedAttempts;
     if (total > 0) {

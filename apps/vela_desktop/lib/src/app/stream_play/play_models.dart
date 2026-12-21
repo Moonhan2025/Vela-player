@@ -30,7 +30,9 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.onRoads,
     super.confirmedRuleId,
     this.onWinner,
-    String? preferredRuleId,
+    this.preferredRuleId,
+    this.elapsedBeforeOpen = Duration.zero,
+    this.ruleSetRevision,
     this.deferPlayerAttempt = false,
     this.automatic = false,
     this.isPlaying = false,
@@ -61,7 +63,6 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.prefetcher,
     super.next,
   }) : originalRules = List.unmodifiable(rules),
-       _interactiveBudget = budgetConfig,
        super(
          budgetConfig: (manualRuleId?.trim().isEmpty ?? true) && rules.length == 1 && rules.single.requiresWebview
              ? budgetConfig.forAutomaticWebView()
@@ -72,7 +73,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
        );
 
   final void Function(StreamEpisodeProbeMatch)? onWinner;
-  final StreamOpenBudgetConfig _interactiveBudget;
+  final String? preferredRuleId, ruleSetRevision;
+  final Duration elapsedBeforeOpen;
   final StreamOpenLifecycle lifecycle;
   final StreamPlayOpenCallback open;
   final bool deferPlayerAttempt;
@@ -97,16 +99,14 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   final StreamNextEpisodePrefetcher? prefetcher;
 }
 
-// The native single-source budget precedes the automatic WebView adjustment.
-StreamOpenBudgetConfig interactiveBudgetFor(StreamPlayRequest request) => request._interactiveBudget;
-
 final class RuleCandidate extends StreamProbeSource {
   final cancel = StreamRequestCancellation();
   final nativeTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
   StreamOpenTaskControl? directory, resolution;
   bool catalogHit = false;
-  StreamProbeSource? catalogSource;
+  final directories = <StreamProbeSource>[];
+  StreamProbeSource? get catalogSource => directories.lastOrNull;
   bool headerCacheHit = false;
   String fastPath = 'none';
   int? frameAtMs, openedAtMs;
@@ -162,8 +162,14 @@ final class LeaseOwnership {
   }
 }
 
-final class ResolveFailure implements Exception, StreamOpenFailureHint {
-  const ResolveFailure(this.status, {this.hint});
+final class ResolveFailure implements Exception, StreamResolveFailureHint {
+  const ResolveFailure(this.status, {this.hint, this.leaseFailed = false});
+
+  @override
+  final bool leaseFailed;
+
+  @override
+  bool get timedOut => status == StreamRuleResolutionStatus.timeout;
 
   final StreamRuleResolutionStatus status;
   final String? hint;

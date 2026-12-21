@@ -9,6 +9,10 @@ import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_directory_discovery.dart';
 import '../../../app/stream_play/probe_coordinator.dart';
 import '../../../media/stream_episode_match.dart';
+import '../../../media/remote/auth/stream_transport.dart';
+import '../../../media/stream_rule_adapter.dart';
+import '../../vela_shell_page.dart';
+import '../stream_source_snapshot_binding.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
@@ -82,55 +86,233 @@ class WorkDetailView extends StatefulWidget {
 class WorkDetailViewState extends WorkChaptersState {
   final _preheat = StreamCatalogPreheat();
   Object? _scheduledWork;
+  Object? _target;
+  int _revision = 0;
+  Timer? _refreshTimer;
+  bool _refresh = true;
+
+  @override
+  void didUpdateWidget(covariant WorkDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh = widget.playPhase == null && oldWidget.model != widget.model;
+  }
+
+  StreamEpisodeProbeInput _input(
+    StreamPlaybackState workspace,
+    WorkChapterViewData chapter,
+    List<CompiledStreamRule> rules, {
+    void Function(String, List<StreamRuleChapterRoad>)? onRoads,
+  }) {
+    final subject = workspace.activeSubject!;
+    final detail = workspace.activeSubjectDetail;
+    final model = widget.model;
+    final pool = workspace.widget.sourceProbePool ?? const StreamSourceProbePool();
+    final aliases = expandStreamSearchAliases(
+      <String?>[
+        subject.nameCn,
+        subject.name,
+        ...subject.aliases,
+        ...?detail?.aliases,
+        model.title,
+        model.originalTitle,
+      ].map(streamWorkTitle),
+    );
+    final kind = model.isMovie
+        ? StreamEpisodeKind.movie
+        : switch (chapter.kind) {
+            WorkChapterKind.main => StreamEpisodeKind.episode,
+            WorkChapterKind.special => StreamEpisodeKind.special,
+            WorkChapterKind.recap => StreamEpisodeKind.recap,
+          };
+    return StreamEpisodeProbeInput(
+      rules: rules,
+      episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
+      work: StreamEpisodeQuery(
+        aliases: aliases,
+        year: int.tryParse(chapter.year ?? ''),
+        seasonNumber: chapter.seasonNumber ?? streamSubjectSeason(subject, detail),
+        kind: kind,
+        episodeNumber: model.isMovie ? null : chapter.episodeNumber,
+        seasonEpisodeNumber:
+            kind == StreamEpisodeKind.episode && chapter.seasonEpisodeNumber != chapter.episodeNumber
+            ? chapter.seasonEpisodeNumber
+            : null,
+        episodeTitle: chapter.displayTitle,
+      ),
+      httpClient: pool.httpClient,
+      transport: pool.transport,
+      addressPolicy: pool.addressPolicy,
+      resolveProxyForTesting: pool.resolveProxyForTesting,
+      httpRequestTimeout: pool.requestTimeout,
+      onRoads: onRoads,
+    );
+  }
+
+  @override
+  Future<List<WorkPlayRouteViewData>> chapterRoads(String sourceId, String chapterKey) async {
+    final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
+    final source = decodeStreamRuleSourceId(sourceId);
+    final model = widget.model;
+    final chapter = model.chapterByKey(chapterKey);
+    if (source == null || chapter == null || workspace == null) return [];
+    final raw = await workspace.readRuleSnapshotString();
+    if (!mounted || !workspace.mounted || widget.model != model || workspace.activeSubject == null) return [];
+    final rules = workspace.playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+    final rule = rules
+        .where((r) => r.document.id == source.ruleId && r.document.version == source.version)
+        .firstOrNull;
+    if (rule == null) return [];
+    var roads = <StreamRuleChapterRoad>[];
+    final input = _input(workspace, chapter, rules, onRoads: (_, list) => roads = list);
+    final cache = catalogFor(input)..syncRules(catalogRulesRevision(rules));
+    final token = StreamRequestCancellation();
+    final timer = Timer(input.budgetConfig.queryTimeout, token.cancel);
+    try {
+      final outcome = await discoverCatalog(StreamEpisodeProbe(input, null), rule, token, cache);
+      final match = outcome.match;
+      if (!mounted || widget.model != model || token.isCancelled) return [];
+      if (match != null) roads = match.chapterRoads;
+      final last = cache.winner(catalogWorkKey(input));
+      final sameWork =
+          match != null &&
+          last != null &&
+          last.ruleId == source.ruleId &&
+          last.revision == catalogRuleRevision(rule) &&
+          last.workUrl == match.selectedItem.url;
+      final matches = match == null
+          ? const <StreamRoadMatchResult>[]
+          : matchStreamChapterRoads(
+              work: input.work,
+              confirmedSeasonNumber: input.work.seasonNumber,
+              roads: [
+                for (final (i, road) in roads.indexed)
+                  StreamChapterRoad(
+                    roadIndex: i,
+                    roadNumber: road.number,
+                    roadName: road.name,
+                    chapterNames: [for (final ep in road.episodes) ep.name],
+                  ),
+              ],
+            );
+      return [
+        for (final (i, road) in roads.indexed)
+          WorkPlayRouteViewData(
+            routeId: 'stream-index:$i',
+            label: '线路 ${i + 1}',
+            available: matches.any(
+              (m) =>
+                  m.roadIndex == i &&
+                  m.tier == StreamMatchTier.exactAllowed &&
+                  m.uniqueAllowedChapterIndex != null,
+            ),
+            detailLabel: '${road.episodes.length} 集${sameWork && last.roadIndex == i ? " · 上次成功" : ""}',
+          ),
+      ];
+    } finally {
+      timer.cancel();
+      token.cancel();
+    }
+  }
 
   void _syncCatalog(bool visible) {
     final model = widget.model;
     final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
     final subject = workspace?.activeSubject;
-    final chapter = model.allChapters.where((c) =>
-        !c.chapterKey.startsWith('local:') && c.kind == WorkChapterKind.main).firstOrNull;
-    if (!visible || workspace == null || workspace.pane != StreamPane.work ||
-        workspace.seriesGuideOpen || subject == null || chapter == null ||
-        workspace.workModel?.workId != model.workId || model.sourceMode == WorkSourceMode.localOnly) {
+    final resume = model.chapterByKey(model.resume.chapterKey);
+    final chapter = resume != null && !resume.chapterKey.startsWith('local:')
+        ? resume
+        : model.allChapters
+              .where((c) => !c.chapterKey.startsWith('local:') && c.kind == WorkChapterKind.main)
+              .firstOrNull;
+    if (!visible ||
+        workspace == null ||
+        workspace.pane != StreamPane.work ||
+        workspace.seriesGuideOpen ||
+        subject == null ||
+        chapter == null ||
+        workspace.workModel?.workId != model.workId ||
+        model.sourceMode == WorkSourceMode.localOnly) {
+      _revision++;
+      _refreshTimer?.cancel();
       _preheat.cancel();
-      _scheduledWork = null;
+      _target = _scheduledWork = null;
       return;
     }
-    final key = (model.workId, model.generation, subject.id, widget.enabledOnlineSourceCount);
-    if (_scheduledWork == key) return;
-    _scheduledWork = key;
-    final detail = workspace.activeSubjectDetail;
-    final pool = workspace.widget.sourceProbePool ?? const StreamSourceProbePool();
-    _preheat.schedule(() async {
+    final target = (
+      model.workId,
+      model.generation,
+      subject.id,
+      chapter.chapterKey,
+      chapter.seasonNumber,
+      widget.enabledOnlineSourceCount,
+      Object.hashAll(chapter.sources.map((s) => s.sourceId)),
+      workspace.workPreferredRuleIds[model.workId],
+    );
+    if (_target == target && !_refresh) return;
+    _refresh = false;
+    if (_target != target) {
+      _preheat.cancel();
+      _scheduledWork = null;
+      _target = target;
+    }
+    final store = workspace.widget.workspaceStore;
+    final resolver = workspace.widget.repositoryResolver;
+    final session = context
+        .findAncestorWidgetOfExactType<VelaShellPage>()
+        ?.controller
+        .streamPlaybackSession
+        .streamSessionBinding;
+    if (session != null && (store != null || resolver != null)) {
+      final read =
+          store?.readRuleSnapshot ??
+          StreamSourceSnapshotBinding(repositoryResolver: resolver!).readRuleSnapshot;
+      session.readEnabledRules = () async {
+        final raw = await read();
+        if (raw == null) return null;
+        return [
+          for (final source in StreamRuleBindingSnapshot.parseSnapshot(raw).enabledSources) source.compiled,
+        ];
+      };
+    }
+    final revision = ++_revision;
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 150), () {
+      if (mounted && workspace.mounted && revision == _revision) {
+        unawaited(_schedule(workspace, chapter, revision));
+      }
+    });
+  }
+
+  Future<void> _schedule(StreamPlaybackState workspace, WorkChapterViewData chapter, int revision) async {
+    try {
       final raw = await workspace.readRuleSnapshotString();
-      if (!mounted || !workspace.mounted || _scheduledWork != key) return null;
+      if (!mounted || !workspace.mounted || revision != _revision) return;
       final rules = workspace.playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
-      final aliases = expandStreamSearchAliases(<String?>[
-        subject.nameCn, subject.name, ...subject.aliases, ...?detail?.aliases,
-        model.title, model.originalTitle,
-      ].map(streamWorkTitle));
-      return StreamEpisodeProbeInput(
-        rules: rules,
-        episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
-        work: StreamEpisodeQuery(
-          aliases: aliases,
-          year: int.tryParse(chapter.year ?? ''),
-          seasonNumber: chapter.seasonNumber ?? streamSubjectSeason(subject, detail),
-          kind: model.isMovie ? StreamEpisodeKind.movie : StreamEpisodeKind.episode,
-          episodeNumber: model.isMovie ? null : chapter.episodeNumber,
-          episodeTitle: chapter.displayTitle,
-        ),
-        httpClient: pool.httpClient,
-        transport: pool.transport,
-        addressPolicy: pool.addressPolicy,
-        resolveProxyForTesting: pool.resolveProxyForTesting,
-        httpRequestTimeout: pool.requestTimeout,
+      final input = _input(workspace, chapter, rules);
+      final workId = widget.model.workId;
+      final saved = StreamSourceSnapshotCodec.decode(raw).workPreferences['workPreferredRule:$workId'];
+      final preferred =
+          chapter.resumePreferredRuleId ?? (saved is String ? saved : workspace.workPreferredRuleIds[workId]);
+      final key = (
+        _target,
+        catalogRulesRevision(rules),
+        input.work.seasonNumber,
+        input.work.episodeNumber,
+        input.work.aliases.join('\u0000'),
+        preferred,
+        catalogFor(input).winner(catalogWorkKey(input)),
       );
-    }, workId: model.workId);
+      if (_scheduledWork == key) return;
+      _scheduledWork = key;
+      _preheat.schedule(() async => input, workId: workId, preferredRule: preferred, debounce: Duration.zero);
+    } catch (_) {
+      // Background failures never affect visible playback.
+    }
   }
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
     _preheat.cancel();
     super.dispose();
   }

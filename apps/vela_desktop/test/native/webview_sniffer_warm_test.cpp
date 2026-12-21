@@ -84,6 +84,7 @@ int main() {
     args[Value("useLegacyParser")] = Value(true);
     args[Value("adBlocker")] = Value(false);
     args[Value("fastStart")] = Value(true);
+    args[Value("verificationTimeoutMs")] = Value(600000);
     const auto initial_id = initial->id;
     host.CleanupSession(initial_id);
     const auto epoch = host.environment_epoch;
@@ -103,11 +104,33 @@ int main() {
     Check(BlockEmbeddedScript(direct->ad_blocker, L"https://example.invalid/ad/embed.js") == false &&
           BlockEmbeddedScript(true, L"https://example.invalid/ad/embed.js"),
           "ad blocker can allow embedded player scripts");
+    Check(direct->verification_deadline <= direct->hard_deadline, "verification cannot extend hard limit");
     const auto direct_id = direct->id;
     host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 10, 0, {}, {}, {}, {}});
     Check(!direct->media_found, "DOM hint waits for verification");
     host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
-    Check(direct->media_found, "verified response skips collection timer");
+    Check(!direct->media_found, "HTTP alone cannot prove feature playback");
+    host.Offer(direct, {L"https://example.invalid/preroll.mp4", {L"mp4"}, 95, 200, {}, {}, {}, {}, true});
+    Check(direct->candidates.size() == 1, "reject preroll");
+    Check(kMaxIframeFollowDepth >= 2, "bounded nested frame fallback");
+    host.OnPendingMediaTimeout(direct);
+    Check(!direct->media_found, "collection timer is not playback proof");
+    auto sample = [&](const std::wstring& playing, const std::wstring& short_list) {
+      auto payload = std::make_unique<ScriptPayload>();
+      payload->session_id = direct->id;
+      payload->epoch = direct->epoch;
+      payload->hr = S_OK;
+      payload->json = LR"({"mediaUrls":[],"iframeUrls":[],"video":["1","0","0","4","0"],"playback":"play_started","playing":")" +
+          playing + LR"(","short":)" + short_list + L"}";
+      host.OnScriptResult(std::move(payload));
+    };
+    sample(L"", LR"(["https://example.invalid/a.mp4"])");
+    Check(!direct->media_found && direct->candidates.empty(), "discard short video");
+    host.Offer(direct, {L"https://example.invalid/full.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
+    sample(L"https://example.invalid/other.mp4", L"[]");
+    Check(!direct->media_found, "unrelated video is not proof");
+    sample(L"https://example.invalid/full.mp4", L"[]");
+    Check(direct->media_found, "verified feature skips remaining budget");
     for (const auto* key : {"useLegacyParser", "adBlocker", "fastStart"})
       args[Value(key)] = Value(1);
     host.CleanupSession(direct_id);
@@ -203,8 +226,10 @@ int main() {
     second->poll_timer_active = true;
     Check(SUCCEEDED(second->webview2->add_DOMContentLoaded(observe_dom.Get(), &observer)),
           "install DOM observer");
+    second->resource_requests[{11, 42}] = {second->epoch, 1};
     Check(SUCCEEDED(second->webview->Navigate(L"https://fixture.test/")), "offline iframe page");
     Check(Pump([&] { return sampled_at_dom; }, 2500), "DOM triggers sampling without polling");
+    Check(!second->resource_requests.count({11, 42}), "navigation retires old outstanding requests");
     second->webview2->remove_DOMContentLoaded(observer);
     second->poll_timer_active = false;
     host.EnsurePollTimer(second);
@@ -220,6 +245,15 @@ int main() {
           "real status and no lazy URL follow");
     Check(Pump([&] { return second->playback == "activation_required"; }, 2200) &&
           second->follow_attempts == 0, "child playback rejection, no follow during candidate grace");
+    second->frame_failures = 1;
+    second->page_has_video = true;
+    second->loaded_at = GetTickCount64() - 6000;
+    second->poll_ticks = 20;
+    second->quiet_after = 0;
+    host.CancelPendingMedia(second);
+    second->candidates.clear();
+    Check(Pump([&] { return second->iframe_follow_count == 1; }, 3500),
+          "unrelated frame failure and empty videos do not veto player fallback");
     second->webview->remove_WebResourceRequested(fixture);
     host.CancelPendingMedia(second);
     second->candidates.clear();

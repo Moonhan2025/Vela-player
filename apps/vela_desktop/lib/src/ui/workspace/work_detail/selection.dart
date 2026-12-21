@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../app/stream_session_binding.dart';
+import '../../../storage/sqlite_library_repository.dart';
 import '../../control_center/control_center_widgets.dart';
 
 import '../stream_workspace/playback.dart';
@@ -49,8 +50,9 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   late ScrollController scrollController;
   String? _selectedSeasonKey;
   String? _selectedChapterKey;
-  final Map<String, WorkSourceChoice> _sessionChoices =
-      <String, WorkSourceChoice>{};
+  // Keep the picker highlight after returning from an error. Only a
+  // freshly confirmed online choice may constrain a playback intent.
+  final _sessionChoices = <String, ({WorkSourceChoice choice, bool pending})>{};
   bool handlingImport = false;
   String? localNotice;
   WorkDetailSectionTab sectionTab = WorkDetailSectionTab.episodes;
@@ -272,7 +274,8 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
 
   ResolvedSelection? resolveSelection(WorkChapterViewData chapter) {
     final candidates = _sourcesForMode(chapter);
-    final session = _sessionChoices[chapter.chapterKey];
+    final pick = _sessionChoices[chapter.chapterKey];
+    final session = pick?.choice;
     if (session != null) {
       for (final source in candidates) {
         if (source.sourceId != session.sourceId) continue;
@@ -295,7 +298,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
             source,
             route,
             session.scope,
-            explicit: true,
+            explicit: pick!.pending,
           );
         }
         break;
@@ -427,12 +430,40 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       reason: reason,
       scope: selection.scope,
     );
+    final pick = _sessionChoices[chapter.chapterKey];
+    if (widget.onPlayChapter != null && !selection.source.isLocal && pick != null && pick.pending) {
+      setState(() => _sessionChoices[chapter.chapterKey] = (choice: pick.choice, pending: false));
+    }
     widget.onPlayChapter?.call(request);
   }
 
   void tapChapter(WorkChapterViewData chapter) {
     _selectChapter(chapter);
     _playChapter(chapter, reason: WorkPlayReason.chapterTap);
+  }
+
+  Future<List<WorkPlayRouteViewData>> chapterRoads(String sourceId, String chapterKey);
+
+  Future<bool> _savePreferredRule(StreamPlaybackState workspace, String workId, String ruleId) async {
+    final binding = workspace.snapshotBinding;
+    if (binding == null) return false;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final preview = await binding.preview(
+          (current) => current.copyWith(
+            workPreferences: {...current.workPreferences, 'workPreferredRule:$workId': ruleId},
+          ),
+        );
+        if (preview == null) return false;
+        final result = await binding.confirm(preview);
+        if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
+          workspace.workPreferredRuleIds[workId] = ruleId;
+          return true;
+        }
+        if (result.outcome != StreamRuleSnapshotSaveOutcome.conflict) return false;
+      }
+    } catch (_) {}
+    return false;
   }
 
   Future<void> openSourcePicker(WorkChapterViewData chapter) async {
@@ -443,7 +474,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     final result = await showControlCenterDialog<SourcePickerResult>(
       context: context,
       builder: (_) => SourcePickerDialog(
-        loadRoads: workspace?.loadRoads,
+        loadRoads: workspace == null ? null : chapterRoads,
         chapter: chapter,
         sources: _sourcesForMode(chapter),
         initialSourceId: current?.source.sourceId ?? chapter.preferredSourceId,
@@ -472,9 +503,15 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       scope: result.scope,
     );
     setState(() {
-      _sessionChoices[chapter.chapterKey] = choice;
+      _sessionChoices[chapter.chapterKey] = (choice: choice, pending: true);
     });
     widget.onSourceSelected?.call(choice);
+    final rule = decodeStreamRuleSourceId(sourceId);
+    if (workspace != null && rule != null && choice.scope == WorkSourcePickScope.workPreference) {
+      final saved = await _savePreferredRule(workspace, choice.workId, rule.ruleId);
+      if (!mounted || generation != widget.model.generation || choice.workId != widget.model.workId) return;
+      setState(() => localNotice = saved ? '已保存本作品偏好来源' : '偏好保存失败，仅本次使用');
+    }
   }
 
   bool _initialScopeIsWorkPreference(

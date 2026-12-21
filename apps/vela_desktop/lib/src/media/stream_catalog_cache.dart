@@ -20,6 +20,7 @@ final class StreamCatalogCache {
   final _pending = <(String, Object?), _Flight>{};
   final _winners = <String, StreamCatalogWinner>{};
   String? _revision;
+  int _epoch = 0;
 
   void syncRules(String revision) {
     if (_revision != null && _revision != revision) invalidate();
@@ -27,6 +28,7 @@ final class StreamCatalogCache {
   }
 
   void invalidate() {
+    _epoch++;
     _entries.clear();
     _winners.clear();
     for (final flight in _pending.values.toList()) {
@@ -56,6 +58,24 @@ final class StreamCatalogCache {
     return entry.value;
   }
 
+  // Fetching a 2xx page is insufficient. Only a completed directory match
+  // may promote its exact search and chapter responses.
+  void _promote(String key, StreamRuleTransportResponse response) {
+    if (response.statusCode < 200 || response.statusCode >= 300 ||
+        response.bodyText.trim().isEmpty || response.bodyText.length > 512 * 1024 ||
+        streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+      return;
+    }
+    _entries.remove(key);
+    if (_entries.length >= capacity) _entries.remove(_entries.keys.first);
+    _entries[key] = (
+      expires: _now().add(ttl),
+      value: StreamRuleHttpResult.success(StreamRuleTransportResponse(
+        statusCode: response.statusCode, bodyText: response.bodyText, finalUri: response.finalUri,
+      )),
+    );
+  }
+
   Future<StreamRuleHttpResult> load(
     String key,
     StreamRequestCancellation cancellation,
@@ -76,35 +96,7 @@ final class StreamCatalogCache {
     final flight = _pending.putIfAbsent(pendingKey, () {
       final task = _Flight();
       task.result = Future.sync(() => fetch(task.cancel))
-          .then((result) {
-            final response = result.response;
-            if (!task.cancel.isCancelled &&
-                result.ok &&
-                response != null &&
-                response.statusCode >= 200 &&
-                response.statusCode < 300 &&
-                response.bodyText.isNotEmpty &&
-                response.bodyText.length <= 512 * 1024 &&
-                !streamRuleLooksLikeChallenge(
-                  response.headers,
-                  response.bodyText,
-                )) {
-              if (_entries.length >= capacity) {
-                _entries.remove(_entries.keys.first);
-              }
-              _entries[key] = (
-                expires: _now().add(ttl),
-                value: StreamRuleHttpResult.success(
-                  StreamRuleTransportResponse(
-                    statusCode: response.statusCode,
-                    bodyText: response.bodyText,
-                    finalUri: response.finalUri,
-                  ),
-                ),
-              );
-            }
-            return task.cancel.isCancelled ? cancelled : result;
-          })
+          .then((result) => task.cancel.isCancelled ? cancelled : result)
           .whenComplete(() {
             if (identical(_pending[pendingKey], task)) {
               _pending.remove(pendingKey);
@@ -150,7 +142,38 @@ final class StreamCatalogClient implements StreamRuleHttpClient {
     this.digest,
     this.fetch, {
     this.generation,
-  });
+    this.onWait,
+  }) : _epoch = cache._epoch;
+  final int _epoch;
+  final void Function(StreamRuleStageKind)? onWait;
+  final _staged = <StreamRuleStageKind, (String, StreamRuleTransportResponse)>{};
+
+  void confirm(CompiledStreamRule rule, StreamRuleSearchItem selected, StreamRuleChapterSelection selection,
+      StreamRuleChapter chapter) {
+    if (_epoch != cache._epoch) return;
+    const adapter = StreamRuleAdapter();
+    for (final entry in _staged.entries) {
+      final (key, response) = entry.value;
+      try {
+        // WebView recovery can match a rendered page after the original
+        // HTTP shell failed. Never promote that shell or an earlier alias.
+        if (entry.key == StreamRuleStageKind.search) {
+          final items = adapter.parseSearchResponse(rule, response);
+          if (!items.any((i) => i.name == selected.name && i.url == selected.url &&
+              i.id == selected.id && i.source == selected.source)) {
+            continue;
+          }
+        } else {
+          final roads = adapter.parseChapterRoadsResponse(rule, response);
+          final item = roads[selection.roadIndex].episodes[selection.episodeIndex];
+          if (item.name != chapter.name || item.url != chapter.url || item.rawUrl != chapter.rawUrl) continue;
+        }
+        cache._promote(key, response);
+      } catch (_) {
+        // A cache optimization cannot change the probe outcome.
+      }
+    }
+  }
   final Object? generation;
   final StreamCatalogCache cache;
   final String scope;
@@ -185,6 +208,8 @@ final class StreamCatalogClient implements StreamRuleHttpClient {
       ]),
     );
     reused.add(key);
+    _staged.remove(request.stage);
+    var missed = false;
     return cache.load(
       key,
       cancellation,
@@ -193,7 +218,16 @@ final class StreamCatalogClient implements StreamRuleHttpClient {
         return fetch(request, token);
       },
       generation: generation,
-      onMiss: () => hit = false,
-    );
+      onMiss: () {
+        missed = true;
+        hit = false;
+        onWait?.call(request.stage);
+      },
+    ).then((result) {
+      if (missed && result.ok && result.response != null && !cancellation.isCancelled) {
+        _staged[request.stage] = (key, result.response!);
+      }
+      return result;
+    });
   }
 }
