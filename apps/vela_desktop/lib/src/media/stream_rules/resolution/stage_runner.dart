@@ -416,6 +416,7 @@ final class _ResolutionRun {
 
     final playStage = rule.stages[StreamRuleStageKind.play];
     final chapterStage = rule.stages[StreamRuleStageKind.chapter];
+    late final Map<String, String> variables;
     var declarativeLines = false;
     StreamRuleTransportRequest pageRequest;
     if (playStage != null) {
@@ -428,10 +429,11 @@ final class _ResolutionRun {
           );
         } else {
           declarativeLines = true;
+          variables = _playVariables(selected, road, chapter);
           pageRequest = adapter.buildRequest(
             rule,
             StreamRuleStageKind.play,
-            _playVariables(selected, road, chapter),
+            variables,
           );
         }
       } on StreamRuleFormatException catch (error) {
@@ -470,12 +472,53 @@ final class _ResolutionRun {
     var mediaHeaders = _bridge.mediaGrantHeaders();
 
     Future<StreamRuleResolutionResult?> staticPage() async {
-      final outcome = await _fetch(pageRequest);
-      if (!outcome.ok) return outcome.failure!;
-      pageResponse = outcome.response!;
-      final httpError = checkHttpStatus(pageResponse!.statusCode);
-      if (httpError != null) return httpError;
-      if (_cancelled) return _cancelledFailure();
+      var step = playStage;
+      while (true) {
+        final outcome = await _fetch(pageRequest);
+        if (!outcome.ok) return outcome.failure!;
+        pageResponse = outcome.response!;
+        final httpError = checkHttpStatus(pageResponse!.statusCode);
+        if (httpError != null) return httpError;
+        if (_cancelled) return _cancelledFailure();
+        if (!rule.preferHttpApi) break;
+        final body = pageResponse!;
+        if (utf8.encode(body.bodyText).length > resolver._maxPageBytes) {
+          return resolutionFailure(
+            StreamRuleResolutionStatus.transportFailure,
+            fetchStatus: StreamFetchStatus.responseTooLarge,
+          );
+        }
+        final base = mediaValidator.mediaBaseUri(body, pageRequest.uri);
+        if (base == null || StreamRuleSafety.hasCredentials(base)) {
+          return _failure(StreamRuleResolutionStatus.unsafeMedia);
+        }
+        if (body.finalUri == null) {
+          pageResponse = StreamRuleTransportResponse(
+            statusCode: body.statusCode,
+            headers: body.headers,
+            bodyText: body.bodyText,
+            finalUri: base,
+          );
+        }
+        final next = step?.nextPlayStage;
+        if (next == null) break;
+        try {
+          final values = adapter.parsePlayApiValues(step!, body);
+          if (values.containsKey('nextUrl')) {
+            values['nextUrl'] = StreamRuleUrlGuard.resolveUrl(
+              values['nextUrl']!,
+              baseUri: base,
+            ).toString();
+          }
+          variables.addAll(values);
+          pageRequest = adapter.buildStageRequest(rule, next, variables);
+          step = next;
+        } on StreamRuleFormatException catch (error) {
+          return mapRuleError(error);
+        } catch (_) {
+          return _failure(StreamRuleResolutionStatus.parseFailed);
+        }
+      }
       var sawUnsafe = false;
       if (declarativeLines) {
         final pageBody = pageResponse!;
@@ -595,7 +638,8 @@ final class _ResolutionRun {
       );
     }
 
-    final replayable = _canUseWebView && pageRequest.method == 'GET';
+    final replayable =
+        !rule.preferHttpApi && _canUseWebView && pageRequest.method == 'GET';
     if (mode == StreamResolutionMode.browserRecovery && !replayable) {
       return _failure(StreamRuleResolutionStatus.noMedia);
     }
@@ -757,14 +801,15 @@ final class _ResolutionRun {
     StreamRuleChapter chapter,
   ) {
     final chapterUrl = chapter.url?.toString() ?? chapter.rawUrl ?? '';
-    final rawUrl = chapter.rawUrl ?? chapterUrl;
     return <String, String>{
-      'source': selected.source ?? selected.id ?? '',
+      ...resolver._adapter.episodeVariables(
+        selected.source ?? selected.id ?? '',
+        chapter,
+      ),
       'url': chapterUrl,
       'detailUrl': chapterUrl,
       'chapterUrl': chapterUrl,
       'chapterPath': chapter.url?.path ?? '',
-      'episodeUrl': rawUrl,
       'roadNumber': '${road.number}',
       'roadIndex': '${road.index}',
     };
@@ -854,7 +899,7 @@ final class _ResolutionRun {
       (StreamRuleHttpResult result) {
         if (completer.isCompleted) return;
         timer.cancel();
-        completer.complete(_mapHttpResult(result));
+        completer.complete(_mapHttpResult(result, request.uri));
       },
       onError: (Object error, StackTrace stackTrace) {
         if (completer.isCompleted) return;
@@ -872,12 +917,14 @@ final class _ResolutionRun {
     return completer.future;
   }
 
-  _FetchOutcome _mapHttpResult(StreamRuleHttpResult result) {
+  _FetchOutcome _mapHttpResult(StreamRuleHttpResult result, Uri requested) {
     final response = result.response;
     if (result.ok && response != null) {
       final uri = response.finalUri;
       if (uri != null &&
           (!StreamRuleUrlGuard.isSafeUri(uri) ||
+              (requested.scheme == 'https' && uri.scheme != 'https') ||
+              StreamRuleSafety.hasCredentials(uri) ||
               uri.hasFragment ||
               uri.userInfo.isNotEmpty ||
               !{'http', 'https'}.contains(uri.scheme) ||

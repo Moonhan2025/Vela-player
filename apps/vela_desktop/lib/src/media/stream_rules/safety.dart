@@ -1,3 +1,8 @@
+import 'dart:io';
+
+import '../remote/auth/safe_redirect_guard.dart';
+import '../remote/auth/stream_transport/transport_types.dart'
+    show StreamAddressPolicy;
 import 'diagnostics.dart';
 
 abstract final class StreamRuleSafety {
@@ -29,6 +34,10 @@ abstract final class StreamRuleSafety {
 
   static const Set<String> _forbiddenHeaders = <String>{
     'host',
+    'range',
+    'if-range',
+    'content-range',
+    'expect',
     'content-length',
     'transfer-encoding',
     'connection',
@@ -155,7 +164,43 @@ abstract final class StreamRuleSafety {
     return _antiCrawlerDeclarativeKeys.contains(joined);
   }
 
+  static bool validApiLevels(Map<dynamic, dynamic> fields) {
+    for (final key in ['api', 'apiLevel']) {
+      if (!fields.containsKey(key)) continue;
+      final value = fields[key];
+      if ((value is! int && value is! String) ||
+          !RegExp(r'^[1-9][0-9]?$').hasMatch(value.toString().trim())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool isScriptKey(String key) => const {
+    'script',
+    'customscript',
+    'javascript',
+    'js',
+  }.contains(key.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), ''));
+
+  // Also used for envelopes and callers compiling documents directly.
+  static bool containsScriptField(Object? value, [int depth = 0]) {
+    if (depth > 40) return true;
+    if (value is List) {
+      return value.any((v) => containsScriptField(v, depth + 1));
+    }
+    if (value is Map) {
+      return value.entries.any(
+        (e) =>
+            (e.key is String && isScriptKey(e.key as String)) ||
+            containsScriptField(e.value, depth + 1),
+      );
+    }
+    return false;
+  }
+
   static bool isDangerousKey(String key) {
+    if (isScriptKey(key)) return true;
     final tokens = _keyTokens(key);
     final joined = tokens.join();
     if (_safeDeclarativeKeys.contains(joined) ||
@@ -164,6 +209,31 @@ abstract final class StreamRuleSafety {
     }
     if (_dangerousKeyExact.contains(joined)) return true;
     return tokens.any(_dangerousKeyTokens.contains);
+  }
+
+  static bool hasCredentials(Uri uri) {
+    try {
+      return !SafeRedirectGuard.accepts(uri, const {}) ||
+          containsSecretValue(uri.toString()) ||
+          uri.queryParameters.keys.any(isSensitiveKey);
+    } on FormatException {
+      return true;
+    }
+  }
+
+  static bool unsafeRequestData(Object? value) {
+    if (value is Map) {
+      return value.entries.any(
+        (e) =>
+            isSensitiveKey(e.key.toString()) ||
+            isScriptKey(e.key.toString()) ||
+            unsafeRequestData(e.value),
+      );
+    }
+    if (value is List) return value.any(unsafeRequestData);
+    return value is String &&
+        (containsSecretValue(value, headerContext: true) ||
+            containsDangerousValue(value));
   }
 
   static bool containsSecretValue(String value, {bool headerContext = false}) {
@@ -185,7 +255,22 @@ abstract final class StreamRuleSafety {
 
   static bool isForbiddenHeaderName(String name) {
     final lower = name.toLowerCase();
-    return _forbiddenHeaders.contains(lower) || isSensitiveKey(name);
+    return _forbiddenHeaders.contains(lower) ||
+        lower.startsWith('proxy-') ||
+        lower.startsWith('sec-') ||
+        lower.startsWith('x-forwarded-') ||
+        const {
+          'forwarded',
+          'via',
+          'x-real-ip',
+          'client-ip',
+          'true-client-ip',
+          'cf-connecting-ip',
+          'x-original-url',
+          'x-rewrite-url',
+          'x-http-method-override',
+        }.contains(lower) ||
+        isSensitiveKey(name);
   }
 
   static void validateHeader(String name, String value) {
@@ -266,42 +351,12 @@ abstract final class StreamRuleUrlGuard {
   static Uri parseBaseUrl(String raw) => resolveUrl(raw);
 
   static bool _isUnsafeIp(String host) {
-    if (host.startsWith('[') && host.endsWith(']')) {
-      host = host.substring(1, host.length - 1);
-    }
-    if (RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host)) {
-      final parts = host.split('.').map(int.parse).toList(growable: false);
-      if (parts.any((part) => part > 255)) return true;
-      final a = parts[0];
-      final b = parts[1];
-      if (a == 0 ||
-          a == 10 ||
-          a == 127 ||
-          a >= 224 ||
-          (a == 100 && b >= 64 && b <= 127) ||
-          (a == 169 && b == 254) ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 168)) {
-        return true;
-      }
-      return false;
-    }
-    if (host.contains(':')) {
-      final lower = host.toLowerCase();
-      if (lower == '::1' ||
-          lower == '::' ||
-          lower.startsWith('fc') ||
-          lower.startsWith('fd') ||
-          lower.startsWith('fe8') ||
-          lower.startsWith('fe9') ||
-          lower.startsWith('fea') ||
-          lower.startsWith('feb') ||
-          lower.startsWith('::ffff:127.') ||
-          lower.startsWith('::ffff:10.') ||
-          lower.startsWith('::ffff:192.168.')) {
-        return true;
-      }
-    }
-    return false;
+    if (host.endsWith('.')) return true;
+    final address = InternetAddress.tryParse(host);
+    if (address != null) return !StreamAddressPolicy.isPublicAddress(address);
+    // Reject noncanonical numeric hosts before platform-specific resolution.
+    return host.contains(':') ||
+        RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
+            .hasMatch(host);
   }
 }

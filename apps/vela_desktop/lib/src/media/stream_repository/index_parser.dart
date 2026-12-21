@@ -16,6 +16,7 @@ final class StreamRepositoryEntry {
     required this.antiCrawlerEnabled,
     required this.requiredCapabilities,
     required this.extra,
+    this.reference,
     this.author,
     this.lastUpdate,
   });
@@ -26,6 +27,7 @@ final class StreamRepositoryEntry {
   final String version;
   final bool useNativePlayer;
   final bool antiCrawlerEnabled;
+  final String? reference;
   final String? author;
   final String? lastUpdate;
   final List<String> requiredCapabilities;
@@ -34,17 +36,18 @@ final class StreamRepositoryEntry {
   String get key => '$collection/$name';
 
   Map<String, Object?> toJson() => <String, Object?>{
-        'collection': collection,
-        'sourceOrder': sourceOrder,
-        'name': name,
-        'version': version,
-        'useNativePlayer': useNativePlayer,
-        'antiCrawlerEnabled': antiCrawlerEnabled,
-        if (author != null) 'author': author,
-        if (lastUpdate != null) 'lastUpdate': lastUpdate,
-        'requiredCapabilities': requiredCapabilities,
-        'extra': extra,
-      };
+    'collection': collection,
+    'sourceOrder': sourceOrder,
+    'name': name,
+    'version': version,
+    'useNativePlayer': useNativePlayer,
+    'antiCrawlerEnabled': antiCrawlerEnabled,
+    if (reference != null) 'path': reference,
+    if (author != null) 'author': author,
+    if (lastUpdate != null) 'lastUpdate': lastUpdate,
+    'requiredCapabilities': requiredCapabilities,
+    'extra': extra,
+  };
 
   @override
   String toString() => 'StreamRepositoryEntry($key, $version)';
@@ -198,6 +201,7 @@ final class StreamRepositoryIndexParser {
     if (decoded is! Map) {
       throw const StreamRepositoryException('invalidIndex', '索引结构无效');
     }
+    _checkEnvelope(decoded);
     for (final key in decoded.keys) {
       if (key is! String ||
           StreamRuleSafety.isSensitiveKey(key) ||
@@ -211,6 +215,9 @@ final class StreamRepositoryIndexParser {
       final seen = <String>{};
       for (final entry in collectionsValue.entries) {
         final name = entry.key;
+        if (name is String && StreamRuleSafety.isScriptKey(name)) {
+          throw const StreamRepositoryException('dangerousMetadata', '索引集合包含自定义脚本字段');
+        }
         if (name is! String || !_isSafeCollectionName(name)) {
           throw const StreamRepositoryException('invalidCollection', '索引集合名称无效');
         }
@@ -236,6 +243,7 @@ final class StreamRepositoryIndexParser {
         if (item is! Map) {
           throw const StreamRepositoryException('invalidCollection', '索引集合无效');
         }
+        _checkEnvelope(item);
         final name = item['name'];
         if (name is! String || !_isSafeCollectionName(name)) {
           throw const StreamRepositoryException('invalidCollection', '索引集合名称无效');
@@ -243,7 +251,12 @@ final class StreamRepositoryIndexParser {
         if (!seen.add(name)) {
           throw const StreamRepositoryException('invalidCollection', '索引集合名称重复');
         }
-        final items = item['rules'] ?? item['items'] ?? item['entries'];
+        final items =
+            item['rules'] ??
+            item['sources'] ??
+            item['data'] ??
+            item['items'] ??
+            item['entries'];
         if (items is! List) {
           throw const StreamRepositoryException('invalidCollection', '索引集合缺少条目');
         }
@@ -256,7 +269,12 @@ final class StreamRepositoryIndexParser {
     if (collectionsValue != null) {
       throw const StreamRepositoryException('invalidIndex', '索引集合结构无效');
     }
-    final items = decoded['rules'] ?? decoded['items'] ?? decoded['entries'];
+    final items =
+        decoded['rules'] ??
+        decoded['sources'] ??
+        decoded['data'] ??
+        decoded['items'] ??
+        decoded['entries'];
     if (items is! List) {
       throw const StreamRepositoryException('invalidIndex', '索引缺少规则集合');
     }
@@ -273,6 +291,30 @@ final class StreamRepositoryIndexParser {
     ];
   }
 
+  void _checkEnvelope(Map<dynamic, dynamic> map) {
+    final selected = [
+      'collections',
+      'rules',
+      'sources',
+      'data',
+      'items',
+      'entries',
+    ].where((k) => map[k] != null).firstOrNull;
+    for (final e in map.entries) {
+      if (StreamRuleSafety.isScriptKey(e.key.toString()) ||
+          (e.key != selected &&
+              StreamRuleSafety.containsScriptField(e.value))) {
+        throw const StreamRepositoryException(
+          'dangerousMetadata',
+          '索引包含自定义脚本字段',
+        );
+      }
+    }
+    if (!StreamRuleSafety.validApiLevels(map)) {
+      throw const StreamRepositoryException('invalidApiLevel', '索引 API 级别无效');
+    }
+  }
+
   bool _isSafeCollectionName(String name) =>
       RegExp(r'^[A-Za-z0-9._-]{1,64}$').hasMatch(name) &&
       name != '.' &&
@@ -286,7 +328,27 @@ final class StreamRepositoryIndexParser {
     if (raw is! Map) {
       throw const _InvalidRepositoryEntry('invalidEntry', '索引条目必须为对象');
     }
+    if (StreamRuleSafety.containsScriptField(raw)) {
+      throw const _InvalidRepositoryEntry('dangerousMetadata', '索引条目包含自定义脚本字段');
+    }
+    if (!StreamRuleSafety.validApiLevels(raw)) {
+      throw const _InvalidRepositoryEntry('invalidApiLevel', '规则 API 级别无效');
+    }
+    String? reference;
+    for (final key in ['url', 'file', 'path']) {
+      if (!raw.containsKey(key)) continue;
+      final value = raw[key];
+      if (value is! String ||
+          !StreamRepositoryLocation.isRuleReference(value) ||
+          (reference != null && reference != value)) {
+        throw const _InvalidRepositoryEntry('pathNotAllowed', '规则路径无效或冲突');
+      }
+      reference = value;
+    }
     const knownKeys = <String>{
+      'url',
+      'file',
+      'path',
       'name',
       'version',
       'useNativePlayer',
@@ -347,6 +409,7 @@ final class StreamRepositoryIndexParser {
       collection: collection,
       sourceOrder: sourceOrder,
       name: rawName,
+      reference: reference,
       version: version,
       useNativePlayer: useNativePlayer,
       antiCrawlerEnabled: antiCrawlerEnabled,
@@ -578,7 +641,7 @@ abstract final class StreamRepositoryPayloadInspector {
 
     if (isBt(value) || (value is List && value.any(isBt))) return 'BT / 磁力清单';
     if (value is Map) {
-      for (final key in ['items', 'entries', 'rules', 'sources']) {
+      for (final key in ['items', 'entries', 'rules', 'sources', 'data']) {
         final items = value[key];
         if (items is List && items.any(isBt)) return 'BT / 磁力清单';
       }

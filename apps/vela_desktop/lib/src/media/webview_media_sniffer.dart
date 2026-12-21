@@ -167,6 +167,9 @@ final class WebViewSniffRequest {
     this.excludedUrls = const {},
     this.timeoutMs = 30000,
     this.verificationTimeoutMs,
+    this.useLegacyParser = false,
+    this.adBlocker = true,
+    this.fastStart = false,
     this.interactiveChallengeAllowed = true,
   });
 
@@ -176,6 +179,9 @@ final class WebViewSniffRequest {
   final Set<String> excludedUrls;
   final int timeoutMs;
   final int? verificationTimeoutMs;
+  final bool useLegacyParser;
+  final bool adBlocker;
+  final bool fastStart;
   final bool interactiveChallengeAllowed;
 
   Map<String, Object?> toChannelArguments() => <String, Object?>{
@@ -188,6 +194,9 @@ final class WebViewSniffRequest {
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,
+    'useLegacyParser': useLegacyParser,
+    'adBlocker': adBlocker,
+    'fastStart': fastStart,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
   };
 }

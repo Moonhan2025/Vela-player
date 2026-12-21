@@ -61,6 +61,7 @@ final class StreamRepositoryIndexSnapshot {
 
 final class StreamRepositoryPendingRule {
   StreamRepositoryPendingRule._({
+    required this._indexUri,
     required this.entry,
     required this.ruleUri,
     required this.digest,
@@ -72,6 +73,7 @@ final class StreamRepositoryPendingRule {
   }) : _bytes = Uint8List.fromList(bytes);
 
   final StreamRepositoryEntry entry;
+  final Uri _indexUri;
   final Uri ruleUri;
   final String digest;
   final String indexDigest;
@@ -289,6 +291,13 @@ final class StreamRepositoryClient {
         throw const StreamRepositoryException('responseTooLarge', '单站规则超过大小限制');
       }
       if (inspection.importBatch!.persistedRules.length != 1) {
+        final unsafe = inspection.importBatch!.entries
+            .expand((entry) => entry.diagnostics)
+            .where((d) => d.code == 'dangerous_field' || d.code == 'dangerous_value')
+            .firstOrNull;
+        if (unsafe != null) {
+          throw StreamRepositoryException(unsafe.code, unsafe.userMessage);
+        }
         throw const StreamRepositoryException(
           'invalidRule',
           '单站规则验证失败，请检查 Kazumi 声明式规则字段和权限。',
@@ -434,6 +443,7 @@ final class StreamRepositoryClient {
         _constantTimeEquals(pending.indexDigest, snapshot.indexDigest) &&
         _constantTimeEquals(ruleDigest, pending.digest) &&
         _constantTimeEquals(ruleDigest, expected) &&
+        snapshot.indexUri == pending._indexUri &&
         snapshot.requestHost == pending.ruleUri.host.toLowerCase();
     if (!valid) {
       return _result(
@@ -561,7 +571,10 @@ final class StreamRepositoryClient {
     }
     final Uri ruleUri;
     try {
-      ruleUri = snapshot.location.ruleUriFor(entry.name);
+      ruleUri = snapshot.location.ruleUriFor(
+        entry.name,
+        reference: entry.reference,
+      );
     } on StreamRepositoryException catch (error) {
       return _result(
         entry,
@@ -806,6 +819,7 @@ final class StreamRepositoryClient {
       );
     }
     final pending = StreamRepositoryPendingRule._(
+      indexUri: snapshot.indexUri,
       entry: entry,
       ruleUri: ruleUri,
       digest: digest,

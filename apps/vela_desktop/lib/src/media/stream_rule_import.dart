@@ -237,6 +237,17 @@ final class StreamRuleImporter {
       return;
     }
     final map = record;
+    if (map.containsKey('rule') && StreamRuleSafety.containsScriptField(map)) {
+      entries.add(
+        _failedEntry(
+          sourceIndex: sourceIndex,
+          ruleIndex: ruleIndex,
+          code: 'dangerous_field',
+          message: '规则包含自定义脚本字段，已拒绝导入',
+        ),
+      );
+      return;
+    }
     final schema = map['schema'];
     Object? rulePayload;
     if (schema == 'vela.stream_rule.v1') {
@@ -590,6 +601,11 @@ const Set<String> _knownTopLevelKeys = <String>{
   'format',
   'baseURL',
   'api',
+  'apiLevel',
+  'playMode',
+  'playApiConfig',
+  'useLegacyParser',
+  'adBlocker',
   'type',
   'muliSources',
   'useWebview',

@@ -4,6 +4,7 @@ import 'models.dart';
 StreamRuleResolutionResult mapRuleError(StreamRuleFormatException error) {
   final code = error.code;
   final status = switch (code) {
+    'unsafe_url' => StreamRuleResolutionStatus.unsafeMedia,
     'challenge_detected' => StreamRuleResolutionStatus.challengeDetected,
     'http_status' => StreamRuleResolutionStatus.httpError,
     'stage_not_compiled' => StreamRuleResolutionStatus.invalidRule,

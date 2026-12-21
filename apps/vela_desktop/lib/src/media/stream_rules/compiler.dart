@@ -32,6 +32,11 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       'searchResult',
       'searchMode',
       'searchApiConfig',
+      'playMode',
+      'playApiConfig',
+      'apiLevel',
+      'useLegacyParser',
+      'adBlocker',
       'chapterMode',
       'chapterURL',
       'chapterRoads',
@@ -52,11 +57,6 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     final result = {...raw};
     for (final entry in raw.entries) {
       final key = entry.key.toLowerCase().replaceAll('_', '');
-      if (const {'script', 'customscript', 'javascript', 'js'}.contains(key) &&
-          entry.value != null &&
-          entry.value != '') {
-        reportError('dangerous_field', '不支持自定义脚本，请使用无需运行脚本的规则。');
-      }
       final name = names[key];
       if (name == null) continue;
       if (result.containsKey(name) && result[name] != entry.value) {
@@ -65,9 +65,9 @@ final class _CompileState extends RuleCompilation with K1Compilation {
         result[name] = entry.value;
       }
     }
-    for (final key in ['searchMode', 'chapterMode']) {
+    for (final key in ['searchMode', 'chapterMode', 'playMode']) {
       if (result[key] != null && result[key] is! String) {
-        reportError('invalid_field', '搜索或分集方式填写有误，请选择网页或接口方式。');
+        reportError('invalid_field', '规则阶段的解析方式必须为字符串。');
       }
     }
     return result;
@@ -91,6 +91,20 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       }
     }
 
+    if (StreamRuleSafety.containsScriptField(document.payload)) {
+      reportError('dangerous_field', '不支持自定义脚本，请使用无需运行脚本的规则。');
+    }
+    if (!StreamRuleSafety.validApiLevels(payload)) {
+      reportError('invalid_api_level', '规则 API 级别须为 1 到 99 的整数');
+    }
+    for (final key in ['useLegacyParser', 'adBlocker']) {
+      final value = payload[key];
+      // Older lists are inert metadata, never a request to disable blocking.
+      if (key == 'adBlocker' && value is List) continue;
+      if (payload.containsKey(key) && value is! bool) {
+        reportError('invalid_field', '嗅探开关必须为布尔值');
+      }
+    }
     final multi = flag('multiSources');
     if (flag('deprecated') == true) reportError('deprecated', '作者已停用此规则');
     final baseUri = _parseBaseUri();
@@ -147,6 +161,9 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     final compiled = CompiledStreamRule(
       document: document,
       multiSources: multi,
+      useLegacyParser: payload['useLegacyParser'] == true,
+      adBlocker: payload['adBlocker'] != false,
+      validatedPlayApi: isPlayApi && _isFlatK1(),
       stages: Map.unmodifiable(stages),
       baseUri: baseUri,
       diagnostics: List.unmodifiable(diagnostics),

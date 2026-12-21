@@ -133,6 +133,7 @@ final class StreamRepositoryLocation {
     if (!RegExp(r'^[a-z0-9-]+(?:\.[a-z0-9-]+)+$').hasMatch(host) ||
         host.endsWith('.localhost') ||
         host.endsWith('.local') ||
+        host.endsWith('.internal') ||
         RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
             .hasMatch(host)) {
       throw const StreamRepositoryException(
@@ -215,9 +216,39 @@ final class StreamRepositoryLocation {
     return !RegExp(r'[\x00-\x1f\x7f\\/:*?"<>|%#]').hasMatch(name);
   }
 
-  Uri ruleUriFor(String name) {
+  static bool isRuleReference(String value) {
+    if (value.length > 2048 ||
+        value.trim() != value ||
+        !value.toLowerCase().endsWith('.json') ||
+        RegExp(r'[\\?#\x00-\x1f\x7f]|%(?:2f|5c|25|2e)', caseSensitive: false)
+            .hasMatch(value)) {
+      return false;
+    }
+    final ref = Uri.tryParse(value);
+    return ref != null && !ref.hasAuthority && !ref.hasScheme &&
+        !value.split('/').contains('..');
+  }
+
+  Uri ruleUriFor(String name, {String? reference}) {
     if (!isSafeRuleName(name)) {
       throw const StreamRepositoryException('unsafeRuleName', '规则名称不安全');
+    }
+    if (reference != null) {
+      const invalid = StreamRepositoryException(
+        'pathNotAllowed',
+        '规则路径须位于当前仓库目录',
+      );
+      if (!isRuleReference(reference)) throw invalid;
+      try {
+        final uri = indexUri.resolve(reference);
+        if (!_isInsideDirectory(uri) || uri.pathSegments.any((segment) =>
+            segment.isEmpty || RegExp(r'[\x00-\x1f\x7f\\/:]').hasMatch(segment))) {
+          throw invalid;
+        }
+        return uri;
+      } on FormatException {
+        throw invalid;
+      }
     }
     final baseSegments = directoryUri.pathSegments
         .where((segment) => segment.isNotEmpty)
@@ -246,7 +277,7 @@ final class StreamRepositoryLocation {
         .where((segment) => segment.isNotEmpty)
         .toList(growable: false);
     final segments = uri.pathSegments;
-    if (segments.length != directorySegments.length + 1) return false;
+    if (segments.length <= directorySegments.length) return false;
     for (var i = 0; i < directorySegments.length; i++) {
       if (segments[i] != directorySegments[i]) return false;
     }

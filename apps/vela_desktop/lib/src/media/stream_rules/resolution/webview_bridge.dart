@@ -74,6 +74,8 @@ final class ResolutionWebViewBridge {
     final request = WebViewSniffRequest(
       sessionId: sessionId,
       url: pageUri,
+      useLegacyParser: rule.useLegacyParser,
+      adBlocker: rule.adBlocker,
       excludedUrls: excludedMediaUrls,
       headers: mediaGrantHeaders(),
       timeoutMs: webViewTimeout.inMilliseconds,

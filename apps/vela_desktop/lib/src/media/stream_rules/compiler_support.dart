@@ -106,6 +106,7 @@ abstract class RuleCompilation {
   bool? parseFormBodyType(String? raw) {
     if (raw == null || raw.trim().isEmpty) return false;
     switch (raw.trim().toLowerCase()) {
+      case 'application/json':
       case 'json':
         return false;
       case 'form':

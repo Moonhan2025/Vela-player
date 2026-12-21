@@ -11,7 +11,7 @@ import 'safety.dart';
 import 'selectors.dart';
 import 'templates.dart';
 
-final class StreamRuleAdapter {
+final class StreamRuleAdapter with StreamRequestTemplates {
   const StreamRuleAdapter({
     this.onDiagnostic,
     this.preferDirectMedia = false,
@@ -61,173 +61,6 @@ final class StreamRuleAdapter {
     '访问验证',
     '请完成验证',
   ];
-
-  StreamRuleTransportRequest buildSearchRequest(
-    CompiledStreamRule rule, {
-    required String keyword,
-    int page = 1,
-  }) => buildRequest(rule, StreamRuleStageKind.search, <String, String>{
-    'keyword': keyword,
-    'page': '$page',
-  });
-
-  StreamRuleTransportRequest buildChapterRequest(
-    CompiledStreamRule rule, {
-    String? source,
-    Uri? detailUrl,
-    String? keyword,
-    int page = 1,
-  }) {
-    final variables = <String, String>{};
-    if (source != null && source.trim().isNotEmpty) {
-      variables['source'] = source.trim();
-    }
-    if (keyword != null) variables['keyword'] = keyword;
-    variables['page'] = '$page';
-    final baseUri = rule.baseUri;
-    if (baseUri != null) {
-      variables['baseUrl'] = baseUri.toString();
-      variables['baseURL'] = baseUri.toString();
-    }
-    var resolvedDetail = detailUrl;
-    if (resolvedDetail == null && baseUri != null) {
-      final rawSource = source?.trim() ?? '';
-      if (rawSource.isNotEmpty &&
-          !RegExp(r'[\x00-\x20\x7f\\<>"]').hasMatch(rawSource)) {
-        try {
-          resolvedDetail = StreamRuleUrlGuard.resolveUrl(
-            rawSource,
-            baseUri: baseUri,
-          );
-        } on StreamRuleFormatException {
-          resolvedDetail = null;
-        }
-      }
-    }
-    if (resolvedDetail != null) {
-      variables['url'] = resolvedDetail.toString();
-      variables['detailUrl'] = resolvedDetail.toString();
-    }
-    return buildRequest(rule, StreamRuleStageKind.chapter, variables);
-  }
-
-  StreamRuleTransportRequest buildEpisodePageRequest(
-    CompiledStreamRule rule, {
-    required String source,
-    required StreamRuleChapter chapter,
-  }) => buildRequest(rule, StreamRuleStageKind.play, <String, String>{
-    'source': source,
-    'roadNumber': '${chapter.roadNumber}',
-    'roadIndex': '${chapter.roadIndex}',
-    'episodeUrl': chapter.rawUrl ?? '',
-    'episodeIndex': '${chapter.episodeIndex}',
-    'episodeNumber': '${chapter.episodeIndex + 1}',
-  });
-
-  StreamRuleTransportRequest buildRequest(
-    CompiledStreamRule rule,
-    StreamRuleStageKind stageKind,
-    Map<String, String> variables,
-  ) {
-    final stage = rule.stages[stageKind];
-    if (stage == null) {
-      throw const StreamRuleFormatException('stage_not_compiled');
-    }
-    final normalizedVariables = <String, String>{
-      for (final entry in variables.entries) entry.key: entry.value,
-    };
-    final urlText = substituteUrl(stage.urlTemplate, normalizedVariables);
-    var uri = StreamRuleUrlGuard.resolveUrl(urlText, baseUri: rule.baseUri);
-    if (stage.queryTemplate.isNotEmpty) {
-      final query = <String, String>{...uri.queryParameters};
-      for (final entry in stage.queryTemplate.entries) {
-        final value = entry.value;
-        final raw = value is String
-            ? substituteRaw(value, normalizedVariables)
-            : value.toString();
-        query[entry.key] = raw;
-      }
-      uri = uri.replace(queryParameters: query);
-    }
-
-    final headers = <String, String>{};
-    for (final entry in stage.headers.entries) {
-      final value = substituteRaw(entry.value, normalizedVariables);
-      try {
-        StreamRuleSafety.validateHeader(entry.key, value);
-      } on StreamRuleFormatException {
-        throw const StreamRuleFormatException('invalid_header');
-      }
-      headers[entry.key] = value;
-    }
-
-    Object? body;
-    if (stage.formBody &&
-        stage.bodyTemplate == null &&
-        stage.method == 'POST') {
-      // Move the already substituted query into the form, preserving
-      // duplicate fields, literal plus signs and their original ordering.
-      body = uri.query
-          .split('&')
-          .where((pair) => pair.isNotEmpty)
-          .map((pair) {
-            final eq = pair.indexOf('=');
-            String encode(String text) =>
-                Uri.encodeQueryComponent(Uri.decodeQueryComponent(text));
-            final key = encode(eq < 0 ? pair : pair.substring(0, eq));
-            final value = encode(eq < 0 ? '' : pair.substring(eq + 1));
-            return '$key=$value';
-          })
-          .join('&');
-      uri = Uri.parse(uri.toString().split('?').first);
-      headers.removeWhere((name, _) => name.toLowerCase() == 'content-type');
-      headers['Content-Type'] =
-          'application/x-www-form-urlencoded; charset=utf-8';
-    } else if (stage.bodyTemplate != null) {
-      if (stage.formBody) {
-        final template = stage.bodyTemplate;
-        if (template is String) {
-          body = substituteFormString(template, normalizedVariables);
-        } else if (template is Map) {
-          final substituted = substituteBody(template, normalizedVariables);
-          body = encodeFormBody(substituted);
-        } else {
-          throw const StreamRuleFormatException('unsupported_body_template');
-        }
-        final encoded = body as String;
-        if (utf8.encode(encoded).length > 64 * 1024) {
-          throw const StreamRuleFormatException('body_too_large');
-        }
-        if (!headers.keys.any((name) => name.toLowerCase() == 'content-type')) {
-          headers['Content-Type'] =
-              'application/x-www-form-urlencoded; charset=utf-8';
-        }
-      } else {
-        body = substituteBody(
-          stage.bodyTemplate,
-          normalizedVariables,
-          stringAsJsonText: stage.bodyTemplate is String,
-        );
-        final encoded = body is String ? body : jsonEncode(body);
-        if (utf8.encode(encoded).length > 64 * 1024) {
-          throw const StreamRuleFormatException('body_too_large');
-        }
-        if ((body is Map || body is List) &&
-            !headers.keys.any((name) => name.toLowerCase() == 'content-type')) {
-          headers['Content-Type'] = 'application/json; charset=utf-8';
-        }
-      }
-    }
-
-    return StreamRuleTransportRequest(
-      stage: stageKind,
-      format: stage.requestFormat,
-      method: stage.method,
-      uri: uri,
-      headers: Map.unmodifiable(headers),
-      body: body,
-    );
-  }
 
   StreamRuleStageResult parseResponse(
     CompiledStreamRule rule,
@@ -833,19 +666,57 @@ final class StreamRuleAdapter {
     }
     // A single-URL shortcut would discard the rest of a mixed page.
     // Leave that page intact for the playback resolver's candidate pass.
-    if (!preferDirectMedia && RegExp(
-      r'<(?:video|source|iframe)\b', caseSensitive: false,
-    ).hasMatch(body) && RegExp(r'<script\b',caseSensitive:false).hasMatch(body)) {
+    if (!preferDirectMedia &&
+        RegExp(
+          r'<(?:video|source|iframe)\b',
+          caseSensitive: false,
+        ).hasMatch(body) &&
+        RegExp(r'<script\b', caseSensitive: false).hasMatch(body)) {
       return null;
     }
     return extractDirectMedia(body, response.finalUri ?? baseUri);
+  }
+
+  Map<String, String> parsePlayApiValues(
+    CompiledStreamRuleStage stage,
+    StreamRuleTransportResponse response,
+  ) {
+    final document = _parseDocument(stage, response);
+    final values = <String, String>{};
+    for (final field in stage.fieldPlans.entries) {
+      final value = document.selectRootValue(field.value);
+      if (value is! String && value is! num) {
+        throw const StreamRuleFormatException('missing_field');
+      }
+      final text = _requireRaw(value.toString());
+      if (StreamRuleSafety.containsSecretValue(text, headerContext: true) ||
+          StreamRuleSafety.containsDangerousValue(text)) {
+        throw const StreamRuleFormatException('unsafe_url');
+      }
+      values[field.key] = text;
+    }
+    return values;
   }
 
   List<StreamRulePlayLine> parsePlayResponse(
     CompiledStreamRule rule,
     StreamRuleTransportResponse response,
   ) {
-    final stage = _stage(rule, StreamRuleStageKind.play);
+    var stage = _stage(rule, StreamRuleStageKind.play);
+    if (rule.preferHttpApi) {
+      while (stage.nextPlayStage != null) {
+        stage = stage.nextPlayStage!;
+      }
+      final raw = parsePlayApiValues(stage, response)['url']!;
+      final uri = StreamRuleUrlGuard.resolveMediaUrl(
+        raw,
+        baseUri: _baseUriFor(rule, response),
+      );
+      if (StreamRuleSafety.hasCredentials(uri)) {
+        throw const StreamRuleFormatException('unsafe_url');
+      }
+      return [StreamRulePlayLine(name: '默认', url: uri)];
+    }
     final direct = preferDirectMedia
         ? directMediaUri(response, baseUri: rule.baseUri)
         : null;

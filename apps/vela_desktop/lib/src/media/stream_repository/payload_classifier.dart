@@ -80,6 +80,8 @@ abstract final class StreamRepositoryPayloadClassifier {
         return StreamRepositoryPayloadKind.ruleIndex;
       }
       if (decoded['rules'] is List ||
+          decoded['sources'] is List ||
+          decoded['data'] is List ||
           decoded['items'] is List ||
           decoded['entries'] is List) {
         return StreamRepositoryPayloadKind.ruleIndex;

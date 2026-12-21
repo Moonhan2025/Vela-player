@@ -1019,6 +1019,71 @@ function buildRepositoryData(origin) {
   return { a: { revisions: { 1: aRev1, 2: aRev2 } }, b: { revisions: { 1: bRev1 } }, truth };
 }
 
+// Rules use a synthetic public name. Only the lab harness maps it to loopback.
+export async function routeKazumiPlus(req, res, url, mp4, hls) {
+  const send = (data, status = 200) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(data));
+  };
+  const path = url.pathname.slice('/plus/'.length);
+  const modes = ['get', 'post', 'chain', 'script', 'unsafe'];
+  const index = /^(?:(rules|sources|items|data)\/)?index\.json$/.exec(path);
+  if (index && req.method === 'GET') {
+    const entries = modes.map((name, i) => ({
+      name, version: 1, api: 9, tags: ['lab'], weight: i,
+      [['url', 'file', 'path'][i % 3]]: './rules/' + name + '.json',
+    }));
+    return send(index[1] ? { [index[1]]: entries } : entries);
+  }
+  const rule = /^(?:(?:rules|sources|items|data)\/)?rules\/([a-z]+)\.json$/.exec(path);
+  if (rule && modes.includes(rule[1]) && req.method === 'GET') {
+    const name = rule[1];
+    const post = { url: '/plus/post', method: 'POST', bodyType: 'json',
+      body: { vid: '{vid}', nid: '{nid}' }, urlPath: '$.data.urls[0].src' };
+    const chain = { steps: [
+      { url: '/plus/resolve?id={id}', extract: { vid: 'data.vid' } },
+      { url: '/plus/form', method: 'POST', bodyType: 'form',
+        body: { vid: '{vid}' }, urlPath: 'data.playUrl' },
+    ] };
+    return send({
+      name, version: 1, api: 9, baseURL: 'https://example.invalid',
+      searchMode: 'api', searchApiConfig: { request: { url: '/plus/search?q={keyword}' },
+        listPath: 'items', namePath: 'name', sourcePath: 'id' },
+      chapterMode: 'api', chapterApiConfig: { request: { url: '/plus/episodes?id={source}' },
+        episodesPath: 'episodes', episodeNamePath: 'name', episodeUrlPath: 'url' },
+      playMode: 'api', playApiConfig: name === 'post' ? post : name === 'chain' ? chain :
+        { request: { url: '/plus/' + (name === 'unsafe' ? 'unsafe' : 'get') + '?id={id}' },
+          urlPath: '$.data.url' },
+      ...(name === 'script' ? { metadata: [{ cUsToMsCrIpT: '' }] } : {}),
+    });
+  }
+  if (req.method === 'GET') {
+    if (path === 'search') return send({ items: [{ name: 'Lab', id: '7' }] });
+    if (path === 'episodes') return send({ episodes: [{ name: '1', url: '/watch?id=7&vid=v1&nid=1' }] });
+    if (path === 'unsafe') return send({ data: { url: 'http://127.0.0.1/blocked.mp4' } });
+    if (path === 'resolve' && url.searchParams.get('id') === '7') return send({ data: { vid: 'v+2' } });
+    if (path === 'get' && url.searchParams.get('id') === '7') return send({ data: { url: hls } });
+  }
+  if (req.method === 'POST' && (path === 'post' || path === 'form')) {
+    const mime = req.headers['content-type']?.split(';')[0];
+    try {
+      if (path === 'post' && mime === 'application/json') {
+        const body = await readJsonBody(req);
+        if (body.vid === 'v1' && body.nid === '1') return send({ data: { urls: [{ src: mp4 }] } });
+      } else if (path === 'form' && mime === 'application/x-www-form-urlencoded') {
+        let raw = '';
+        for await (const chunk of req) {
+          raw += chunk;
+          if (raw.length > 4096) return send({}, 413);
+        }
+        if (new URLSearchParams(raw).get('vid') === 'v+2') return send({ data: { playUrl: mp4 } });
+      }
+    } catch { return send({}, 400); }
+    return send({}, 400);
+  }
+  return send({}, 404);
+}
+
 async function startKazumiSource({ truth, files }, dir) {
   const stats = {
     requests: 0, range: 0, byCode: {}, byFault: {}, aborted: 0,
@@ -1248,6 +1313,9 @@ async function startKazumiSource({ truth, files }, dir) {
         if (/%(?:2e|2E)|\.\.|%(?:5c|5C)|\/\//.test(rawPath)) stats.repo.traversalRejected++;
       }
       return json(res, 404, { error: 'not_found' });
+    }
+    if (decoded.startsWith('/plus/')) {
+      return routeKazumiPlus(req, res, url, mediaByEpisode.get('s1e1'), truth.hls.byEpisode.s1e1);
     }
     if (decoded === '/repos' || decoded.startsWith('/repos/')) {
       return routeRepo(req, res, url, decoded);

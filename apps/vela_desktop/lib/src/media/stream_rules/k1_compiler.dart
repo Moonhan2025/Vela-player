@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'compiler_support.dart';
 import 'diagnostics.dart';
 import 'models.dart';
@@ -514,10 +516,134 @@ mixin K1Compilation on RuleCompilation {
     return null;
   }
 
+  bool get isPlayApi =>
+      payload['playMode'] is String &&
+      (payload['playMode'] as String).trim().toLowerCase() == 'api';
+
   CompiledStreamRuleStage? compileK1EpisodePage(
     Uri? baseUri,
     Map<String, String> headers,
   ) {
+    if (isPlayApi) {
+      final raw = payload['playApiConfig'] ?? payload['playApi'];
+      final config = castMap(raw);
+      final steps = raw is List
+          ? raw
+          : config['steps'] ?? config['requests'] ?? [raw];
+      if (steps is! List ||
+          steps.isEmpty ||
+          steps.length > 6 ||
+          steps.any((s) => s is! Map)) {
+        reportError('invalid_play_api', '播放 API 需要 1 至 6 个声明式请求');
+        return null;
+      }
+      headers = {...headers};
+      if (!mergeHeaders(headers, config['headers'])) return null;
+      CompiledStreamRuleStage? next;
+      for (final rawStep in steps.reversed) {
+        final step = castMap(rawStep);
+        final request = step['request'] ?? step;
+        if (request is! Map) {
+          reportError('invalid_play_api', '播放 API 请求必须为对象');
+          return null;
+        }
+        final stepHeaders = {...headers};
+        if (!mergeHeaders(stepHeaders, step['headers'])) return null;
+        final response = castMap(step['response']);
+        final path = firstString(
+          [step, response, castMap(request), if (next == null) config],
+          const [
+            'urlPath',
+            'playUrlPath',
+            'mediaUrlPath',
+            'videoUrlPath',
+            'jsonPath',
+            'resultPath',
+            'path',
+          ],
+        );
+        final selectors = <String, String>{};
+        if (next == null) {
+          if (path == null) {
+            reportError('missing_selector', '播放 API 缺少媒体地址路径');
+            return null;
+          }
+          selectors['url'] = path;
+        } else {
+          final bindings =
+              step['extract'] ?? response['extract'] ?? step['variables'];
+          if (bindings != null && (bindings is! Map || bindings.length > 16)) {
+            reportError('invalid_play_api', '播放 API 提取参数无效');
+            return null;
+          }
+          for (final e in castMap(bindings).entries) {
+            if (!RegExp(r'^[a-zA-Z_][a-zA-Z_0-9]{0,31}$').hasMatch(e.key) ||
+                StreamRuleSafety.isSensitiveKey(e.key) ||
+                e.value is! String) {
+              reportError('invalid_play_api', '播放 API 提取参数无效');
+              return null;
+            }
+            selectors[e.key] = e.value as String;
+          }
+          if (path != null) selectors['nextUrl'] = path;
+          if (selectors.isEmpty) {
+            reportError('missing_selector', '播放 API 中间步骤缺少提取路径');
+            return null;
+          }
+        }
+        final plans = <String, StreamRuleFieldPlan>{};
+        for (final e in selectors.entries) {
+          final plan = compileSelector(e.value, StreamRuleResponseFormat.api);
+          if (plan == null) return null;
+          plans[e.key] = plan;
+        }
+        next = _compileEpisodeRequest(
+          baseUri,
+          stepHeaders,
+          castMap(request),
+          selectors: selectors,
+          plans: plans,
+          next: next,
+        );
+        if (next == null) return null;
+      }
+      // Only an earlier response can introduce variables into the chain.
+      final available = {
+        'source',
+        'url',
+        'detailUrl',
+        'chapterUrl',
+        'chapterPath',
+        'episodeUrl',
+        'episodeIndex',
+        'episodeNumber',
+        'roadIndex',
+        'roadNumber',
+        'id',
+        'vid',
+        'nid',
+      };
+      for (var stage = next; stage != null; stage = stage.nextPlayStage) {
+        final templates = [
+          stage.urlTemplate,
+          ...stage.headers.values,
+          jsonEncode(stage.queryTemplate),
+          jsonEncode(stage.bodyTemplate),
+        ];
+        for (final template in templates) {
+          if (templatePattern
+              .allMatches(template)
+              .any(
+                (match) => !available.contains(templateVariableName(match)),
+              )) {
+            reportError('missing_template_variable', '播放接口引用了未声明的变量');
+            return null;
+          }
+        }
+        available.addAll(stage.fieldNames);
+      }
+      return next;
+    }
     final configRaw = payload['chapterApiConfig'];
     if (configRaw is! Map) return null;
     final config = castMap(configRaw);
@@ -532,8 +658,24 @@ mixin K1Compilation on RuleCompilation {
     final chapterRequest = config['request'];
     if (!mergeHeaders(headers, config['headers']) ||
         (chapterRequest is Map &&
-            !mergeHeaders(headers, chapterRequest['headers'])) ||
-        !mergeHeaders(headers, episodePage['headers'])) {
+            !mergeHeaders(headers, chapterRequest['headers']))) {
+      return null;
+    }
+    return _compileEpisodeRequest(baseUri, headers, episodePage);
+  }
+
+  CompiledStreamRuleStage? _compileEpisodeRequest(
+    Uri? baseUri,
+    Map<String, String> headers,
+    Map<String, Object?> episodePage, {
+    Map<String, String> selectors = const {},
+    Map<String, StreamRuleFieldPlan> plans = const {},
+    CompiledStreamRuleStage? next,
+  }) {
+    if (!mergeHeaders(headers, episodePage['headers'])) return null;
+    if (episodePage.containsKey('method') &&
+        firstString([episodePage], const ['method']) == null) {
+      reportError('invalid_field', '播放请求方法无效');
       return null;
     }
     final url = firstString(
@@ -545,6 +687,19 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     if (!validateUrlTemplate(url, baseUri)) return null;
+    if (isPlayApi) {
+      final probe = url.replaceAll(templatePattern, 'value');
+      final placeholder = templatePattern.firstMatch(url);
+      final dynamicUrl = placeholder != null && placeholder.group(0) == url;
+      if (!dynamicUrl && !validateUrlTemplate(probe, baseUri)) return null;
+      if (probe.contains('#') ||
+          probe.contains('{') ||
+          probe.contains('}') ||
+          Uri.tryParse(probe) == null) {
+        reportError('unsafe_url', '播放接口地址无效');
+        return null;
+      }
+    }
     final method =
         (firstString(
                   <Map<String, Object?>?>[episodePage],
@@ -564,13 +719,18 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     if (!_validateQueryTemplate(query)) return null;
-    final bodyTypeRaw = firstString(
-      <Map<String, Object?>?>[episodePage],
-      const <String>['bodyType'],
-    );
+    final contentType = headers.entries
+        .where((e) => e.key.toLowerCase() == 'content-type')
+        .firstOrNull
+        ?.value;
+    final bodyTypeRaw =
+        (firstString([episodePage], const ['bodyType', 'contentType']) ??
+                (isPlayApi ? contentType : null))
+            ?.split(';')
+            .first;
     final formBody = parseFormBodyType(bodyTypeRaw);
     if (formBody == null) return null;
-    final body = episodePage.containsKey('body')
+    var body = episodePage.containsKey('body')
         ? episodePage['body']
         : episodePage['data'];
     if (body != null && method != 'POST') {
@@ -578,19 +738,58 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     if (body != null && !validateBodyTemplate(body)) return null;
+    if (isPlayApi && body != null) {
+      if (formBody && body is! String && body is! Map) {
+        reportError('invalid_field', '表单请求体须为字符串或对象');
+        return null;
+      }
+      if (!formBody && body is String) {
+        try {
+          body = jsonDecode(body);
+        } on FormatException {
+          reportError('invalid_field', 'JSON 请求体模板无效');
+          return null;
+        }
+        if (!validateBodyTemplate(body)) return null;
+      }
+      if (StreamRuleSafety.containsScriptField(body)) {
+        reportError('dangerous_field', '播放请求体包含自定义脚本字段');
+        return null;
+      }
+      Object? fields = body;
+      if (formBody && body is String) {
+        try {
+          fields = Uri(query: body).queryParametersAll;
+        } on FormatException {
+          reportError('unsafe_body', '表单编码无效');
+          return null;
+        }
+      }
+      if (StreamRuleSafety.unsafeRequestData(fields)) {
+        reportError('unsafe_body', '播放请求体包含受限字段');
+        return null;
+      }
+      if (!formBody && body is! Map && body is! List) {
+        reportError('invalid_field', 'JSON 请求体须为对象或数组');
+        return null;
+      }
+    }
     return CompiledStreamRuleStage(
       kind: StreamRuleStageKind.play,
+      nextPlayStage: next,
       requestFormat: StreamRuleRequestFormat.api,
-      responseFormat: StreamRuleResponseFormat.xpath,
+      responseFormat: isPlayApi
+          ? StreamRuleResponseFormat.api
+          : StreamRuleResponseFormat.xpath,
       urlTemplate: url,
       method: method,
       headers: Map.unmodifiable(headers),
       bodyTemplate: body,
       formBody: formBody,
-      fieldSelectors: const <String, String>{},
+      fieldSelectors: Map.unmodifiable(selectors),
       listSelector: null,
       listPlan: null,
-      fieldPlans: const <String, StreamRuleFieldPlan>{},
+      fieldPlans: Map.unmodifiable(plans),
       extraPlans: const <String, StreamRuleFieldPlan>{},
       queryTemplate: Map.unmodifiable(query),
     );

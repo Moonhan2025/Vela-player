@@ -62,11 +62,23 @@ final class CompiledStreamRule {
   final bool? multiSources;
   const CompiledStreamRule({
     this.multiSources,
+    this.useLegacyParser = false,
+    this.adBlocker = true,
+    this._validatedPlayApi = false,
     required this.document,
     required this.stages,
     required this.baseUri,
     required this.diagnostics,
   });
+
+  final bool useLegacyParser;
+  final bool adBlocker;
+  final bool _validatedPlayApi;
+
+  bool get preferHttpApi =>
+      _validatedPlayApi &&
+      stages[StreamRuleStageKind.play]?.responseFormat ==
+          StreamRuleResponseFormat.api;
 
   final StreamRuleDocument document;
   final Map<StreamRuleStageKind, CompiledStreamRuleStage> stages;
@@ -75,7 +87,8 @@ final class CompiledStreamRule {
 
   bool get compatible => true;
 
-  bool get requiresWebview => document.payload['useWebview'] == true;
+  bool get requiresWebview =>
+      !preferHttpApi && document.payload['useWebview'] == true;
 
   bool get playReady {
     if (requiresWebview) return false;
@@ -146,6 +159,7 @@ final class CompiledStreamRuleStage {
     this.queryTemplate = const <String, Object?>{},
     this.itemUrlTemplate,
     this.formBody = false,
+    this.nextPlayStage,
   });
 
   final StreamRuleStageKind kind;
@@ -164,6 +178,7 @@ final class CompiledStreamRuleStage {
   final Map<String, Object?> queryTemplate;
   final String? itemUrlTemplate;
   final bool formBody;
+  final CompiledStreamRuleStage? nextPlayStage;
 
   Iterable<String> get fieldNames => fieldPlans.keys;
 
