@@ -160,12 +160,14 @@ class DanmuApiTransport {
   Future<List<DanmuServerMatch>> matchOnServer(
     DanmuServer server,
     Map<String, Object?> body, {
+    Future<void>? cancelled,
     required Duration timeout,
   }) =>
       _request(
         '${_endpoint(server.url)}/api/v2/match',
         timeout,
         (data) => _parseMatches(data, body),
+        cancelled: cancelled,
         body: body,
       );
 
@@ -223,9 +225,21 @@ class DanmuApiTransport {
 
   final _pending = <(String, String, int), _PendingSearch>{};
 
+  // A direct next-episode read has no reserve list. Avoid repeating the
+  // same aggregate search for an alternate feed if it just returned only
+  // this catalogue. Never reuse hits to resolve an episode or manual query.
+  ({(String, String, int) key, String id, Stopwatch age})? _singleFeed;
+
+  bool recentlyOnlyFeed(String serverUrl, String title, int generation, String id) {
+    final last = _singleFeed;
+    return last != null && last.key == (_endpoint(serverUrl), title, generation) &&
+        last.id == id && last.age.elapsed < const Duration(seconds: 15);
+  }
+
   // A successful cold probe retires this endpoint's old breaker. New calls
   // must not join an older request even if the lifecycle generation is equal.
   void retireSearches(String endpoint) {
+    _singleFeed = null;
     _pending.removeWhere((key, _) => key.$1.toLowerCase() == endpoint.toLowerCase());
   }
 
@@ -257,6 +271,11 @@ class DanmuApiTransport {
       ]);
       final hits = await result.timeout(timeout);
       if (pending.partial) onPartial?.call(pending.timedOut);
+      if (identical(_pending[key], pending)) {
+        _singleFeed = !pending.partial && hits.length == 1
+            ? (key: key, id: hits.single.bangumiId, age: Stopwatch()..start())
+            : null;
+      }
       return hits;
     } finally {
       if (--pending.observers == 0) {
@@ -377,12 +396,14 @@ class DanmuApiTransport {
   Future<List<DanmakuComment>> fetchCommentsOn(
     DanmuServer server,
     int episodeId, {
+    Future<void>? cancelled,
     required String sourceId,
     required Duration timeout,
   }) => _request(
     '${_endpoint(server.url)}/api/v2/comment/$episodeId?withRelated=true&chConvert=0',
     timeout,
     (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
+    cancelled: cancelled,
   );
 
   /// Fetches danmaku for an already-validated public HTTPS [validatedUrl] via

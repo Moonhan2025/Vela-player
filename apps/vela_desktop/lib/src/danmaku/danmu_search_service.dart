@@ -45,7 +45,8 @@ class DanmuSearchService {
         generation,
         server,
         budget,
-        (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout, generation: generation),
+        (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout, generation: generation,
+            cancelled: run?.cancelled),
         run: run,
       );
       if (result.value == null) return null;
@@ -69,6 +70,7 @@ class DanmuSearchService {
           (timeout) => _transport.fetchEpisodesOn(
             server,
             anime.bangumiId,
+            cancelled: run?.cancelled,
             timeout: timeout,
           ),
           run: run,
@@ -198,6 +200,7 @@ class DanmuSearchService {
           (timeout) async {
             final hits = await _transport.searchAnimeOn(
               query.server, query.title, timeout: timeout, generation: generation,
+              cancelled: run?.cancelled,
               onPartial: (_) {
                 partial = true;
                 run?.incompleteSearch = true;
@@ -471,6 +474,7 @@ class DanmuSearchService {
             entry.server,
             entry.anime.bangumiId,
             expectedTitle: entry.anime.animeTitle,
+            cancelled: run?.cancelled,
             timeout: timeout,
           ),
           timedOutEndpoints: episodeTimeouts,

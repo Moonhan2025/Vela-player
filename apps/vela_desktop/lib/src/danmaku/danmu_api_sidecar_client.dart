@@ -309,6 +309,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         deadlineOverride: deadlineOverride,
       );
 
+  DanmuMatchRun? _boundSupplement;
+
+  void cancelBoundSupplement() {
+    _boundSupplement?.cancel();
+    _boundSupplement = null;
+  }
+
   /// Optional lookup for a verified pool restored from a binding or archive.
   Future<DanmuMatchFetchResult?> fetchSupplementFor(
     DanmuMatchFetchResult primary, {
@@ -319,16 +326,25 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     required int? episodeNumber,
     required int? seasonNumber,
     required List<String> extraTitles,
-  }) => _match.fetchSupplementFor(
-    primary,
-    sourceId: sourceId,
-    fileName: fileName,
-    fallbackTitle: fallbackTitle,
-    episodeNumber: episodeNumber,
-    seasonNumber: seasonNumber,
-    context: context,
-    extraTitles: extraTitles,
-  );
+  }) async {
+    cancelBoundSupplement();
+    final run = _boundSupplement = DanmuMatchRun();
+    try {
+      return await _match.fetchSupplementFor(
+        primary,
+        execution: run,
+        sourceId: sourceId,
+        fileName: fileName,
+        fallbackTitle: fallbackTitle,
+        episodeNumber: episodeNumber,
+        seasonNumber: seasonNumber,
+        context: context,
+        extraTitles: extraTitles,
+      );
+    } finally {
+      if (identical(_boundSupplement, run)) _boundSupplement = null;
+    }
+  }
 
   static final _legacyOwners = Expando<Object>();
 

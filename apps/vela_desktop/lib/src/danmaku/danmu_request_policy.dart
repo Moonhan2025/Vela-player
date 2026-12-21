@@ -97,20 +97,20 @@ final class DanmuMatchRun {
   final bool Function()? _isCurrent;
   Object? sidecarSessionId;
   void Function()? onBindingReady;
-  bool get active => _isCurrent?.call() ?? true;
+  final _cancel = Completer<void>();
+  Future<void> get cancelled => _cancel.future;
+  bool get active => !_cancel.isCompleted && (_isCurrent?.call() ?? true);
+
+  void cancel() {
+    if (!_cancel.isCompleted) _cancel.complete();
+  }
+
   bool rateLimited = false;
   bool incompleteSearch = false;
 }
 
 /// One manual lookup owns its deadline and feedback, never the shared pool.
 final class DanmuManualQuery extends DanmuMatchRun {
-  final _cancel = Completer<void>();
-  Future<void> get cancelled => _cancel.future;
-  @override
-  bool get active => !_cancel.isCompleted;
-  void cancel() {
-    if (active) _cancel.complete();
-  }
 
   SidecarFailureKind? startupFailure;
   bool preparing = true;

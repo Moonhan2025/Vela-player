@@ -221,6 +221,7 @@ class DanmuMatchService {
           candidate.server,
           candidate.episodeId,
           sourceId: sourceId,
+          cancelled: run.cancelled,
           timeout: timeout,
         ),
         run: run,
@@ -507,6 +508,7 @@ class DanmuMatchService {
               candidate.server,
               candidate.episodeId,
               sourceId: sourceId,
+              cancelled: run.cancelled,
               timeout: timeout,
             ),
             run: run,
@@ -946,6 +948,7 @@ class DanmuMatchService {
   /// A bound/archived result already has an episode identity but no reserve list.
   Future<DanmuMatchFetchResult?> fetchSupplementFor(
     DanmuMatchFetchResult primary, {
+    required DanmuMatchRun execution,
     required String sourceId,
     required String fileName,
     required String fallbackTitle,
@@ -954,6 +957,15 @@ class DanmuMatchService {
     required List<String> extraTitles,
     DanmuSearchContext? context,
   }) async {
+    final id = primary.catalogId ?? primary.bangumiId?.toString();
+    if (id != null && _transport.recentlyOnlyFeed(
+      primary.serverUrl,
+      DanmuSearchTerms.cleanProviderTitle(primary.bangumiTitle ?? ''),
+      _policy.generation,
+      id,
+    )) {
+      return null;
+    }
     final file = MediaTitleSanitizer.parseFilename(fileName);
     if (episodeNumber == null && file.claimedYear != null &&
         file.claimedYear != DanmuSearchTerms.featureYear(
@@ -975,6 +987,7 @@ class DanmuMatchService {
     final plan = DanmuSearchTerms.buildSearchPlan(fallbackTitle, fileName, extraTitles, context);
     return _supplement(
       primary,
+      execution: execution,
       sourceId: sourceId,
       episodeNumber: context?.absolute ?? episodeNumber,
       seasonNumber: context?.season ?? file.seasonNumber ??
@@ -989,7 +1002,7 @@ class DanmuMatchService {
     required int? episodeNumber,
     required int? seasonNumber,
     required List<String> titles,
-    DanmuMatchRun? execution,
+    required DanmuMatchRun execution,
     String provider = '',
     List<String> aliases = const [],
     List<DanmuEpisodeCandidate> reserves = const [],
@@ -1005,7 +1018,7 @@ class DanmuMatchService {
     final deadline = _policy.matchDeadline < const Duration(seconds: 4)
         ? _policy.matchDeadline : const Duration(seconds: 4);
     if (server == null) return null;
-    bool active() => execution?.active != false && _policy.isCurrent(generation) &&
+    bool active() => execution.active && _policy.isCurrent(generation) &&
         !_policy.supplementLimited(server) && !_policy.rateLimited(server) &&
         _policy.clock().difference(start) < deadline;
     if (!active() || _supplemented[primary] == true) return null;
@@ -1084,7 +1097,8 @@ class DanmuMatchService {
     // neither of which is safe for this optional lookup.
     if (candidate == null) {
       final hits = await request(_policy.searchRequestTimeout,
-          (t) => _transport.searchAnimeOn(server, title, timeout: t, generation: generation));
+          (t) => _transport.searchAnimeOn(server, title, timeout: t, generation: generation,
+              cancelled: execution.cancelled));
       final hit = hits?.where((h) {
         final id = DanmuApiTransport.parseBangumiId(h.bangumiId);
         return id != null && !triedShows.contains(id) &&
@@ -1096,7 +1110,8 @@ class DanmuMatchService {
       }).firstOrNull;
       if (hit == null) return null;
       final episodes = await request(_policy.episodeRequestTimeout,
-          (t) => _transport.fetchEpisodesOn(server, hit.bangumiId, timeout: t));
+          (t) => _transport.fetchEpisodesOn(server, hit.bangumiId, timeout: t,
+              cancelled: execution.cancelled));
       if (episodes == null || (movie && episodes.length != 1)) return null;
       final matches = episodes.where((ep) => movie ||
           ep.matchesOrdinal(episodeNumber)).toList();
@@ -1122,7 +1137,7 @@ class DanmuMatchService {
     final failures = _policy.endpointBreakerSnapshot(server).consecutiveFailures;
     final comments = await request(_policy.commentRequestTimeout,
         (t) => _transport.fetchCommentsOn(server, candidate!.episodeId,
-            sourceId: sourceId, timeout: t));
+            sourceId: sourceId, timeout: t, cancelled: execution.cancelled));
     if (comments == null || comments.isEmpty || !active()) return null;
     final quality = await _measure(comments, durationSeconds,
         _policy.clock().difference(begin).inMilliseconds, failures, active);
@@ -1225,7 +1240,8 @@ class DanmuMatchService {
       final response = await _policy.guarded(
         generation, target,
         _policy.remainingBudget(startedAt, effectiveDeadline, _policy.episodeRequestTimeout),
-        (timeout) => _transport.fetchEpisodesOn(target, catalog, timeout: timeout, expectedTitle: title),
+        (timeout) => _transport.fetchEpisodesOn(target, catalog, timeout: timeout,
+            expectedTitle: title, cancelled: run.cancelled),
         run: run,
       );
       if (response.errorCode == 'http_429') run.rateLimited = true;
@@ -1240,7 +1256,8 @@ class DanmuMatchService {
       final found = await _policy.guarded(
         generation, target,
         _policy.remainingBudget(startedAt, effectiveDeadline, _policy.searchRequestTimeout),
-        (timeout) => _transport.searchAnimeOn(target, name, timeout: timeout, generation: generation),
+        (timeout) => _transport.searchAnimeOn(target, name, timeout: timeout,
+            generation: generation, cancelled: run.cancelled),
         run: run,
       );
       final matches = (found.value ?? const <DanmuAnimeSearchResult>[]).where((hit) =>
@@ -1286,6 +1303,7 @@ class DanmuMatchService {
         target,
         matchedEpisode!.episodeId,
         sourceId: sourceId,
+        cancelled: run.cancelled,
         timeout: timeout,
       ),
       run: run,
@@ -1358,7 +1376,8 @@ class DanmuMatchService {
           generation,
           server,
           budget,
-          (timeout) => _transport.matchOnServer(server, body, timeout: timeout),
+          (timeout) => _transport.matchOnServer(server, body, timeout: timeout,
+              cancelled: run.cancelled),
           run: run,
         );
       }),
@@ -1419,6 +1438,7 @@ class DanmuMatchService {
         target,
         episodeId,
         sourceId: sourceId,
+        cancelled: run.cancelled,
         timeout: timeout,
       ),
       // The automatic binding path supplies its remaining session budget.
