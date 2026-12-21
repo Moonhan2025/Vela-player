@@ -30,7 +30,7 @@ final class StreamProbeCoordinator {
 
   SourceItemRef? finalSourceFor(SourceItemKey initialKey) => matches[initialKey]?.sourceRef;
 
-  late final health = request.healthStore ?? StreamSourceHealthStore.shared;
+  late final health = request.healthStore ?? _healthFor(request);
 
   void announce(RuleCandidate b, String stage) {
     if (b.cancel.isCancelled) return;
@@ -69,16 +69,20 @@ final class StreamProbeCoordinator {
     // A superseded request is not a failed source.
     if (error != 'cancelled' &&
         !(error == 'noMedia' && b.rule.requiresWebview) &&
-        error != 'webview_no_media' &&
         error != 'browser_unavailable' &&
         error != kWebViewRuntimeMissingErrorCode) {
       final failure = switch (error) {
         'wrongWork' || 'wrongSeason' || 'wrongEpisode' || 'selectionRequired' => StreamSourceFailure.catalogMiss,
-        'noMedia' || 'rejected' || 'parseFailed' || 'invalidRule' => StreamSourceFailure.rule,
+        'noMedia' || 'webview_no_media' || 'rejected' || 'parseFailed' || 'invalidRule' => StreamSourceFailure.rule,
         'open_failed' => StreamSourceFailure.playback,
         _ => StreamSourceFailure.network,
       };
-      health.record(id, succeeded: success, elapsedMs: b.watch.elapsedMilliseconds, failure: failure);
+      health.record(
+        id,
+        succeeded: success,
+        elapsedMs: b.watch.elapsedMilliseconds - b.queueTime.elapsedMilliseconds,
+        failure: failure,
+      );
     }
     try {
       request.onStartupTiming?.call(
@@ -145,8 +149,19 @@ String? _safeCode(String? code) {
 // Neither a probe capture nor a resolver may open a second native session.
 final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWebViewSniffer {
   _ExclusiveSniffer(this.inner, this.owner, this.source);
-  // The native host is shared across playback generations.
-  static Future<void>? _webTail;
+  // One host across generations. Never interrupt its current owner. Hand
+  // the next slot to a matched episode, FIFO within each priority.
+  static bool _busy = false;
+  static final _media = <Completer<void>>[], _pages = <Completer<void>>[];
+
+  static void _release() {
+    final queue = _media.isNotEmpty ? _media : _pages;
+    if (queue.isEmpty) {
+      _busy = false;
+    } else {
+      queue.removeAt(0).complete();
+    }
+  }
   final StreamProbeCoordinator owner;
   final RuleCandidate source;
   Completer<void>? _stopped;
@@ -169,31 +184,42 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
     final stopped = _stopped;
     if (stopped == null || stopped.isCompleted || active != id) return;
     stopped.complete();
-    if (_started) {
-      try {
-        await inner.cancelSession(id).timeout(const Duration(milliseconds: 400));
-      } catch (_) {}
-    }
+    if (_started) await (_closing = _cancelNative(id));
+  }
+
+  Future<void>? _closing;
+  Future<void> _cancelNative(String id) async {
+    try {
+      await inner.cancelSession(id).timeout(const Duration(milliseconds: 400));
+    } catch (_) {}
   }
 
   bool _started = false;
 
   // Queue only native operations. HTTP probes and static extraction remain
   // concurrent, and time spent waiting does not consume the native deadline.
-  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout) async {
+  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout, {required bool media}) async {
     final stopped = _stopped = Completer<void>();
     active = id;
-    final previous = _webTail;
-    final released = Completer<void>();
-    _webTail = released.future;
-    if (previous != null) owner.announce(source, '排队');
+    final queue = media ? _media : _pages;
+    final ticket = Completer<void>();
+    if (_busy) {
+      queue.add(ticket);
+    } else {
+      _busy = true;
+      ticket.complete();
+    }
+    final detach = source.cancel.addListener(() => unawaited(cancelSession(id)));
     final control = source.resolution;
     try {
       control?.enterNativeResolution();
-      if (previous != null) {
+      if (!ticket.isCompleted) {
+        owner.announce(source, '排队');
         final timing = source.sniff.isRunning;
         if (timing) source.sniff.stop();
-        await (control ?? source.directory)!.waitForSlot(previous);
+        source.queueTime.start();
+        await (control ?? source.directory)!.waitForSlot(Future.any([ticket.future, stopped.future]));
+        source.queueTime.stop();
         if (timing && !source.cancel.isCancelled) source.sniff.start();
       }
       if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
@@ -204,8 +230,8 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
       if (remaining <= Duration.zero) return timeout;
       _started = true;
       source.nativeTime.start();
-      owner.announce(source, source.resolution == null ? '目录抓页' : '嗅探');
-      unawaited(source.cancel.whenCancelled.then((_) => cancelSession(id)));
+      owner.announce(source, media ? '嗅探' : '目录抓页');
+      if (stopped.isCompleted) return timeout;
       final running = Future.any([
         start(remaining.inMilliseconds.clamp(1, 600000), remaining.inMilliseconds.clamp(1, 600000)),
         stopped.future.then((_) => timeout),
@@ -221,8 +247,19 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
       source.nativeTime.stop();
       _started = false;
       active = null;
-      if (identical(_webTail, released.future)) _webTail = null;
-      released.complete();
+      detach();
+      // A cancelled native call may still own the browser until the channel
+      // acknowledges it. Never hold a queued ticket for that acknowledgement.
+      final closing = _closing;
+      if (closing != null) {
+        await closing;
+        _closing = null;
+      }
+      if (ticket.isCompleted) {
+        _release();
+      } else {
+        queue.remove(ticket);
+      }
       owner.request.onWebViewSessionEnded?.call(id);
     }
   }
@@ -245,7 +282,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
         verificationTimeoutMs: verificationMs,
       ),
     );
-  }, const WebViewSniffResult.error(errorCode: 'timeout'));
+  }, const WebViewSniffResult.error(errorCode: 'timeout'), media: true);
 
   @override
   Future<WebViewPageResult> capturePage(WebViewPageRequest r) => _run(
@@ -262,11 +299,18 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
       ),
     ),
     const WebViewPageResult.error(errorCode: 'timeout'),
+    media: false,
   );
 }
 
 // Custom clients and test transports cannot seed the desktop cache.
 final _customCatalogs = Expando<StreamCatalogCache>();
+
+StreamSourceHealthStore _healthFor(StreamEpisodeProbeInput input) =>
+    input.httpClient == null && input.transport == null && input.resolveProxyForTesting == null &&
+        !input.addressPolicy.isLoopbackTest
+    ? StreamSourceHealthStore.desktop
+    : StreamSourceHealthStore.shared;
 
 StreamCatalogCache catalogFor(StreamEpisodeProbeInput input) {
   final owner = input.httpClient ?? input.transport ?? input.resolveProxyForTesting;
@@ -383,14 +427,21 @@ String catalogRulesRevision(Iterable<CompiledStreamRule> rules) =>
     streamIdentityDigest(jsonEncode(rules.map(catalogRuleRevision).toList()));
 
 List<CompiledStreamRule> prioritizeCatalog(StreamEpisodeProbeInput input, StreamCatalogCache cache,
-    List<CompiledStreamRule> ranked, {CompiledStreamRule? prepared, String? preferred}) {
-  final rules = [...ranked.where((r) => r.preferHttpApi), ...ranked.where((r) => !r.preferHttpApi)];
+    StreamSourceHealthStore health, {CompiledStreamRule? prepared, String? preferred}) {
+  // Prefer an API for ties, without moving dead APIs ahead of healthy rules.
+  final available = input is StreamPlayRequest ? input.originalRules : input.rules;
+  final rules = health.rank(
+    [...available.where((r) => r.preferHttpApi), ...available.where((r) => !r.preferHttpApi)],
+    (r) => r.document.id,
+  );
   void promote(CompiledStreamRule? rule) {
     if (rule != null && rules.remove(rule)) rules.insert(0, rule);
   }
   promote(prepared);
   final last = cache.winner(catalogWorkKey(input));
-  promote(rules.where((r) => r.document.id == last?.ruleId && catalogRuleRevision(r) == last?.revision).firstOrNull);
+  if (last != null && health.read(last.ruleId).cooldownUntil == null) {
+    promote(rules.where((r) => r.document.id == last.ruleId && catalogRuleRevision(r) == last.revision).firstOrNull);
+  }
   promote(rules.where((r) => r.document.id == preferred).firstOrNull);
   return rules;
 }
@@ -436,13 +487,15 @@ final class StreamCatalogPreheat {
       try {
         final input = await read();
         if (input == null || token.isCancelled) return;
+        final history = health ?? _healthFor(input);
+        if (history.needsLoad) await history.load();
+        if (token.isCancelled) return;
         final catalog = cache ?? catalogFor(input);
         catalog.syncRules(catalogRulesRevision(input.rules));
-        final ranked = prioritizeCatalog(input, catalog,
-            (health ?? StreamSourceHealthStore.shared).rank(input.rules, (r) => r.document.id, preferredRuleId: preferredRule),
-            preferred: preferredRule);
+        final ranked = prioritizeCatalog(input, catalog, history, preferred: preferredRule);
         await Future.wait([
-          for (final rule in ranked.take(2)) discoverCatalog(StreamEpisodeProbe(input, null), rule, token, catalog),
+          for (final rule in ranked.where((r) => !r.requiresWebview).take(4))
+            discoverCatalog(StreamEpisodeProbe(input, null), rule, token, catalog),
         ]);
       } catch (_) {
         // Background failures never change visible playback state.

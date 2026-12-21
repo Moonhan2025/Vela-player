@@ -113,7 +113,7 @@ void main() {
       },
     );
   }
-  test('diagnostic and playback share HTTP, sniff and lease recovery', () async {
+  test('diagnostic and playback skip static play GET and share sniff recovery', () async {
     final source = rule('same', web: true);
     Future<Scenario> exercise(bool diagnostic) async {
       final s = Scenario()..sniffer = _RecordingSniffer();
@@ -132,7 +132,8 @@ void main() {
           httpClient: s.client,
           leaseFactory: request.leaseFactory,
         );
-        expect(steps[3].detail, contains('staticPage noMedia HTTP 200'));
+        expect(steps[3].detail, isNot(contains('staticPage')));
+        expect(steps[3].detail, contains('browser ok'));
         expect(steps[3].detail, isNot(contains('transportFailure')));
         expect(steps[4].detail, contains('租约已建立'));
       } else {
@@ -148,12 +149,12 @@ void main() {
     expect(diagnostic.grants, live.grants);
     expect(diagnostic.released, live.released);
     expect(diagnostic.grants, hasLength(3));
-    expect(diagnostic.client.requests.where((u) => u.path == '/play/1'), hasLength(1));
+    expect(diagnostic.client.requests.where((u) => u.path == '/play/1'), isEmpty);
     expect((diagnostic.sniffer! as _RecordingSniffer).requests.last.excludedUrls,
         (live.sniffer! as _RecordingSniffer).requests.last.excludedUrls);
   });
 
-  test('static timeout leaves browser the remaining resolution budget', () async {
+  test('explicit WebView rule spends no resolution budget on a stalled GET', () async {
     final gate = Completer<void>();
     addTearDown(gate.complete);
     final web = _RecordingSniffer();
@@ -179,7 +180,8 @@ void main() {
         resolveTimeout: Duration(milliseconds: 600),
       ),
     ));
-    expect(phases, [StreamRuleResolutionStatus.timeout, StreamRuleResolutionStatus.ok]);
+    expect(phases, [StreamRuleResolutionStatus.ok]);
+    expect(s.client.requests.where((u) => u.path == '/play/1'), isEmpty);
     expect(result.opened, isTrue);
     expect(web.requests.single.timeoutMs, inInclusiveRange(1, 600));
     await s.handoffs.single.release();
@@ -305,7 +307,7 @@ void main() {
       if (uri.path == '/first.mp4') throw StateError('rejected');
     };
     expect(
-      (await openStreamPlayRequest(s.request([rule('demo', web: true)])))
+      (await openStreamPlayRequest(s.request([rule('demo')])))
           .opened,
       isTrue,
     );

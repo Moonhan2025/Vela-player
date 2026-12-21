@@ -120,7 +120,7 @@ seg.ts
     expect(client.requests.where((r) => r.uri.path == '/work' && r.uri.host == 'api.example.invalid'), hasLength(1));
   });
 
-  test('Top two preheat shares both directory stages with foreground', () async {
+  test('Top four preheat shares both directory stages with foreground', () async {
     final rules = [source('warm'), source('backup'), source('third')];
     final client = FakeRuleHttpClient(respond);
     final preheat = StreamCatalogPreheat();
@@ -129,8 +129,8 @@ seg.ts
       () async =>
           StreamEpisodeProbeInput(rules: rules, work: fixtureWork(), episode: fixtureEpisode, httpClient: client),
     );
-    await streamFixtures.wait(() => client.requests.length >= 4);
-    expect(client.requests, hasLength(4));
+    await streamFixtures.wait(() => client.requests.length >= 6);
+    expect(client.requests, hasLength(6));
     final records = <StreamStartupTimingRecord>[];
     final future = openStreamPlayRequest(
       StreamPlayRequest(
@@ -149,7 +149,7 @@ seg.ts
       ),
     );
     expect((await future).opened, isTrue);
-    expect(client.requests, hasLength(5));
+    expect(client.requests, hasLength(7));
     expect(client.requests.last.stage, StreamRuleStageKind.play);
     final record = records.single;
     expect(record.catalogCacheHit, isTrue);

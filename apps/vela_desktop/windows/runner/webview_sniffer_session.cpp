@@ -178,6 +178,11 @@ void WebViewSnifferHost::Impl::RequestCompletion(
   PostPayload(ui, kMsgComplete, payload);
 }
 
+namespace {
+constexpr UINT kChannelHeadroomMs = 150;
+constexpr UINT kMediaReserveMs = kCookieFetchTimeoutMs + kChannelHeadroomMs;
+}  // namespace
+
 void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
   if (session == nullptr || session->completing || session->media_found) {
     return;
@@ -200,13 +205,25 @@ void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
     }
   }
   if (best == pool.end()) return;
+  // The DOM poll can identify a short clip *after* the network response.
+  // Extend only a short-only pool, once, within the original deadline.
+  if (session->fast_start && session->hwnd && session->short_media.count(best->url)) {
+    const auto now = GetTickCount64();
+    const auto deadline = std::min(session->stage_deadline, session->hard_deadline);
+    const auto until = std::min(session->short_media_deadline,
+        deadline > kMediaReserveMs ? deadline - kMediaReserveMs : 0);
+    if (until > now && SetTimer(session->hwnd, session->TimerId(kPendingMediaTimerId),
+                               static_cast<UINT>(until - now), nullptr)) {
+      session->pending_media_timer_active = true;
+      session->waiting_for_response = true;
+      return;
+    }
+  }
   OnMediaFound(session, best->url, best->match, best->referer, best->origin,
                best->user_agent, best->cookie);
 }
 
 namespace {
-constexpr UINT kChannelHeadroomMs = 150;
-
 template <typename Snapshot, typename Candidate>
 bool PlaybackConfirms(const Snapshot& sample, const Candidate& item) {
   if (!sample.valid || sample.ready < 2 || sample.state != "play_started" ||
@@ -246,6 +263,7 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
   }
   if (pool.size() >= 12 && pool.back().score >= item.score) return;
   const bool confirmed = item.status && (!session->fast_start || item.verified);
+  const bool short_clip = session->short_media.count(item.url) != 0;
   pool.push_back(std::move(item));
   std::stable_sort(pool.begin(), pool.end(),
       [](const auto& a, const auto& b) { return a.score > b.score; });
@@ -253,21 +271,27 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
   NoteProgress(session);
   // A burst of network responses shares one collection window. A DOM-only
   // hit gets a longer grace period, leaving time for an iframe to load.
+  if (!session->pending_media_active) session->short_media_deadline = 0;
   session->pending_media_active = true;
   if (session->hwnd && (!session->pending_media_timer_active ||
-      (confirmed && session->waiting_for_response))) {
+      (confirmed && session->waiting_for_response &&
+       !(short_clip && session->short_media_deadline)))) {
     UINT delay = confirmed ? kPendingMediaFallbackMs : 3200;
     if (session->fast_start && confirmed) {
-      // Arm once on the first verified response. NoteProgress may extend the
-      // stage, but never this grace period or the channel's hard deadline.
+      // Allow one DOM poll for duration evidence. A later feature gets the
+      // fast grace even when a short clip already armed its fallback.
       const auto now = GetTickCount64();
       const auto deadline = std::min(session->stage_deadline, session->hard_deadline);
-      constexpr UINT reserve = kCookieFetchTimeoutMs + kChannelHeadroomMs;
-      if (deadline <= now + reserve) {
+      if (deadline <= now + kMediaReserveMs) {
         OnPendingMediaTimeout(session);
         return;
       }
-      delay = static_cast<UINT>(std::min<ULONGLONG>(3000, deadline - now - reserve));
+      if (!session->short_media_deadline) {
+        session->short_media_deadline = std::min(now + kShortMediaFallbackMs,
+                                                 deadline - kMediaReserveMs);
+      }
+      delay = static_cast<UINT>(std::min<ULONGLONG>(
+          kVerifiedMediaGraceMs, deadline - now - kMediaReserveMs));
     }
     session->waiting_for_response = !confirmed;
     session->pending_media_timer_active = SetTimer(
@@ -930,6 +954,19 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     if (session->short_media.size() < 64) session->short_media.insert(url);
   }
   auto& pool = session->candidates;
+  // MSE reports a blob URL, not the playlist URL. A known short blob is
+  // never playback proof. Only associate it with an unambiguous playlist.
+  if (session->fast_start && session->short_media.count(playing) &&
+      playing.rfind(L"blob:", 0) == 0) {
+    snapshot->playing_url.clear();
+    const auto verified_hls = [](const auto& c) {
+      return c.status && c.verified && std::wcscmp(c.match.kind, L"hls") == 0;
+    };
+    if (session->short_media.size() < 64 &&
+        std::count_if(pool.begin(), pool.end(), verified_hls) == 1) {
+      session->short_media.insert(std::find_if(pool.begin(), pool.end(), verified_hls)->url);
+    }
+  }
   if (session->fast_start && !playing.empty()) {
     const auto found = std::find_if(pool.begin(), pool.end(),
         [&](const auto& c) {

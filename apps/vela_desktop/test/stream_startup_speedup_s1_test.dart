@@ -289,7 +289,7 @@ void main() {
     final encoded = base64.encode(utf8.encode(Uri.encodeComponent(raw)));
     s.client.page = (_) => '<script>var player_data={"encrypt":"2","url":"$encoded"};</script>';
     s.sniffer!.pending.complete(const WebViewSniffResult.error(errorCode: 'no_media'));
-    await openStreamPlayRequest(s.request([rule('one', web: true)]));
+    await openStreamPlayRequest(s.request([rule('one')]));
     expect(s.sniffer!.started, isEmpty);
     expect(s.grants.single.toString(), raw);
     await s.handoffs.single.release();
@@ -401,26 +401,31 @@ void main() {
     }
   });
 
-  test('single flight, no sniff or real lease, one-shot consumption then normal reopen', () async {
+  test('single flight prefetch never sniffs, one-shot consumption then normal WebView reopen', () async {
     final pre = StreamNextEpisodePrefetcher();
     addTearDown(pre.dispose);
     final s = Scenario()
       ..prefetcher = pre
       ..sniffer = Sniffer();
+    s.sniffer!.pending.complete(const WebViewSniffResult.found(
+      mediaUrl: 'https://fav.example.test/video.mp4',
+      mediaKind: StreamMediaKind.mp4,
+    ));
     final rules = [rule('fav', web: true)];
     expect((await openStreamPlayRequest(s.request(rules))).opened, isTrue);
     await Future.wait([pre.prefetch(), pre.prefetch()]);
     await pre.prefetch();
     expect(s.client.requests.where((u) => u.path == '/play/2'), hasLength(1));
     expect(s.grants, hasLength(1));
-    expect(s.sniffer!.started, isEmpty);
+    expect(s.sniffer!.started, hasLength(1));
     s.client.requests.clear();
     expect((await openStreamPlayRequest(s.request(rules, episode: 2))).opened, isTrue);
     expect(s.client.requests, isEmpty);
     expect(s.timings.last.preloadedHit, isTrue);
+    expect(s.sniffer!.started, hasLength(1));
     expect(s.grants, hasLength(2));
     expect((await openStreamPlayRequest(s.request(rules, episode: 2))).opened, isTrue);
-    expect(s.client.requests, isNotEmpty);
+    expect(s.sniffer!.started, hasLength(2));
     for (final handoff in s.handoffs) {
       await handoff.release();
     }
@@ -433,7 +438,7 @@ void main() {
       final s = Scenario()
         ..prefetcher = pre
         ..sniffer = Sniffer();
-      final rules = [rule('fav', web: true)];
+      final rules = [rule('fav')];
       await openStreamPlayRequest(s.request(rules));
       s.client.requests.clear();
       if (mode == 'toggle' || mode == 'switch' || mode == 'cancel') {
@@ -679,9 +684,11 @@ void main() {
       reason: 'business=${result.businessFailures} shard=${result.shardFailures}',
     );
     expect(attempts, 2);
-    expect(grants.first.mediaUri.toString(), 'https://alpha.example.test/media/static-fail.m3u8');
+    expect(client.requests.where((r) => r.stage == StreamRuleStageKind.play), isEmpty);
+    expect(grants.first.mediaUri.toString(), 'https://media.cdn.test/v/rejected.m3u8');
     expect(grants.last.mediaUri.toString(), 'https://media.cdn.test/v/from-webview.m3u8');
-    expect(sniffer.requests, hasLength(1));
+    expect(sniffer.requests, hasLength(2));
+    expect(sniffer.requests.last.excludedUrls, contains(grants.first.mediaUri.toString()));
     expect(sniffer.requests.every((request) => request.url.path == '/r1/play/1'), isTrue);
     expect(handoffs, hasLength(1));
     await handoffs.single.release();

@@ -651,7 +651,10 @@ final class _ResolutionRun {
     if (mode == StreamResolutionMode.browserRecovery && !replayable) {
       return _failure(StreamRuleResolutionStatus.noMedia);
     }
-    if (mode != StreamResolutionMode.browserRecovery) {
+    // A validated browser-only GET needs no speculative player-shell fetch.
+    // POST, HTTP APIs, static prefetch and callers without a browser stay HTTP.
+    final directBrowser = replayable && rule.requiresWebview;
+    if (mode != StreamResolutionMode.browserRecovery && !directBrowser) {
       final failure = await staticPage();
       onPhase?.call(
         StreamResolutionPhase.staticPage,

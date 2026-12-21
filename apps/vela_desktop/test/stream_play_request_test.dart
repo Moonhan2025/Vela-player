@@ -158,6 +158,12 @@ final class LeaseFallbackSniffer extends StreamWebViewSniffer {
   @override
   Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
     requests.add(request);
+    if (requests.length == 1) {
+      return const WebViewSniffResult.found(
+        mediaUrl: 'https://media.cdn.test/v/rejected.m3u8',
+        mediaKind: StreamMediaKind.hls,
+      );
+    }
     return const WebViewSniffResult.found(
       mediaUrl: 'https://media.cdn.test/v/from-webview.m3u8',
       mediaKind: StreamMediaKind.hls,

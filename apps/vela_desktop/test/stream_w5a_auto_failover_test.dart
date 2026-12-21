@@ -208,7 +208,11 @@ void main() {
     s.client.wait = (u) async {
       if (!u.host.startsWith('r4.')) await gate.future;
     };
-    final pending = openStreamPlayRequest(_request(s, List.generate(5, (i) => rule('r$i'))));
+    final pending = openStreamPlayRequest(_request(
+      s,
+      List.generate(5, (i) => rule('r$i')),
+      budget: const StreamOpenBudgetConfig(maxConcurrentProbes: 4),
+    ));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1));
     expect(s.client.requests, hasLength(4));

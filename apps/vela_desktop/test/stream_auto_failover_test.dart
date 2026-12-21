@@ -36,13 +36,13 @@ void main() {
     final rules = [rule('one', web: true), rule('two', web: true)];
     final opening = openStreamPlayRequest(s.request(rules));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(milliseconds: 5900));
     expect(web.attempts, hasLength(1));
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(web.cancelled, web.started);
-    expect(web.attempts.last.timeoutMs, inInclusiveRange(6000, 7000));
+    expect(web.attempts.last.timeoutMs, inInclusiveRange(6000, 10000));
     expect(web.attempts.map((r) => r.url.host), ['one.example.test', 'two.example.test']);
-    expect(web.attempts.first.timeoutMs, inInclusiveRange(6000, 7000));
+    expect(web.attempts.first.timeoutMs, 6000);
     expect((await opening).opened, isTrue);
     expect(s.health.read(rules.first.document.id).consecutiveFailures, 1);
     expect(s.request(rules).rules.first, rules.last);
@@ -70,12 +70,12 @@ void main() {
     expect(s.health.read(r.rules.single.document.id).consecutiveFailures, 1);
   });
 
-  testWidgets('a static hit from a second WebView rule beats a stalled first rule', (tester) async {
+  testWidgets('a static hit from a second HTTP rule beats a stalled WebView', (tester) async {
     final web = _Sniffer();
     final s = Scenario()..sniffer = web;
     s.client.page = (uri) =>
         uri.host.startsWith('two.') ? '<script>var player_aaaa={"url":"/ready.mp4"};</script>' : '<html></html>';
-    final opening = openStreamPlayRequest(s.request([rule('one', web: true), rule('two', web: true)]));
+    final opening = openStreamPlayRequest(s.request([rule('one', web: true), rule('two')]));
     await tester.pump();
     expect(s.grants.single.path, '/ready.mp4');
     expect((await opening).opened, isTrue);
@@ -101,7 +101,7 @@ void main() {
     expect(s.health.read(s.manual!).attempts, 0);
   });
 
-  testWidgets('WebView rule accepts HTTP before 1200ms and accepts a raw signed link', (tester) async {
+  testWidgets('static rule accepts HTTP before 1200ms and accepts a raw signed link', (tester) async {
     final web = _Sniffer();
     final s = Scenario()..sniffer = web;
     final gate = Completer<void>();
@@ -109,7 +109,7 @@ void main() {
       if (uri.path.startsWith('/play/')) await gate.future;
     };
     s.client.page = (_) => 'https://one.example.test/movie.m3u8?a=1&b=2';
-    final opening = openStreamPlayRequest(s.request([rule('one', web: true)]));
+    final opening = openStreamPlayRequest(s.request([rule('one')]));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1199));
     gate.complete();

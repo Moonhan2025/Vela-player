@@ -101,7 +101,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
 
 final class RuleCandidate extends StreamProbeSource {
   final cancel = StreamRequestCancellation();
-  final nativeTime = Stopwatch();
+  final nativeTime = Stopwatch(), queueTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
   StreamOpenTaskControl? directory, resolution;
   bool catalogHit = false;

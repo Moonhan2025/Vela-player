@@ -218,7 +218,7 @@ void main() {
       addTearDown(sniffer.dispose);
       final phases = <StreamResolutionPhase>[];
       await _resolve(
-        _compileRule(),
+        _compileRule(webview: false),
         responder: (req) => req.uri.path == '/r1/play/1'
             ? StreamRuleHttpResult.failure(cause)
             : _staticResponder()(req),
@@ -1219,7 +1219,7 @@ void main() {
       await sniffer.prewarm();
     });
 
-    test('requiresWebview runs static play page once before native fallback', () async {
+    test('requiresWebview skips static play GET even without a preloaded directory', () async {
       final rule = _compileRule(webview: true);
       final transport = _FakeTransport(_staticResponder());
       final sniffer = _FakeSniffer(
@@ -1246,7 +1246,7 @@ void main() {
       expect(result.ok, isTrue);
       expect(
         transport.requests.where((r) => r.stage == StreamRuleStageKind.play),
-        hasLength(1),
+        isEmpty,
       );
       expect(sniffer.requests, hasLength(1));
       expect(

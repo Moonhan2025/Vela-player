@@ -36,7 +36,7 @@ enum StreamOpenFeedbackPhase { querying, resolving, opening }
 @immutable
 final class StreamOpenBudgetConfig {
   const StreamOpenBudgetConfig({
-    this.maxConcurrentProbes = 4,
+    this.maxConcurrentProbes = 6,
     this.maxProbes,
     this.maxConcurrentResolves = 2,
     this.maxDirectoryRequests = 256,
@@ -257,9 +257,9 @@ final class StreamOpenTaskControl {
     final total = _session._totalLimit - _session._elapsed.elapsed;
     final stage = _remainingStage?.call() ?? _session.config.queryTimeout;
     Duration min(Duration a, Duration b) => a < b ? a : b;
-    // Reserve one third of a resolve slice for a lease or recovery while
-    // another source competes. A lone source can use the full active slice.
-    final share = competing ? _session.config.resolveTimeout * 2 ~/ 3 : requested;
+    // Bound occupation of the sole browser, keeping the lease reserve on
+    // shorter custom deadlines. A lone source retains its full active slice.
+    final share = competing ? min(_session.config.resolveTimeout * 2 ~/ 3, const Duration(seconds: 6)) : requested;
     final outer = min(_session.config.resolveTimeout, min(stage, total));
     final active = min(outer, min(requested, share));
     return active;
@@ -404,6 +404,7 @@ Future<StreamOpenResult> openStreamWithBudget({
   required StreamOpenLifecycle lifecycle,
   required StreamOpenIntent intent,
   required StreamOpenCallbacks callbacks,
+  Future<List<SourceItemRef>>? rankedCandidates,
   StreamOpenBudgetConfig config = const StreamOpenBudgetConfig(),
 }) async {
   final session = lifecycle._begin(config, callbacks);
@@ -429,7 +430,15 @@ Future<StreamOpenResult> openStreamWithBudget({
     return session._stopResult();
   }
 
-  var selected = intent.selection.candidates(intent.episode, intent.candidates);
+  // Cold health restore is inside the generation and total deadline. A
+  // cancelled read must never start a later playback on its own.
+  var candidates = intent.candidates;
+  if (rankedCandidates != null) {
+    final order = await _race(rankedCandidates, stops: [session.stopFuture]);
+    if (session.isStopped) return session._stopResult();
+    candidates = order.value ?? candidates;
+  }
+  var selected = intent.selection.candidates(intent.episode, candidates);
   if (intent.automatic && intent.isPlaying) {
     final reference =
         intent.selection.referenceStream ??

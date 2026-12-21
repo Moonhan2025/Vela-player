@@ -142,7 +142,7 @@ void main() {
 
   test('defaults and candidate statistics stay distinct', () async {
     const config = StreamOpenBudgetConfig();
-    expect(config.maxConcurrentProbes, 4);
+    expect(config.maxConcurrentProbes, 6);
     expect(config.maxProbes, isNull);
     expect(config.queryTimeout, const Duration(seconds: 12));
     expect(config.maxOpenAttempts, 3);
@@ -190,7 +190,7 @@ void main() {
     expect(result.businessFailures, isEmpty);
   });
 
-  test('probes run with at most four concurrent operations', () async {
+  test('explicit four-probe budget overrides the six-probe default', () async {
     final candidates = [for (var i = 0; i < 5; i++) _item('n$i')];
     final gates = <SourceItemKey, Completer<void>>{for (final candidate in candidates) candidate.key: Completer<void>()};
     final started = <SourceItemKey>[];
@@ -199,6 +199,7 @@ void main() {
     var peak = 0;
     final future = openStreamWithBudget(
       lifecycle: StreamOpenLifecycle(),
+      config: const StreamOpenBudgetConfig(maxConcurrentProbes: 4),
       intent: _intent(candidates),
       callbacks: _callbacks(
         probe: (candidate, control) async {

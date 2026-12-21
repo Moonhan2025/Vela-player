@@ -56,7 +56,7 @@ void main() {
     }
     expect(store.read('dead').consecutiveFailures, 3);
     final end = store.read('dead').cooldownUntil!;
-    expect(store.rank(['z', '9000', 'a', 'dead', '300'], (s) => s), ['300', 'z', 'a', '9000', 'dead']);
+    expect(store.rank(['z', '9000', 'a', 'dead', '300'], (s) => s), ['300', '9000', 'z', 'a', 'dead']);
     now = end;
     expect(store.read('dead').cooldownUntil, isNull);
     store.record('dead', succeeded: false, elapsedMs: 1);

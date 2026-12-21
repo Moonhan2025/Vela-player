@@ -1,21 +1,58 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../config/versioned_file_store.dart';
 import '../quality/network_settings.dart';
 import '../quality/vela_http_client_factory.dart';
 
-enum StreamSourceFailure {
-  catalogMiss,
-  network,
-  rule,
-  playback,
-  proxyUnavailable,
-}
+enum StreamSourceFailure { catalogMiss, network, rule, playback, proxyUnavailable }
 
-/// Process-local statistics. No URL, title, header or startup I/O.
+/// Memory-only by default. Desktop playback loads its checkpoint on demand.
 final class StreamSourceHealthStore {
-  StreamSourceHealthStore({DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  StreamSourceHealthStore({DateTime Function()? clock, this._storage}) : _clock = clock ?? DateTime.now;
 
   static final shared = StreamSourceHealthStore();
+  static final desktop = StreamSourceHealthStore(
+    storage: VersionedFileStore(fileName: 'stream_source_health.json', schemaVersion: 1),
+  );
   final DateTime Function() _clock;
+  final VersionedFileStore? _storage;
   final _history = <String, _History>{};
+  Future<void>? _loading;
+  bool _loaded = false;
+  bool _dirty = false;
+
+  // Imported rules may supply their own ids. Never write these in clear.
+  String _key(String id) => _storage == null ? id : sha256.convert(utf8.encode(id)).toString();
+
+  bool get needsLoad => _storage != null && !_loaded;
+
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
+    try {
+      restore(await _storage?.read());
+    } catch (_) {
+      // A broken optional cache cannot prevent streaming.
+    } finally {
+      _loaded = true;
+    }
+  }
+
+  /// Coalesce the probes of one race. VersionedFileStore serializes writes.
+  Future<void> flush() async {
+    final storage = _storage;
+    if (storage == null || !_dirty) return;
+    if (needsLoad) await load();
+    if (!_dirty) return;
+    _dirty = false;
+    try {
+      await storage.write(checkpoint());
+    } catch (_) {
+      _dirty = true;
+    }
+  }
 
   /// Optional JSON checkpoint. A caller may load it after startup, without
   /// overwriting any rules already sampled during the current process.
@@ -33,8 +70,10 @@ final class StreamSourceHealthStore {
   void restore(Object? data) {
     if (data is! Map) return;
     final now = _clock();
+    final digest = RegExp(r'^[a-f0-9]{64}$');
     for (final id in data.keys.take(2048)) {
       if (id is! String || id.isEmpty || id.length > 256 || _history.containsKey(id)) continue;
+      if (_storage != null && !digest.hasMatch(id)) continue;
       final row = data[id];
       if (row is! Map) continue;
       final samples = row['samples'];
@@ -74,7 +113,11 @@ final class StreamSourceHealthStore {
                 ProxyHealthGuard.currentRouteUnavailable))) {
       return;
     }
-    final h = _history.putIfAbsent(ruleId, _History.new);
+    final key = _key(ruleId);
+    final h = _history.remove(key) ?? _History();
+    if (_history.length >= 2048) _history.remove(_history.keys.first);
+    _history[key] = h;
+    _dirty = true;
     h.samples.add((ok: succeeded, ms: elapsedMs < 0 ? 0 : elapsedMs));
     if (h.samples.length > 10) h.samples.removeAt(0);
     h.failures = succeeded ? 0 : h.failures + 1;
@@ -84,7 +127,7 @@ final class StreamSourceHealthStore {
   StreamSourceHealth read(String ruleId) => _snapshot(ruleId, _clock());
 
   StreamSourceHealth _snapshot(String id, DateTime now) {
-    final h = _history[id] ?? _History();
+    final h = _history[_key(id)] ?? _History();
     final times = h.samples.map((s) => s.ms).toList()..sort();
     final n = times.length;
     final median = n == 0 ? 0 : (times[(n - 1) ~/ 2] + times[n ~/ 2]) ~/ 2;
@@ -121,9 +164,15 @@ final class StreamSourceHealth {
   final DateTime? cooldownUntil;
   double get successRate => attempts == 0 ? 0 : successes / attempts;
 
-  // Unknown sources beat persistently slow or unreliable ones. Cooldown is
-  // a penalty only, so a single configured source remains available.
-  double get score => attempts == 0
-      ? 0.65
-      : successRate - medianMs.clamp(0, 10000) / 12000 - consecutiveFailures.clamp(0, 10) * 0.04 - (cooldownUntil == null ? 0 : 3);
+  // Even 7/10 at 8s with two recent misses beats an untried rule. The
+  // third consecutive failure activates cooldown, never a hard exclusion.
+  double get score {
+    if (attempts == 0) return 0.65;
+    final evidence = successRate >= 0.7 ? 0.25 : -0.1;
+    return successRate +
+        evidence -
+        medianMs.clamp(0, 10000) / 50000 -
+        consecutiveFailures.clamp(0, 10) * 0.04 -
+        (cooldownUntil == null ? 0 : 3);
+  }
 }

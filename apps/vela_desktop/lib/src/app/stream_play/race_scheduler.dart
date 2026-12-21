@@ -38,18 +38,16 @@ Future<StreamOpenResult> openStreamPlayRequest(StreamPlayRequest request) async 
     }
     await state.releaseUntransferred();
     state.closeUntransferredOwnedTransports();
+    unawaited(state.probes.health.flush());
   }
 }
 
 final class _OpenState {
-  _OpenState(this.request, [PreparedStreamEpisode? prepared]) : probes = StreamProbeCoordinator(request) {
+  _OpenState(this.request, [this.prepared]) : probes = StreamProbeCoordinator(request) {
     final manual = request.manualRuleId?.trim() ?? '';
     probes.catalog.syncRules(request.ruleSetRevision ?? catalogRulesRevision(request.originalRules));
-    final rules = manual.isNotEmpty
-        ? request.rules.where((r) => r.document.id == manual).toList()
-        : prioritizeCatalog(request, probes.catalog, request.rules,
-            prepared: prepared?.match.rule, preferred: request.preferredRuleId);
-    for (final rule in rules) {
+    for (final rule in request.rules) {
+      if (manual.isNotEmpty && rule.document.id != manual) continue;
       final initial = SourceItemRef(
         endpointId: 'stream-rule:${rule.document.id}',
         providerItemId:
@@ -69,17 +67,30 @@ final class _OpenState {
   }
 
   final StreamPlayRequest request;
+  final PreparedStreamEpisode? prepared;
   final StreamProbeCoordinator probes;
   final Map<SourceItemKey, RuleCandidate> _bindings = <SourceItemKey, RuleCandidate>{};
   final List<LeaseOwnership> _leases = <LeaseOwnership>[];
   late final _handoff = StreamPlayHandoff(probes, _leases);
 
+  List<SourceItemRef> _rank() {
+    if (probes.order.length > 1) {
+      final ranked = prioritizeCatalog(request, probes.catalog, probes.health,
+          prepared: prepared?.match.rule, preferred: request.preferredRuleId);
+      final index = {for (final (i, rule) in ranked.indexed) rule: i};
+      probes.order.sort((a, b) => index[a.rule]!.compareTo(index[b.rule]!));
+    }
+    return [for (final binding in probes.order) binding.candidate];
+  }
+
   Future<StreamOpenResult> open() async {
-    final candidates = <SourceItemRef>[for (final binding in probes.order) binding.candidate];
+    final restore = probes.health.needsLoad;
+    final candidates = restore ? [for (final b in probes.order) b.candidate] : _rank();
     final selection = SourceSelectionPolicy(identity: IdentityResolutionEngine(const <IdentityOverride>[]));
     final unloadBarrier = request.awaitUnloadBarrier;
     return openStreamWithBudget(
       lifecycle: request.lifecycle,
+      rankedCandidates: restore ? probes.health.load().then((_) => _rank()) : null,
       intent: StreamOpenIntent(
         episode: request.episode,
         candidates: candidates,
@@ -242,7 +253,9 @@ final class _OpenState {
       StreamResolutionMode? mode = prepared == null ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
       while (mode != null && !cancellation.isCancelled) {
         if (!await b.resolution!.resumeStaticResolution()) break;
-        if (mode == StreamResolutionMode.automatic) probes.announce(b, '静态解析');
+        if (mode == StreamResolutionMode.automatic && (!b.rule.requiresWebview || request.webViewSniffer == null)) {
+          probes.announce(b, '静态解析');
+        }
         b.fastPath = b.rule.preferHttpApi && mode != StreamResolutionMode.staticOnly ? 'httpApi' : 'none';
         if (mode != StreamResolutionMode.staticOnly) b.sniff.start();
         final result = mode == StreamResolutionMode.staticOnly

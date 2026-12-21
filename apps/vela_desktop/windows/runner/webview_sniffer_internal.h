@@ -61,6 +61,9 @@ inline constexpr UINT_PTR kCookieTimerId = 0x5B04;
 inline constexpr UINT kWarmIdleMs = 60000;
 inline constexpr UINT kPollIntervalMs = 400;
 inline constexpr UINT kPendingMediaFallbackMs = 800;
+inline constexpr UINT kVerifiedMediaGraceMs = 500;
+inline constexpr UINT kShortMediaFallbackMs = 3000;
+static_assert(kVerifiedMediaGraceMs < kPendingMediaFallbackMs);
 inline constexpr UINT kCookieFetchTimeoutMs = 450;
 inline constexpr UINT kChallengeResumeTimeoutMs = 8000;
 inline constexpr int kDefaultSniffTimeoutMs = 30000;
@@ -273,6 +276,7 @@ struct WebViewSnifferHost::Impl {
     bool waiting_for_response = false;
     bool pending_media_active = false;
     bool pending_media_timer_active = false;
+    ULONGLONG short_media_deadline = 0;
     struct Candidate {
       std::wstring url;
       MediaMatch match;
