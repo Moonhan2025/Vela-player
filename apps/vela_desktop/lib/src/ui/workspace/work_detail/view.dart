@@ -126,7 +126,7 @@ class WorkDetailViewState extends WorkChaptersState {
         resolveProxyForTesting: pool.resolveProxyForTesting,
         httpRequestTimeout: pool.requestTimeout,
       );
-    });
+    }, workId: model.workId);
   }
 
   @override

@@ -375,6 +375,7 @@ extension _MediaOpen on PlaybackSession {
     await tracks.prepareSubtitlePresentation(item, generation);
     if (!isCurrent(generation)) return null;
     if (sourceContext?.isCurrentOperation() == false) return null;
+    if (item.kind == MediaSourceKind.communityExtension) streamSessionBinding.onBackendOpen(generation);
     await playerBackend.open(request);
     if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
     final playbackError = _backendOpeningError;

@@ -58,10 +58,10 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.onWebViewSessionEnded,
     this.healthStore,
     this.catalogCache,
-    this.isHttpApiRule,
     this.prefetcher,
     super.next,
-  }) : _interactiveBudget = budgetConfig,
+  }) : originalRules = List.unmodifiable(rules),
+       _interactiveBudget = budgetConfig,
        super(
          budgetConfig: (manualRuleId?.trim().isEmpty ?? true) && rules.length == 1 && rules.single.requiresWebview
              ? budgetConfig.forAutomaticWebView()
@@ -93,7 +93,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   final void Function(String sessionId)? onWebViewSessionEnded;
   final StreamSourceHealthStore? healthStore;
   final StreamCatalogCache? catalogCache;
-  final bool Function(CompiledStreamRule)? isHttpApiRule;
+  final List<CompiledStreamRule> originalRules;
   final StreamNextEpisodePrefetcher? prefetcher;
 }
 
@@ -106,6 +106,10 @@ final class RuleCandidate extends StreamProbeSource {
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
   StreamOpenTaskControl? directory, resolution;
   bool catalogHit = false;
+  StreamProbeSource? catalogSource;
+  bool headerCacheHit = false;
+  String fastPath = 'none';
+  int? frameAtMs, openedAtMs;
   final admitted = Completer<void>(), issued = Completer<void>();
   final failedMedia = <Uri>{};
   Uri? media;

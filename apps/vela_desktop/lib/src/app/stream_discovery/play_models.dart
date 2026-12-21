@@ -76,7 +76,9 @@ typedef StreamPlayRecoveryCallback = Future<StreamPlayAssetEvidence?> Function(S
 
 @immutable
 final class StreamPlayIssuedLease {
-  const StreamPlayIssuedLease({required this.uri, required this.release, this.evidence});
+  const StreamPlayIssuedLease({required this.uri, required this.release, this.evidence, this.headerCacheHit = false});
+
+  final bool headerCacheHit;
 
   final Uri uri;
   final StreamPlayRelease release;
@@ -91,10 +93,14 @@ final class StreamPlayOpenHandoff {
     required this.request,
     required this.release,
     this.beginPlayerOpen,
+    this.onBackendOpen,
+    this.onFirstFrame,
   });
 
   /// Invoked after identity/version checks, directly before opening the player.
   final bool Function()? beginPlayerOpen;
+  final VoidCallback? onBackendOpen;
+  final VoidCallback? onFirstFrame;
   final StreamIdentity identity;
   final SourceItemRef source;
   final MediaOpenRequest request;
@@ -173,12 +179,28 @@ final class StreamStartupTimingRecord {
     required this.leaseMs,
     required this.totalMs,
     required this.succeeded,
+    this.searchMs = -1,
+    this.firstFrameMs = -1,
+    this.catalogCacheHit = false,
+    this.queryFallbackTier = -1,
+    this.fastPathKind = 'none',
+    this.raceWinnerIndex = -1,
+    this.leaseHeaderCacheHit = false,
     this.sniffCode,
     this.failureCode,
   });
 
   final String ruleId;
   final bool preloadedHit;
+  final int searchMs;
+  /// Backend open to the first generation-verified video output sample.
+  /// A successful handoff without an observed sample still reports -1.
+  final int firstFrameMs;
+  final bool catalogCacheHit;
+  final int queryFallbackTier;
+  final String fastPathKind;
+  final int raceWinnerIndex;
+  final bool leaseHeaderCacheHit;
   final int chapterMs;
   final int sniffMs;
   final int leaseMs;
@@ -190,6 +212,13 @@ final class StreamStartupTimingRecord {
   @override
   String toString() =>
       'StreamStartupTimingRecord(ruleId: $ruleId, preloadedHit: $preloadedHit, '
+      'searchMs: $searchMs, '
+      'firstFrameMs: $firstFrameMs, '
+      'catalogCacheHit: $catalogCacheHit, '
+      'queryFallbackTier: $queryFallbackTier, '
+      'fastPathKind: $fastPathKind, '
+      'raceWinnerIndex: $raceWinnerIndex, '
+      'leaseHeaderCacheHit: $leaseHeaderCacheHit, '
       'chapterMs: $chapterMs, sniffMs: $sniffMs, leaseMs: $leaseMs, '
       'totalMs: $totalMs, succeeded: $succeeded, '
       'sniffCode: $sniffCode, failureCode: $failureCode)';

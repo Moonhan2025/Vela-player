@@ -221,6 +221,7 @@ final class StreamEpisodeProbe {
       chapterSelection: selection,
       preloadedHit: match.preloadedHit,
       chapterMs: match.chapterMs,
+      queryFallbackTier: match.queryFallbackTier,
       fallbackChapterSelections: remaining.toList(),
       sourceRef: _buildSourceRef(
         rule: match.rule,
@@ -412,6 +413,9 @@ base class StreamProbeSource {
   late final Set<String> approvedHosts = _ruleApprovedHosts(rule);
   late final StreamRuleHttpSession session;
   final chapter = Stopwatch();
+  final search = Stopwatch();
+  int queryTier = -1;
+  bool fetchedSearch = false, fetchedChapter = false;
 }
 
 final class StreamRuleHttpSession {
@@ -574,6 +578,7 @@ final class StreamEpisodeProbeMatch {
     this.fallbackChapterSelections = const <StreamRuleChapterSelection>[],
     this.preloadedHit = false,
     this.chapterMs = 0,
+    this.queryFallbackTier = -1,
   });
 
   final CompiledStreamRule rule;
@@ -586,6 +591,7 @@ final class StreamEpisodeProbeMatch {
   final List<StreamRuleChapterSelection> fallbackChapterSelections;
   final bool preloadedHit;
   final int chapterMs;
+  final int queryFallbackTier;
 }
 
 final class _SelectedWorkMatch {
@@ -796,6 +802,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final seen = <String>{};
     final lockedItem = hasLockedWork ? request.manualWorkItem : null;
     final preload = lockedItem != null && (lockedItem.url != null || (lockedItem.source ?? '').trim().isNotEmpty);
+    if (!preload) binding.search.start();
     final aliases = hasLockedWork ? [lockedKeyword] : StreamSearchQueryPlanner.fromAliases(request.work.aliases);
     if (aliases.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
@@ -874,7 +881,16 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         for (final choice in choices) {
           if (cancellation.isCancelled || seen.length >= 3) break;
           if (!seen.add([choice.item.id, choice.item.source, choice.item.url, choice.item.name].join('|'))) continue;
-          final found = await _chapters(binding, cancellation, choice, preload, timeout);
+          binding.search.stop();
+          binding.queryTier = aliases is StreamSearchQueryPlan ? aliases.steps[i].tier : -1;
+          binding.chapter.start();
+          final StreamEpisodeProbeOutcome found;
+          try {
+            found = await _chapters(binding, cancellation, choice, preload, timeout);
+          } finally {
+            binding.chapter.stop();
+          }
+          if (found.match == null && !preload) binding.search.start();
           if (found.match != null) return found;
           remember(found.probe);
         }
@@ -952,7 +968,6 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final rule = binding.rule;
     const adapter = StreamRuleAdapter();
     final selected = workMatch.item;
-    final chapterWatch = binding.chapter..start();
     final StreamRuleTransportRequest chapterRequest;
     try {
       chapterRequest = adapter.buildChapterRequest(
@@ -1010,8 +1025,6 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         } catch (_) {}
       }
     }
-    chapterWatch.stop();
-    final chapterMs = chapterWatch.elapsedMilliseconds;
     if (roads.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.wrongEpisode));
     }
@@ -1105,7 +1118,8 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         sourceRef: sourceRef,
         fallbackChapterSelections: fallbackChapterSelections,
         preloadedHit: preloadedHit,
-        chapterMs: chapterMs,
+        chapterMs: binding.chapter.elapsedMilliseconds,
+        queryFallbackTier: binding.queryTier,
       ),
     );
   }

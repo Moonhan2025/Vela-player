@@ -343,7 +343,9 @@ typedef WebViewChallengeCallback = FutureOr<void> Function(
 
 /// Owns queue admission and timeout cancellation after admission.
 abstract interface class BudgetedWebViewSniffer
-    implements StreamWebViewSniffer {}
+    implements StreamWebViewSniffer {
+  bool get fastStart;
+}
 
 abstract class StreamWebViewSniffer {
   Stream<WebViewChallengeEvent> get challengeRequired =>

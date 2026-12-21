@@ -35,11 +35,11 @@ HttpBangumiSearchClient bangumi(Object Function(http.Request) reply) =>
       ),
     );
 
-CompiledStreamRule source(String name, {bool web = false}) => fixtureCompile(
+CompiledStreamRule source(String name, {bool web = false, bool api = false}) => fixtureCompile(
   fixtureRulePayload(
     name: name,
     baseUrl: 'https://$name.example.invalid',
-    extra: {'useWebview': web},
+    extra: {'useWebview': web, if (api) ...{'playMode': 'api', 'playApiConfig': {'url': '/api', 'urlPath': 'data.url'}}},
   ),
 );
 
@@ -48,6 +48,7 @@ StreamRuleHttpResult respond(StreamRuleTransportRequest r) => switch (r.stage) {
     fixtureSearchBody('Target Work S2', '/work'),
   ),
   StreamRuleStageKind.chapter => fixtureOk(fixturePlainSeasonChapterBody()),
+  _ when r.uri.path == '/api' => fixtureOk('{"data":{"url":"/real.mp4"}}'),
   _ => fixtureOk('<video src="/real.mp4"></video>'),
 };
 
@@ -305,18 +306,17 @@ void main() {
     },
   );
 
-  testWidgets('injected API rules race on the first turn', (tester) async {
+  testWidgets('validated API rules race on the first turn', (tester) async {
     final client = FakeRuleHttpClient(respond);
     final opened = <StreamPlayOpenHandoff>[];
     final leases = FakeLeaseFactory();
     final future = openStreamPlayRequest(
       StreamPlayRequest(
         lifecycle: StreamOpenLifecycle(),
-        rules: [source('web', web: true), source('api'), source('json')],
+        rules: [source('web', web: true), source('api', api: true), source('json', api: true)],
         work: fixtureWork(),
         episode: fixtureEpisode,
         httpClient: client,
-        isHttpApiRule: (r) => !r.requiresWebview,
         leaseFactory: leases.open,
         open: (h) async {
           opened.add(h);

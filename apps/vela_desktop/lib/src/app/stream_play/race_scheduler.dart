@@ -5,7 +5,6 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/remote/auth/stream_media_lease.dart';
 import '../../media/remote/auth/stream_range_lease.dart';
 import '../../media/remote/auth/stream_transport.dart';
-import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../stream_discovery/play_models.dart';
@@ -47,7 +46,7 @@ final class _OpenState {
     final manual = request.manualRuleId?.trim() ?? '';
     final rules = manual.isNotEmpty ? request.rules.where((r) => r.document.id == manual).toList() : request.rules.toList();
     if (manual.isEmpty) {
-      final api = rules.where(_isApi).toList();
+      final api = rules.where((r) => r.preferHttpApi).toList();
       rules.removeWhere(api.contains);
       rules.insertAll(0, api);
       if (prepared != null && rules.remove(prepared.match.rule)) rules.insert(0, prepared.match.rule);
@@ -76,11 +75,6 @@ final class _OpenState {
       probes.order.add(binding);
     }
   }
-
-  bool _isApi(CompiledStreamRule rule) =>
-      request.isHttpApiRule?.call(rule) ??
-      (rule.stages[StreamRuleStageKind.play]?.responseFormat == StreamRuleResponseFormat.api ||
-          (!rule.requiresWebview && rule.stages[StreamRuleStageKind.search]?.responseFormat == StreamRuleResponseFormat.api));
 
   final StreamPlayRequest request;
   final StreamProbeCoordinator probes;
@@ -161,7 +155,7 @@ final class _OpenState {
       probes.cancel(b);
     });
     final index = probes.order.indexOf(b);
-    if (index > 0 && !_isApi(b.rule) && !probes.order.first.rule.requiresWebview) {
+    if (index > 0 && !b.rule.preferHttpApi && !probes.order.first.rule.requiresWebview) {
       // A cached or fast incumbent gets a bounded lease head start. Never
       // queue behind a remote directory lookup or stagger HTTP APIs.
       final previous = probes.order[index - 1];
@@ -191,12 +185,14 @@ final class _OpenState {
               b.cancel,
               probes.catalog,
               control: control,
+              onSource: (source) => b.catalogSource = source,
               onHit: (hit) => b.catalogHit = hit,
             )
           : StreamEpisodeProbeOutcome.matched(b.cached!.match);
       if (control.cancelled || b.cancel.isCancelled) {
         return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
       }
+      if (b.cached != null) b.catalogHit = true;
       b.match = outcome.match;
       final match = b.match;
       final last = probes.catalog.winner(probes.workKey);
@@ -219,6 +215,7 @@ final class _OpenState {
             chapterSelection: preferred,
             sourceRef: match.sourceRef,
             chapterMs: match.chapterMs,
+            queryFallbackTier: match.queryFallbackTier,
             preloadedHit: match.preloadedHit,
             fallbackChapterSelections: [match.chapterSelection, ...match.fallbackChapterSelections.where((s) => s != preferred)],
           );
@@ -254,7 +251,8 @@ final class _OpenState {
       while (mode != null && !cancellation.isCancelled) {
         if (!await b.resolution!.resumeStaticResolution()) break;
         if (mode == StreamResolutionMode.automatic) probes.announce(b, '静态解析');
-        b.sniff.start();
+        b.fastPath = b.rule.preferHttpApi && mode != StreamResolutionMode.staticOnly ? 'httpApi' : 'none';
+        if (mode != StreamResolutionMode.staticOnly) b.sniff.start();
         final result = mode == StreamResolutionMode.staticOnly
             ? prepared!
             : await resolveStreamSelection(
@@ -320,6 +318,7 @@ final class _OpenState {
               break;
             }
             _leases.add(ownership);
+            b.headerCacheHit = issued.headerCacheHit;
             b.media = grant.mediaUri;
             b.ownership = ownership;
             final selected = probes.probeFor(b).selectRoad(match, selection);
@@ -385,7 +384,9 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
   if (diagnosticCode == 'challenge_window_closed') {
     return '人机验证未完成，请重试';
   }
-  if (status == StreamRuleResolutionStatus.timeout && diagnosticCode != null && diagnosticCode.startsWith('webview_timeout:iframe:')) {
+  if (status == StreamRuleResolutionStatus.timeout &&
+      diagnosticCode != null &&
+      diagnosticCode.startsWith('webview_timeout:iframe:')) {
     final depth = int.tryParse(diagnosticCode.substring('webview_timeout:iframe:'.length));
     if (depth != null && depth > 0) {
       return '嗅探超时（已跟进 $depth 层嵌套页）';
@@ -478,6 +479,7 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
         );
         return StreamPlayIssuedLease(
           uri: lease.manifestUri,
+          headerCacheHit: lease.headerCacheHit,
           release: () async {
             try {
               await lease.release();
@@ -500,6 +502,7 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
               );
         return StreamPlayIssuedLease(
           uri: lease.uri,
+          headerCacheHit: lease.headerCacheHit,
           evidence: evidence,
           release: () async {
             try {

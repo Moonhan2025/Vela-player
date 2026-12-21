@@ -13,6 +13,7 @@ import '../media/webview_media_sniffer.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_open_budget.dart';
 import 'stream_play_request.dart';
+import 'stream_play/probe_coordinator.dart' show StreamCatalogPreheat;
 import 'stream_next_episode_prefetcher.dart' show StreamPlayChapter;
 
 export 'stream_next_episode_prefetcher.dart'
@@ -604,6 +605,7 @@ final class StreamSessionBinding {
 
   void cancelPending() {
     if (_disposed) return;
+    StreamCatalogPreheat.cancelWork(_lastIntent?.workId);
     prefetcher?.cancel();
     _cancelActiveWebViewSession();
     _cancelledAttempt = _attemptSeq;
@@ -700,6 +702,13 @@ final class StreamSessionBinding {
     }
   }
 
+  void onBackendOpen(int generation) {
+    final pending = _pendingHandoff;
+    if (pending != null && !pending.aborted && pending.attempt == _attemptSeq && pending.generation == generation) {
+      pending.handoff.onBackendOpen?.call();
+    }
+  }
+
   Future<void> onVerifiedOutput(int generation) async {
     if (_disposed) return;
     final active = _activePlayback;
@@ -715,6 +724,7 @@ final class StreamSessionBinding {
       return;
     }
     active.confirmed = true;
+    pending?.handoff.onFirstFrame?.call();
     pending?.completeOutput(true);
     final ruleId = active.ruleId;
     final ruleVersion = active.ruleVersion;

@@ -140,9 +140,11 @@ final class StreamRangeLeaseManager {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.cancelled);
     }
     final fixedHeaders = _prepareFixedHeaders(sourceUri, headers);
+    var headerCacheHit = StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
     final probe = await _probe(
       sourceUri,
       fixedHeaders,
+      onRejected: () => headerCacheHit = false,
       cancellation: cancellation,
     );
     final metadata = probe.value.metadata;
@@ -190,6 +192,7 @@ final class StreamRangeLeaseManager {
       Map<String, String>.from(probe.headers),
       metadata,
       probe.value.bytes,
+      headerCacheHit,
       maxChunkBytes,
       maxFetchBytes,
       path,
@@ -321,13 +324,15 @@ final class StreamRangeLeaseManager {
   Future<({_RangeProbe value, Map<String, String> headers})> _probe(
     Uri sourceUri,
     Map<String, String> fixedHeaders, {
+    required void Function() onRejected,
     StreamRequestCancellation? cancellation,
   }) => StreamCdnHeaderPolicyCache.shared.negotiate(
     sourceUri, fixedHeaders,
     (headers) => _probeOnce(sourceUri, headers, cancellation: cancellation),
-    (e) => e is StreamRangeLeaseException &&
-        e.reason == StreamRangeLeaseError.upstreamRejected &&
-        cancellation?.isCancelled != true,
+    (e) {
+      onRejected();
+      return e is StreamRangeLeaseException && e.reason == StreamRangeLeaseError.upstreamRejected && cancellation?.isCancelled != true;
+    },
   );
 
   Future<_RangeProbe> _probeOnce(
@@ -407,6 +412,7 @@ final class StreamRangeLease {
     this._fixedHeaders,
     this._metadata,
     this._prefix,
+    this.headerCacheHit,
     this._maxChunkBytes,
     this._maxFetchBytes,
     this._path,
@@ -419,6 +425,7 @@ final class StreamRangeLease {
   Uri? _sourceUri;
   Map<String, String> _fixedHeaders;
   final _EntityMetadata _metadata;
+  final bool headerCacheHit;
   final Uint8List _prefix;
   final int _maxChunkBytes;
   final int _maxFetchBytes;

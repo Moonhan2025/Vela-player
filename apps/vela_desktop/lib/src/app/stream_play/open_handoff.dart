@@ -129,6 +129,13 @@ final class StreamPlayHandoff {
     }
     final handoff = StreamPlayOpenHandoff(
       beginPlayerOpen: control.beginPlayerOpen,
+      onBackendOpen: () {
+        binding.openedAtMs = probes.elapsedMs;
+        binding.frameAtMs = null;
+      },
+      onFirstFrame: () {
+        if (!control.cancelled && binding.openedAtMs != null) binding.frameAtMs ??= probes.elapsedMs;
+      },
       identity: payload.identity,
       source: payload.candidate,
       request: payload.mediaRequest,

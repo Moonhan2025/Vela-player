@@ -205,6 +205,7 @@ final class StreamMediaLease {
     this._server,
     this._port,
     this._manifestUri,
+    this.headerCacheHit,
     this._resources,
     this._headers,
     this._mediaOrigin,
@@ -216,6 +217,7 @@ final class StreamMediaLease {
     this._transport,
   );
 
+  final bool headerCacheHit;
   final HttpServer _server;
   final int _port;
   final Uri _manifestUri;
@@ -281,6 +283,7 @@ final class StreamMediaLease {
       publicCdn ? _safeMediaHeaders(headers) : _sanitizeCookieHeaders(headers),
     );
     HlsVodLoadResult loaded;
+    var headerCacheHit = StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
     // Playback accepts two nested masters. Respect stricter caller limits.
     final hlsLoader =
         loader ??
@@ -295,8 +298,10 @@ final class StreamMediaLease {
           );
       final result = await StreamCdnHeaderPolicyCache.shared.negotiate(
         sourceUri, effectiveHeaders, loadWith,
-        (e) => e is HlsFetchException && e.statusCode == 403 &&
-            cancellation?.isCancelled != true,
+        (e) {
+          headerCacheHit = false;
+          return e is HlsFetchException && e.statusCode == 403 && cancellation?.isCancelled != true;
+        },
       );
       loaded = result.value;
       effectiveHeaders = result.headers;
@@ -686,6 +691,7 @@ final class StreamMediaLease {
         server,
         port,
         manifestUri,
+        headerCacheHit,
         Map<String, _LeaseResource>.of(resources),
         effectiveHeaders,
         sourceUri.origin,
