@@ -50,7 +50,7 @@ class DanmuSearchService {
       );
       if (result.value == null) return null;
       for (final anime in result.value!) {
-        if (base(anime.animeTitle) != query) continue;
+        if (!DanmuSearchTerms.sameFullTitle(base(anime.animeTitle), query)) continue;
         final catalogue = '${anime.animeTitle} ${anime.typeDescription}';
         if (DanmuSearchTerms.special.hasMatch(catalogue) &&
             DanmuSearchTerms.specialKind(catalogue) != kind) {
@@ -116,6 +116,8 @@ class DanmuSearchService {
     int? movieYear,
     int? requestedYear,
     void Function(String)? observeRelease,
+    void Function()? onPartial,
+    int Function(DanmuAnimeSearchResult)? cataloguePriority,
     DanmuSearchContext? context,
     int? requiredLocalOrdinal,
     int? expectedSeason,
@@ -199,6 +201,7 @@ class DanmuSearchService {
               onPartial: (_) {
                 partial = true;
                 run?.incompleteSearch = true;
+                onPartial?.call();
               },
             );
             if (done) throw StateError('Alias no longer needed');
@@ -232,7 +235,8 @@ class DanmuSearchService {
             (requested.part != null && e.base == requested.base &&
                 (requested.season != null || RegExp(r'最终季|最終季|final season', caseSensitive: false).hasMatch(e.base)))))
         .toSet();
-    final split = !singleMovie && editions.length == 1 ? editions.single : null;
+    final split = singleMovie ? null : requested.part != null
+        ? requested : editions.length == 1 ? editions.single : null;
     final exactTitles = identities.map((t) => t.trim().toLowerCase()).toSet();
     final latinRoot = DanmuSearchTerms.latinSubtitleRoot(primary);
     // A file may name a later season by its translated subtitle rather
@@ -241,7 +245,13 @@ class DanmuSearchService {
     final confirmed = <String>{};
     if (!singleMovie && split == null && (expectedSeason ?? 0) > 1) {
       for (var i = 0; i < queries.length; i++) {
-        final parts = queries[i].title.toLowerCase().split(RegExp(r'[:：]'));
+        // Discovery strips separators. Recover the intact subtitle only from
+        // the identity that actually produced this keyword.
+        final keyword = queries[i].title.toLowerCase();
+        final original = exactTitles.where((t) =>
+            MediaTitleSanitizer.stripSearchDecorations(t) == keyword &&
+            DanmuSearchTerms.latinSubtitleRoot(t) != null).firstOrNull;
+        final parts = (original ?? keyword).split(RegExp(r'[:：]'));
         if (parts.length != 2 || !exactTitles.contains(parts.first.trim()) ||
             parts.last.trim().length < 4) {
           continue;
@@ -280,6 +290,7 @@ class DanmuSearchService {
         }
         if (!singleMovie &&
             (DanmuSearchTerms.nonTv(anime.animeTitle, anime.typeDescription) ||
+                !DanmuSearchTerms.compatibleEdition(primary, anime.animeTitle) ||
                 DanmuSearchTerms.unrequestedSequel(
                     anime.animeTitle, primary, expectedSeason))) {
           continue;
@@ -296,13 +307,16 @@ class DanmuSearchService {
           }
         } else if (split != null) {
           final e = DanmuSearchTerms.edition(name);
-          final sameSeason = e.base == split.base && e.season == split.season;
-          final exactPart = e.part == split.part && exactTitles.contains(name.toLowerCase());
+          final sameSeason = DanmuSearchTerms.sameFullTitle(e.base, split.base) &&
+              e.season == split.season;
+          final exactPart = e.part == split.part && e.season == split.season &&
+              identities.any((t) => DanmuSearchTerms.sameFullTitle(t, name));
           if (!(sameSeason || exactPart) || (e.part != null && e.part! > split.part!)) {
             continue;
           }
         } else if (queries[i].title == root &&
-            (name == root || !exactTitles.contains(name.toLowerCase()))) {
+            ![name, ...anime.aliases].any((alias) => identities.any((t) =>
+                t != root && DanmuSearchTerms.releaseKey(t) == DanmuSearchTerms.releaseKey(alias)))) {
           // A franchise hit alone cannot identify a sequel or special.
           continue;
         }
@@ -337,7 +351,7 @@ class DanmuSearchService {
     // A mirror may omit the year. Borrow aliases only when the exact
     // catalogue title has one known release across all returned feeds.
     final yearsByName = <String, Set<int>>{};
-    String canonical(String raw) => DanmuSearchTerms.cleanProviderTitle(raw).toLowerCase();
+    final canonical = DanmuSearchTerms.releaseKey;
     for (final entry in found) {
       final raw = entry.anime.animeTitle;
       final year = DanmuSearchTerms.featureYear(raw);
@@ -368,8 +382,7 @@ class DanmuSearchService {
             split != null || expectedSeason == null
         ? matched
         : matched.where((entry) {
-            final year = DanmuSearchTerms.featureYear(entry.anime.animeTitle);
-            return year == null || year == requestedYear ||
+            return DanmuSearchTerms.yearCompatible(entry.anime.animeTitle, requestedYear) ||
                 DanmuSearchTerms.seasonOf(entry.anime.animeTitle) < expectedSeason;
           }).toList(growable: false);
     // A catalogue flood must not start unlimited requests. Never infer an
@@ -377,7 +390,29 @@ class DanmuSearchService {
     final cache = episodeCache ?? <(String, String), List<DanmuEpisodeInfo>>{};
     final pool = <({DanmuServer server, DanmuAnimeSearchResult anime})>[];
     var available = 12 - cache.length;
-    for (final entry in candidates) {
+    // A flooded local catalogue can lose its preferred feed before scoring.
+    // Only promote within the first edition. Keep every year for the
+    // ambiguity check below, including releases beyond the request cap.
+    final ordered = candidates.toList();
+    if (cataloguePriority != null && ordered.isNotEmpty && ordered.length > available) {
+      final first = ordered.first;
+      final name = first.anime.animeTitle;
+      final slots = ordered.indexed.where((row) {
+        final hit = row.$2;
+        return hit.server == first.server &&
+            const {'localhost', '127.0.0.1', '::1'}.contains(Uri.tryParse(hit.server.url)?.host) &&
+            aliasYear(hit.anime.animeTitle) == aliasYear(name) &&
+            canonical(hit.anime.animeTitle) == canonical(name);
+      }).toList();
+      final ranked = slots.toList()..sort((a, b) {
+        final order = cataloguePriority(a.$2.anime).compareTo(cataloguePriority(b.$2.anime));
+        return order != 0 ? order : a.$1.compareTo(b.$1);
+      });
+      for (final (i, row) in slots.indexed) {
+        ordered[row.$1] = ranked[i].$2;
+      }
+    }
+    for (final entry in ordered) {
       final key = (entry.server.url, entry.anime.bangumiId);
       if (!cache.containsKey(key) && available-- <= 0) continue;
       pool.add(entry);
@@ -404,7 +439,7 @@ class DanmuSearchService {
     // season on peers that only return the canonical title.
     final aliasesByTitle = <(String, int?), Set<String>>{};
     for (final entry in pool) {
-      final title = DanmuSearchTerms.cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
+      final title = canonical(entry.anime.animeTitle);
       (aliasesByTitle[(title, aliasYear(entry.anime.animeTitle))] ??= {}).addAll(entry.anime.aliases);
     }
 
@@ -435,6 +470,7 @@ class DanmuSearchService {
           (timeout) => _transport.fetchEpisodesOn(
             entry.server,
             entry.anime.bangumiId,
+            expectedTitle: entry.anime.animeTitle,
             timeout: timeout,
           ),
           timedOutEndpoints: episodeTimeouts,
@@ -642,9 +678,8 @@ class DanmuSearchService {
       final rawName = pool[i].anime.animeTitle;
       final name = DanmuSearchTerms.cleanProviderTitle(rawName);
       final primary = DanmuSearchTerms.cleanProviderTitle(identities.firstOrNull ?? '');
-      final year = DanmuSearchTerms.featureYear(rawName);
-      if (year != null && requestedYear != null && year != requestedYear) continue;
-      final sameName = name.toLowerCase() == primary.toLowerCase();
+      if (!DanmuSearchTerms.yearCompatible(rawName, requestedYear)) continue;
+      final sameName = DanmuSearchTerms.sameFullTitle(name, primary);
       final merged = mergedRoot(i);
       if ((dual || localInput) && seasonRuns.entries.any((run) =>
           run.key < expectedSeason && run.value.length > 1)) {
@@ -685,7 +720,7 @@ class DanmuSearchService {
           catalogId: pool[i].anime.bangumiId,
           bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
           bangumiTitle: rawName,
-          aliases: aliasesByTitle[(name.toLowerCase(), aliasYear(rawName))]!.toList(growable: false),
+          aliases: aliasesByTitle[(canonical(rawName), aliasYear(rawName))]!.toList(growable: false),
           episodeNumber: episodeNumber,
           durationMs: ep.durationMs,
         ));
@@ -765,7 +800,7 @@ class DanmuSearchService {
           continue;
         }
         final key = '${pool[i].server.url}|${ep.episodeId}';
-        final aliases = aliasesByTitle[(name.toLowerCase(), aliasYear(rawName))]!.toList(growable: false);
+        final aliases = aliasesByTitle[(canonical(rawName), aliasYear(rawName))]!.toList(growable: false);
         final peer = singleMovie || direct != ep ? null : _courPeer(
           pool, episodesPerAnime, i, ep, episodeNumber, identities, aliases,
         );
@@ -785,7 +820,7 @@ class DanmuSearchService {
             server: pool[i].server,
             episodeId: ep.episodeId,
             providerEpisodeNumber: ep.parsedEpisodeNumber,
-            mappedOrdinal: dual,
+            mappedOrdinal: dual || ep == local,
             confirmedLocalized: name == localized,
             provider: pool[i].anime.source,
             posterHintUrl: pool[i].anime.posterHintUrl,
@@ -966,7 +1001,9 @@ class DanmuSearchService {
         hits.addAll(fresh);
         _emitBatch(target, fresh, onPartialResults);
         if (!partial && batch.any((hit) => DanmuSearchTerms.manualMatch(
-            trimmed, hit.animeTitle, hit.typeDescription))) {
+            trimmed, hit.animeTitle, hit.typeDescription) ||
+            (query == null && word == DanmuSearchTerms.subtitleRoot(trimmed) &&
+                DanmuSearchTerms.sameFullTitle(word, DanmuSearchTerms.baseTitleOf(hit.animeTitle))))) {
           break;
         }
       }

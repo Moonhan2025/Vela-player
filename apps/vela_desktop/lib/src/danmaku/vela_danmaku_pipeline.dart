@@ -482,8 +482,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       if (_subjectId != null && subject != null && subject != _subjectId) return false;
       if (_releaseYear != null && year != null && year != _releaseYear) return false;
     }
-    final year = DanmuSearchTerms.featureYear(body.bangumiTitle ?? body.label.split(' · ').first);
-    return year == null || _releaseYear == null || year == _releaseYear;
+    return DanmuSearchTerms.yearCompatible(
+        body.bangumiTitle ?? body.label.split(' · ').first, _releaseYear);
   }
 
   Future<void> invalidateRemoteArchives({

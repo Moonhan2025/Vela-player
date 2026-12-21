@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/danmaku_session_coordinator.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
@@ -79,6 +82,36 @@ class _Archive implements OfflineDanmakuArchive {
   Future<Uint8List?> read(OfflineDanmakuIndexEntry entry) async => null;
   @override
   Future<void> remove(DanmakuBindingKey episode, String sourceId) async {}
+}
+
+// Only bypass process startup. Exercise the actual client, matcher, session
+// and archive path with the two catalogue formats emitted by the sidecar.
+class _ManagedClient extends DanmuApiSidecarClient {
+  _ManagedClient() : super(
+    baseEndpoint: 'http://localhost',
+    launcherPath: 'managed',
+    parentEnvironmentOverride: const {},
+    httpClient: MockClient((request) async {
+      final path = request.url.path;
+      final id = int.tryParse(request.url.pathSegments.last);
+      final data = path.contains('/search/') ? {
+        'animes': [
+          {'animeId': 1, 'animeTitle': '至高之力(2026)【动漫】from bahamut'},
+          {'animeId': 2, 'animeTitle': '至高之力(2026)【TV动画】from dandan'},
+        ],
+      } : path.contains('/bangumi/') ? {
+        'bangumi': {'episodes': [
+          {'episodeId': id, 'episodeNumber': 1, 'episodeTitle':
+              id == 1 ? '【bahamut】 第1集' : '【dandan】 第1话'},
+        ]},
+      } : {
+        'comments': [for (var i = 0; i < 300; i++) {'p': '$i,1,16777215', 'm': 'line-$i'}],
+      };
+      return http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
+    }),
+  );
+  @override
+  Future<bool> ensureSidecarAvailable() async => true;
 }
 
 class _Client extends DanmuApiSidecarClient {
@@ -217,6 +250,58 @@ class _BindingPipeline extends VelaDanmakuPipeline {
 }
 
 void main() {
+  for (final online in [false, true]) {
+    test('managed consensus binds and archives Dandan (online=$online)', () async {
+      final temp = await Directory.systemTemp.createTemp('vela_consensus_');
+      addTearDown(() => temp.delete(recursive: true));
+      final archive = _Archive();
+      final client = _ManagedClient();
+      addTearDown(client.dispose);
+      final pipeline = VelaDanmakuPipeline(sidecarClient: client,
+          offlineArchive: archive, userDanmakuDir: temp.path);
+      addTearDown(pipeline.dispose);
+      final cache = InMemoryDanmakuBindingCacheStore();
+      const identity = MediaEpisodeIdentity(
+        series: MediaIdentity(canonicalId: 'series', title: '至高之力'),
+        episodeKey: 's01e01', episodeIndex: 1, episodeNumber: 1,
+      );
+      final item = MediaItem(
+        id: 'ep1', providerId: online ? 'stream' : 'local',
+        kind: online ? MediaSourceKind.communityExtension : MediaSourceKind.localFile,
+        locator: online ? 'vela-stream://series/1' : '${temp.path}/至高之力 S01E01.mkv',
+        displayTitle: '至高之力【第1集】',
+        episodeIdentity: identity,
+        metadata: const {'year': '2026', 'seasonNumber': '1', 'seasonEpisodeNumber': '1'},
+      );
+      final toasts = <String>[];
+      final session = DanmakuSessionCoordinator(
+        danmakuPipeline: pipeline,
+        mediaProvider: LocalFileMediaSourceProvider(
+          historyStore: LocalWatchHistoryStore(persistToDisk: false)),
+        bindingCache: cache,
+        autoLoad: DanmakuAutoLoadCoordinator(bindingCache: cache),
+        readSession: () => (generation: 1, item: item, identity: identity,
+          playback: const PlaybackState(status: PlaybackStatus.playing), visible: true),
+        readDisplayInfo: (_, _) => null,
+        readInterpolatedPosition: () => Duration.zero,
+        seekTo: (_) async {},
+        publishToast: (text, {subtitle, kind = VelaToastKind.info}) => toasts.add(text),
+        onChanged: () {},
+        persistToDisk: false,
+      );
+      addTearDown(session.dispose);
+      session.loadForCurrent(item, 1);
+      for (var i = 0; i < 100 && archive.writes.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(pipeline.lastMatchedEpisodeId, 2);
+      expect(archive.writes, isNotEmpty);
+      expect(cache.get(archive.writes.first)?.episodeId, 2);
+      expect(cache.getSeries('series')?.catalogId, '2');
+      expect(toasts.join(), isNot(contains('待确认')));
+    });
+  }
+
   group('binding and late remote work', () {
     const key = DanmakuBindingKey(
       mediaCanonicalId: 'series',

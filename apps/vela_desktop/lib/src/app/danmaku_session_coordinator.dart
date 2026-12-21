@@ -1136,8 +1136,7 @@ class DanmakuSessionCoordinator {
         (binding.partNumber != null && binding.partNumber != titles.part)) {
       return null;
     }
-    final year = DanmuSearchTerms.featureYear(binding.bangumiTitle);
-    if (!binding.isManual && year != null && titles.year != null && year != titles.year) {
+    if (!binding.isManual && !DanmuSearchTerms.yearCompatible(binding.bangumiTitle, titles.year)) {
       return null;
     }
     return binding;
@@ -1829,10 +1828,10 @@ class DanmakuSessionCoordinator {
       await bindingStore.load();
       if (!canStart()) return;
       final existing = bindingStore.confirmed(bindingKey);
-      final year = DanmuSearchTerms.featureYear(existing?.label.split(' · ').first ?? '');
       if (existing != null && !existing.isManual &&
           (bindingStore.conflictsWithSubject(bindingKey, _subject(identity.series)) ||
-              (year != null && context.year != null && year != context.year))) {
+              !DanmuSearchTerms.yearCompatible(
+                existing.bangumiTitle ?? existing.label.split(' · ').first, context.year))) {
         await bindingStore.remove(bindingKey);
         if (!canStart()) return;
         final oldSeries = _seriesBindingStore?.getSeries(DanmakuSeriesBinding.scopedKey(
@@ -2684,10 +2683,9 @@ class DanmakuSessionCoordinator {
       final active = pipeline.activeRemotePool;
       if (active == null) return; // direct links and local imports
       final raw = active.bangumiTitle ?? active.label.split(' · ').first;
-      final year = DanmuSearchTerms.featureYear(raw);
       final oldSubject = previous == null ? null : _subject(previous.series);
       final newSubject = info.bangumiSubjectId;
-      final conflict = (year != null && context.year != null && year != context.year) ||
+      final conflict = !DanmuSearchTerms.yearCompatible(raw, context.year) ||
           (newSubject != null && oldSubject != null && newSubject != oldSubject) ||
           (newSubject != null && active.bangumiTitle != null &&
               !_extraTitlesFromDisplayInfo(info).any((title) => DanmuSearchTerms.similarTitle(

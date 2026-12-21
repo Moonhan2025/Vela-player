@@ -461,6 +461,12 @@ abstract final class MediaTitleSanitizer {
   static String normalizeTitleSymbols(String title) =>
       toHalfWidth(title).replaceAllMapped(_romanGlyph, _expandRoman);
 
+  static final _decoration = RegExp(r'[\s〜～~☆★♪♥・：:—–「」『』]+');
+
+  /// For discovery only. Keep the original title for edition checks.
+  static String stripSearchDecorations(String title) =>
+      title.replaceAll(_decoration, ' ').trim();
+
   static bool hasMovieHint(String raw) => _movie.hasMatch(toHalfWidth(raw));
 
   /// For grouping within a caller-selected scope only, never an identity key.

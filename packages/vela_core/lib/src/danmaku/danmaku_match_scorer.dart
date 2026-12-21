@@ -161,13 +161,31 @@ abstract final class DanmakuMatchScorer {
   );
 
   static int? partOf(String raw) {
-    final match = _part.firstMatch(raw);
+    final match = _part.firstMatch(toHalfWidth(raw));
     return match == null ? null : int.tryParse(match[1] ?? match[2]!);
+  }
+
+  // Keep parts in the title comparison, but never read 第2部分 as season 2.
+  // Limit bare sequels to a single trailing digit on a named work. Numeric
+  // titles, years, version numbers and e.g. "Part 2" are not season hints.
+  static final _bareSequel = RegExp(
+    r'(?<!season)(?<!\bs)(?:(?<=[\u3400-\u9fff\u3040-\u30ff])|(?<=\p{L})\s+)([2-9])$',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static final _finalSeason = RegExp(r'\b(?:the\s+)?final\s+season\b', caseSensitive: false);
+
+  static String normalizeEditionTokens(String raw) {
+    final title = toHalfWidth(raw).trim()
+        .replaceAll(_finalSeason, '最终季')
+        .replaceAllMapped(_part, (m) => ' Part${m[1] ?? m[2]}');
+    return title.replaceFirstMapped(_bareSequel, (m) => ' S${m[1]}');
   }
 
   static const _highConfidence = 0.82;
   static final _season = RegExp(
-    r'第\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*[季期部]'
+    r'第\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:季|期|部(?!分))'
     r'|(?:^|[^a-z0-9])(?:season\s*|s\s*)([0-9]{1,2}|[ivx]{1,6})(?![a-z0-9])'
     r'|(?:^|[^a-z0-9])(\d{1,2})(?:st|nd|rd|th)\s+season(?![a-z0-9])'
     r'|(?:^|[\s\p{Ps}\-])([ivx]{2,6})[\s\p{Pe}]*$',
@@ -294,7 +312,7 @@ abstract final class DanmakuMatchScorer {
 
   static ({String title, int? season}) _normalizeTitle(String raw) {
     var title = DanmakuTextConverter.convert(
-      toHalfWidth(raw), DanmakuScriptMode.toSimplified,
+      normalizeEditionTokens(raw), DanmakuScriptMode.toSimplified,
     ).toLowerCase();
     title = title.replaceAllMapped(_romanNumerals, (match) {
       final number = (match[0]!.codeUnitAt(0) - 0x2160) % 16 + 1;

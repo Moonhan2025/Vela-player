@@ -15,12 +15,11 @@ final class StreamSearchQueryPlan extends UnmodifiableListView<String> {
 }
 
 abstract final class StreamSearchQueryPlanner {
-  static final _decoration = RegExp(r'[\s〜～~☆★♪♥・：:—–「」『』]+');
   static final _punctuation = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
   static final _letter = RegExp(r'\p{L}', unicode: true);
 
   static String sanitize(String title) =>
-      title.replaceAll(_decoration, ' ').trim();
+      MediaTitleSanitizer.stripSearchDecorations(title);
 
   static StreamSearchQueryPlan plan({
     required String title,

@@ -251,6 +251,25 @@ void main() {
       expect(otherEpisode.explanation, contains('episode=conflict'));
     });
 
+    test('part is independent of season and trailing sequel numbers', () {
+      for (final (query, hit) in [
+        ('魔法之旅 第2部分', '魔法之旅 Part.2'),
+        ('魔法之旅 第二季 Part 2', '魔法之旅 S2 第2部分'),
+        ('魔法之旅2', '魔法之旅Ⅱ'),
+        ('魔法之旅 3', '魔法之旅 第三季'),
+      ]) {
+        final score = DanmakuMatchScorer.score(input.copyWith(
+          queryTitle: query, candidateTitle: hit, candidateDurationMs: null,
+        ));
+        expect(score.titleScore, 1, reason: query);
+        expect(score.isHighConfidence, isTrue);
+      }
+      expect(DanmakuMatchScorer.score(input.copyWith(
+        queryTitle: '魔法之旅2', candidateTitle: '魔法之旅Ⅲ',
+        queryAliases: ['魔法之旅3'], hasHashMatch: true,
+      )).isHighConfidence, isFalse);
+    });
+
     test('hash boosts a match and clamps source and total scores', () {
       final hashed = DanmakuMatchScorer.score(input.copyWith(
         candidateEpisode: null, candidateDurationMs: null, hasHashMatch: true,
