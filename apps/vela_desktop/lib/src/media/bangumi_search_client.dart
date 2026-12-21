@@ -193,6 +193,33 @@ class BangumiSubjectTag {
   final int count;
 }
 
+/// Search-only metadata stays on the desktop side of the title contract.
+/// Keeping it separate prevents tags from becoming identity/search aliases.
+final class _TaggedSubject extends BangumiSubjectCandidate {
+  _TaggedSubject(BangumiSubjectCandidate item, this.seriesTags)
+    : super(
+        id: item.id, name: item.name, nameCn: item.nameCn, type: item.type,
+        episodeCount: item.episodeCount, aliases: item.aliases,
+        coverUrl: item.coverUrl, score: item.score, rank: item.rank,
+      );
+
+  final Set<String> seriesTags;
+}
+
+extension BangumiSearchMetadata on BangumiSubjectCandidate {
+  Set<String> get seriesTags => switch (this) {
+    _TaggedSubject(:final seriesTags) => seriesTags,
+    _ => const {},
+  };
+}
+
+BangumiSubjectCandidate _mergeSearchItem(BangumiSubjectCandidate item, BangumiSubjectCandidate? previous) {
+  if (previous == null) return item;
+  final merged = mergeBangumiAliases(item, previous);
+  final tags = {...item.seriesTags, ...previous.seriesTags};
+  return tags.isEmpty ? merged : _TaggedSubject(merged, Set.unmodifiable(tags));
+}
+
 /// Collection statistics from Bangumi `/v0/subjects/{id}`.
 class BangumiSubjectCollectionStats {
   const BangumiSubjectCollectionStats({
@@ -233,7 +260,16 @@ class BangumiSubjectDetail {
   final String nameCn;
   final String platform;
   final List<String> aliases;
-  bool get isMovie => const {'剧场版', '劇場版', '电影', '電影', 'movie'}.contains(platform.toLowerCase());
+  static bool _movieLabel(String value) =>
+      const {'剧场版', '劇場版', '电影版', '電影版', '电影', '電影', '映画', 'movie'}.contains(value.trim().toLowerCase());
+
+  bool get isMovie =>
+      eps <= 1 &&
+      (_movieLabel(platform) ||
+          tags.any((tag) => _movieLabel(tag.name)) ||
+          MediaTitleSanitizer.hasMovieHint(name) ||
+          MediaTitleSanitizer.hasMovieHint(nameCn));
+
   final String summary;
   final String date;
   final int eps;
@@ -309,6 +345,10 @@ class BangumiSubjectDetail {
     final tagsRaw = raw['tags'];
     if (tagsRaw is List<Object?>) {
       for (final item in tagsRaw) {
+        if (item is String && item.trim().isNotEmpty) {
+          tags.add(BangumiSubjectTag(name: item.trim(), count: 0));
+          continue;
+        }
         if (item is! Map<Object?, Object?>) continue;
         final tagName = item['name'] is String
             ? (item['name']! as String).trim()
@@ -1211,7 +1251,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (rows is! List) return page;
       final byId = <int, BangumiSubjectCandidate>{};
       for (final item in page.items) {
-        byId[item.id] = mergeBangumiAliases(item, byId[item.id]);
+        byId[item.id] = _mergeSearchItem(item, byId[item.id]);
       }
       for (final row in rows.whereType<Map<Object?, Object?>>()) {
         if (row['type'] != 2 ||
@@ -1227,7 +1267,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         }
         final item = _parseCandidate(row);
         if (item == null || (item.name.trim().isEmpty && item.nameCn.isEmpty)) continue;
-        byId[item.id] = mergeBangumiAliases(byId[item.id] ?? item, item);
+        byId[item.id] = _mergeSearchItem(byId[item.id] ?? item, item);
       }
       return BangumiSubjectPage(
         items: List.unmodifiable(byId.values),
@@ -1786,7 +1826,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final topRank = raw['rank'];
       if (topRank is int && topRank > 0) rank = topRank;
     }
-    return BangumiSubjectCandidate(
+    final candidate = BangumiSubjectCandidate(
       id: id,
       name: name,
       nameCn: nameCn,
@@ -1797,6 +1837,18 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       score: score,
       rank: rank,
     );
+    final series = <String>{};
+    for (final key in const ['tags', 'meta_tags', 'metaTags']) {
+      final values = raw[key];
+      if (values is! List) continue;
+      for (final entry in values) {
+        final value = entry is Map ? entry['name'] : entry;
+        if (value is! String) continue;
+        final tag = value.trim();
+        if (tag.length > 2 && tag.endsWith('系列')) series.add(tag);
+      }
+    }
+    return series.isEmpty ? candidate : _TaggedSubject(candidate, Set.unmodifiable(series));
   }
 
   static const _stillEvidenceVersion = 3;

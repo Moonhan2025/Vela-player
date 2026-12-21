@@ -84,12 +84,33 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   final _showUnrelated = <String>{};
   final _rankings = Expando<List<StreamSearchMatch>>();
 
-  late final _target =
-      widget.target ??
-      StreamEpisodeQuery(
-        aliases: [widget.workTitle, ...widget.keywords],
-        year: widget.workYear,
-      );
+  late final _target = _searchTarget();
+
+  StreamEpisodeQuery _searchTarget() {
+    final work = widget.target;
+    final aliases = expandStreamWorkAliases([
+      if (work == null) widget.workTitle,
+      ...?work?.aliases,
+      ...widget.keywords,
+    ], seasonNumber: work?.seasonNumber);
+    final movie = work == null && MediaTitleSanitizer.hasMovieHint(widget.workTitle);
+    return StreamEpisodeQuery(
+      aliases: aliases,
+      primaryTitle: work?.primaryTitle,
+      year: work?.year ?? widget.workYear,
+      seasonNumber: work?.seasonNumber ?? streamNamedSeason(aliases),
+      partNumber: work?.partNumber,
+      kind: work?.kind ?? (movie ? StreamEpisodeKind.movie : StreamEpisodeKind.episode),
+      singleFeature: work?.singleFeature ?? movie,
+    );
+  }
+
+  List<String> get _defaultKeywords => {
+    _original,
+    ...AnimeAliasCatalog.aliasesFor(_original, seasonNumber: _target.seasonNumber),
+    ...widget.keywords,
+    ..._target.aliases,
+  }.toList();
 
   List<StreamSearchMatch> _ranked(StreamSourceProbeUpdate update) =>
       _rankings[update] ??=
@@ -152,7 +173,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     super.initState();
     _preferredRuleId = widget.preferredRuleId;
     _searchController = TextEditingController(text: _original);
-    _activeKeywords = List<String>.of(widget.keywords);
+    _activeKeywords = _defaultKeywords;
     final cached = widget.initialCachedResults;
     if (cached != null && _cacheCoversRules(cached)) {
       for (var i = 0; i < widget.rules.length; i++) {
@@ -180,7 +201,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     if (trimmed.isEmpty || trimmed == _original) {
       _searchController.text = _original;
       _usingManualQuery = false;
-      _activeKeywords = List<String>.of(widget.keywords);
+      _activeKeywords = _defaultKeywords;
     } else {
       _usingManualQuery = true;
       _activeKeywords = <String>[trimmed];

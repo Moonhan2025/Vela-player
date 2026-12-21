@@ -40,7 +40,7 @@ final class StreamEpisodeQuery {
     this.partNumber,
     this.mergedEpisodeNumber,
     this.numberingConfirmed = false,
-    this.singleFeature = false,
+    this._singleFeature,
     this.confirmedSpecialSort = false,
     this.primaryTitle,
     this.kind = StreamEpisodeKind.episode,
@@ -57,7 +57,11 @@ final class StreamEpisodeQuery {
   final int? seasonNumber;
   final int? partNumber;
   final String? primaryTitle;
-  final bool singleFeature;
+  final bool? _singleFeature;
+
+  // The detail view and history send unnumbered movies. Playback can
+  // explicitly override this with its complete episode count.
+  bool get singleFeature => _singleFeature ?? (kind == StreamEpisodeKind.movie && episodeNumber == null);
   final bool confirmedSpecialSort;
   // Only supplied by an explicit catalogue anchor or a user selection.
   final int? mergedEpisodeNumber;
@@ -76,11 +80,42 @@ final class StreamEpisodeQuery {
   final int? year;
 }
 
-int? _inferSeason(List<String> aliases) {
+int? _inferSeason(Iterable<String> aliases) {
   return _unique({for (final a in aliases) ...tokens.extractExplicitStreamSeasonNumbers(a)});
 }
 
 int? _unique(Set<int> values) => values.length == 1 ? values.single : null;
+
+int? streamNamedSeason(Iterable<String> titles) =>
+    _unique({for (final title in titles) ?AnimeAliasCatalog.seasonNumberFor(title)});
+
+/// Keep the originals for year, edition and conflicting season checks.
+List<String> expandStreamWorkAliases(Iterable<String> titles, {int? seasonNumber}) {
+  final names = titles.map((s) => s.trim()).where((s) => s.isNotEmpty).toSet();
+  final seasons = {
+    ?seasonNumber,
+    ?streamNamedSeason(names),
+    ...names.expand(tokens.extractExplicitStreamSeasonNumbers),
+  };
+  // A conflict does not license retagging a different installment.
+  if (seasons.length > 1) return List.unmodifiable(names);
+  final season = seasons.firstOrNull;
+  final expanded = {...names};
+  for (final title in names) {
+    if (BangumiTitleMatcher.isMergedTitle(title)) continue;
+    final alternatives = AnimeAliasCatalog.aliasesFor(title, seasonNumber: season);
+    expanded.addAll(alternatives);
+    if (season != null &&
+        season > 1 &&
+        alternatives.isEmpty &&
+        stripStreamSeasonBaseAlias(title) == null &&
+        tokens.extractExplicitStreamSeasonNumbers(title).isEmpty &&
+        !MediaTitleSanitizer.hasMovieHint(title)) {
+      expanded.add(AnimeAliasCatalog.seasonTitle(title, season));
+    }
+  }
+  return List.unmodifiable(expanded);
+}
 
 @immutable
 final class StreamSearchCandidate {
@@ -303,6 +338,11 @@ bool _safeCore(String target, String candidate, String alias, String title, bool
   return false;
 }
 
+final _episodicListing = RegExp(
+  r'(?<![a-z])tv(?:版)?(?![a-z])|(?:全|更新至第?)\s*0*(?:[2-9]|[1-9]\d+)\s*[集话話]',
+  caseSensitive: false,
+);
+
 StreamSearchMatch _matchSearchCandidate(
   int index,
   StreamSearchCandidate candidate,
@@ -324,6 +364,8 @@ StreamSearchMatch _matchSearchCandidate(
     final canonical = tokens.canonicalTitle(raw);
     if (i == 0) {
       seasons.addAll(tokens.workSeasons(canonical));
+      final named = AnimeAliasCatalog.seasonNumberFor(raw);
+      if (named != null) seasons.add(named);
       kinds.addAll(tokens.detectKinds(canonical));
     }
     final base = tokens.searchBaseCompact(canonical);
@@ -384,7 +426,11 @@ StreamSearchMatch _matchSearchCandidate(
   }
   if (matchedTitleIndex != null && matchedTitleIndex != 0) {
     final alternate = tokens.canonicalTitle(titles[matchedTitleIndex]);
-    if (seasons.isEmpty) seasons.addAll(tokens.workSeasons(alternate));
+    if (seasons.isEmpty) {
+      seasons.addAll(tokens.workSeasons(alternate));
+      final named = AnimeAliasCatalog.seasonNumberFor(alternate);
+      if (named != null) seasons.add(named);
+    }
     if (kinds.isEmpty) kinds.addAll(tokens.detectKinds(alternate));
   }
   final parsedSeason = seasons.length == 1 ? seasons.single : null;
@@ -426,7 +472,11 @@ StreamSearchMatch _matchSearchCandidate(
   if (parts.any((n) => n != workTitles.part)) return reject(StreamMatchReason.segmentMismatch);
   final workSeason = workTitles.season;
   if (seasons.isNotEmpty) {
-    if (seasons.single != workSeason) {
+    // A number appended to an already named sequel is not a season
+    // designation on the original franchise.
+    final parent = stripStreamSeasonBaseAlias(candidate.title);
+    if (seasons.single != workSeason ||
+        (parent != null && AnimeAliasCatalog.seasonNumberFor(parent) != null)) {
       return reject(StreamMatchReason.seasonMismatch);
     }
   }
@@ -443,12 +493,18 @@ StreamSearchMatch _matchSearchCandidate(
   }
   final candidateKind = kinds.length == 1 ? kinds.single : null;
   final expectedKind = work.kind;
+  if ((work.singleFeature || expectedKind == StreamEpisodeKind.movie) &&
+      [candidate.title, ?candidate.subtitle].any(_episodicListing.hasMatch)) {
+    return reject(StreamMatchReason.kindMismatch);
+  }
   if (expectedKind == StreamEpisodeKind.episode || expectedKind == StreamEpisodeKind.segment) {
     if (candidateKind != null) {
       return reject(StreamMatchReason.kindMismatch);
     }
   } else if (candidateKind == null &&
-      (expectedKind == StreamEpisodeKind.special || (expectedKind == StreamEpisodeKind.movie && work.singleFeature)) &&
+      (expectedKind == StreamEpisodeKind.special ||
+          (expectedKind == StreamEpisodeKind.movie && work.singleFeature &&
+              (workTitles.movieAliases.isEmpty || workTitles.movieAliases.contains(matchedAlias)))) &&
       matchedStrength == 3) {
     // TV directories also carry labelled specials. Check the chapter below.
   } else if (candidateKind == null) {
@@ -477,6 +533,9 @@ StreamSearchMatch _matchSearchCandidate(
     );
   }
   if (seasons.isEmpty && workSeason >= 2) {
+    // The bare franchise is also the first season. Do not probe its
+    // unnumbered directory as a fallback for a named sequel.
+    if (workTitles.namedSeason != null) return reject(StreamMatchReason.seasonMismatch);
     return StreamSearchMatch(
       index: index,
       tier: StreamMatchTier.ambiguousConfirm,
@@ -518,10 +577,11 @@ StreamRoadMatchResult _matchRoad(
 }) {
   final expectedSeason = workTitles.season;
   final roadSeasons = tokens.parseSeasons(tokens.canonicalTitle(road.roadName));
-  final scopedSeason = roadSeasons.length == 1 && roadSeasons.single == expectedSeason
+  final scopedSeason = confirmedSeasonNumber == expectedSeason ||
+          (roadSeasons.length == 1 && roadSeasons.single == expectedSeason)
       ? expectedSeason
-      : confirmedSeasonNumber != null && confirmedSeasonNumber == expectedSeason
-      ? confirmedSeasonNumber
+      : confirmedSeasonNumber == null && workTitles.namedSeason != null && work.inferredSeason == null
+      ? workTitles.namedSeason
       : null;
   var roadSeasonConflict = false;
   if (scopedSeason != null) {
@@ -575,6 +635,7 @@ StreamRoadMatchResult _matchRoad(
       _matchChapter(
         roadIndex: road.roadIndex,
         chapterIndex: i,
+        onlyChapter: road.chapterNames.length == 1,
         rawName: road.chapterNames[i],
         work: work,
         workTitles: workTitles,
@@ -603,6 +664,7 @@ StreamRoadMatchResult _matchRoad(
       exactMatches.isEmpty &&
       matches.any((m) => m.reason == StreamMatchReason.segmentUnconfirmed || m.reason == StreamMatchReason.episodeNumberMismatch);
   final conflictingNumbers =
+      (work.singleFeature && matches.any((m) => (m.parsedEpisodeNumber ?? 1) > 1 && m.parsedKind == null)) ||
       missingAnchor ||
       exactMatches.map((m) => m.parsedEpisodeNumber).toSet().length > 1 ||
       (workTitles.season > 1 &&
@@ -659,6 +721,7 @@ bool _isNonTargetEpisodeAmbiguity(StreamChapterMatch match, StreamEpisodeQuery w
 StreamChapterMatch _matchChapter({
   required int roadIndex,
   required int chapterIndex,
+  required bool onlyChapter,
   required String rawName,
   required StreamEpisodeQuery work,
   required _WorkTitles workTitles,
@@ -742,9 +805,21 @@ StreamChapterMatch _matchChapter({
   final expectedKind = work.kind;
   final parts = tokens.workParts(canonical);
   if (parts.any((n) => n != workTitles.part)) return rejected(StreamMatchReason.segmentMismatch);
-  if (tokens.isExtra(canonical)) return rejected(StreamMatchReason.kindMismatch);
-  final isSingleFeatureLabel = tokens.isSingleFeatureChapterLabel(canonical);
-  final feature = work.singleFeature && isSingleFeatureLabel && (parsedKind == null || parsedKind == StreamEpisodeKind.movie);
+  if (tokens.isExtra(canonical) ||
+      (work.singleFeature && onlyChapter && EpisodeFeatureFilter.isNonMainFeature(canonical))) {
+    return rejected(StreamMatchReason.kindMismatch);
+  }
+  final isSingleFeatureLabel = tokens.isSingleFeatureChapterLabel(canonical) ||
+      const {'剧场版', '电影版', 'movie', '抢先版'}.contains(canonical);
+  final feature = work.singleFeature &&
+      (work.episodeNumber ?? 1) == 1 &&
+      (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.episode) &&
+      (parsedKind == null || parsedKind == StreamEpisodeKind.movie) &&
+      !episodes.hasRange &&
+      (episodes.numbers.isEmpty
+          ? isSingleFeatureLabel ||
+              (onlyChapter && parsedKind == null && !_episodicListing.hasMatch(canonical) && !tokens.isCollection(canonical))
+          : parsedEpisode == 1 && (tokens.isBareEpisodeNumber(canonical) || tokens.chapterBaseCompact(canonical).isEmpty));
   final numberedSpecial = scopedSpecial && parsedKind == null && parsedEpisode == work.episodeNumber;
   final allowSingleFeatureKind =
       (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.ova) &&
@@ -759,7 +834,7 @@ StreamChapterMatch _matchChapter({
     if (parsedKind != null && !feature) {
       return rejected(StreamMatchReason.kindMismatch);
     }
-  } else if (parsedKind != expectedKind && !allowSingleFeatureKind && !numberedSpecial) {
+  } else if (parsedKind != expectedKind && !feature && !allowSingleFeatureKind && !numberedSpecial) {
     return rejected(StreamMatchReason.kindMismatch);
   }
 
@@ -813,9 +888,9 @@ StreamChapterMatch _matchChapter({
       } else if (!_matchesEpisodeNumber(work, workTitles.season, parsedNumber)) {
         return rejected(StreamMatchReason.episodeNumberMismatch);
       }
-    } else if (parsedNumber != null) {
+    } else if (parsedNumber != null && !feature) {
       ambiguity ??= StreamMatchReason.episodeNumberUnspecified;
-    } else if (expectedKind == StreamEpisodeKind.episode || expectedKind == StreamEpisodeKind.segment) {
+    } else if (!feature && (expectedKind == StreamEpisodeKind.episode || expectedKind == StreamEpisodeKind.segment)) {
       ambiguity ??= StreamMatchReason.episodeNumberMissing;
     }
   }
@@ -850,12 +925,11 @@ StreamChapterMatch _matchChapter({
     for (final title in <String>[?work.episodeTitle, ...work.episodeTitleAliases])
       if (tokens.compact(title).isNotEmpty) tokens.compact(title),
   };
-  final aliasForms = tokens.aliasRemovalForms(work.aliases);
   final singleFeatureLabel =
       feature ||
       (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.ova) &&
       tokens.isSingleFeatureChapterLabel(canonical);
-  final remainder = singleFeatureLabel ? '' : tokens.chapterRemainderCompact(canonical, aliasForms);
+  final remainder = singleFeatureLabel ? '' : tokens.chapterRemainderCompact(canonical, workTitles.aliasForms);
   final baseCompact = singleFeatureLabel ? '' : tokens.chapterBaseCompact(canonical);
   final bareEpisodeNumber =
       expectedKind == StreamEpisodeKind.episode && work.episodeNumber != null && tokens.isBareEpisodeNumber(canonical);
@@ -928,12 +1002,25 @@ bool _matchesEpisodeNumber(StreamEpisodeQuery work, int season, int parsedNumber
 }
 
 final class _WorkTitles {
-  const _WorkTitles(this.byBase, this.part, this.editions, this.season, this.collection, this.seasonConflict, this.partConflict);
+  _WorkTitles({
+    required this.byBase,
+    required this.aliases,
+    required this.season,
+    required this.namedSeason,
+    required this.part,
+    required this.seasonConflict,
+    required this.partConflict,
+    required this.movieAliases,
+  });
+  final List<String> aliases;
+  late final aliasForms = tokens.aliasRemovalForms(aliases);
+  late final collection = aliases.any(tokens.isCollection);
+  late final editions = {for (final alias in aliases) ...tokens.editions(alias)};
+  final int? namedSeason;
+  final Set<String> movieAliases;
   final int season;
-  final bool collection;
   final int? part;
   final bool seasonConflict, partConflict;
-  final Set<String> editions;
 
   final Map<String, String> byBase;
 
@@ -941,7 +1028,16 @@ final class _WorkTitles {
 }
 
 _WorkTitles _workTitles(StreamEpisodeQuery work, [int? confirmedSeason]) {
-  final aliases = work.aliases;
+  final aliases = expandStreamWorkAliases(work.aliases, seasonNumber: work.seasonNumber);
+  final namedSeason = streamNamedSeason(aliases);
+  // An inferred feature can drop the movie marker from that title, but
+  // an unrelated unmarked translation still needs kind confirmation.
+  final movieAliases = <String>{
+    if (work._singleFeature == null && work.singleFeature)
+      for (final alias in work.aliases.where(MediaTitleSanitizer.hasMovieHint)) ...[
+        alias, ...AnimeAliasCatalog.aliasesFor(alias),
+      ],
+  };
   final byBase = <String, String>{};
   for (final alias in aliases) {
     final trimmed = alias.trim();
@@ -956,13 +1052,15 @@ _WorkTitles _workTitles(StreamEpisodeQuery work, [int? confirmedSeason]) {
     if (stripped != null) byBase.putIfAbsent(tokens.searchBaseCompact(tokens.canonicalTitle(stripped)), () => stripped);
   }
   return _WorkTitles(
-    byBase,
-    work.inferredPart,
-    {for (final alias in aliases) ...tokens.editions(alias)},
-    work.inferredSeason ?? confirmedSeason ?? 1,
-    aliases.any(tokens.isCollection),
-    work.seasonNumber == null && aliases.expand(tokens.extractExplicitStreamSeasonNumbers).toSet().length > 1,
-    work.partNumber == null && aliases.expand(tokens.workParts).toSet().length > 1,
+    byBase: byBase,
+    aliases: aliases,
+    part: work.inferredPart,
+    season: work.inferredSeason ?? namedSeason ?? confirmedSeason ?? 1,
+    namedSeason: namedSeason,
+    movieAliases: movieAliases,
+    seasonConflict: (namedSeason != null && work.inferredSeason != null && namedSeason != work.inferredSeason) ||
+        (work.seasonNumber == null && aliases.expand(tokens.extractExplicitStreamSeasonNumbers).toSet().length > 1),
+    partConflict: work.partNumber == null && aliases.expand(tokens.workParts).toSet().length > 1,
   );
 }
 

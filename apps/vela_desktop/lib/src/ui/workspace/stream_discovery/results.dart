@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../../media/bangumi_search_client.dart' show BangumiSearchMetadata;
 import '../../appearance_tokens_ext.dart';
 
 import '../stream_workspace/navigation.dart';
@@ -557,32 +558,26 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       return <Widget>[buildSubjectGrid(section, ranked, tokens)];
     }
     final queryNorm = _normalizeSearchText(_stripQueryHints(state.query));
-    final groups =
-        <String, ({String label, List<BangumiSubjectCandidate> items})>{};
-    final standalone = <BangumiSubjectCandidate>[];
+    final labels = _seriesLabels(ranked, queryNorm);
+    final groups = <String, List<BangumiSubjectCandidate>>{};
     for (final item in ranked) {
-      final family = _familyInfo(item, queryNorm);
-      if (family.matches) {
-        final existing = groups[family.key];
-        if (existing == null) {
-          groups[family.key] = (
-            label: family.label,
-            items: <BangumiSubjectCandidate>[item],
-          );
-        } else {
-          existing.items.add(item);
-        }
-      } else {
-        standalone.add(item);
-      }
+      final label = labels[item];
+      if (label == null) continue;
+      groups.putIfAbsent(_normalizeSearchText(label), () => []).add(item);
     }
+    groups.removeWhere((_, items) => items.map((item) => item.id).toSet().length < 2);
+    if (groups.isEmpty) {
+      return <Widget>[buildSubjectGrid(section, ranked, tokens)];
+    }
+    final grouped = groups.values.expand((items) => items).toSet();
+    final standalone = ranked.where((item) => !grouped.contains(item)).toList();
     final children = <Widget>[];
     for (final group in groups.values) {
       children.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
-            '系列入口 · ${group.label}',
+            '系列入口 · ${labels[group.first]}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
@@ -593,7 +588,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           ),
         ),
       );
-      children.add(buildSubjectGrid(section, group.items, tokens));
+      children.add(buildSubjectGrid(section, group, tokens));
       children.add(const SizedBox(height: 14));
     }
     if (standalone.isNotEmpty) {
@@ -757,23 +752,65 @@ String _seriesStem(String title) {
   return parts.first.trim();
 }
 
-({String key, String label, bool matches}) _familyInfo(
-  BangumiSubjectCandidate candidate,
+final _cjkPrefix = RegExp(r'^[\u3400-\u9fff]{6,}');
+
+String _sharedPrefix(String a, String b) {
+  var i = 0;
+  while (i < a.length && i < b.length && a.codeUnitAt(i) == b.codeUnitAt(i)) {
+    i++;
+  }
+  return a.substring(0, i);
+}
+
+/// Resolve the whole result page before rendering, so that short standalone
+/// titles never create their own gateways and card order stays ranked.
+Map<BangumiSubjectCandidate, String> _seriesLabels(
+  List<BangumiSubjectCandidate> items,
   String queryNorm,
 ) {
-  final titles = <String>[
-    if (candidate.name.trim().isNotEmpty) candidate.name.trim(),
-    if (candidate.nameCn.trim().isNotEmpty) candidate.nameCn.trim(),
-  ];
-  for (final title in titles) {
-    final stem = _seriesStem(title);
-    final norm = _normalizeSearchText(stem);
-    if (norm.isNotEmpty && (queryNorm.isEmpty || norm.contains(queryNorm))) {
-      return (key: norm, label: stem, matches: true);
+  final labels = <BangumiSubjectCandidate, String>{};
+  final tagIds = <String, Set<int>>{};
+  final prefixes = <String, String>{};
+  final keys = <BangumiSubjectCandidate, String>{};
+  final prefixTags = <String, Set<String>>{};
+  for (final item in items) {
+    final known = AnimeAliasCatalog.franchiseLabelFor(item.nameCn) ??
+        AnimeAliasCatalog.franchiseLabelFor(item.name);
+    if (known != null) {
+      labels[item] = known;
+      continue;
+    }
+    for (final tag in item.seriesTags) {
+      tagIds.putIfAbsent(tag, () => {}).add(item.id);
     }
   }
-  final fallback = titles.isEmpty ? '' : _seriesStem(titles.first);
-  return (key: _normalizeSearchText(fallback), label: fallback, matches: false);
+  for (final item in items) {
+    if (labels.containsKey(item)) continue;
+    final tag = item.seriesTags.where((t) => tagIds[t]!.length > 1).firstOrNull;
+    if (tag != null) labels[item] = tag;
+    for (final title in [item.nameCn, item.name]) {
+      final stem = _seriesStem(title);
+      final norm = _normalizeSearchText(stem);
+      if (norm.isEmpty || !norm.contains(queryNorm)) continue;
+      labels[item] ??= stem;
+      final prefix = _cjkPrefix.firstMatch(stem)?[0];
+      if (prefix != null) {
+        final key = prefix.substring(0, 6);
+        if (tag != null) {
+          prefixTags.putIfAbsent(key, () => {}).add(tag);
+          break;
+        }
+        keys[item] = key;
+        prefixes.update(key, (old) => _sharedPrefix(old, prefix), ifAbsent: () => prefix);
+      }
+      break;
+    }
+  }
+  for (final entry in keys.entries) {
+    final tags = prefixTags[entry.value];
+    labels[entry.key] = tags != null && tags.length == 1 ? tags.single : prefixes[entry.value]!;
+  }
+  return labels;
 }
 
 int? _extractSeasonHint(String input) {

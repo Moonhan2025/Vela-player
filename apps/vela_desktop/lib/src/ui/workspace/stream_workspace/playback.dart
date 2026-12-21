@@ -611,7 +611,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     String? ruleId,
   }) {
     final aliases = _workAliases(subject, model);
-    final explicitSeason = streamSubjectSeason(subject, activeSubjectDetail);
+    final explicitSeason = streamSubjectSeason(subject, activeSubjectDetail) ?? streamNamedSeason(aliases);
     final seen = <String>{};
     final seriesTitle = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final chapters = <StreamPlayChapter>[];
@@ -619,17 +619,28 @@ abstract class StreamPlaybackState extends StreamSessionState {
       for (final c in model.allChapters)
         if (c.kind == WorkChapterKind.main && c.catalogComplete) ?c.episodeNumber,
     };
-    final singleFeature =
-        model.isMovie ||
-        subject.episodeCount == 1 ||
-        (model.allChapters.length == 1 && model.allChapters.single.catalogComplete);
+    final main = model.allChapters.where(
+      (c) => c.kind == WorkChapterKind.main &&
+          (!c.chapterKey.startsWith('local:') || model.sourceMode == WorkSourceMode.localOnly),
+    );
+    final detail = activeSubjectDetail ?? model.subjectDetail;
+    final movie = model.isMovie ||
+        detail?.isMovie == true ||
+        MediaTitleSanitizer.hasMovieHint(seriesTitle) ||
+        MediaTitleSanitizer.hasMovieHint(subject.name);
+    final singleFeature = main.length == 1 &&
+        (subject.episodeCount ?? 0) <= 1 &&
+        (detail?.eps ?? 0) <= 1 &&
+        (movie || (main.single.episodeNumber == 1 &&
+            (subject.episodeCount == 1 || main.single.catalogComplete)));
     for (final chapter in model.allChapters) {
       if ((chapter.chapterKey.startsWith('local:') && model.sourceMode != WorkSourceMode.localOnly) ||
           !seen.add(chapter.chapterKey)) {
         continue;
       }
       final season = chapter.seasonNumber ?? explicitSeason;
-      final kind = _streamEpisodeKind(chapter, model.isMovie);
+      final feature = singleFeature && chapter.kind == WorkChapterKind.main;
+      final kind = _streamEpisodeKind(chapter, movie && feature);
       final episodeNumber = kind == StreamEpisodeKind.movie ? null : chapter.episodeNumber;
       final ordinal = kind == StreamEpisodeKind.episode ? chapter.seasonEpisodeNumber : null;
       final seasonEpisodeNumber = ordinal != episodeNumber ? ordinal : null;
@@ -672,7 +683,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
             aliases: aliases,
             year: int.tryParse(chapter.year ?? streamSubjectYear(activeSubjectDetail) ?? ''),
             primaryTitle: seriesTitle,
-            singleFeature: singleFeature && chapter.kind == WorkChapterKind.main,
+            singleFeature: feature,
             confirmedSpecialSort:
                 kind == StreamEpisodeKind.special &&
                 chapter.catalogComplete &&
@@ -717,7 +728,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       final fallback = subjectLabel(subject).trim();
       if (fallback.isNotEmpty) aliases.add(fallback);
     }
-    return List<String>.unmodifiable(aliases);
+    return expandStreamWorkAliases(aliases, seasonNumber: streamSubjectSeason(subject, activeSubjectDetail));
   }
 
   StreamEpisodeKind _streamEpisodeKind(

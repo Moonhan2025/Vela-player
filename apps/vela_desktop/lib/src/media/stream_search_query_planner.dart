@@ -23,8 +23,9 @@ abstract final class StreamSearchQueryPlanner {
 
   static StreamSearchQueryPlan plan({
     required String title,
-    List<String> aliases = const [],
+    List<String>? aliases,
     String? originalTitle,
+    int? seasonNumber,
   }) {
     final seen = <String>{};
     final steps = <StreamSearchQueryStep>[];
@@ -38,6 +39,14 @@ abstract final class StreamSearchQueryPlanner {
 
     final primary = sanitize(title);
     add(primary, 0);
+    // An explicit list is a caller's keyword budget (including manual
+    // searches). Always try marker-free movie titles before script variants.
+    final movie = MediaTitleSanitizer.hasMovieHint(title);
+    for (final name in AnimeAliasCatalog.aliasesFor(title, seasonNumber: seasonNumber)) {
+      if (aliases == null || aliases.contains(name) || seasonNumber != null || movie) {
+        add(name, 1);
+      }
+    }
     final part = RegExp(
       r'(?<![a-z0-9])(part|cour|vol) *[._-]? *([0-9]{1,2})$',
       caseSensitive: false,
@@ -64,9 +73,13 @@ abstract final class StreamSearchQueryPlanner {
     ]) {
       add(DanmakuTextConverter.convert(clean, mode), 2);
     }
-    add(originalTitle, 3);
-    for (final alias in aliases) {
+    for (final alias in [?originalTitle, ...?aliases]) {
       add(alias, 3);
+      if (MediaTitleSanitizer.hasMovieHint(alias)) {
+        for (final name in AnimeAliasCatalog.aliasesFor(alias)) {
+          add(name, 3);
+        }
+      }
     }
     return StreamSearchQueryPlan._(List.unmodifiable(steps));
   }
@@ -82,6 +95,6 @@ abstract final class StreamSearchQueryPlanner {
             (s) => stripStreamSeasonBaseAlias(s) == names.first,
             orElse: () => names.first,
           );
-    return plan(title: primary, aliases: names);
+    return plan(title: primary, aliases: names.length == 1 ? null : names);
   }
 }

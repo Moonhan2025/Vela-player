@@ -37,6 +37,7 @@ export 'src/library/series_playback_action.dart';
 export 'src/library/series_preference.dart';
 export 'src/library/source_selection.dart';
 export 'src/library/watch_record.dart';
+export 'src/media/anime_alias_catalog.dart';
 export 'src/media/bangumi_title_matcher.dart';
 export 'src/media/episode_feature_filter.dart';
 export 'src/media/frame_luma.dart';
