@@ -224,7 +224,7 @@ void main() {
       '另一个故事(2022)【TV动画】from iqiyi',
     ];
     firstLabel = '第1话 初次';
-    secondLabel = '第1话 别集';
+    secondLabel = '第1话 总集篇';
     counts = [21, 3000, 5000, 4000, 800, 700];
     expect((await load())?.episodeId, 1);
     expect(probes(), ['/api/v2/comment/1']);

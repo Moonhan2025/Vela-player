@@ -87,7 +87,7 @@ class _Archive implements OfflineDanmakuArchive {
 // Only bypass process startup. Exercise the actual client, matcher, session
 // and archive path with the two catalogue formats emitted by the sidecar.
 class _ManagedClient extends DanmuApiSidecarClient {
-  _ManagedClient() : super(
+  _ManagedClient({bool single = false}) : super(
     baseEndpoint: 'http://localhost',
     launcherPath: 'managed',
     parentEnvironmentOverride: const {},
@@ -96,13 +96,16 @@ class _ManagedClient extends DanmuApiSidecarClient {
       final id = int.tryParse(request.url.pathSegments.last);
       final data = path.contains('/search/') ? {
         'animes': [
-          {'animeId': 1, 'animeTitle': '至高之力(2026)【动漫】from bahamut'},
-          {'animeId': 2, 'animeTitle': '至高之力(2026)【TV动画】from dandan'},
+          {'animeId': 51779, 'animeTitle': '至高之力(2026)【动漫】from bahamut',
+            'type': '动漫', 'typeDescription': '动漫', 'episodeCount': 12},
+          if (!single) {'animeId': 2, 'animeTitle': '至高之力(2026)【TV动画】from dandan'},
         ],
       } : path.contains('/bangumi/') ? {
         'bangumi': {'episodes': [
-          {'episodeId': id, 'episodeNumber': 1, 'episodeTitle':
-              id == 1 ? '【bahamut】 第1集' : '【dandan】 第1话'},
+          if (id == 51779)
+            {'episodeId': 10002, 'episodeTitle': '【bahamut】 第1集'}
+          else
+            {'episodeId': id, 'episodeNumber': 1, 'episodeTitle': '【dandan】 第1话'},
         ]},
       } : {
         'comments': [for (var i = 0; i < 300; i++) {'p': '$i,1,16777215', 'm': 'line-$i'}],
@@ -250,12 +253,15 @@ class _BindingPipeline extends VelaDanmakuPipeline {
 }
 
 void main() {
-  for (final online in [false, true]) {
-    test('managed consensus binds and archives Dandan (online=$online)', () async {
+  for (final (online, single, preload) in [
+    (false, false, false), (true, false, false),
+    (true, true, false), (true, true, true),
+  ]) {
+    test('managed match binds and archives (online=$online, single=$single, preload=$preload)', () async {
       final temp = await Directory.systemTemp.createTemp('vela_consensus_');
       addTearDown(() => temp.delete(recursive: true));
       final archive = _Archive();
-      final client = _ManagedClient();
+      final client = _ManagedClient(single: single);
       addTearDown(client.dispose);
       final pipeline = VelaDanmakuPipeline(sidecarClient: client,
           offlineArchive: archive, userDanmakuDir: temp.path);
@@ -290,14 +296,17 @@ void main() {
         persistToDisk: false,
       );
       addTearDown(session.dispose);
+      if (preload) session.preloadStream(item, () => true);
       session.loadForCurrent(item, 1);
       for (var i = 0; i < 100 && archive.writes.isEmpty; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      expect(pipeline.lastMatchedEpisodeId, 2);
+      final expected = single ? 10002 : 2;
+      expect(pipeline.lastMatchedEpisodeId, expected);
       expect(archive.writes, isNotEmpty);
-      expect(cache.get(archive.writes.first)?.episodeId, 2);
-      expect(cache.getSeries('series')?.catalogId, '2');
+      expect(cache.get(archive.writes.first)?.episodeId, expected);
+      expect(cache.getSeries('series')?.catalogId, single ? '51779' : '2');
+      expect(toasts.join(), contains('弹幕加载成功'));
       expect(toasts.join(), isNot(contains('待确认')));
     });
   }

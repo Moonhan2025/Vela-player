@@ -82,7 +82,7 @@ abstract final class DanmuSearchTerms {
   // bracketed edition information. Unknown specials are left to manual search.
   static final special = RegExp(
     r'特典|总集篇|總集篇|総集編|总结篇|總結篇|特别篇|特別篇|番外篇|'
-    r'(?:^|[^a-z0-9])(?:ova|oad|sp|special|recap)(?:\s*\d+)?(?![a-z0-9])',
+    r'(?:^|[^a-z0-9])(?:ova|oad|sp|special|recap|pv)(?:\s*\d+)?(?![a-z0-9])',
     caseSensitive: false,
   );
   static final extraEpisode = RegExp(
@@ -194,9 +194,9 @@ abstract final class DanmuSearchTerms {
 
   // Some catalogues put the feature marker only in the type field. Use
   // this key exclusively for tagged films, never for TV or untyped hits.
-  static final movieTag = RegExp(r'【(?:3D)?(?:剧场版|劇場版|电影|電影)】', caseSensitive: false);
+  static final movieTag = RegExp(r'【(?:3D)?(?:剧场版|劇場版|电影版?|電影版?)】', caseSensitive: false);
   static final _featureYear = RegExp(r'(?:^|[\s.(\[-])((?:19|20)\d{2})(?=$|[\s.)\]-])');
-  static final _featureMarker = RegExp(r'剧场版|劇場版|\bgekijou?ban\b');
+  static final _featureMarker = RegExp(r'剧场版|劇場版|电影版|電影版|\bgekijou?ban\b', caseSensitive: false);
   static final _featurePunctuation = RegExp(r'[\s\p{P}\u200b]+', unicode: true);
 
   static String _featureTitle(String raw) => MediaTitleSanitizer.normalizeTitleSymbols(raw)
@@ -245,7 +245,8 @@ abstract final class DanmuSearchTerms {
       _featureTitle(title), DanmakuScriptMode.toSimplified)
       .replaceFirst(_featureYear, '')
       .replaceAll(_featureMarker, '')
-      .replaceAll(_featurePunctuation, '');
+      .replaceAll(_featurePunctuation, '')
+      .replaceFirst(RegExp(r'^电锯人'), '链锯人');
 
   static bool sameFeature(String first, String other) =>
       featureYear(first) == featureYear(other) &&
@@ -340,8 +341,27 @@ abstract final class DanmuSearchTerms {
     caseSensitive: false,
   );
 
+  // Only the complete sequel name denotes S2. Never promote bare CLANNAD.
+  static const _afterStory = 'CLANNAD AFTER STORY';
+  static const _afterStoryCn = '团子大家族 第二季';
+  static String _editionTitle(String raw) {
+    final title = cleanProviderTitle(raw);
+    if (title.toLowerCase().startsWith('clannad') && sameFullTitle(title, _afterStory)) {
+      return _afterStoryCn;
+    }
+    return DanmakuMatchScorer.normalizeEditionTokens(title);
+  }
+
+  static String? _knownAlias(String title) {
+    if (sameFullTitle(title, _afterStory)) return _afterStoryCn;
+    if (sameFullTitle(title, _afterStoryCn)) return _afterStory;
+    if (title.startsWith('链锯人')) return title.replaceFirst('链锯人', '电锯人');
+    if (title.startsWith('电锯人')) return title.replaceFirst('电锯人', '链锯人');
+    return null;
+  }
+
   static ({String base, int? season, int? part}) edition(String title) {
-    final clean = DanmakuMatchScorer.normalizeEditionTokens(cleanProviderTitle(title));
+    final clean = _editionTitle(title);
     final suffix = _partSuffix.firstMatch(clean);
     final stem = suffix == null ? clean : clean.substring(0, suffix.start).trim();
     return (
@@ -355,6 +375,7 @@ abstract final class DanmuSearchTerms {
   static ({
     List<String> tier1,
     List<String> tier2,
+    List<String> providerAliases,
     String scoringQueryTitle,
     List<String> queryAliases,
     List<String> matchTitles,
@@ -421,10 +442,16 @@ abstract final class DanmuSearchTerms {
       addKeyword(tier2, stem);
       addKeyword(tier2, '$stem Part$part');
     }
-    if (trimmedPrimary != primary.trim() ||
-        MediaTitleSanitizer.hasMovieHint(trimmedPrimary)) {
+    final movie = MediaTitleSanitizer.hasMovieHint(trimmedPrimary);
+    final discoveryTitle = movie
+        ? trimmedPrimary.replaceAll(_featureMarker, ' ').replaceAll(RegExp(r'\s+'), ' ').trim()
+        : trimmedPrimary;
+    final knownAlias = _knownAlias(discoveryTitle);
+    if (trimmedPrimary != primary.trim() || movie || knownAlias != null) {
       addKeyword(tier1, trimmedPrimary);
     }
+    if (movie) addKeyword(tier1, discoveryTitle);
+    addKeyword(tier1, knownAlias);
     if (cleanExtraTitles.isNotEmpty) {
       addKeyword(tier1, cleanExtraTitles.first);
     }
@@ -439,7 +466,6 @@ abstract final class DanmuSearchTerms {
     addKeyword(tier1, original);
     final romanized = cleanExtraTitles.where(latin.hasMatch).firstOrNull;
     if (!latin.hasMatch(trimmedPrimary)) addKeyword(tier1, romanized);
-    final movie = MediaTitleSanitizer.hasMovieHint(trimmedPrimary);
     final root = movie ? null : subtitleRoot(trimmedPrimary) ??
         latinSubtitleRoot(trimmedPrimary);
     final seasonBase = !movie && requested.season != null
@@ -449,7 +475,7 @@ abstract final class DanmuSearchTerms {
     if (fileCandidates.isNotEmpty) {
       addKeyword(tier1, fileCandidates.first);
     }
-    addKeyword(tier1, subtitleRoot(cleanExtraTitles.firstOrNull ?? trimmedPrimary));
+    if (!movie) addKeyword(tier1, subtitleRoot(cleanExtraTitles.firstOrNull ?? trimmedPrimary));
     for (final extra in cleanExtraTitles.skip(1)) {
       addKeyword(tier1, extra);
     }
@@ -504,6 +530,7 @@ abstract final class DanmuSearchTerms {
       queryAliases.add(trimmed);
     }
 
+    addAlias(knownAlias);
     for (final extra in cleanExtraTitles) {
       addAlias(extra);
     }
@@ -522,9 +549,20 @@ abstract final class DanmuSearchTerms {
       ...queryAliases,
     ];
 
+    // Only try a full, supplied alias or a known equivalent after a hit.
+    // Franchise roots and generated season/Part queries are discovery only.
+    final providerAliases = <String>{
+      for (final alias in [?original, ?knownAlias, ...cleanExtraTitles])
+        MediaTitleSanitizer.stripSearchDecorations(alias),
+    };
+    providerAliases.removeWhere((name) =>
+        !seenKeywords.contains(name.toLowerCase()) ||
+        name == root || name == seasonBase || nonTv(name) ||
+        name.toLowerCase() == MediaTitleSanitizer.stripSearchDecorations(trimmedPrimary).toLowerCase());
     return (
       tier1: tier1,
       tier2: tier2,
+      providerAliases: providerAliases.toList(growable: false),
       scoringQueryTitle: scoringQueryTitle,
       queryAliases: queryAliases,
       matchTitles: matchTitles,
@@ -646,7 +684,7 @@ abstract final class DanmuSearchTerms {
   }
 
   static String baseTitleOf(String raw) {
-    var value = DanmakuMatchScorer.normalizeEditionTokens(cleanProviderTitle(raw));
+    var value = _editionTitle(raw);
     value = value.replaceAll(
       RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部期]\s*$'),
       ' ',
@@ -667,7 +705,7 @@ abstract final class DanmuSearchTerms {
   }
 
   static int seasonOf(String raw) {
-    final clean = DanmakuMatchScorer.normalizeEditionTokens(cleanProviderTitle(raw));
+    final clean = _editionTitle(raw);
     final roman = RegExp(r'[Ⅰ-Ⅹ](?=\s|$)').firstMatch(clean);
     if (roman != null) return roman[0]!.codeUnitAt(0) - 0x2160 + 1;
     final trailing = RegExp(r'[\u3400-\u9fff](II|III|IV|VI{0,3}|IX)$').firstMatch(clean);
@@ -733,7 +771,8 @@ abstract final class DanmuSearchTerms {
   static String _titleKey(String title) =>
       DanmakuTextConverter.convert(MediaTitleSanitizer.normalizeTitleSymbols(title),
               DanmakuScriptMode.toSimplified).toLowerCase()
-          .replaceAll(RegExp(r'[\s\p{P}\u200b△〜～~☆★♪♥・]+', unicode: true), '');
+          .replaceAll(RegExp(r'[\s\p{P}\u200b△〜～~☆★♪♥・]+', unicode: true), '')
+          .replaceFirst(RegExp(r'^电锯人'), '链锯人');
 
   static bool similarTitle(
     String queryBase,

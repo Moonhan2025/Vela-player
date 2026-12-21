@@ -628,15 +628,16 @@ void main() {
     },
   );
 
-  test('the same catalogue ordinal with contradicting subtitles is not a supplement', () async {
+  test('the same verified ordinal can supplement across translations', () async {
     catalog.addAll([
       '来自深渊(2017)【TV动画】from animeko',
       '来自深渊(2017)【TV动画】from dandan',
     ]);
-    labels.addAll({1: '【animeko】 第12话 真实身份', 2: '【dandan】 第12话 完全不同的剧情'});
+    labels.addAll({1: '【animeko】 第12话 真实身份', 2: '【dandan】 第12话 True Identity'});
     final hit = (await load(create(local: true)))!;
-    expect(await hit.fetchSupplement!(), isNull);
-    expect(calls, [112]);
+    expect(hit.trusted, isTrue);
+    expect((await hit.fetchSupplement!())?.episodeId, 212);
+    expect(calls, [112, 212]);
   });
 
   test('a long endpoint list cannot trigger unlimited discovery', () async {

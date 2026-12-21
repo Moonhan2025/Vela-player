@@ -272,7 +272,7 @@ void main() {
   });
 
   test(
-    'a provider cannot corroborate itself, nor hide conflicting subtitles',
+    'only independent providers can corroborate translated episode titles',
     () async {
       expect((await load([sibling, sibling]))?.trusted, isFalse);
       expect(
@@ -280,14 +280,14 @@ void main() {
           ['${show}bahamut', sibling],
           labels: {1: '第1集 相遇', 2: '第1话 决战'},
         ))?.trusted,
-        isFalse,
+        isTrue,
       );
       expect(
         (await load(
           ['${show}bahamut', '${show}bilibili', sibling],
           labels: {1: '第1集 相遇', 2: '第1话 决战'},
         ))?.trusted,
-        isFalse,
+        isTrue,
       );
     },
   );

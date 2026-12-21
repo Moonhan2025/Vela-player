@@ -116,7 +116,7 @@ class DanmuSearchService {
     int? movieYear,
     int? requestedYear,
     void Function(String)? observeRelease,
-    void Function()? onPartial,
+    void Function(String serverUrl)? onPartial,
     int Function(DanmuAnimeSearchResult)? cataloguePriority,
     DanmuSearchContext? context,
     int? requiredLocalOrdinal,
@@ -201,7 +201,7 @@ class DanmuSearchService {
               onPartial: (_) {
                 partial = true;
                 run?.incompleteSearch = true;
-                onPartial?.call();
+                onPartial?.call(query.server.url);
               },
             );
             if (done) throw StateError('Alias no longer needed');
@@ -590,7 +590,9 @@ class DanmuSearchService {
                 e.parsedEpisodeNumber != null && e.matchesOrdinal(e.parsedEpisodeNumber!))) &&
             numbers.every((n) => n != null && n >= 1 && n <= count)) {
           if (part == null) {
-            previousRuns.add(count);
+            // A bare catalogue covering the requested absolute episode may
+            // span both cours. It cannot be a predecessor of this episode.
+            if (count < episodeNumber) previousRuns.add(count);
           } else if (part > 0) {
             (previousParts[part] ??= {}).add(count);
           }
@@ -694,6 +696,10 @@ class DanmuSearchService {
       }
       final part = DanmuSearchTerms.edition(rawName).part;
       if (context?.part != null && context!.part != part) continue;
+      if (split == null && expectedSeason != null && (part ?? 1) > 1 &&
+          context?.part == null && !sameName) {
+        continue;
+      }
       final partOffset = part == null ? 0 : partBefore[(season, part)];
       if ((dual || localInput) && (merged || season == expectedSeason) &&
           part == null && split == null) {
@@ -735,7 +741,15 @@ class DanmuSearchService {
       final predecessorConflict = seasonRuns.entries.any(
         (run) => run.key < season && run.value.length > 1,
       );
-      final verifiedOffset =
+      // A complete split-cour identity can carry both ordinals without
+      // a season number. Never override a contradictory verified prior run.
+      final splitMapping = split != null && (part ?? 1) > 1 &&
+          requiredLocalOrdinal != null && context?.absolute == episodeNumber &&
+          context?.seasonEpisode == requiredLocalOrdinal;
+      if (splitMapping && prior > 0 && episodeNumber - prior != requiredLocalOrdinal) {
+        continue;
+      }
+      final verifiedOffset = splitMapping && context?.complete == true ||
           dual &&
           !predecessorConflict &&
           season == expectedSeason &&
@@ -762,7 +776,9 @@ class DanmuSearchService {
       final localRun = absolute &&
           (offset != null ? offset > 0 : (laterPart || season > 1) && !sameName) &&
           episodes.any((item) => item.parsedEpisodeNumber == 1);
-      if (!localRun && !verifiedOffset) {
+      final splitLocal = prior > 0 && episodeNumber > prior &&
+          episodes.any((ep) => ep.matchesOrdinal(1));
+      if (!localRun && !verifiedOffset && !splitLocal) {
         final hits = episodes.where((ep) => ep.matchesOrdinal(episodeNumber));
         if (hits.length > 1) continue;
         direct = hits.firstOrNull;
