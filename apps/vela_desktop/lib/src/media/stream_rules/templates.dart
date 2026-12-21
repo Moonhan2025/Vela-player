@@ -1,8 +1,32 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'diagnostics.dart';
 import 'models.dart';
 import 'safety.dart';
+
+// The page capture boundary only receives headers. Keep the method local
+// without adding a wire header or changing the transport interface.
+final class StageHeaders extends UnmodifiableMapView<String, String> {
+  StageHeaders(super.map, this.method);
+  final String method;
+}
+
+const episodeVariableNames = {
+  'source',
+  'url',
+  'detailUrl',
+  'chapterUrl',
+  'chapterPath',
+  'episodeUrl',
+  'episodeIndex',
+  'episodeNumber',
+  'roadIndex',
+  'roadNumber',
+  'id',
+  'vid',
+  'nid',
+};
 
 final RegExp templatePattern = RegExp(
   r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}|@(keyword)\b|(?<![A-Za-z0-9._%+-])@([A-Za-z_][A-Za-z0-9_]*)',
@@ -26,6 +50,11 @@ String substituteUrl(String template, Map<String, String> variables) {
     final value = variables[name];
     if (value == null) {
       throw const StreamRuleFormatException('missing_template_variable');
+    }
+    if (match.start == 0 &&
+        (name == 'baseUrl' || name == 'baseURL') &&
+        template.substring(match.end).startsWith('/')) {
+      return value.replaceFirst(RegExp(r'/$'), '');
     }
     return Uri.encodeComponent(value);
   });
@@ -148,7 +177,7 @@ mixin StreamRequestTemplates {
     if (source != null && source.trim().isNotEmpty) {
       variables['source'] = source.trim();
     }
-    if (keyword != null) variables['keyword'] = keyword;
+    variables['keyword'] = keyword ?? '';
     variables['page'] = '$page';
     final baseUri = rule.baseUri;
     if (baseUri != null) {
@@ -171,6 +200,8 @@ mixin StreamRequestTemplates {
       }
     }
     if (resolvedDetail != null) {
+      variables['source'] ??= resolvedDetail.toString();
+      variables['detailPath'] = resolvedDetail.path;
       variables['url'] = resolvedDetail.toString();
       variables['detailUrl'] = resolvedDetail.toString();
     }
@@ -187,6 +218,10 @@ mixin StreamRequestTemplates {
     final id = query['id'] ?? chapter.id ?? query['vid'] ?? raw;
     return {
       'source': source,
+      'url': uri?.toString() ?? raw,
+      'detailUrl': uri?.toString() ?? raw,
+      'chapterUrl': uri?.toString() ?? raw,
+      'chapterPath': uri?.path ?? '',
       'roadNumber': '${chapter.roadNumber}',
       'roadIndex': '${chapter.roadIndex}',
       'episodeUrl': raw,
@@ -224,13 +259,20 @@ mixin StreamRequestTemplates {
   StreamRuleTransportRequest buildStageRequest(
     CompiledStreamRule rule,
     CompiledStreamRuleStage stage,
-    Map<String, String> normalizedVariables,
+    Map<String, String> variables,
   ) {
+    final normalizedVariables = {
+      if (rule.baseUri != null) ...{
+        'baseUrl': rule.baseUri.toString(),
+        'baseURL': rule.baseUri.toString(),
+      },
+      ...variables,
+    };
     final stageKind = stage.kind;
     final urlText = substituteUrl(stage.urlTemplate, normalizedVariables);
     var uri = StreamRuleUrlGuard.resolveUrl(urlText, baseUri: rule.baseUri);
     if (stage.queryTemplate.isNotEmpty) {
-      final query = <String, String>{...uri.queryParameters};
+      final query = <String, dynamic>{...uri.queryParametersAll};
       for (final entry in stage.queryTemplate.entries) {
         final value = entry.value;
         final raw = value is String
@@ -328,7 +370,7 @@ mixin StreamRequestTemplates {
       format: stage.requestFormat,
       method: stage.method,
       uri: uri,
-      headers: Map.unmodifiable(headers),
+      headers: StageHeaders(headers, stage.method),
       body: body,
     );
   }

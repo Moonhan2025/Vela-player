@@ -2,6 +2,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/app/stream_directory_discovery.dart';
+
+import 'stream_play_request_test.dart' show fixtureWork, fixtureEpisode;
+
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/media/stream_repository_index.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
@@ -649,8 +653,304 @@ void main() {
       expect(args['useLegacyParser'], isTrue);
       expect(args['adBlocker'], isFalse);
       expect(args['fastStart'], isFalse);
-      expect(imported({...rule(), 'adBlocker': 'false'}).compiled, isNull);
-      expect(imported({...rule(), 'useLegacyParser': 1}).compiled, isNull);
+      expect(
+        imported({...rule(), 'adBlocker': 'false'}).compiled?.adBlocker,
+        isFalse,
+      );
+      expect(
+        imported({...rule(), 'useLegacyParser': 1}).compiled?.useLegacyParser,
+        isTrue,
+      );
     },
   );
+  test('Fix3 production session allows only fixed public stage hosts', () {
+    final compiled = imported(
+      rule({
+        'steps': [
+          {
+            'url': '/lookup',
+            'extract': {'vid': 'id'},
+          },
+          {'url': '//next.example.invalid/movie/{vid}', 'urlPath': 'media'},
+        ],
+      }),
+    ).compiled!;
+    final binding = StreamProbeSource(
+      StreamEpisodeProbeInput(
+        rules: [compiled],
+        work: fixtureWork(),
+        episode: fixtureEpisode,
+      ),
+      compiled,
+    );
+    addTearDown(binding.session.closeOwnedOnce);
+    expect(
+      binding.session.transport.allowedHosts,
+      unorderedEquals(['example.invalid', 'next.example.invalid']),
+    );
+  });
+  const adapter = StreamRuleAdapter();
+  Map<String, Object?> apiSearch(Map<String, Object?> request) => {
+    ...rule(),
+    'searchMode': 'api',
+    'searchApiConfig': {
+      'request': request,
+      'listPath': r'$.list',
+      'namePath': r'$.name',
+      'sourcePath': 'id',
+    },
+  };
+  test('Fix3 production directory capture keeps POST out of WebView', () async {
+    for (final method in ['GET', 'POST']) {
+      final compiled = imported(apiSearch({'url': '/search', 'method': method}))
+          .compiled!;
+      final http = Http([
+        {'list': <Object>[]},
+      ]);
+      final input = StreamEpisodeProbeInput(
+        rules: [compiled],
+        work: fixtureWork(),
+        episode: fixtureEpisode,
+        httpClient: http,
+      );
+      final source = StreamProbeSource(input, compiled);
+      addTearDown(source.session.closeOwnedOnce);
+      final sniffer = Sniffer();
+      await StreamEpisodeProbe(
+        input,
+        sniffer,
+      ).runProbe(source, StreamRequestCancellation());
+      expect(http.calls.single.method, method);
+      expect(sniffer.captures, method == 'GET' ? 1 : 0);
+    }
+  });
+
+  test('Fix3 negative and malformed array indexes cannot be keys', () {
+    for (final path in [r'$.rows[-1]', r'$bad', r'$.rows[0x1]', r'$..id']) {
+      expect(
+        imported(rule({'url': '/p', 'urlPath': path})).compiled,
+        isNull,
+        reason: path,
+      );
+    }
+  });
+  test('Fix3 rejects unsupported explicit charset before sending', () {
+    expect(
+      imported(
+        apiSearch({
+          'url': '/p',
+          'method': 'POST',
+          'bodyType': 'form',
+          'charset': 'gbk',
+        }),
+      ).compiled,
+      isNull,
+    );
+  });
+  test('Fix3 API outage has a response diagnostic', () async {
+    final result = await run(
+      apiSearch({'url': '/find', 'method': 'POST'}),
+      Http(['maintenance']),
+      Sniffer(),
+      preload: false,
+    );
+    expect(result.status, StreamRuleResolutionStatus.parseFailed);
+    expect(result.diagnosticCode, 'unexpected_api_response');
+  });
+
+  test('Fix3 missing chapter cannot be activated', () {
+    final item = imported({
+      'name': 'partial',
+      'baseUrl': origin,
+      'useWebview': true,
+      'search': {
+        'url': '/a',
+        'list': '//a',
+        'name': './text()',
+        'result': './@href',
+      },
+      'play': {
+        'url': '/play',
+        'list': '//a',
+        'name': './text()',
+        'result': './@href',
+      },
+    });
+    expect(item.persisted, isFalse);
+  });
+  test('Fix3 empty chapter containers trigger empty directory', () {
+    expect(
+      adapter.parseChapterRoadsResponse(
+        imported(rule()).compiled!,
+        const StreamRuleTransportResponse(
+          statusCode: 200,
+          bodyText: '<section></section>',
+        ),
+      ),
+      isEmpty,
+    );
+  });
+  test('Fix3 HTML API fallback GET once and POST never', () async {
+    for (final method in ['GET', 'POST']) {
+      final sniff = Sniffer();
+      final result = await run(
+        apiSearch({'url': '/api', 'method': method}),
+        Http(['<html>maintenance</html>']),
+        sniff,
+        preload: false,
+      );
+      expect(sniff.captures, method == 'GET' ? 1 : 0);
+      expect(result.status, isNot(StreamRuleResolutionStatus.invalidRule));
+    }
+  });
+  test('Fix3 undeclared templates and modes rejected', () {
+    for (final field in [
+      {'searchURL': '/find?q={nope}'},
+      {'referer': '{nid}'},
+      {'searchURL': '/q=%s'},
+      {'playMode': 'unknown'},
+    ]) {
+      expect(
+        imported({...rule(), ...field}).compiled,
+        isNull,
+        reason: '$field',
+      );
+    }
+  });
+  test('Fix3 expands base and whitespace placeholders in URL and headers', () {
+    final entry = imported({
+      ...rule(),
+      'searchURL': '{baseURL}/find?q={{ keyword }}',
+      'referer': '{baseUrl}/',
+    });
+    final req = adapter.buildSearchRequest(entry.compiled!, keyword: 'a+b');
+    expect(req.uri.queryParameters['q'], 'a+b');
+    expect(req.uri.path, '/find');
+    expect(req.headers['Referer'], '$origin/');
+  });
+  test('Fix3 form charset and repeated parameters', () {
+    final request = {
+      'method': 'POST',
+      'url': '/find?t=a&t=b',
+      'query': {'p': '{page}'},
+      'bodyType': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'body': {
+        'a': ['{keyword}', 'b'],
+      },
+    };
+    final req = adapter.buildSearchRequest(
+      imported(apiSearch(request)).compiled!,
+      keyword: 'x +',
+    );
+    expect(req.uri.queryParametersAll['t'], ['a', 'b']);
+    expect(req.bodyText, 'a=x+%2B&a=b');
+    expect(
+      imported(apiSearch({...request, 'bodyType': 'form;charset=gbk'}))
+          .compiled,
+      isNull,
+    );
+  });
+  test('Fix3 XPath declared road label and display-only episode text', () {
+    final entry = imported({
+      ...rule(),
+      'chapterRoadName': './b/text()',
+      'chapterResult': './a/text()',
+    });
+    final road = adapter
+        .parseChapterRoadsResponse(
+          entry.compiled!,
+          const StreamRuleTransportResponse(
+            statusCode: 200,
+            bodyText: '<section title="fallback"><b>line</b><a href="/real">one</a><a>two</a></section>',
+          ),
+        )
+        .single;
+    expect(road.episodes.single.url!.path, '/real');
+    expect(road.name, 'line');
+  });
+  test('Fix3 fixed next API host and expanded grant', () async {
+    final http = Http([
+      {'id': '5'},
+      {'media': '$origin/m.mp4'},
+    ]);
+    final result = await run(
+      rule({
+        'steps': [
+          {
+            'url': '/lookup',
+            'extract': {'vid': 'id'},
+          },
+          {
+            'url': '//next.example.invalid/movie/{vid}',
+            'headers': {'Referer': '$origin/{vid}'},
+            'urlPath': 'media',
+          },
+        ],
+      }),
+      http,
+      Sniffer(),
+    );
+    expect(result.status, StreamRuleResolutionStatus.ok);
+    expect(http.calls.last.uri.host, 'next.example.invalid');
+    expect(result.lease!.consume().grant!.headers['Referer'], '$origin/5');
+  });
+  test('Fix3 JSONPath root wins over context and recursive descent fails', () {
+    final entry = imported(apiSearch({'url': '/q'}));
+    final item = adapter
+        .parseSearchResponse(
+          entry.compiled!,
+          const StreamRuleTransportResponse(
+            statusCode: 200,
+            bodyText: '{"name":"root","list":[{"id":"7","name":"row"}]}',
+          ),
+        )
+        .single;
+    expect(item.name, 'root');
+    expect(
+      imported(rule({'url': '/p', 'urlPath': r'$.a..b'})).compiled,
+      isNull,
+    );
+  });
+  test('Fix3 bare index isolates broken rows', () async {
+    final snapshot = await StreamRepositoryClient(
+      fetcher: Repo([
+        entry,
+        null,
+        <String, Object?>{},
+        {'name': 'bad', 'version': 1, 'js': null},
+      ]),
+    ).loadIndex('$origin/index.json');
+    expect(snapshot.index.entries, hasLength(1));
+    expect(snapshot.index.rejectedEntries, hasLength(3));
+  });
+  test('Fix3 version, capability aliases and switches', () async {
+    final client = StreamRepositoryClient(
+      fetcher: Repo([
+        {
+          ...entry,
+          'version': '1.0',
+          'useNativePlayer': '1',
+          'requires': {'multiSources': 1},
+        },
+      ]),
+    );
+    final snapshot = await client.loadIndex('$origin/index.json');
+    final result = (await client.downloadRules(snapshot)).results.single;
+    expect(result.status, StreamRepositoryRuleStatus.pendingConfirmation);
+    expect(
+      client
+          .confirmRule(
+            snapshot,
+            result.pending!,
+            expectedDigest: result.pending!.digest,
+          )
+          .rule!
+          .declaredVersion,
+      snapshot.index.entries.single.version,
+    );
+    expect(
+      imported({...rule(), 'useWebview': 'true', 'enabled': 1}).requiresWebview,
+      isTrue,
+    );
+  });
 }

@@ -433,13 +433,13 @@ final class StreamRepositoryIndexParser {
       throw const _InvalidRepositoryEntry('invalidVersion', '规则版本无效');
     }
     _ensureSafeText(text, 'invalidVersion', '规则版本无效');
-    return text;
+    return StreamRuleSafety.declaredVersion(text);
   }
 
   bool _parseBoolField(Map<dynamic, dynamic> raw, String key) {
     if (!raw.containsKey(key)) return false;
-    final value = raw[key];
-    if (value is! bool) {
+    final value = StreamRuleSafety.parseSwitch(raw[key]);
+    if (value == null) {
       throw const _InvalidRepositoryEntry('invalidField', '索引字段类型无效');
     }
     return value;
@@ -556,14 +556,14 @@ final class StreamRepositoryIndexParser {
       }
       for (final entry in raw.entries) {
         final key = entry.key;
-        if (key is! String || entry.value is! bool) {
+        if (key is! String || StreamRuleSafety.parseSwitch(entry.value) == null) {
           throw const _InvalidRepositoryEntry('invalidCapability', '能力声明无效');
         }
         final normalized = normalizeRepositoryCapability(key);
         if (normalized == null) {
           throw const _InvalidRepositoryEntry('invalidCapability', '能力声明无效');
         }
-        if (entry.value as bool) result.add(normalized);
+        if (StreamRuleSafety.parseSwitch(entry.value)!) result.add(normalized);
       }
       return result;
     }

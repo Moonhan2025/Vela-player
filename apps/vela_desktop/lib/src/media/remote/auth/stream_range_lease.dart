@@ -140,7 +140,8 @@ final class StreamRangeLeaseManager {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.cancelled);
     }
     final fixedHeaders = _prepareFixedHeaders(sourceUri, headers);
-    var headerCacheHit = StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
+    var headerCacheHit =
+        StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
     final probe = await _probe(
       sourceUri,
       fixedHeaders,
@@ -189,7 +190,7 @@ final class StreamRangeLeaseManager {
     final lease = StreamRangeLease._(
       transport,
       sourceUri,
-      Map<String, String>.from(probe.headers),
+      fixedHeaders,
       metadata,
       probe.value.bytes,
       headerCacheHit,
@@ -327,11 +328,14 @@ final class StreamRangeLeaseManager {
     required void Function() onRejected,
     StreamRequestCancellation? cancellation,
   }) => StreamCdnHeaderPolicyCache.shared.negotiate(
-    sourceUri, fixedHeaders,
+    sourceUri,
+    fixedHeaders,
     (headers) => _probeOnce(sourceUri, headers, cancellation: cancellation),
     (e) {
       onRejected();
-      return e is StreamRangeLeaseException && e.reason == StreamRangeLeaseError.upstreamRejected && cancellation?.isCancelled != true;
+      return e is StreamRangeLeaseException &&
+          e.reason == StreamRangeLeaseError.upstreamRejected &&
+          cancellation?.isCancelled != true;
     },
   );
 
@@ -366,13 +370,18 @@ final class StreamRangeLeaseManager {
     if (cancellation?.isCancelled ?? false) {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.cancelled);
     }
-    if (!result.ok || result.response == null) {
+    final response =
+        result.response ??
+        (result.status == StreamFetchStatus.protocolError
+            ? await StreamCdnTransport(transport)
+                  .chunked(sourceUri, headers, cancellation)
+            : null);
+    if (response == null) {
       throw StreamRangeLeaseException(
         _mapFetchStatus(result.status, result.statusCode),
       );
     }
     try {
-      final response = result.response!;
       final prefix = BytesBuilder();
       await for (final bytes in response.body) {
         prefix.add(bytes.take(_probeLength - prefix.length).toList());
@@ -390,7 +399,15 @@ final class StreamRangeLeaseManager {
           totalBytes: response.totalBytes,
         ),
       );
-      return (metadata: metadata, bytes: bytes);
+      // openRange does not expose the final redirect URL. Without a strong
+      // validator and a stable authority, never splice a cached prefix.
+      return (
+        metadata: metadata,
+        bytes:
+            metadata.seekable && metadata.etag != null && result.redirects == 0
+            ? bytes
+            : Uint8List(0),
+      );
     } on TimeoutException {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.timeout);
     } on _LeaseFailure catch (failure) {
@@ -426,7 +443,7 @@ final class StreamRangeLease {
   Map<String, String> _fixedHeaders;
   final _EntityMetadata _metadata;
   final bool headerCacheHit;
-  final Uint8List _prefix;
+  Uint8List _prefix;
   final int _maxChunkBytes;
   final int _maxFetchBytes;
   String? _path;
@@ -459,6 +476,10 @@ final class StreamRangeLease {
     if (server == null) return;
     server.listen(
       (Socket socket) {
+        if (_released || _clientSockets.length >= 32) {
+          socket.destroy();
+          return;
+        }
         unawaited(_handleConnection(socket));
       },
       onError: (Object error) {
@@ -533,7 +554,10 @@ final class StreamRangeLease {
       },
     );
     try {
-      final headerBytes = await headerCompleter.future;
+      final headerBytes = await headerCompleter.future.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => throw const _BadRequest(),
+      );
       await _processRequest(socket, headerBytes, cancellation);
     } on _LeaseFailure catch (failure) {
       if (failure.reason == StreamRangeLeaseError.entityChanged) {
@@ -660,20 +684,29 @@ final class StreamRangeLease {
       return;
     }
     final rangeHeader = parsed.headers['range'];
-    if (!seekable) {
-      await _serveSequential(socket, rangeHeader, headOnly, cancellation);
+    if (!seekable &&
+        rangeHeader != null &&
+        rangeHeader.toLowerCase() != 'bytes=0-') {
+      await _writeError(
+        socket,
+        416,
+        StreamRangeLeaseError.rangeNotSatisfiable,
+        contentRange: 'bytes */$totalBytes',
+        headOnly: headOnly,
+      );
       return;
     }
-    if (headOnly && rangeHeader == null) {
+    if (headOnly && (rangeHeader == null || !seekable)) {
       await _writeHead(
         socket,
         contentType: _metadata.contentType,
         contentLength: _metadata.totalBytes,
         contentRange: null,
+        seekable: seekable,
       );
       return;
     }
-    if (rangeHeader == null) {
+    if (rangeHeader == null && seekable) {
       await _writeError(
         socket,
         HttpStatus.badRequest,
@@ -684,7 +717,10 @@ final class StreamRangeLease {
     }
     _ByteRange range;
     try {
-      range = _parseRequestRange(rangeHeader, _metadata.totalBytes);
+      range = _parseRequestRange(
+        rangeHeader ?? 'bytes=0-',
+        _metadata.totalBytes,
+      );
     } on _LeaseFailure catch (failure) {
       if (failure.reason == StreamRangeLeaseError.rangeNotSatisfiable) {
         await _writeError(
@@ -725,9 +761,21 @@ final class StreamRangeLease {
     }
     final fixedHeaders = Map<String, String>.unmodifiable(_fixedHeaders);
     var headersWritten = false;
+    final cdn = StreamCdnTransport(_transport);
+    var sequential = !seekable;
     var cursor = range.start;
+    String? previousTag, previousDate;
     Future<void> forward(List<int> data) async {
-      if (!headersWritten) {
+      if (!headersWritten && sequential) {
+        await _writeHead(
+          socket,
+          contentType: _metadata.contentType,
+          contentLength: totalBytes,
+          contentRange: null,
+          seekable: false,
+        );
+        headersWritten = true;
+      } else if (!headersWritten) {
         socket.add(
           latin1.encode(
             _partialResponseHead(
@@ -748,31 +796,39 @@ final class StreamRangeLease {
       );
     }
 
-    // Return the validated prefix immediately. Preserve the full 206
-    // contract and continue at the first byte we have not fetched.
-    if (rangeHeader.trim().toLowerCase() == 'bytes=0-') {
-      await forward(_prefix);
-      await socket.flush();
-      cursor = _prefix.length;
-    }
+    var prefix =
+        rangeHeader?.toLowerCase() == 'bytes=0-' && _prefix.length < totalBytes
+        ? _prefix
+        : Uint8List(0);
+    cursor += prefix.length;
     while (cursor <= range.end) {
       if (cancellation.isCancelled || _released) {
         socket.destroy();
         return;
       }
       final chunkEnd = min(cursor + _maxFetchBytes - 1, range.end);
-      final expected = chunkEnd - cursor + 1;
-      final result = await _transport.openRange(
+      final result = await cdn.open(
         sourceUri,
-        start: cursor,
-        end: chunkEnd,
-        headers: fixedHeaders,
-        maxBytes: expected,
-        cancellation: cancellation,
-        allowShorterRange: true,
-        allowSensitiveQuery: true,
+        fixedHeaders,
+        cancellation,
+        cursor,
+        chunkEnd,
+        sequential: cursor == 0 && range.end == totalBytes - 1,
       );
-      final response = result.response;
+      if (prefix.isNotEmpty &&
+          (result.status == StreamFetchStatus.protocolError ||
+              result.statusCode == 416)) {
+        prefix = _prefix = Uint8List(0);
+        cursor = 0;
+        continue;
+      }
+      final response =
+          result.response ??
+          (sequential &&
+                  cursor == 0 &&
+                  result.status == StreamFetchStatus.protocolError
+              ? await cdn.chunked(sourceUri, fixedHeaders, cancellation)
+              : null);
       if (response == null || cancellation.isCancelled || _released) {
         final reason = _mapFetchStatus(result.status, result.statusCode);
         if (headersWritten || cancellation.isCancelled || _released) {
@@ -789,19 +845,72 @@ final class StreamRangeLease {
         return;
       }
       try {
-        final length = _validateRangeResponse(
-          response,
-          _metadata,
-          sourceUri,
-          cursor,
-          chunkEnd,
-        );
+        final headers = _normalizeHeaders(response.headers);
+        final tag = _parseStrongEtag(headers['etag']);
+        final date = _parseLastModified(headers['last-modified']);
+        if (prefix.isNotEmpty &&
+            (result.redirects != 0 ||
+                tag != _metadata.etag ||
+                date != _metadata.lastModified ||
+                response.totalBytes != totalBytes ||
+                _resourceIdentity(sourceUri, headers['content-location']) !=
+                    _metadata.resource)) {
+          await response.body.listen(null).cancel();
+          prefix = _prefix = Uint8List(0);
+          cursor = 0;
+          continue;
+        }
+        if (headersWritten && (tag != previousTag || date != previousDate)) {
+          throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
+        }
+        previousTag = tag;
+        previousDate = date;
+        final int length;
+        if (response.statusCode == 200) {
+          _validateContentLength(
+            headers['content-length'],
+            response.totalBytes,
+          );
+          _validateEntity(_metadata, sourceUri, headers, response.totalBytes);
+          sequential = true;
+          length = totalBytes;
+        } else {
+          length = _validateRangeResponse(
+            response,
+            _metadata,
+            sourceUri,
+            cursor,
+            chunkEnd,
+          );
+        }
+        if (prefix.isNotEmpty) {
+          await forward(prefix);
+          prefix = Uint8List(0);
+        }
         // Never complete the declared range until upstream EOF confirms its
         // exact length. Keep tiny probes atomic and stream larger reads.
         final tail = BytesBuilder(copy: false);
+        final startBytes =
+            cursor == 0 &&
+                (sequential || rangeHeader?.toLowerCase() == 'bytes=0-')
+            ? BytesBuilder()
+            : null;
         var remaining = length;
-        await for (final bytes in response.body) {
-          remaining -= bytes.length;
+        await for (final chunk in response.body) {
+          remaining -= chunk.length;
+          var bytes = chunk;
+          if (startBytes != null && !headersWritten) {
+            startBytes.add(chunk);
+            if (startBytes.length < _probeLength && remaining > 0) continue;
+            bytes = startBytes.takeBytes();
+            if (_detectContainerContentType(
+                  Uint8List.fromList(bytes),
+                  totalBytes: totalBytes,
+                ) ==
+                null) {
+              throw const _LeaseFailure(StreamRangeLeaseError.unsupportedMedia);
+            }
+          }
           if (remaining < 0) {
             throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
           }
@@ -826,7 +935,8 @@ final class StreamRangeLease {
         if (!headersWritten) rethrow;
         // A 206 has already started. Truncate it instead of appending a
         // second HTTP response or any bytes from the replacement entity.
-        if (error is _LeaseFailure && error.reason == StreamRangeLeaseError.entityChanged) {
+        if (error is _LeaseFailure &&
+            error.reason == StreamRangeLeaseError.entityChanged) {
           await release();
         } else {
           socket.destroy();
@@ -846,76 +956,6 @@ final class StreamRangeLease {
       await socket.flush();
     } catch (_) {
       cancellation.cancel();
-      socket.destroy();
-    }
-  }
-
-  Future<void> _serveSequential(
-    Socket socket,
-    String? range,
-    bool headOnly,
-    StreamRequestCancellation cancellation,
-  ) async {
-    if (range != null && range.trim() != 'bytes=0-') {
-      await _writeError(
-        socket,
-        416,
-        StreamRangeLeaseError.rangeNotSatisfiable,
-        contentRange: 'bytes */$totalBytes',
-        headOnly: headOnly,
-      );
-      return;
-    }
-    Future<void> head() => _writeHead(
-      socket,
-      contentType: _metadata.contentType,
-      contentLength: totalBytes,
-      contentRange: null,
-      seekable: false,
-    );
-    if (headOnly) return head();
-    final source = _sourceUri!;
-    final response = (await _transport.openRange(
-      source,
-      start: 0,
-      end: _probeLength - 1,
-      headers: _fixedHeaders,
-      allowSequential: true,
-      allowSensitiveQuery: true,
-      cancellation: cancellation,
-    )).response;
-    if (response == null || response.statusCode != HttpStatus.ok) {
-      throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
-    }
-    final headers = _normalizeHeaders(response.headers);
-    _validateContentLength(headers['content-length'], response.totalBytes);
-    _validateEntity(_metadata, source, headers, response.totalBytes);
-    var sent = false;
-    final prefix = BytesBuilder();
-    try {
-      await for (final chunk in response.body) {
-        if (!sent) {
-          prefix.add(chunk);
-          if (prefix.length < _probeLength) continue;
-          final first = prefix.takeBytes();
-          if (_detectContainerContentType(first, totalBytes: totalBytes) ==
-              null) {
-            throw const _LeaseFailure(StreamRangeLeaseError.unsupportedMedia);
-          }
-          await head();
-          sent = true;
-          await _writeChunk(socket, first, cancellation, () => _released);
-        } else {
-          await _writeChunk(
-            socket,
-            Uint8List.fromList(chunk),
-            cancellation,
-            () => _released,
-          );
-        }
-      }
-    } catch (_) {
-      if (!sent) rethrow;
       socket.destroy();
     }
   }

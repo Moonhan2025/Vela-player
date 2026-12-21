@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../remote/auth/stream_transport.dart';
 import '../../stream_rule_adapter.dart';
 import '../../webview_media_sniffer.dart';
+import '../templates.dart';
 import 'error_mapper.dart';
 import 'media_extractor.dart';
 import 'models.dart';
@@ -341,15 +342,15 @@ final class ResolutionWebViewBridge {
     return Map<String, String>.unmodifiable(merged);
   }
 
+  Map<String, String> expandedHeaders = const {};
+
   Map<String, String> mediaGrantHeaders() {
     String? referer;
     String? userAgent;
-    for (final stage in rule.stages.values) {
-      for (final entry in stage.headers.entries) {
-        final lower = entry.key.toLowerCase();
-        if (lower == 'referer' && referer == null) referer = entry.value;
-        if (lower == 'user-agent' && userAgent == null) userAgent = entry.value;
-      }
+    for (final entry in expandedHeaders.entries) {
+      final lower = entry.key.toLowerCase();
+      if (lower == 'referer' && referer == null) referer = entry.value;
+      if (lower == 'user-agent' && userAgent == null) userAgent = entry.value;
     }
     final headers = <String, String>{};
     if (referer != null && referer.trim().isNotEmpty) {
@@ -419,6 +420,13 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
     return const StreamRulePageCaptureResult.failure(
       StreamRuleResolutionStatus.cancelled,
       fetchStatus: StreamFetchStatus.cancelled,
+    );
+  }
+  if (headers is StageHeaders && headers.method != 'GET') {
+    return const StreamRulePageCaptureResult.failure(
+      StreamRuleResolutionStatus.transportFailure,
+      fetchStatus: StreamFetchStatus.invalidRequest,
+      diagnosticCode: 'non_get_page_capture',
     );
   }
   final scheme = url.scheme.toLowerCase();

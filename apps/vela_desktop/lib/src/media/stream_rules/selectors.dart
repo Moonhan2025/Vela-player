@@ -52,6 +52,9 @@ final class _JsonPath {
     if (source.startsWith(r'$')) {
       absolute = true;
       index = 1;
+      if (source.length > 1 && !'.['.contains(source[1])) {
+        throw const SelectorSyntaxException();
+      }
     }
     final segments = <_JsonSegment>[];
     while (index < source.length) {
@@ -65,7 +68,8 @@ final class _JsonPath {
         final content = source.substring(index + 1, close).trim();
         if (content.isEmpty || content == '*') {
           segments.add(const _JsonSegment.wildcard());
-        } else if (int.tryParse(content) != null) {
+        } else if (RegExp(r'^[0-9]+$').hasMatch(content) &&
+            int.tryParse(content) != null) {
           final parsed = int.parse(content);
           if (parsed < 0) throw const SelectorSyntaxException();
           segments.add(_JsonSegment.index(parsed));
@@ -73,9 +77,11 @@ final class _JsonPath {
             ((content.startsWith("'") && content.endsWith("'")) ||
                 (content.startsWith('"') && content.endsWith('"')))) {
           final key = content.substring(1, content.length - 1);
-          if (key.isEmpty) throw const SelectorSyntaxException();
+          if (key.isEmpty || key.contains(content[0])) {
+            throw const SelectorSyntaxException();
+          }
           segments.add(_JsonSegment.key(key));
-        } else if (RegExp(r'^[A-Za-z0-9_$-]+$').hasMatch(content)) {
+        } else if (RegExp(r'^[A-Za-z_$][A-Za-z0-9_$-]*$').hasMatch(content)) {
           segments.add(_JsonSegment.key(content));
         } else {
           throw const SelectorSyntaxException();
@@ -101,6 +107,9 @@ final class _JsonPath {
       segments.add(_JsonSegment.key(key));
       if (index < source.length && source[index] == '.') {
         index += 1;
+        if (index < source.length && source[index] == '.') {
+          throw const SelectorSyntaxException();
+        }
         if (index >= source.length) throw const SelectorSyntaxException();
       } else if (index < source.length && source[index] == '[') {
         // Loop handles the bracket segment.
@@ -108,12 +117,28 @@ final class _JsonPath {
         throw const SelectorSyntaxException();
       }
     }
-    if (segments.isEmpty) throw const SelectorSyntaxException();
+    if (!absolute && segments.isEmpty) throw const SelectorSyntaxException();
     return _JsonPath(source, absolute, List.unmodifiable(segments));
   }
 
   List<Object?> evaluate(Object? root, Object? context) {
-    var current = <Object?>[context ?? root];
+    if (absolute) {
+      final result = _walk(root);
+      // Legacy K1 row fields used $.field for an item-local property.
+      if (result.isNotEmpty ||
+          context == null ||
+          segments.isEmpty ||
+          !source.startsWith(r'$.') ||
+          segments.first.key == null ||
+          root is Map && root.containsKey(segments.first.key)) {
+        return result;
+      }
+    }
+    return _walk(context ?? root);
+  }
+
+  List<Object?> _walk(Object? start) {
+    var current = <Object?>[start];
     for (final segment in segments) {
       final next = <Object?>[];
       for (final value in current) {
@@ -141,13 +166,23 @@ final class _JsonPath {
 }
 
 final class ExtractionDocument {
+  ExtractionDocument.unavailable()
+    : format = StreamRuleResponseFormat.api,
+      _dom = null,
+      _json = null,
+      unavailable = true;
+
+  final bool unavailable;
+
   ExtractionDocument.dom(DomNode document)
-    : format = StreamRuleResponseFormat.xpath,
+    : unavailable = false,
+      format = StreamRuleResponseFormat.xpath,
       _dom = document,
       _json = null;
 
   ExtractionDocument.json(Object? json)
-    : format = StreamRuleResponseFormat.api,
+    : unavailable = false,
+      format = StreamRuleResponseFormat.api,
       _dom = null,
       _json = json;
 

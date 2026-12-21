@@ -120,10 +120,7 @@ final class StreamRuleResolver {
         ),
       );
     }
-    if (!rule.compatible ||
-        (!rule.playReady && !rule.requiresWebview) ||
-        !rule.stages.containsKey(StreamRuleStageKind.search) ||
-        !rule.stages.containsKey(StreamRuleStageKind.chapter)) {
+    if (!rule.canResolve) {
       return Future<StreamRuleResolutionResult>.value(
         resolutionFailure(StreamRuleResolutionStatus.invalidRule),
       );
@@ -170,7 +167,8 @@ StreamRuleTransportResponse _ruleParserResponse(
 }
 
 final class _FetchOutcome {
-  const _FetchOutcome._({this.response, this.failure});
+  const _FetchOutcome._({this.response, this.failure, this.captured = false});
+  final bool captured;
 
   final StreamRuleTransportResponse? response;
   final StreamRuleResolutionResult? failure;
@@ -200,8 +198,9 @@ final class _ResolutionRun {
   final StreamRuleChapterSelection chapterSelection;
   final StreamRequestCancellation cancel;
   final Set<String> excludedMediaUrls;
+  late final _apiHosts = {...resolver._approvedHosts, ...rule.declaredPlayHosts};
   late final mediaValidator = MediaValidator(
-    resolver._approvedHosts,
+    _apiHosts,
     excludedMediaUrls,
   );
   late final _bridge = ResolutionWebViewBridge(
@@ -234,6 +233,7 @@ final class _ResolutionRun {
 
   Future<StreamRuleResolutionResult> execute() async {
     final adapter = resolver._adapter;
+    var invalidResponse = false;
 
     final preloadedWork = preloadedWorkItem;
     final StreamRuleSearchItem selected;
@@ -267,6 +267,7 @@ final class _ResolutionRun {
         searchItems = adapter.parseSearchResponse(
           rule,
           _ruleParserResponse(searchResponse),
+          onInvalidResponse: () => invalidResponse = true,
         );
       } on StreamRuleFormatException catch (error) {
         return mapRuleError(error);
@@ -274,7 +275,7 @@ final class _ResolutionRun {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
       if (_cancelled) return _cancelledFailure();
-      if (searchItems.isEmpty &&
+      if (searchItems.isEmpty && !searchOutcome.captured &&
           _canUseWebView &&
           rule.requiresWebview &&
           searchRequest.method == 'GET') {
@@ -305,7 +306,7 @@ final class _ResolutionRun {
         }
       }
       if (searchItems.isEmpty) {
-        return _failure(StreamRuleResolutionStatus.noWorkMatch);
+        return _emptyDirectory(invalidResponse,StreamRuleResolutionStatus.noWorkMatch);
       }
 
       int? matchedIndex;
@@ -328,19 +329,19 @@ final class _ResolutionRun {
     }
     if (_cancelled) return _cancelledFailure();
 
+    invalidResponse = false;
+    StreamRuleTransportRequest? chapterRequestCache;
+    StreamRuleTransportRequest chapterPage() => chapterRequestCache ??=
+        adapter.buildChapterRequest(rule, source: selected.source,
+            detailUrl: selected.url, keyword: keyword);
     final preloadedRoads = preloadedChapterRoads;
     var roads = <StreamRuleChapterRoad>[];
-    if (preloadedRoads != null && preloadedRoads.isNotEmpty) {
+    if (preloadedRoads != null && preloadedRoads.any((r) => r.episodes.isNotEmpty)) {
       roads = preloadedRoads;
     } else {
       final StreamRuleTransportRequest chapterRequest;
       try {
-        chapterRequest = adapter.buildChapterRequest(
-          rule,
-          source: selected.source,
-          detailUrl: selected.url,
-          keyword: keyword,
-        );
+        chapterRequest = chapterPage();
       } on StreamRuleFormatException catch (error) {
         return mapRuleError(error);
       } catch (_) {
@@ -362,6 +363,8 @@ final class _ResolutionRun {
         roads = adapter.parseChapterRoadsResponse(
           rule,
           _ruleParserResponse(chapterResponse),
+          preserveExplicitRoads: !rule.requiresWebview,
+          onInvalidResponse: () => invalidResponse = true,
         );
       } on StreamRuleFormatException catch (error) {
         return mapRuleError(error);
@@ -369,7 +372,7 @@ final class _ResolutionRun {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
       if (_cancelled) return _cancelledFailure();
-      if (roads.isEmpty &&
+      if (roads.isEmpty && !chapterOutcome.captured &&
           _canUseWebView &&
           rule.requiresWebview &&
           chapterRequest.method == 'GET') {
@@ -399,9 +402,9 @@ final class _ResolutionRun {
           return checkHttpStatus(capturedResponse.statusCode)!;
         }
       }
-    }
-    if (roads.isEmpty) {
-      return _failure(StreamRuleResolutionStatus.noChapters);
+      if (roads.isEmpty) {
+        return _emptyDirectory(invalidResponse,StreamRuleResolutionStatus.noChapters);
+      }
     }
     if (chapterSelection.roadIndex < 0 ||
         chapterSelection.episodeIndex < 0 ||
@@ -450,16 +453,18 @@ final class _ResolutionRun {
       if (!pageFromChapterUrl || chapter.url == null) {
         return _failure(StreamRuleResolutionStatus.invalidRule);
       }
+      final StreamRuleTransportRequest expanded;
+      try {
+        expanded = chapterPage();
+      } on StreamRuleFormatException catch (error) {
+        return mapRuleError(error);
+      }
       pageRequest = StreamRuleTransportRequest(
         stage: StreamRuleStageKind.play,
         format: StreamRuleRequestFormat.xpath,
         method: 'GET',
         uri: chapter.url!,
-        headers: Map<String, String>.unmodifiable(
-          chapterStage?.headers ??
-              rule.stages[StreamRuleStageKind.search]?.headers ??
-              const <String, String>{},
-        ),
+        headers: expanded.headers,
       );
     }
 
@@ -469,6 +474,7 @@ final class _ResolutionRun {
     if (invalid != null) return invalid;
     StreamRuleTransportResponse? pageResponse;
     MediaCandidate? media;
+    _bridge.expandedHeaders = pageRequest.headers;
     var mediaHeaders = _bridge.mediaGrantHeaders();
 
     Future<StreamRuleResolutionResult?> staticPage() async {
@@ -512,6 +518,8 @@ final class _ResolutionRun {
           }
           variables.addAll(values);
           pageRequest = adapter.buildStageRequest(rule, next, variables);
+          _bridge.expandedHeaders = pageRequest.headers;
+          mediaHeaders = _bridge.mediaGrantHeaders();
           step = next;
         } on StreamRuleFormatException catch (error) {
           return mapRuleError(error);
@@ -699,6 +707,12 @@ final class _ResolutionRun {
     );
   }
 
+  StreamRuleResolutionResult _emptyDirectory(bool invalidResponse, StreamRuleResolutionStatus empty) =>
+      invalidResponse
+          ? resolutionFailure(StreamRuleResolutionStatus.parseFailed,
+              diagnosticCode: 'unexpected_api_response')
+          : _failure(empty);
+
   Future<_FetchOutcome> _fetchStage(
     StreamRuleTransportRequest request, {
     required StreamRuleResponseFormat responseFormat,
@@ -723,7 +737,7 @@ final class _ResolutionRun {
       sessionId: nextPageCaptureSessionId(rule),
       onChallengeRequired: resolver._onWebViewChallengeRequired,
     );
-    if (capture.ok) return _FetchOutcome._(response: capture.response!);
+    if (capture.ok) return _FetchOutcome._(response: capture.response!, captured: true);
     return _FetchOutcome._(
       failure: resolutionFailure(
         capture.status ?? StreamRuleResolutionStatus.transportFailure,
@@ -800,16 +814,8 @@ final class _ResolutionRun {
     StreamRuleChapterRoad road,
     StreamRuleChapter chapter,
   ) {
-    final chapterUrl = chapter.url?.toString() ?? chapter.rawUrl ?? '';
     return <String, String>{
-      ...resolver._adapter.episodeVariables(
-        selected.source ?? selected.id ?? '',
-        chapter,
-      ),
-      'url': chapterUrl,
-      'detailUrl': chapterUrl,
-      'chapterUrl': chapterUrl,
-      'chapterPath': chapter.url?.path ?? '',
+      ...resolver._adapter.episodeVariables(selected.source ?? selected.id ?? '',chapter),
       'roadNumber': '${road.number}',
       'roadIndex': '${road.index}',
     };
@@ -841,7 +847,8 @@ final class _ResolutionRun {
       );
     }
     final host = uri.host.toLowerCase();
-    if (host.endsWith('.') || !resolver._approvedHosts.contains(host)) {
+    final hosts = request.stage == StreamRuleStageKind.play ? _apiHosts : resolver._approvedHosts;
+    if (host.endsWith('.') || !hosts.contains(host)) {
       return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
         fetchStatus: StreamFetchStatus.hostNotAllowed,
@@ -928,7 +935,8 @@ final class _ResolutionRun {
               uri.hasFragment ||
               uri.userInfo.isNotEmpty ||
               !{'http', 'https'}.contains(uri.scheme) ||
-              !resolver._approvedHosts.contains(uri.host.toLowerCase()))) {
+              !(resolver._approvedHosts.contains(uri.host.toLowerCase()) ||
+                uri.host == requested.host && _apiHosts.contains(uri.host)))) {
         return _FetchOutcome._(
           failure: resolutionFailure(
             StreamRuleResolutionStatus.unsafeMedia,

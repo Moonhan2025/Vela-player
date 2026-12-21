@@ -99,9 +99,14 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     StreamRuleTransportResponse response, {
     void Function(({int nodes, int missingName, int missingLink, int unsafe}))?
     onStats,
+    void Function()? onInvalidResponse,
   }) {
     final stage = _stage(rule, StreamRuleStageKind.search);
     final document = _parseDocument(stage, response);
+    if (document.unavailable) {
+      onInvalidResponse?.call();
+      return const [];
+    }
     final baseUri = _baseUriFor(rule, response);
     final contexts = _extractContexts(document, stage);
     if (contexts.length > maxItems) {
@@ -243,10 +248,16 @@ final class StreamRuleAdapter with StreamRequestTemplates {
 
   List<StreamRuleChapterRoad> parseChapterRoadsResponse(
     CompiledStreamRule rule,
-    StreamRuleTransportResponse response,
-  ) {
+    StreamRuleTransportResponse response, {
+    bool preserveExplicitRoads = false,
+    void Function()? onInvalidResponse,
+  }) {
     final stage = _stage(rule, StreamRuleStageKind.chapter);
     final document = _parseDocument(stage, response);
+    if (document.unavailable) {
+      onInvalidResponse?.call();
+      return const [];
+    }
     final baseUri = _baseUriFor(rule, response);
     final config = stage.chapterConfig;
     if (config == null) {
@@ -286,7 +297,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         ),
       );
     }
-    return roads;
+    return !preserveExplicitRoads && roads.every((road) => road.episodes.isEmpty) ? const [] : roads;
   }
 
   void _reportChapter(StreamRuleFormatException error, int index) {
@@ -368,7 +379,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     final roads = <StreamRuleChapterRoad>[];
     for (var roadIndex = 0; roadIndex < roadContexts.length; roadIndex++) {
       final roadContext = roadContexts[roadIndex];
-      final roadName = _xpathRoadName(roadContext);
+      final roadName = _cleanText(_extract(document, config.roadNamePlan, roadContext)) ?? _xpathRoadName(roadContext);
       final episodeNodes = document.selectListFrom(episodePlan, roadContext);
       final episodes = <StreamRuleChapter>[];
       for (final node in episodeNodes) {
@@ -385,19 +396,12 @@ final class StreamRuleAdapter with StreamRequestTemplates {
             rawName = label.isEmpty
                 ? (element?.attribute('title') ?? '')
                 : label;
-            rawUrl = node.isElement
-                ? [
-                    node.attribute('href'),
-                    node.attribute('src'),
-                    node.attribute('data-src'),
-                  ].whereType<String>().firstWhere(
-                    (s) => s.trim().isNotEmpty,
-                    orElse: () => node.rawValue,
-                  )
-                : node.rawValue;
+            rawUrl = node.isAttribute ? node.rawValue :
+                ['href','src','data-src'].map((key) => element?.attribute(key))
+                    .whereType<String>().firstWhere((s) => s.trim().isNotEmpty,
+                        orElse: () => throw const StreamRuleFormatException('missing_episode_link'));
           } else {
-            rawName = node?.toString() ?? '';
-            rawUrl = rawName;
+            throw const StreamRuleFormatException('missing_episode_link');
           }
           final name = _requireText(_cleanText(rawName));
           episodes.add(
@@ -797,7 +801,18 @@ final class StreamRuleAdapter with StreamRequestTemplates {
               ).hasMatch(body));
       return ExtractionDocument.dom(_parseMarkup(body, html: html));
     }
-    return ExtractionDocument.json(_parseJson(body));
+    try {
+      return ExtractionDocument.json(_parseJson(body));
+    } on StreamRuleFormatException catch (error) {
+      if (error.code != 'invalid_json' || stage.kind == StreamRuleStageKind.play ||
+          stage.kind == StreamRuleStageKind.detail ||
+          (stage.fieldPlans.containsKey('url') && !body.trimLeft().startsWith('<'))) {
+        rethrow;
+      }
+      onDiagnostic?.call(const StreamRuleDiagnostic(code: 'unexpected_api_response',
+          message: '目录接口返回的数据不是有效 JSON'));
+      return ExtractionDocument.unavailable();
+    }
   }
 
   DomNode _parseMarkup(String body, {required bool html}) {

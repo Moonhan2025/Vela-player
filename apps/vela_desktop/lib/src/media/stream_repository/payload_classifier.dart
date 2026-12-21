@@ -1,6 +1,12 @@
 import 'dart:convert';
 
-enum StreamRepositoryPayloadKind { ruleIndex, singleRule, ruleBatch, webPage, unknown }
+enum StreamRepositoryPayloadKind {
+  ruleIndex,
+  singleRule,
+  ruleBatch,
+  webPage,
+  unknown,
+}
 
 abstract final class StreamRepositoryPayloadClassifier {
   static final RegExp _htmlStart = RegExp(
@@ -11,11 +17,10 @@ abstract final class StreamRepositoryPayloadClassifier {
   static StreamRepositoryPayloadKind classifyBytes(
     List<int> bytes, {
     String? contentType,
-  }) =>
-      classifyText(
-        utf8.decode(bytes, allowMalformed: true),
-        contentType: contentType,
-      );
+  }) => classifyText(
+    utf8.decode(bytes, allowMalformed: true),
+    contentType: contentType,
+  );
 
   static StreamRepositoryPayloadKind classifyText(
     String text, {
@@ -43,34 +48,21 @@ abstract final class StreamRepositoryPayloadClassifier {
   static StreamRepositoryPayloadKind _classifyDecoded(Object? decoded) {
     if (decoded is List) {
       if (decoded.isEmpty) return StreamRepositoryPayloadKind.ruleIndex;
-      var allMaps = true;
-      var anyRule = false;
-      var allRule = true;
-      var allIndexEntries = true;
-      for (final item in decoded) {
-        if (item is! Map) {
-          allMaps = false;
-          break;
-        }
-        final rule = _looksLikeRule(item);
-        if (rule) {
-          anyRule = true;
-        } else {
-          allRule = false;
-        }
-        if (!item.containsKey('name') || !item.containsKey('version')) {
-          allIndexEntries = false;
+      var rules = 0;
+      var entries = 0;
+      for (final item in decoded.whereType<Map<dynamic, dynamic>>()) {
+        if (_looksLikeRule(item)) {
+          rules++;
+        } else if (item.containsKey('name') && item.containsKey('version')) {
+          entries++;
         }
       }
-      if (!allMaps) return StreamRepositoryPayloadKind.unknown;
-      if (anyRule) {
-        return allRule
-            ? StreamRepositoryPayloadKind.ruleBatch
-            : StreamRepositoryPayloadKind.unknown;
+      if (rules == decoded.length) return StreamRepositoryPayloadKind.ruleBatch;
+      // Preserve the boundary between a remote batch and an index.
+      if (rules != 0 || entries == 0) {
+        return StreamRepositoryPayloadKind.unknown;
       }
-      return allIndexEntries
-          ? StreamRepositoryPayloadKind.ruleIndex
-          : StreamRepositoryPayloadKind.unknown;
+      return StreamRepositoryPayloadKind.ruleIndex;
     }
     if (decoded is Map) {
       if (_looksLikeRule(decoded)) {

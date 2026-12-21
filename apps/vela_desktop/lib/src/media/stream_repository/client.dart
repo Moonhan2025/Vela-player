@@ -805,7 +805,7 @@ final class StreamRepositoryClient {
         unsupportedCapabilities: verdict.unsupported,
       );
     }
-    if (!compiled.playReady && !combined.contains('webview')) {
+    if (!compiled.canResolve) {
       return _result(
         entry,
         StreamRepositoryRuleStatus.rejected,

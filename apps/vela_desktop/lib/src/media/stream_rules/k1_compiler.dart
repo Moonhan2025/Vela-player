@@ -54,17 +54,7 @@ mixin K1Compilation on RuleCompilation {
       );
       if (listPlan == null || namePlan == null || urlPlan == null) return null;
       if (diagnostics.length != before) return null;
-      final rawUsePost = payload['usePost'];
-      final usePost = switch (rawUsePost) {
-        null || false || 0 => false,
-        true || 1 => true,
-        String s => switch (s.trim().toLowerCase()) {
-          '' || 'false' || '0' => false,
-          'true' || '1' => true,
-          _ => null,
-        },
-        _ => null,
-      };
+      final usePost = StreamRuleSafety.parseSwitch(payload['usePost'] ?? false);
       if (usePost == null) {
         reportError('invalid_field', '搜索提交方式只能设为开启或关闭');
         return null;
@@ -141,10 +131,16 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     if (!_validateQueryTemplate(query)) return null;
-    final bodyTypeRaw = firstString(
-      <Map<String, Object?>?>[request],
-      const <String>['bodyType'],
-    );
+    if (!validateCharset(config) || !validateCharset(request)) return null;
+    final bodyTypeRaw =
+        firstString(
+          <Map<String, Object?>?>[request],
+          const <String>['bodyType', 'contentType'],
+        ) ??
+        headers.entries
+            .where((e) => e.key.toLowerCase() == 'content-type')
+            .firstOrNull
+            ?.value;
     final formBody = parseFormBodyType(bodyTypeRaw);
     if (formBody == null) return null;
     final body = request.containsKey('body')
@@ -256,6 +252,13 @@ mixin K1Compilation on RuleCompilation {
         resultRaw,
         StreamRuleResponseFormat.xpath,
       );
+      final label = firstString(
+        [payload],
+        const ['chapterRoadName', 'chapterRoadsName', 'roadName'],
+      );
+      final labelPlan = label == null
+          ? null
+          : compileSelector(label, StreamRuleResponseFormat.xpath);
       if (roadsPlan == null || resultPlan == null) return null;
       if (diagnostics.length != before) return null;
       return CompiledStreamRuleStage(
@@ -277,6 +280,7 @@ mixin K1Compilation on RuleCompilation {
         chapterConfig: StreamRuleChapterConfig(
           layout: StreamRuleChapterLayout.xpathRoads,
           episodeSelectorPlan: resultPlan,
+          roadNamePlan: labelPlan,
         ),
       );
     }
@@ -329,10 +333,16 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     if (!_validateQueryTemplate(query)) return null;
-    final bodyTypeRaw = firstString(
-      <Map<String, Object?>?>[request],
-      const <String>['bodyType'],
-    );
+    if (!validateCharset(config) || !validateCharset(request)) return null;
+    final bodyTypeRaw =
+        firstString(
+          <Map<String, Object?>?>[request],
+          const <String>['bodyType', 'contentType'],
+        ) ??
+        headers.entries
+            .where((e) => e.key.toLowerCase() == 'content-type')
+            .firstOrNull
+            ?.value;
     final formBody = parseFormBodyType(bodyTypeRaw);
     if (formBody == null) return null;
     final body = request.containsKey('body')
@@ -607,41 +617,6 @@ mixin K1Compilation on RuleCompilation {
         );
         if (next == null) return null;
       }
-      // Only an earlier response can introduce variables into the chain.
-      final available = {
-        'source',
-        'url',
-        'detailUrl',
-        'chapterUrl',
-        'chapterPath',
-        'episodeUrl',
-        'episodeIndex',
-        'episodeNumber',
-        'roadIndex',
-        'roadNumber',
-        'id',
-        'vid',
-        'nid',
-      };
-      for (var stage = next; stage != null; stage = stage.nextPlayStage) {
-        final templates = [
-          stage.urlTemplate,
-          ...stage.headers.values,
-          jsonEncode(stage.queryTemplate),
-          jsonEncode(stage.bodyTemplate),
-        ];
-        for (final template in templates) {
-          if (templatePattern
-              .allMatches(template)
-              .any(
-                (match) => !available.contains(templateVariableName(match)),
-              )) {
-            reportError('missing_template_variable', '播放接口引用了未声明的变量');
-            return null;
-          }
-        }
-        available.addAll(stage.fieldNames);
-      }
       return next;
     }
     final configRaw = payload['chapterApiConfig'];
@@ -723,11 +698,10 @@ mixin K1Compilation on RuleCompilation {
         .where((e) => e.key.toLowerCase() == 'content-type')
         .firstOrNull
         ?.value;
+    if (!validateCharset(episodePage)) return null;
     final bodyTypeRaw =
-        (firstString([episodePage], const ['bodyType', 'contentType']) ??
-                (isPlayApi ? contentType : null))
-            ?.split(';')
-            .first;
+        firstString([episodePage], const ['bodyType', 'contentType']) ??
+        contentType;
     final formBody = parseFormBodyType(bodyTypeRaw);
     if (formBody == null) return null;
     var body = episodePage.containsKey('body')
@@ -781,7 +755,9 @@ mixin K1Compilation on RuleCompilation {
       responseFormat: isPlayApi
           ? StreamRuleResponseFormat.api
           : StreamRuleResponseFormat.xpath,
-      urlTemplate: url,
+      urlTemplate: url.startsWith('//') && baseUri != null
+          ? '${baseUri.scheme}:$url'
+          : url,
       method: method,
       headers: Map.unmodifiable(headers),
       bodyTemplate: body,

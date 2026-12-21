@@ -87,8 +87,8 @@ final class _CachedLeaseBytes {
 }
 
 final class _LeaseByteLruCache {
-  _LeaseByteLruCache(this.maxBytes);
-
+  _LeaseByteLruCache(this.maxBytes, this.resources);
+  final Map<String, _LeaseResource> resources;
   final int maxBytes;
   final LinkedHashMap<String, _CachedLeaseBytes> _entries =
       LinkedHashMap<String, _CachedLeaseBytes>();
@@ -104,6 +104,10 @@ final class _LeaseByteLruCache {
   }
 
   void put(String key, Uint8List bytes, {required bool pinned}) {
+    // Unwrapped transport streams already carry video/mp2t here.
+    final type = resources[key]?.contentType ?? '';
+    if (type.startsWith('image/')) return;
+    if (type.startsWith('text/') && type != 'text/vtt') return;
     final existing = _entries.remove(key);
     if (existing != null) _totalBytes -= existing.bytes.length;
     if (bytes.length > maxBytes) return;
@@ -229,7 +233,7 @@ final class StreamMediaLease {
   final _LeaseByteLruCache _cache;
   final _ConcurrencyGate _gate;
   final StreamLeaseResourceFetcher? _resourceFetcher;
-  final StreamTransport? _transport;
+  final StreamCdnTransport? _transport;
   final Set<StreamRequestCancellation> _activeCancels =
       <StreamRequestCancellation>{};
   final Map<String, Future<_FetchedResource>> _inFlight =
@@ -277,9 +281,8 @@ final class StreamMediaLease {
     if (cancellation?.isCancelled ?? false) {
       throw const StreamMediaLeaseException(StreamMediaLeaseError.cancelled);
     }
-    final publicCdn =
-        transport.hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly;
-    var effectiveHeaders = _withDefaultMediaHeaders(
+    final publicCdn = transport.hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly;
+    final effectiveHeaders = _withDefaultMediaHeaders(
       publicCdn ? _safeMediaHeaders(headers) : _sanitizeCookieHeaders(headers),
     );
     HlsVodLoadResult loaded;
@@ -304,7 +307,6 @@ final class StreamMediaLease {
         },
       );
       loaded = result.value;
-      effectiveHeaders = result.headers;
     } on HlsFetchException catch (error) {
       final detailCode = 'http:${error.statusCode ?? error.status.name}';
       if (error.status == StreamFetchStatus.cancelled ||
@@ -675,38 +677,46 @@ final class StreamMediaLease {
         if (key != null && key.method == HlsKeyMethod.aes128) {
           addPrefetchUri(key.uri);
         }
-        addPrefetchUri(
-          segment.initSection?.uri,
-          segment.initSection?.byteRange,
-        );
+        addPrefetchUri(segment.initSection?.uri, segment.initSection?.byteRange);
         addPrefetchUri(segment.uri, segment.byteRange);
       }
-      final initialPrefetchPaths = List<String>.unmodifiable(
-        initialPrefetchSet,
-      );
 
-      final entryPath = pathOf(masterToken ?? mediaToken);
-      final manifestUri = Uri.parse('http://127.0.0.1:$port$entryPath');
+      final manifestUri = Uri.parse('http://127.0.0.1:$port${pathOf(masterToken ?? mediaToken)}');
       final lease = StreamMediaLease._(
         server,
         port,
         manifestUri,
         headerCacheHit,
-        Map<String, _LeaseResource>.of(resources),
+        resources,
         effectiveHeaders,
         sourceUri.origin,
         timeout,
         maxResourceBytes,
-        _LeaseByteLruCache(maxCacheBytes),
+        _LeaseByteLruCache(maxCacheBytes, resources),
         _ConcurrencyGate(maxConcurrentRequests),
-        resourceFetcher,
-        transport,
+        resourceFetcher == null
+            ? null
+            : (uri, {headers, maxBytes, cancellation}) => StreamCdnTransport.fetch(
+                uri,
+                headers!,
+                cancellation!,
+                (h) => resourceFetcher(
+                  uri,
+                  headers: h,
+                  maxBytes: maxBytes,
+                  cancellation: cancellation,
+                ),
+              ),
+        StreamCdnTransport(transport),
       );
       server.listen((request) {
         unawaited(lease._handle(request));
       }, onError: (_) {});
-      if (prefetchInitialSegments && initialPrefetchPaths.isNotEmpty) {
-        unawaited(lease._prefetchInitialResources(initialPrefetchPaths));
+      if (prefetchInitialSegments && maxConcurrentRequests > 1) {
+        // The existing worker starts at most two fetches. Always reserve
+        // capacity for local playlist reads and foreground segments.
+        final paths = maxConcurrentRequests == 2 ? initialPrefetchSet.take(1) : initialPrefetchSet;
+        unawaited(lease._prefetchInitialResources(paths.toList(growable: false)));
       }
       return lease;
     } catch (error) {

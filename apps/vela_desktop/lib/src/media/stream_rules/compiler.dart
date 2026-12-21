@@ -36,6 +36,8 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       'playApiConfig',
       'apiLevel',
       'useLegacyParser',
+      'useWebview',
+      'chapterRoadName',
       'adBlocker',
       'chapterMode',
       'chapterURL',
@@ -53,6 +55,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       'searchlink': 'searchResult',
       'mulisources': 'multiSources',
       'chapterlist': 'chapterRoads',
+      'chapterroadsname': 'chapterRoadName',
     };
     final result = {...raw};
     for (final entry in raw.entries) {
@@ -77,18 +80,9 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     bool? flag(String name) {
       final value = payload[name];
       if (value == null) return null;
-      switch (value.toString().trim().toLowerCase()) {
-        case 'true':
-        case '1':
-          return true;
-        case 'false':
-        case '0':
-        case '':
-          return false;
-        default:
-          reportError('invalid_field', '规则开关值无效');
-          return null;
-      }
+      final parsed = StreamRuleSafety.parseSwitch(value);
+      if (parsed == null) reportError('invalid_field', '规则开关值无效');
+      return parsed;
     }
 
     if (StreamRuleSafety.containsScriptField(document.payload)) {
@@ -97,15 +91,24 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     if (!StreamRuleSafety.validApiLevels(payload)) {
       reportError('invalid_api_level', '规则 API 级别须为 1 到 99 的整数');
     }
-    for (final key in ['useLegacyParser', 'adBlocker']) {
-      final value = payload[key];
-      // Older lists are inert metadata, never a request to disable blocking.
-      if (key == 'adBlocker' && value is List) continue;
-      if (payload.containsKey(key) && value is! bool) {
-        reportError('invalid_field', '嗅探开关必须为布尔值');
+    final legacy = flag('useLegacyParser');
+    final blocker = payload['adBlocker'] is List ? true : flag('adBlocker');
+    final webview = flag('useWebview') == true;
+    for (final key in ['useNativePlayer', 'antiCrawlerEnabled']) {
+      flag(key);
+    }
+    if (payload['playMode'] case final String mode) {
+      if (!const {
+        '',
+        'api',
+        'xpath',
+        'webview',
+      }.contains(mode.trim().toLowerCase())) {
+        reportError('unsupported_play_mode', '不支持的播放方式');
       }
     }
     final multi = flag('multiSources');
+    if (_isFlatK1()) validateCharset(payload);
     if (flag('deprecated') == true) reportError('deprecated', '作者已停用此规则');
     final baseUri = _parseBaseUri();
     final commonHeaders = _commonHeaders();
@@ -152,6 +155,13 @@ final class _CompileState extends RuleCompilation with K1Compilation {
         }
       }
     }
+    if (diagnostics.isEmpty) {
+      if (_isFlatK1()) validateStageTemplates(stages, baseUri);
+      if (!stages.containsKey(StreamRuleStageKind.chapter) &&
+          (stages.containsKey(StreamRuleStageKind.play) || webview)) {
+        reportError('missing_chapter', '缺少章节阶段');
+      }
+    }
     if (diagnostics.any((item) => item.isError)) {
       return StreamRuleCompileResult(
         compiled: null,
@@ -161,13 +171,25 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     final compiled = CompiledStreamRule(
       document: document,
       multiSources: multi,
-      useLegacyParser: payload['useLegacyParser'] == true,
-      adBlocker: payload['adBlocker'] != false,
+      useLegacyParser: legacy == true,
+      webview: webview,
+      adBlocker: blocker != false,
       validatedPlayApi: isPlayApi && _isFlatK1(),
       stages: Map.unmodifiable(stages),
       baseUri: baseUri,
       diagnostics: List.unmodifiable(diagnostics),
     );
+    // Legacy search-only documents remain readable but never selectable.
+    if (!compiled.canResolve &&
+        (_isFlatK1() ||
+            stages.containsKey(StreamRuleStageKind.play) ||
+            webview)) {
+      reportError('notPlayableDeclaratively', '缺少可用的播放入口');
+      return StreamRuleCompileResult(
+        compiled: null,
+        diagnostics: List.unmodifiable(diagnostics),
+      );
+    }
     return StreamRuleCompileResult(
       compiled: compiled,
       diagnostics: List.unmodifiable(diagnostics),

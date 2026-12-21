@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'diagnostics.dart';
 import 'selectors.dart';
+import 'safety.dart';
 
 final class StreamRuleDocument {
   const StreamRuleDocument({
@@ -53,7 +54,8 @@ final class StreamRuleCompileResult {
   final List<StreamRuleDiagnostic> diagnostics;
 
   bool get compatible =>
-      compiled != null && !diagnostics.any((diagnostic) => diagnostic.isError);
+      compiled?.compatible == true &&
+      !diagnostics.any((diagnostic) => diagnostic.isError);
 }
 
 enum StreamMediaKind { mp4, hls }
@@ -65,8 +67,9 @@ final class CompiledStreamRule {
     this.useLegacyParser = false,
     this.adBlocker = true,
     this._validatedPlayApi = false,
+    this._webview,
     required this.document,
-    required this.stages,
+    required this._stages,
     required this.baseUri,
     required this.diagnostics,
   });
@@ -74,6 +77,7 @@ final class CompiledStreamRule {
   final bool useLegacyParser;
   final bool adBlocker;
   final bool _validatedPlayApi;
+  final bool? _webview;
 
   bool get preferHttpApi =>
       _validatedPlayApi &&
@@ -81,21 +85,96 @@ final class CompiledStreamRule {
           StreamRuleResponseFormat.api;
 
   final StreamRuleDocument document;
-  final Map<StreamRuleStageKind, CompiledStreamRuleStage> stages;
+  final Map<StreamRuleStageKind, CompiledStreamRuleStage> _stages;
+  CompiledStagePlan get stages => CompiledStagePlan(_stages);
   final Uri? baseUri;
   final List<StreamRuleDiagnostic> diagnostics;
 
-  bool get compatible => true;
+  bool get compatible =>
+      !diagnostics.any((d) => d.isError) &&
+      stages.containsKey(StreamRuleStageKind.search) &&
+      stages.containsKey(StreamRuleStageKind.chapter) &&
+      (baseUri != null ||
+          stages.values.any(
+            (s) => Uri.tryParse(s.urlTemplate)?.hasAuthority == true,
+          ));
 
   bool get requiresWebview =>
-      !preferHttpApi && document.payload['useWebview'] == true;
+      compatible &&
+      !preferHttpApi &&
+      (_webview ??
+              StreamRuleSafety.parseSwitch(document.payload['useWebview'])) ==
+          true &&
+      _hasEntry;
 
-  bool get playReady {
-    if (requiresWebview) return false;
-    if (!stages.containsKey(StreamRuleStageKind.search)) return false;
-    if (stages.containsKey(StreamRuleStageKind.play)) return true;
-    return stages[StreamRuleStageKind.chapter]?.chapterConfig?.layout ==
-        StreamRuleChapterLayout.xpathRoads;
+  bool get _hasEntry {
+    final chapter = stages[StreamRuleStageKind.chapter];
+    return stages.containsKey(StreamRuleStageKind.play) ||
+        chapter != null &&
+            (chapter.chapterConfig == null ||
+                chapter.chapterConfig?.layout ==
+                    StreamRuleChapterLayout.xpathRoads ||
+                chapter.chapterConfig?.layout ==
+                    StreamRuleChapterLayout.itemList);
+  }
+
+  bool get playReady =>
+      compatible &&
+      !requiresWebview &&
+      (stages.containsKey(StreamRuleStageKind.play) ||
+          stages[StreamRuleStageKind.chapter]?.chapterConfig?.layout ==
+              StreamRuleChapterLayout.xpathRoads);
+
+  /// Additional fixed authorities are scoped to the validated API chain.
+  Set<String> get declaredPlayHosts {
+    final hosts = <String>{};
+    if (!preferHttpApi) return hosts;
+    for (
+      var s = stages[StreamRuleStageKind.play];
+      s != null;
+      s = s.nextPlayStage
+    ) {
+      final authority = RegExp(
+        r'^(?:https?:)?//([^/?#]+)',
+        caseSensitive: false,
+      ).firstMatch(s.urlTemplate)?.group(1);
+      if (authority == null ||
+          !RegExp(r'^[a-zA-Z0-9.-]+(?::[0-9]+)?$').hasMatch(authority)) {
+        continue;
+      }
+      final uri = Uri.tryParse('https://$authority');
+      if (uri != null &&
+          StreamRuleUrlGuard.isSafeUri(uri) &&
+          !uri.host.endsWith('.')) {
+        hosts.add(uri.host.toLowerCase());
+      }
+    }
+    return Set.unmodifiable(hosts);
+  }
+
+  bool get canResolve => playReady || requiresWebview;
+}
+
+/// Lookup selects a stage entry point. Enumeration visits every request,
+/// including follow-up API calls, so both discovery clients see their hosts.
+final class CompiledStagePlan {
+  const CompiledStagePlan(this.byKind);
+  final Map<StreamRuleStageKind, CompiledStreamRuleStage> byKind;
+
+  CompiledStreamRuleStage? operator [](StreamRuleStageKind kind) =>
+      byKind[kind];
+  bool containsKey(StreamRuleStageKind kind) => byKind.containsKey(kind);
+  Iterable<StreamRuleStageKind> get keys => byKind.keys;
+  Iterable<CompiledStreamRuleStage> get values sync* {
+    for (final initial in byKind.values) {
+      for (
+        CompiledStreamRuleStage? step = initial;
+        step != null;
+        step = step.nextPlayStage
+      ) {
+        yield step;
+      }
+    }
   }
 }
 

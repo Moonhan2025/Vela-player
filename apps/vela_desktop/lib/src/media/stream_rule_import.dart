@@ -359,7 +359,8 @@ final class StreamRuleImporter {
       final payload = _RuleSanitizer.sanitize(raw);
       final document = _buildDocument(payload);
       final compileResult = const StreamRuleCompiler().compile(document);
-      if (!compileResult.compatible) {
+      // Keep legacy catalog-only documents readable, never enabled.
+      if (compileResult.compiled == null || compileResult.diagnostics.any((d) => d.isError)) {
         final unsupported = compileResult.diagnostics
             .where((item) => item.isError)
             .any((item) => item.code.startsWith('unsupported_'));
@@ -456,15 +457,15 @@ final class StreamRuleImporter {
       if (text.isEmpty || text.length > 64) {
         throw const _RuleRejection('invalid_version', '规则版本字段无效');
       }
-      declaredVersion = text;
+      declaredVersion = StreamRuleSafety.declaredVersion(text);
     }
 
     var enabled = false;
-    final rawEnabled = payload['enabled'];
-    if (rawEnabled != null && rawEnabled is! bool) {
+    final rawEnabled = StreamRuleSafety.parseSwitch(payload['enabled']);
+    if (payload['enabled'] != null && rawEnabled == null) {
       throw const _RuleRejection('invalid_enabled', '启用状态必须为布尔值');
     }
-    if (rawEnabled is bool) enabled = rawEnabled;
+    if (rawEnabled != null) enabled = rawEnabled;
 
     final description = _optionalText(payload['description'], 512);
     final author = _optionalText(payload['author'], 128);
@@ -515,7 +516,7 @@ final class StreamRuleImporter {
         version: document.version,
         name: document.name,
         compatible: compiled.compatible,
-        enabled: document.enabled,
+        enabled: document.enabled && compiled.canResolve,
         playReady: compiled.playReady,
         livePlayable: livePlayable,
         requiresWebview: compiled.requiresWebview,
@@ -618,6 +619,8 @@ const Set<String> _knownTopLevelKeys = <String>{
   'searchApiConfig',
   'chapterMode',
   'chapterRoads',
+  'chapterRoadName',
+  'chapterRoadsName',
   'chapterResult',
   'chapterApiConfig',
   'userAgent',

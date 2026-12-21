@@ -164,6 +164,21 @@ abstract final class StreamRuleSafety {
     return _antiCrawlerDeclarativeKeys.contains(joined);
   }
 
+  /// Preserve opaque release labels. Only an explicit zero minor is optional.
+  static String declaredVersion(String text) =>
+      RegExp(r'^[0-9]+\.0$').hasMatch(text) ? text.split('.').first : text;
+
+  static bool? parseSwitch(Object? value) => switch (value) {
+    true || 1 => true,
+    false || 0 => false,
+    String s => switch (s.trim().toLowerCase()) {
+      'true' || '1' => true,
+      'false' || '0' || '' => false,
+      _ => null,
+    },
+    _ => null,
+  };
+
   static bool validApiLevels(Map<dynamic, dynamic> fields) {
     for (final key in ['api', 'apiLevel']) {
       if (!fields.containsKey(key)) continue;

@@ -64,7 +64,8 @@ abstract class RuleCompilation {
 
   bool validateUrlTemplate(String template, Uri? baseUri) {
     if (template.length > StreamRuleUrlGuard.maxUrlLength ||
-        RegExp(r'[\x00-\x20\x7f\\<>"]').hasMatch(template)) {
+        RegExp(r'[\x00-\x20\x7f\\<>"]')
+            .hasMatch(template.replaceAll(templatePattern, 'x'))) {
       reportError('unsafe_url', '请求地址模板非法');
       return false;
     }
@@ -92,6 +93,21 @@ abstract class RuleCompilation {
       reportError('missing_base_url', '相对地址需要基础地址');
       return false;
     }
+    if (hasPlaceholder) {
+      final authority = RegExp(
+        r'^(?:https?:)?//([^/?#]+)',
+        caseSensitive: false,
+      ).firstMatch(template)?.group(1);
+      if (authority != null &&
+          (templatePattern.hasMatch(authority) ||
+              !validateUrlTemplate(
+                template.replaceAll(templatePattern, 'x'),
+                baseUri,
+              ))) {
+        reportError('unsafe_url', '请求主机必须是明确的公开地址');
+        return false;
+      }
+    }
     if (!hasPlaceholder) {
       try {
         StreamRuleUrlGuard.resolveUrl(template, baseUri: baseUri);
@@ -103,9 +119,31 @@ abstract class RuleCompilation {
     return true;
   }
 
+  bool validateCharset(Map<String, Object?> request) {
+    for (final key in ['charset', 'requestCharset']) {
+      if (request.containsKey(key) &&
+          !const {
+            'utf8',
+            'utf-8',
+          }.contains(request[key]?.toString().trim().toLowerCase())) {
+        reportError('unsupported_charset', '请求体仅支持 UTF-8 编码');
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool? parseFormBodyType(String? raw) {
     if (raw == null || raw.trim().isEmpty) return false;
-    switch (raw.trim().toLowerCase()) {
+    final parts = raw.toLowerCase().split(';');
+    for (final parameter in parts.skip(1)) {
+      if (!RegExp(r'^charset\s*=\s*(?:utf-?8|"utf-?8")$')
+          .hasMatch(parameter.trim())) {
+        reportError('unsupported_charset', '请求体仅支持 UTF-8 编码');
+        return null;
+      }
+    }
+    switch (parts.first.trim()) {
       case 'application/json':
       case 'json':
         return false;
@@ -117,6 +155,66 @@ abstract class RuleCompilation {
       default:
         reportError('unsupported_body_type', '不支持的请求体类型');
         return null;
+    }
+  }
+
+  void validateStageTemplates(
+    Map<StreamRuleStageKind, CompiledStreamRuleStage> stages,
+    Uri? base,
+  ) {
+    for (final initial in stages.values) {
+      final available = <String>{
+        if (base != null) ...['baseUrl', 'baseURL'],
+        if (initial.kind == StreamRuleStageKind.play)
+          ...episodeVariableNames
+        else ...[
+          'keyword',
+          'page',
+        ],
+        if (initial.kind == StreamRuleStageKind.chapter) ...[
+          'source',
+          'url',
+          'detailUrl',
+          'detailPath',
+        ],
+      };
+      for (var step = initial; ;) {
+        bool invalid(String text, Set<String> names) =>
+            RegExp(r'%s\b|\{\{')
+                .hasMatch(text.replaceAll(templatePattern, '')) ||
+            templatePattern
+                .allMatches(text)
+                .any((m) => !names.contains(templateVariableName(m)));
+        final item = step.itemUrlTemplate;
+        if ((item != null && invalid(item, {'source'})) ||
+            [
+              step.urlTemplate,
+              ...step.headers.values,
+              ...step.queryTemplate.values.whereType<String>(),
+              if (step.bodyTemplate != null) jsonEncode(step.bodyTemplate),
+            ].any((text) => invalid(text, available))) {
+          reportError('missing_template_variable', '当前阶段无法展开请求变量');
+          return;
+        }
+        if (step.method == 'POST') {
+          for (final e in step.headers.entries) {
+            if (e.key.toLowerCase() == 'content-type' &&
+                parseFormBodyType(e.value) == null) {
+              return;
+            }
+          }
+          if (step.formBody &&
+              step.bodyTemplate != null &&
+              step.bodyTemplate is! Map &&
+              step.bodyTemplate is! String) {
+            reportError('unsupported_body_template', '表单内容必须为对象或字符串');
+          }
+        }
+        final next = step.nextPlayStage;
+        if (next == null) break;
+        available.addAll(step.fieldNames);
+        step = next;
+      }
     }
   }
 

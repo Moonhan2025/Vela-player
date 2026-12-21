@@ -1,16 +1,17 @@
+import '../stream_rule_adapter.dart';
 import '../stream_rule_import.dart';
 
 final class StreamRepositoryCapabilities {
   const StreamRepositoryCapabilities.standard()
-      : supported = const <String>{
-          'nativeplayer',
-          'xpath',
-          'api',
-          'mulisources',
-          'webview',
-          'anticrawler',
-        },
-        knownUnsupported = const <String>{};
+    : supported = const <String>{
+        'nativeplayer',
+        'xpath',
+        'api',
+        'mulisources',
+        'webview',
+        'anticrawler',
+      },
+      knownUnsupported = const <String>{};
 
   const StreamRepositoryCapabilities({
     required this.supported,
@@ -21,14 +22,12 @@ final class StreamRepositoryCapabilities {
   final Set<String> knownUnsupported;
 
   StreamRepositoryCapabilityVerdict evaluate(Iterable<String> required) {
-    final supportedLower =
-        supported.map((value) => value.trim().toLowerCase()).toSet();
-    final unsupportedLower =
-        knownUnsupported.map((value) => value.trim().toLowerCase()).toSet();
+    final supportedLower = supported.map(_canonical).toSet();
+    final unsupportedLower = knownUnsupported.map(_canonical).toSet();
     final unknown = <String>[];
     final unsupported = <String>[];
     for (final raw in required) {
-      final capability = raw.trim().toLowerCase();
+      final capability = _canonical(raw);
       if (capability.isEmpty) continue;
       if (supportedLower.contains(capability)) continue;
       if (unsupportedLower.contains(capability)) {
@@ -90,14 +89,15 @@ RepositoryRuleCapabilityResult readRepositoryRuleCapabilities(
       }
       for (final entry in raw.entries) {
         final key = entry.key;
-        if (key is! String || entry.value is! bool) {
+        if (key is! String ||
+            StreamRuleSafety.parseSwitch(entry.value) == null) {
           malformed = true;
           continue;
         }
         final normalized = normalizeRepositoryCapability(key);
         if (normalized == null) {
           malformed = true;
-        } else if (entry.value as bool) {
+        } else if (StreamRuleSafety.parseSwitch(entry.value)!) {
           capabilities.add(normalized);
         }
       }
@@ -113,12 +113,22 @@ RepositoryRuleCapabilityResult readRepositoryRuleCapabilities(
   ]) {
     if (payload.containsKey(key)) addDeclaration(payload[key]);
   }
-  if (payload['useNativePlayer'] == true) capabilities.add('nativeplayer');
-  if (payload['antiCrawlerEnabled'] == true) capabilities.add('anticrawler');
-  if (payload['useWebview'] == true || preview.requiresWebview) {
+  if (StreamRuleSafety.parseSwitch(payload['useNativePlayer']) == true) {
+    capabilities.add('nativeplayer');
+  }
+  if (StreamRuleSafety.parseSwitch(payload['antiCrawlerEnabled']) == true) {
+    capabilities.add('anticrawler');
+  }
+  if (StreamRuleSafety.parseSwitch(payload['useWebview']) == true ||
+      preview.requiresWebview) {
     capabilities.add('webview');
   }
-  if (payload['muliSources'] == true) capabilities.add('mulisources');
+  if (StreamRuleSafety.parseSwitch(
+        payload['multiSources'] ?? payload['muliSources'],
+      ) ==
+      true) {
+    capabilities.add('mulisources');
+  }
   return RepositoryRuleCapabilityResult(capabilities, malformed);
 }
 
@@ -129,8 +139,13 @@ final class RepositoryRuleCapabilityResult {
   final bool malformed;
 }
 
+String _canonical(String raw) {
+  final value = raw.trim().toLowerCase();
+  return value == 'multisources' ? 'mulisources' : value;
+}
+
 String? normalizeRepositoryCapability(String raw) {
-  final normalized = raw.trim().toLowerCase();
+  final normalized = _canonical(raw);
   if (!RegExp(r'^[a-z][a-z0-9_.-]{0,63}$').hasMatch(normalized)) {
     return null;
   }
