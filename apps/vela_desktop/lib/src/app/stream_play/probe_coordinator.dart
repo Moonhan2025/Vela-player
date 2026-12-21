@@ -9,6 +9,7 @@ import '../../media/stream_catalog_cache.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
+import '../../media/stream_rules/resolution/webview_bridge.dart' show WebViewChallengePolicy;
 import '../../media/stream_source_health_store.dart';
 import '../../media/webview_media_sniffer.dart';
 import '../stream_discovery/play_models.dart';
@@ -147,7 +148,7 @@ String? _safeCode(String? code) {
 
 // A second rule can still succeed statically while a page is being sniffed.
 // Neither a probe capture nor a resolver may open a second native session.
-final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWebViewSniffer {
+final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewChallengePolicy {
   _ExclusiveSniffer(this.inner, this.owner, this.source);
   // One host across generations. Never interrupt its current owner. Hand
   // the next slot to a matched episode, FIFO within each priority.
@@ -196,9 +197,34 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
 
   bool _started = false;
 
+  // The scheduler filters manual selections before constructing this pool.
+  // Never expose a challenge that another candidate can cancel on handoff.
+  @override
+  bool get allowInteractiveChallenge => owner.order.length == 1;
+
+  bool Function()? _verify;
+  @override
+  bool beginVerification(String sessionId) {
+    if (active != sessionId || !_started || _stopped?.isCompleted != false) return false;
+    return _verify?.call() ?? false;
+  }
+
+  @override
+  void recordCaptureFailure(StreamRulePageCaptureResult failure) {
+    // Directory discovery reduces these to HTTP/cancelled before returning.
+    final control = source.resolution ?? source.directory;
+    if (control == null || control.cancelled) return;
+    if (failure.status == StreamRuleResolutionStatus.challengeDetected ||
+        failure.diagnosticCode == 'challenge_window_closed') {
+      control.accessFailure = StreamOpenShardFailure.challengeRequired;
+    } else if (failure.status == StreamRuleResolutionStatus.siteBlocked) {
+      control.accessFailure ??= StreamOpenShardFailure.siteBlocked;
+    }
+  }
+
   // Queue only native operations. HTTP probes and static extraction remain
   // concurrent, and time spent waiting does not consume the native deadline.
-  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout, {required bool media}) async {
+  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout, T challenge, {required bool media}) async {
     final stopped = _stopped = Completer<void>();
     active = id;
     final queue = media ? _media : _pages;
@@ -211,6 +237,9 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
     }
     final detach = source.cancel.addListener(() => unawaited(cancelSession(id)));
     final control = source.resolution;
+    final budget = (control ?? source.directory)!;
+    Timer? timer;
+    var verifying = false;
     try {
       control?.enterNativeResolution();
       if (!ticket.isCompleted) {
@@ -218,12 +247,12 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
         final timing = source.sniff.isRunning;
         if (timing) source.sniff.stop();
         source.queueTime.start();
-        await (control ?? source.directory)!.waitForSlot(Future.any([ticket.future, stopped.future]));
+        await budget.waitForSlot(Future.any([ticket.future, stopped.future]));
         source.queueTime.stop();
         if (timing && !source.cancel.isCancelled) source.sniff.start();
       }
       if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
-      final remaining = (control ?? source.directory)!.browserBudget(
+      final remaining = budget.browserBudget(
         owner.request.webViewTimeout,
         competing: owner.order.any((other) => other != source && !other.cancel.isCancelled && other.watch.isRunning),
       );
@@ -232,18 +261,41 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
       source.nativeTime.start();
       owner.announce(source, media ? '嗅探' : '目录抓页');
       if (stopped.isCompleted) return timeout;
-      final running = Future.any([
-        start(remaining.inMilliseconds.clamp(1, 600000), remaining.inMilliseconds.clamp(1, 600000)),
-        stopped.future.then((_) => timeout),
+      // Keep the short active slice until a matching challenge arrives.
+      final verification = owner.request.webViewTimeout;
+      final activeMs = remaining.inMilliseconds.clamp(1, 600000);
+      final verificationMs = allowInteractiveChallenge ? verification.inMilliseconds.clamp(1, 600000) : activeMs;
+      // MethodChannel fixes its ceiling at admission and the host clamps
+      // verification to it. Include the native timer's 1500 ms headroom.
+      final channel = allowInteractiveChallenge && inner is MethodChannelWebViewSniffer;
+      final timeoutMs = channel ? (activeMs + verificationMs + 1500).clamp(1, 600000) : activeMs;
+      void expire() => unawaited(cancelSession(id));
+      timer = Timer(remaining, expire);
+      _verify = () {
+        if (verifying || budget.cancelled) return false;
+        verifying = true;
+        timer?.cancel();
+        if (!allowInteractiveChallenge) {
+          expire();
+          return false;
+        }
+        budget.pauseForVerification(true);
+        timer = Timer(verification, expire);
+        return true;
+      };
+      final result = await Future.any([
+        start(timeoutMs, channel ? timeoutMs : verificationMs),
+        stopped.future.then((_) => verifying ? challenge : timeout),
       ]);
-      return await running.timeout(
-        remaining,
-        onTimeout: () {
-          unawaited(cancelSession(id));
-          return timeout;
-        },
-      );
+      if (verifying && !budget.cancelled) {
+        if (result case WebViewPageResult(errorCode: 'timeout') || WebViewSniffResult(errorCode: 'timeout')) {
+          return challenge;
+        }
+      }
+      return result;
     } finally {
+      timer?.cancel();
+      _verify = null;
       source.nativeTime.stop();
       _started = false;
       active = null;
@@ -255,6 +307,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
         await closing;
         _closing = null;
       }
+      if (verifying && allowInteractiveChallenge) budget.pauseForVerification(false);
       if (ticket.isCompleted) {
         _release();
       } else {
@@ -265,40 +318,47 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
   }
 
   @override
-  Future<WebViewSniffResult> sniff(WebViewSniffRequest r) => _run(r.sessionId, (activeMs, verificationMs) {
-    final fast = r.fastStart;
-    if (fast) source.fastPath = 'webViewFast';
-    return inner.sniff(
-      WebViewSniffRequest(
-        sessionId: r.sessionId,
-        url: r.url,
-        headers: r.headers,
-        excludedUrls: r.excludedUrls,
-        useLegacyParser: r.useLegacyParser,
-        adBlocker: r.adBlocker,
-        fastStart: fast,
-        interactiveChallengeAllowed: r.interactiveChallengeAllowed,
-        timeoutMs: activeMs,
-        verificationTimeoutMs: verificationMs,
-      ),
-    );
-  }, const WebViewSniffResult.error(errorCode: 'timeout'), media: true);
+  Future<WebViewSniffResult> sniff(WebViewSniffRequest r) => _run(
+    r.sessionId,
+    (timeoutMs, verificationMs) {
+      final fast = r.fastStart;
+      if (fast) source.fastPath = 'webViewFast';
+      return inner.sniff(
+        WebViewSniffRequest(
+          sessionId: r.sessionId,
+          url: r.url,
+          headers: r.headers,
+          excludedUrls: r.excludedUrls,
+          useLegacyParser: r.useLegacyParser,
+          adBlocker: r.adBlocker,
+          fastStart: fast,
+          interactiveChallengeAllowed: r.interactiveChallengeAllowed,
+          timeoutMs: timeoutMs,
+          verificationTimeoutMs: verificationMs,
+        ),
+      );
+    },
+    const WebViewSniffResult.error(errorCode: 'timeout'),
+    const WebViewSniffResult.error(errorCode: 'challenge_detected'),
+    media: true,
+  );
 
   @override
   Future<WebViewPageResult> capturePage(WebViewPageRequest r) => _run(
     r.sessionId,
-    (activeMs, verificationMs) => inner.capturePage(
+    (timeoutMs, verificationMs) => inner.capturePage(
       WebViewPageRequest(
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
         adBlocker: source.rule.adBlocker && r.adBlocker,
         interactiveChallengeAllowed: r.interactiveChallengeAllowed,
-        timeoutMs: activeMs,
+        timeoutMs: timeoutMs,
         verificationTimeoutMs: verificationMs,
       ),
     ),
     const WebViewPageResult.error(errorCode: 'timeout'),
+    const WebViewPageResult.error(errorCode: 'challenge_detected'),
     media: false,
   );
 }

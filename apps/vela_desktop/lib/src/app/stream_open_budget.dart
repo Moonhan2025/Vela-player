@@ -3,221 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-enum StreamOpenOutcome { opened, failed, cancelled, superseded }
+import 'stream_play/open_budget_models.dart';
 
-enum StreamOpenBusinessFailure {
-  selectionRequired,
-  wrongWork,
-  wrongSeason,
-  wrongEpisode,
-  authenticationRequired,
-  authenticationRefreshFailed,
-  unavailable,
-  rejected,
-  noQualifiedCandidate,
-  crossVersionBlocked,
-}
-
-enum StreamOpenShardFailure {
-  probeTransport,
-  probeTimeout,
-  resolveTransport,
-  leaseTransport,
-  resolveTimeout,
-  outputTimeout,
-  outputInvalid,
-  totalTimeout,
-  unloadBarrierFailed,
-  unexpected,
-}
-
-enum StreamOpenFeedbackPhase { querying, resolving, opening }
-
-@immutable
-final class StreamOpenBudgetConfig {
-  const StreamOpenBudgetConfig({
-    this.maxConcurrentProbes = 6,
-    this.maxProbes,
-    this.maxConcurrentResolves = 2,
-    this.maxDirectoryRequests = 256,
-    this.queryTimeout = const Duration(seconds: 12),
-    this.maxOpenAttempts = 3,
-    this.maxAuthRefreshes = 1,
-    this.resolveTimeout = const Duration(seconds: 10),
-    this.outputTimeout = const Duration(seconds: 18),
-    this.totalTimeout = const Duration(seconds: 30),
-    this.feedbackDelay = const Duration(seconds: 2),
-  }) : assert(maxConcurrentProbes > 0),
-       assert(maxProbes == null || maxProbes > 0),
-       assert(maxDirectoryRequests > 0),
-       assert(maxConcurrentResolves > 0 && maxConcurrentResolves <= 2),
-       assert(maxOpenAttempts > 0 && maxOpenAttempts <= 3),
-       assert(maxAuthRefreshes >= 0 && maxAuthRefreshes <= 1);
-
-  final int maxConcurrentProbes;
-  final int? maxProbes;
-  final int maxConcurrentResolves, maxDirectoryRequests;
-  final Duration queryTimeout;
-  final int maxOpenAttempts;
-  final int maxAuthRefreshes;
-  final Duration resolveTimeout;
-  final Duration outputTimeout;
-  final Duration totalTimeout;
-  final Duration feedbackDelay;
-
-  static const webViewRaceDelay = Duration(milliseconds: 1200);
-
-  Duration staticPageBudget(Duration? requested, bool reserveBrowser) {
-    final share = resolveTimeout ~/ 4;
-    final slice = reserveBrowser ? (share < webViewRaceDelay ? share : webViewRaceDelay) : resolveTimeout;
-    final limit = requested == null || requested > slice ? slice : requested;
-    return limit > Duration.zero ? limit : const Duration(microseconds: 1);
-  }
-
-  StreamOpenBudgetConfig forAutomaticWebView() {
-    const normal = StreamOpenBudgetConfig();
-    Duration cap(Duration value, Duration limit) => value > limit ? limit : value;
-    return StreamOpenBudgetConfig(
-      maxConcurrentProbes: maxConcurrentProbes, maxProbes: maxProbes,
-      maxConcurrentResolves: maxConcurrentResolves, maxDirectoryRequests: maxDirectoryRequests,
-      maxOpenAttempts: maxOpenAttempts, maxAuthRefreshes: maxAuthRefreshes,
-      feedbackDelay: feedbackDelay, outputTimeout: outputTimeout,
-      queryTimeout: cap(queryTimeout, normal.queryTimeout),
-      resolveTimeout: cap(resolveTimeout, normal.resolveTimeout),
-      totalTimeout: cap(totalTimeout, normal.totalTimeout),
-    );
-  }
-}
-
-@immutable
-final class StreamOpenStats {
-  const StreamOpenStats({
-    required this.configuredCandidates,
-    required this.selectableCandidates,
-    required this.queriedCandidates,
-    this.completedProbes = 0,
-    this.startedProbes = 0,
-    this.directoryRequests = 0,
-    required this.qualifiedCandidates,
-    required this.qualifiedAttempts,
-    required this.openAttempts,
-    required this.authRefreshes,
-    required this.businessFailures,
-    required this.shardFailures,
-  });
-
-  final int configuredCandidates;
-  final int selectableCandidates;
-  final int queriedCandidates;
-  final int completedProbes, startedProbes, directoryRequests;
-  int get unattemptedCandidates => (selectableCandidates - startedProbes).clamp(0, selectableCandidates);
-  int get unfinishedCandidates => startedProbes - completedProbes;
-  int get failedProbes => completedProbes - qualifiedCandidates;
-  final int qualifiedCandidates;
-  final int qualifiedAttempts;
-  final int openAttempts;
-  final int authRefreshes;
-  final int businessFailures;
-  final int shardFailures;
-}
-
-@immutable
-final class StreamOpenFeedback {
-  const StreamOpenFeedback({required this.phase, required this.stats});
-
-  final StreamOpenFeedbackPhase phase;
-  final StreamOpenStats stats;
-}
-
-@immutable
-final class StreamProbeResult {
-  const StreamProbeResult._({this.matched = false, this.businessFailure, this.shardFailure});
-
-  const StreamProbeResult.matched() : this._(matched: true);
-  const StreamProbeResult.wrongWork() : this._(businessFailure: StreamOpenBusinessFailure.wrongWork);
-  const StreamProbeResult.wrongSeason() : this._(businessFailure: StreamOpenBusinessFailure.wrongSeason);
-  const StreamProbeResult.wrongEpisode() : this._(businessFailure: StreamOpenBusinessFailure.wrongEpisode);
-  const StreamProbeResult.business(StreamOpenBusinessFailure failure) : this._(businessFailure: failure);
-  const StreamProbeResult.shard(StreamOpenShardFailure failure) : this._(shardFailure: failure);
-
-  final bool matched;
-  final StreamOpenBusinessFailure? businessFailure;
-  final StreamOpenShardFailure? shardFailure;
-}
-
-@immutable
-final class StreamResolvedRequest {
-  const StreamResolvedRequest({required this.sourceKey, this.payload});
-
-  final SourceItemKey sourceKey;
-  final Object? payload;
-}
-
-enum StreamOpenAttemptKind { opened, authRequired, businessFailure, shardFailure }
-
-@immutable
-final class StreamOpenAttemptResult {
-  const StreamOpenAttemptResult._(this.kind, {this.businessFailure, this.shardFailure});
-
-  const StreamOpenAttemptResult.opened() : this._(StreamOpenAttemptKind.opened);
-  const StreamOpenAttemptResult.authRequired() : this._(StreamOpenAttemptKind.authRequired);
-  const StreamOpenAttemptResult.business(StreamOpenBusinessFailure failure)
-    : this._(StreamOpenAttemptKind.businessFailure, businessFailure: failure);
-  const StreamOpenAttemptResult.shard(StreamOpenShardFailure failure)
-    : this._(StreamOpenAttemptKind.shardFailure, shardFailure: failure);
-
-  final StreamOpenAttemptKind kind;
-  final StreamOpenBusinessFailure? businessFailure;
-  final StreamOpenShardFailure? shardFailure;
-}
-
-@immutable
-final class StreamOpenResult {
-  const StreamOpenResult({
-    required this.outcome,
-    required this.stats,
-    this.openedSource,
-    this.businessFailures = const <StreamOpenBusinessFailure>{},
-    this.shardFailures = const <StreamOpenShardFailure>{},
-    this.failureHint,
-  });
-
-  final StreamOpenOutcome outcome;
-  final StreamOpenStats stats;
-  final SourceItemRef? openedSource;
-  final Set<StreamOpenBusinessFailure> businessFailures;
-  final Set<StreamOpenShardFailure> shardFailures;
-  final String? failureHint;
-
-  bool get opened => outcome == StreamOpenOutcome.opened;
-}
-
-/// Optional user-safe failure detail carried by thrown resolve/open errors.
-abstract interface class StreamOpenFailureHint {
-  String get userHint;
-}
-
-abstract interface class StreamResolveFailureHint implements StreamOpenFailureHint {
-  bool get timedOut;
-  bool get leaseFailed;
-}
-
-@immutable
-final class StreamOpenIntent {
-  const StreamOpenIntent({
-    required this.episode,
-    required this.candidates,
-    required this.selection,
-    this.automatic = false,
-    this.isPlaying = false,
-  });
-
-  final LogicalEpisodeKey episode;
-  final List<SourceItemRef> candidates;
-  final SourceSelectionPolicy selection;
-  final bool automatic;
-  final bool isPlaying;
-}
+export 'stream_play/open_budget_models.dart';
 
 final class StreamOpenTaskControl {
   StreamOpenTaskControl._(this._session, this._key);
@@ -246,7 +34,19 @@ final class StreamOpenTaskControl {
 
   bool get timedOut => _timedOut;
   bool _timedOut = false;
-  Duration Function()? _remainingStage;
+  _ActiveDeadline? _stage;
+  _ActiveDeadline? _query;
+
+  /// Only a single selected source can wait for a person. The browser
+  /// enforces its own finite verification limit while these clocks are idle.
+  void pauseForVerification(bool paused) {
+    if (cancelled) return;
+    _session._total.pause(paused);
+    _query?.pause(paused);
+    _stage?.pause(paused || _waiting > 0);
+  }
+
+  StreamOpenShardFailure? accessFailure;
 
   /// Sample only after native admission. Queue time counts against total
   /// elapsed time but never against the active resolve slice.
@@ -254,8 +54,8 @@ final class StreamOpenTaskControl {
     Duration requested, {
     required bool competing,
   }) {
-    final total = _session._totalLimit - _session._elapsed.elapsed;
-    final stage = _remainingStage?.call() ?? _session.config.queryTimeout;
+    final total = _session._total.remaining;
+    final stage = _stage?.remaining ?? _query?.remaining ?? _session.config.queryTimeout;
     Duration min(Duration a, Duration b) => a < b ? a : b;
     // Bound occupation of the sole browser, keeping the lease reserve on
     // shorter custom deadlines. A lone source retains its full active slice.
@@ -265,14 +65,13 @@ final class StreamOpenTaskControl {
     return active;
   }
 
-  void Function(bool)? _pauseDeadline;
   int _waiting = 0;
   Future<void> waitForSlot(Future<void> available) async {
-    if (++_waiting == 1) _pauseDeadline?.call(true);
+    if (++_waiting == 1) _stage?.pause(true);
     try {
       await available;
     } finally {
-      if (--_waiting == 0) _pauseDeadline?.call(false);
+      if (--_waiting == 0) _stage?.pause(false);
     }
   }
 
@@ -488,8 +287,7 @@ Future<StreamOpenResult> openStreamWithBudget({
   final signal = _ProbeSignal();
   final done = Completer<void>();
   final expired = Completer<void>();
-  final queryWatch = Stopwatch()..start();
-  final queryTimer = Timer(config.queryTimeout, expired.complete);
+  final queryTimer = _ActiveDeadline(config.queryTimeout, expired.complete);
   final matched = <SourceItemRef>[];
   final ready = <(SourceItemRef, StreamResolvedRequest)>[];
   var cursor = 0, probing = 0, resolving = 0, native = 0;
@@ -512,7 +310,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         if (started.add(candidate.key)) session._stats.startedProbes++;
         final op = session._newOp(candidate);
         if (!callbacks.trackHttpSearch) op.control.markSearchStarted();
-        op.control._remainingStage = () => config.queryTimeout - queryWatch.elapsed;
+        op.control._query = queryTimer;
         final race = await _race(
           Future.sync(() => callbacks.probe(candidate, op.control)),
           stops: [session.stopFuture, done.future, expired.future, roundDone.future],
@@ -535,7 +333,7 @@ Future<StreamOpenResult> openStreamWithBudget({
           op.control._timedOut = !stopped();
           await op.abort();
           session._releaseOp(op);
-          if (!stopped()) session._recordShard(StreamOpenShardFailure.probeTimeout);
+          if (!stopped()) session._recordShard(op.control.accessFailure ?? StreamOpenShardFailure.probeTimeout);
           if (candidate.key == intent.selection.manualSource) manualPending = false;
           signal.fire();
           exhausted.add(candidate.key);
@@ -601,7 +399,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         exhausted.add(candidate.key);
         op.control._timedOut = race.isTimeout && !stopped();
         await op.abort();
-        if (!stopped()) session._recordShard(StreamOpenShardFailure.resolveTimeout);
+        if (!stopped()) session._recordShard(op.control.accessFailure ?? StreamOpenShardFailure.resolveTimeout);
         return;
       }
       if (race.isFailure) {
@@ -611,7 +409,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         final lease = error is StreamResolveFailureHint && error.leaseFailed;
         session._recordShard(lease
             ? StreamOpenShardFailure.leaseTransport
-            : timedOut ? StreamOpenShardFailure.resolveTimeout : StreamOpenShardFailure.resolveTransport);
+            : op.control.accessFailure ?? (timedOut ? StreamOpenShardFailure.resolveTimeout : StreamOpenShardFailure.resolveTransport));
         if (error is StreamOpenFailureHint) {
           session._recordFailureHint(error.userHint, priority: lease ? 2 : timedOut ? 1 : 0);
         }
@@ -821,6 +619,42 @@ Future<StreamOpenResult> openStreamWithBudget({
   return session._finishWith(StreamOpenOutcome.failed);
 }
 
+/// Counts active work only. Once fired or cancelled a deadline cannot be
+/// rearmed by a late browser callback.
+final class _ActiveDeadline {
+  _ActiveDeadline(this.limit, this.expire) {
+    pause(false);
+  }
+
+  final Duration limit;
+  final void Function() expire;
+  final _active = Stopwatch();
+  Timer? _timer;
+  bool _done = false;
+  Duration get remaining => limit - _active.elapsed;
+
+  void pause(bool paused) {
+    if (_done) return;
+    if (paused) {
+      _active.stop();
+      _timer?.cancel();
+      return;
+    }
+    if (_active.isRunning) return;
+    _active.start();
+    _timer = Timer(remaining, () {
+      cancel();
+      expire();
+    });
+  }
+
+  void cancel() {
+    _done = true;
+    _active.stop();
+    _timer?.cancel();
+  }
+}
+
 final class _ProbeSignal {
   Completer<void>? _completer;
 
@@ -861,25 +695,13 @@ Future<_RaceOutcome<T>> _race<T>(
   StreamOpenTaskControl? control,
 }) {
   final completer = Completer<_RaceOutcome<T>>();
-  Timer? timer;
+  _ActiveDeadline? timer;
   if (timeout != null) {
-    final active = Stopwatch();
-    final limit = timeout;
-    void arm(bool paused) {
-      active.stop();
-      timer?.cancel();
-      if (paused || completer.isCompleted) return;
-      active.start();
-      timer = Timer(limit - active.elapsed, () {
-        if (!completer.isCompleted) {
-          completer.complete(_RaceOutcome<T>.timeout());
-        }
-      });
-    }
-
-    control?._remainingStage = () => limit - active.elapsed;
-    control?._pauseDeadline = arm;
-    arm((control?._waiting ?? 0) > 0);
+    timer = _ActiveDeadline(timeout, () {
+      if (!completer.isCompleted) completer.complete(_RaceOutcome<T>.timeout());
+    });
+    control?._stage = timer;
+    if ((control?._waiting ?? 0) > 0) timer.pause(true);
   }
   unawaited(
     operation.then(
@@ -940,7 +762,7 @@ final class _ActiveOp {
 
 final class _StreamOpenSession {
   _StreamOpenSession({required this.lifecycle, required this.config, required this.callbacks, required this.priorCleanup}) {
-    _totalTimer = Timer(_totalLimit, () {
+    _total = _ActiveDeadline(_totalLimit, () {
       requestStop(_StopReason.totalTimeout);
     });
     if (!callbacks.immediatePhases) {
@@ -972,9 +794,8 @@ final class _StreamOpenSession {
   final List<_ActiveOp> _activeOps = <_ActiveOp>[];
   _StopReason? _stopReason;
   Future<void>? _cleanupFuture;
-  final _elapsed = Stopwatch()..start();
   late final Duration _totalLimit = config.totalTimeout - callbacks.elapsedBeforeOpen;
-  Timer? _totalTimer;
+  late final _ActiveDeadline _total;
   Timer? _feedbackTimer;
   bool _completed = false;
 
@@ -1025,7 +846,7 @@ final class _StreamOpenSession {
   void requestStop(_StopReason reason) {
     if (_stopReason != null) return;
     _stopReason = reason;
-    _totalTimer?.cancel();
+    _total.cancel();
     _feedbackTimer?.cancel();
     final ops = List<_ActiveOp>.of(_activeOps);
     _activeOps.clear();
@@ -1050,7 +871,7 @@ final class _StreamOpenSession {
   StreamOpenResult _finishWith(StreamOpenOutcome outcome, {SourceItemRef? openedSource}) {
     if (!_completed) {
       _completed = true;
-      _totalTimer?.cancel();
+      _total.cancel();
       _feedbackTimer?.cancel();
       _activeOps.clear();
       lifecycle._finished(this);

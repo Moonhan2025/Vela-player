@@ -8,6 +8,14 @@ import 'error_mapper.dart';
 import 'media_extractor.dart';
 import 'models.dart';
 
+/// Optional hooks for a foreground source race. Standalone resolvers keep
+/// their own timeout and interactive behavior.
+abstract interface class WebViewChallengePolicy implements BudgetedWebViewSniffer {
+  bool get allowInteractiveChallenge;
+  bool beginVerification(String sessionId);
+  void recordCaptureFailure(StreamRulePageCaptureResult failure);
+}
+
 final class WebViewSniffOutcome {
   const WebViewSniffOutcome._({this.candidate, this.headers, this.failure});
 
@@ -81,7 +89,7 @@ final class ResolutionWebViewBridge {
       excludedUrls: excludedMediaUrls,
       headers: mediaGrantHeaders(),
       timeoutMs: webViewTimeout.inMilliseconds,
-      interactiveChallengeAllowed: true,
+      interactiveChallengeAllowed: sniffer is! WebViewChallengePolicy || sniffer.allowInteractiveChallenge,
     );
     final completer = Completer<WebViewSniffOutcome>();
     StreamSubscription<WebViewChallengeEvent>? challengeSubscription;
@@ -111,6 +119,7 @@ final class ResolutionWebViewBridge {
 
     challengeSubscription = sniffer.challengeRequired.listen((event) {
       if (event.sessionId != sessionId || completer.isCompleted) return;
+      if (sniffer is WebViewChallengePolicy && !sniffer.beginVerification(sessionId)) return;
       final callback = onWebViewChallengeRequired;
       if (callback != null) {
         unawaited(_invokeChallengeCallback(callback, event));
@@ -454,7 +463,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
     url: url,
     headers: headers,
     timeoutMs: timeout.inMilliseconds,
-    interactiveChallengeAllowed: true,
+    interactiveChallengeAllowed: sniffer is! WebViewChallengePolicy || sniffer.allowInteractiveChallenge,
   );
   final completer = Completer<StreamRulePageCaptureResult>();
   StreamSubscription<WebViewChallengeEvent>? challengeSubscription;
@@ -482,12 +491,16 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
 
   void completeWith(StreamRulePageCaptureResult outcome) {
     if (completer.isCompleted) return;
+    if (!outcome.ok && sniffer is WebViewChallengePolicy) {
+      sniffer.recordCaptureFailure(outcome);
+    }
     disposeListeners();
     completer.complete(outcome);
   }
 
   challengeSubscription = sniffer.challengeRequired.listen((event) {
     if (event.sessionId != sessionId || completer.isCompleted) return;
+    if (sniffer is WebViewChallengePolicy && !sniffer.beginVerification(sessionId)) return;
     final callback = onChallengeRequired;
     if (callback != null) {
       unawaited(() async {

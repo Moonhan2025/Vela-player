@@ -231,6 +231,8 @@ final class _OpenState {
     } catch (_) {
       result = const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport);
     }
+    final accessFailure = control.accessFailure;
+    if (b.match == null && accessFailure != null) result = StreamProbeResult.shard(accessFailure);
     if (b.match != null) {
       probes.matches[candidate.key] = b.match!;
       request.onProbeMatch?.call(b.match!);
@@ -280,7 +282,13 @@ final class _OpenState {
         final primary = result.lease?.consume().grant;
         if (primary == null) {
           code = result.diagnosticCode ?? result.status.name;
-          if (result.status == StreamRuleResolutionStatus.timeout && failure?.leaseFailed != true) failure = null;
+          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected || code == 'challenge_window_closed';
+          if (challenge) {
+            b.resolution!.accessFailure = StreamOpenShardFailure.challengeRequired;
+          } else if (result.status == StreamRuleResolutionStatus.siteBlocked) {
+            b.resolution!.accessFailure ??= StreamOpenShardFailure.siteBlocked;
+          }
+          if ((challenge || result.status == StreamRuleResolutionStatus.timeout) && failure?.leaseFailed != true) failure = null;
           failure ??= ResolveFailure(
             result.status,
             hint: _resolutionFailureHint(
@@ -290,7 +298,7 @@ final class _OpenState {
             ),
           );
           if ((probes.order.length > 1 && result.status == StreamRuleResolutionStatus.timeout) ||
-              code == 'challenge_window_closed' ||
+              challenge ||
               result.status == StreamRuleResolutionStatus.cancelled) {
             probes.report(b, false, code);
             throw failure;

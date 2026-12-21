@@ -285,6 +285,10 @@ final class _ResolutionRun {
               rule.stages[StreamRuleStageKind.search]?.responseFormat ??
               StreamRuleResponseFormat.xpath,
         );
+        if (captured.failure?.status case StreamRuleResolutionStatus.challengeDetected ||
+            StreamRuleResolutionStatus.siteBlocked || StreamRuleResolutionStatus.cancelled) {
+          return captured.failure!;
+        }
         final capturedResponse = captured.response;
         if (captured.ok &&
             capturedResponse != null &&
@@ -382,6 +386,10 @@ final class _ResolutionRun {
               rule.stages[StreamRuleStageKind.chapter]?.responseFormat ??
               StreamRuleResponseFormat.xpath,
         );
+        if (captured.failure?.status case StreamRuleResolutionStatus.challengeDetected ||
+            StreamRuleResolutionStatus.siteBlocked || StreamRuleResolutionStatus.cancelled) {
+          return captured.failure!;
+        }
         final capturedResponse = captured.response;
         if (captured.ok &&
             capturedResponse != null &&

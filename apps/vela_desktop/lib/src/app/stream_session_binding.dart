@@ -1218,6 +1218,10 @@ final class StreamSessionBinding {
     if (shards.contains(StreamOpenShardFailure.leaseTransport)) {
       return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
     }
+    if (shards.contains(StreamOpenShardFailure.challengeRequired)) {
+      return '站点需要人机验证，请手动选源完成验证或切换其他来源';
+    }
+    if (shards.contains(StreamOpenShardFailure.siteBlocked)) return '站点拦截访问（403/503），请切换其他来源';
     if (shards.contains(StreamOpenShardFailure.totalTimeout)) return '在线播放准备超时，请重试';
     if (shards.contains(StreamOpenShardFailure.resolveTimeout)) {
       final reason = hint == null || hint.isEmpty ? '嗅探超时' : hint;
