@@ -683,10 +683,8 @@ final class StreamRangeLease {
       );
       return;
     }
-    final rangeHeader = parsed.headers['range'];
-    if (!seekable &&
-        rangeHeader != null &&
-        rangeHeader.toLowerCase() != 'bytes=0-') {
+    final rangeHeader = parsed.headers['range']?.trim().toLowerCase();
+    if (!seekable && rangeHeader != null && rangeHeader != 'bytes=0-') {
       await _writeError(
         socket,
         416,
@@ -796,8 +794,7 @@ final class StreamRangeLease {
       );
     }
 
-    var prefix =
-        rangeHeader?.toLowerCase() == 'bytes=0-' && _prefix.length < totalBytes
+    var prefix = rangeHeader == 'bytes=0-' && _prefix.length < totalBytes
         ? _prefix
         : Uint8List(0);
     cursor += prefix.length;
@@ -849,7 +846,8 @@ final class StreamRangeLease {
         final tag = _parseStrongEtag(headers['etag']);
         final date = _parseLastModified(headers['last-modified']);
         if (prefix.isNotEmpty &&
-            (result.redirects != 0 ||
+            (response.statusCode != HttpStatus.partialContent ||
+                result.redirects != 0 ||
                 tag != _metadata.etag ||
                 date != _metadata.lastModified ||
                 response.totalBytes != totalBytes ||
@@ -890,9 +888,7 @@ final class StreamRangeLease {
         // Never complete the declared range until upstream EOF confirms its
         // exact length. Keep tiny probes atomic and stream larger reads.
         final tail = BytesBuilder(copy: false);
-        final startBytes =
-            cursor == 0 &&
-                (sequential || rangeHeader?.toLowerCase() == 'bytes=0-')
+        final startBytes = cursor == 0 && (sequential || rangeHeader == 'bytes=0-')
             ? BytesBuilder()
             : null;
         var remaining = length;

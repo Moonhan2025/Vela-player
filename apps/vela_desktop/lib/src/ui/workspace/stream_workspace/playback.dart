@@ -30,7 +30,12 @@ abstract class StreamPlaybackState extends StreamSessionState {
   }
 
   final _confirmed = <String, WorkSourceProbePlaySelection>{};
-  final _numbering = <(String, String, int, StreamRuleSearchItem?), int>{};
+  final _numbering = <(String, String, int, String?), int>{};
+
+  @visibleForTesting
+  static String? numberingKey(StreamRuleSearchItem? item) =>
+      item?.url?.toString() ?? item?.id ?? item?.source ?? item?.name;
+
   final _probeContext = <String, (String, DateTime)>{};
   final _lastRoad = <(String, String), int>{};
 
@@ -418,7 +423,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         ),
       );
       if (!mounted || chosen == null || request.generation != workGeneration) return result;
-      _numbering[(model.workId, manualRuleId, q.seasonNumber ?? 1, choice?.item)] =
+      _numbering[(model.workId, manualRuleId, q.seasonNumber ?? 1, numberingKey(choice?.item))] =
           chosen - absolute;
       return _playWork(request);
     }
@@ -630,7 +635,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       final seasonEpisodeNumber = ordinal != episodeNumber ? ordinal : null;
       final numbering = ruleId == null || kind != StreamEpisodeKind.episode
           ? null
-          : _numbering[(model.workId, ruleId, season ?? 1, _confirmed[model.workId]?.item)];
+          : _numbering[(model.workId, ruleId, season ?? 1, numberingKey(_confirmed[model.workId]?.item))];
       final title = chapter.displayTitle;
       final binding = widget.localBinding;
       final local = chapter.sources

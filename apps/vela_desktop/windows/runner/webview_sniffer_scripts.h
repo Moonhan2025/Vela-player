@@ -83,21 +83,22 @@ constexpr wchar_t kMediaScript[] =
       const streams=list.filter(v=>!!v.srcObject).length;
       const mse=list.filter(v=>(window.MediaSource && v.srcObject instanceof MediaSource) ||
           window.__velaIsMediaSource?.(v.currentSrc||v.src)).length;
-      const ready=list.reduce((n,v)=>v.error || v.ended || !v.currentSrc ||
-        (v.duration>0 && v.duration<60) || !v.videoWidth || !v.videoHeight ||
+      const ready=list.reduce((n,v)=>v.error || v.ended || !(v.currentSrc||v.srcObject) ||
+        !v.videoWidth || !v.videoHeight ||
         v.clientWidth<80 || v.clientHeight<80 ? n : Math.max(n,v.readyState),0);
       const state=!list.length?'no_video':list.some(v=>!v.paused)?'play_started':
         list.find(v=>v.__velaOutcome)?.__velaOutcome || (ready?'paused':'initializing');
       // A network response may be a pre-roll. Correlate the primary
-      // visible, advancing video with the exact response URL.
+      // visible, advancing video with its URL or an opaque MSE source.
       const area=v=>v.clientWidth*v.clientHeight;
-      const main=list.filter(v=>v.currentSrc && v.videoWidth && v.videoHeight &&
+      const main=list.filter(v=>(v.currentSrc||v.srcObject) && v.videoWidth && v.videoHeight &&
         v.clientWidth>=240 && v.clientHeight>=135 && v.readyState>=2 &&
         !v.error && !v.ended && getComputedStyle(v).visibility==='visible')
         .sort((a,b)=>area(b)-area(a))[0];
-      const playing=main && !main.paused && main.currentTime>0 &&
-        Number.isFinite(main.duration) && main.duration>=120 &&
-        main.currentSrc.length<=4096 ? main.currentSrc : '';
+      const mainSrc=main && (main.srcObject ? 'srcObject' : main.currentSrc);
+      const playing=main && !main.paused && main.currentTime>0 && mainSrc.length<=4096 &&
+        (main.srcObject || /^blob:/i.test(mainSrc) ||
+         (Number.isFinite(main.duration) && main.duration>=120)) ? mainSrc : '';
       const short=list.filter(v=>v.currentSrc && v.currentSrc.length<=4096 &&
         v.duration>0 && v.duration<60).slice(0,16).map(v=>v.currentSrc);
       return {mediaUrls:out,iframeUrls:iframeUrls,playback:state,playing,short,

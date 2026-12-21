@@ -185,13 +185,20 @@ final class WebViewSniffRequest {
   final bool fastStart;
   final bool interactiveChallengeAllowed;
 
+  int get _initialTimeoutMs {
+    // Leave room for the native result on short budgets without extending
+    // the caller's timeout or changing the verification deadline.
+    if (fastStart && timeoutMs < 3000) return timeoutMs - timeoutMs ~/ 5;
+    return verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs;
+  }
+
   Map<String, Object?> toChannelArguments() => <String, Object?>{
     'sessionId': sessionId,
     'url': url.toString(),
     ..._proxyArguments(),
     'headers': sanitizeWebViewSniffHeaders(headers),
     'excludedUrls': excludedUrls.take(32).toList(),
-    'initialTimeoutMs': verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs,
+    'initialTimeoutMs': _initialTimeoutMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,

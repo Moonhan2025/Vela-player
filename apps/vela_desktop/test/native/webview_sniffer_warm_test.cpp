@@ -108,13 +108,14 @@ int main() {
     const auto direct_id = direct->id;
     host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 10, 0, {}, {}, {}, {}});
     Check(!direct->media_found, "DOM hint waits for verification");
+    host.OnPendingMediaTimeout(direct);
+    Check(!direct->media_found, "collection timer is not playback proof");
     host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
     Check(!direct->media_found, "HTTP alone cannot prove feature playback");
     host.Offer(direct, {L"https://example.invalid/preroll.mp4", {L"mp4"}, 95, 200, {}, {}, {}, {}, true});
     Check(direct->candidates.size() == 1, "reject preroll");
     Check(kMaxIframeFollowDepth >= 2, "bounded nested frame fallback");
-    host.OnPendingMediaTimeout(direct);
-    Check(!direct->media_found, "collection timer is not playback proof");
+    Check(direct->pending_media_timer_active, "verified response arms grace timer");
     auto sample = [&](const std::wstring& playing, const std::wstring& short_list) {
       auto payload = std::make_unique<ScriptPayload>();
       payload->session_id = direct->id;
@@ -125,15 +126,65 @@ int main() {
       host.OnScriptResult(std::move(payload));
     };
     sample(L"", LR"(["https://example.invalid/a.mp4"])");
-    Check(!direct->media_found && direct->candidates.empty(), "discard short video");
+    Check(!direct->media_found && direct->candidates.size() == 1, "only short video retained");
     host.Offer(direct, {L"https://example.invalid/full.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
     sample(L"https://example.invalid/other.mp4", L"[]");
     Check(!direct->media_found, "unrelated video is not proof");
     sample(L"https://example.invalid/full.mp4", L"[]");
-    Check(direct->media_found, "verified feature skips remaining budget");
+    Check(direct->media_found && direct->found_media_url == L"https://example.invalid/full.mp4",
+          "verified feature outranks short clip and skips remaining budget");
+    host.CleanupSession(direct_id);
+    direct = start();
+    Check(Pump([&] { return direct->document_loaded; }), "MSE fixture loaded");
+    flutter::EncodableMap mse_result;
+    direct->pending_result = std::make_unique<CaptureResult>(mse_result);
+    host.Offer(direct, {L"https://example.invalid/movie.m3u8", {L"hls"}, 95, 200, {}, {}, {}, {}, true});
+    // Exercise kMediaScript in WebView2 with an opaque source and live duration.
+    Check(SUCCEEDED(direct->webview->ExecuteScript(LR"(
+      const v=document.createElement('video');
+      v.style.cssText='width:640px;height:360px';
+      document.body.append(v);
+      Object.defineProperties(v, {
+        currentSrc:{value:URL.createObjectURL(new MediaSource())},
+        duration:{value:Infinity}, currentTime:{value:2}, paused:{value:false},
+        readyState:{value:4}, videoWidth:{value:640}, videoHeight:{value:360}
+      });
+    )", nullptr)), "install advancing blob fixture");
+    host.RunMediaScript(direct);
+    const bool mse_won = Pump([&] { return !mse_result.empty(); }, 1800) &&
+        std::get<std::string>(mse_result.at(Value("mediaUrl"))) == "https://example.invalid/movie.m3u8";
+    Check(mse_won, "playing MSE blob confirms verified HLS before deadline");
+    direct = start();
+    Check(Pump([&] { return direct->document_loaded; }), "short fixture loaded");
+    flutter::EncodableMap short_result;
+    direct->pending_result = std::make_unique<CaptureResult>(short_result);
+    host.Offer(direct, {L"https://example.invalid/sp.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
+    sample(L"", LR"(["https://example.invalid/sp.mp4"])");
+    const auto began = GetTickCount64();
+    const bool short_won = Pump([&] { return !short_result.empty(); }, 4000) &&
+        std::get<std::string>(short_result.at(Value("mediaUrl"))) == "https://example.invalid/sp.mp4";
+    Check(short_won && GetTickCount64() - began >= 2400, "short episode wins within bounded grace");
+    direct = start();
+    Check(Pump([&] { return direct->document_loaded; }), "small budget fixture loaded");
+    flutter::EncodableMap limited;
+    direct->pending_result = std::make_unique<CaptureResult>(limited);
+    const auto limit_start = GetTickCount64();
+    direct->hard_deadline = direct->stage_deadline = limit_start + 1800;
+    host.Offer(direct, {L"https://example.invalid/adshort.mp4", {L"mp4"}, 99, 206, {}, {}, {}, {}, true});
+    sample(L"", LR"(["https://example.invalid/adshort.mp4"])");
+    host.Offer(direct, {L"https://example.invalid/live.m3u8", {L"hls"}, 95, 200, {}, {}, {}, {}, true});
+    Check(Pump([&] { return !limited.empty(); }, 1700) &&
+          std::get<std::string>(limited.at(Value("mediaUrl"))) == "https://example.invalid/live.m3u8",
+          "verified HLS outranks short clip within small budget");
+    direct = start();
+    direct->hard_deadline = direct->stage_deadline = GetTickCount64() + 100;
+    const auto late_id = direct->id;
+    host.Offer(direct, {L"https://example.invalid/late.m3u8", {L"hls"}, 95, 200, {}, {}, {}, {}, true});
+    Check(direct->media_found && direct->completing && !direct->cookie_fetch_pending,
+          "late verified hit cannot stall on cookies");
+    host.CleanupSession(late_id);
     for (const auto* key : {"useLegacyParser", "adBlocker", "fastStart"})
       args[Value(key)] = Value(1);
-    host.CleanupSession(direct_id);
     auto* first = switch_route("system", L"");
     Check(!first->use_legacy_parser && first->ad_blocker && !first->fast_start,
           "non-boolean flags default");

@@ -187,35 +187,49 @@ void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
   }
   session->pending_media_timer_active = false;
   if (!session->pending_media_active || session->candidates.empty()) return;
-  // For fastStart the short collection timer is not proof. Keep
-  // collecting until the normal deadline unless the player confirms.
-  if (session->fast_start && GetTickCount64() + 20 < session->stage_deadline) return;
-  session->pending_media_active = false;
   const auto& pool = session->candidates;
-  auto best = pool.begin();
-  if (session->fast_start) {
-    best = std::find_if(pool.begin(), pool.end(), [](const auto& candidate) {
-      return candidate.verified && candidate.status && ValidateWebViewUrl(candidate.url);
-    });
-    if (best == pool.end()) return;
+  auto best = pool.end();
+  for (auto it = pool.begin(); it != pool.end(); ++it) {
+    if (session->fast_start &&
+        (!it->verified || !it->status || !ValidateWebViewUrl(it->url))) continue;
+    // A DOM hint or another short clip must not displace our only playable URL.
+    if (best == pool.end()) best = it;
+    if (pool.size() == 1 || !session->short_media.count(it->url)) {
+      best = it;
+      break;
+    }
   }
+  if (best == pool.end()) return;
   OnMediaFound(session, best->url, best->match, best->referer, best->origin,
                best->user_agent, best->cookie);
 }
 
+namespace {
+constexpr UINT kChannelHeadroomMs = 150;
+
+template <typename Snapshot, typename Candidate>
+bool PlaybackConfirms(const Snapshot& sample, const Candidate& item) {
+  if (!sample.valid || sample.ready < 2 || sample.state != "play_started" ||
+      sample.playing_url.empty()) return false;
+  if (sample.playing_url == item.url) return true;
+  return (sample.mse || sample.blobs || sample.streams) &&
+         (sample.playing_url.rfind(L"blob:", 0) == 0 || sample.playing_url == L"srcObject") &&
+         std::wcscmp(item.match.kind, L"hls") == 0;
+}
+}  // namespace
+
 void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) {
   if (session->capture_html || session->completing || session->media_found ||
-      session->short_media.count(item.url) || session->excluded.count(item.url) || IsAdOrTrackerUrl(item.url) ||
+      session->excluded.count(item.url) || IsAdOrTrackerUrl(item.url) ||
       !IsSupportedMediaMatch(item.match) ||
       vela_webview_internal::IsUnsupportedMedia(item.url, L"") ||
       (item.status && item.status != 200 && item.status != 206)) return;
   if (!item.status && session->transient_failures.count(item.url)) return;
   if (item.status) session->transient_failures.erase(item.url);
   auto playing = [&](const Session::Snapshot& sample) {
-    return sample.valid && sample.ready >= 2 && sample.state == "play_started" &&
-           sample.playing_url == item.url;
+    return PlaybackConfirms(sample, item);
   };
-  if (session->fast_start && item.status && item.verified &&
+  if (session->fast_start && item.status && item.verified && !session->short_media.count(item.url) &&
       (playing(session->main) || std::any_of(session->frames.begin(), session->frames.end(),
           [&](const auto& frame) { return playing(frame.second.snapshot); })) &&
       vela_webview_internal::ValidateWebViewUrl(item.url)) {
@@ -231,7 +245,7 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
     pool.erase(old);
   }
   if (pool.size() >= 12 && pool.back().score >= item.score) return;
-  const bool confirmed = item.status != 0;
+  const bool confirmed = item.status && (!session->fast_start || item.verified);
   pool.push_back(std::move(item));
   std::stable_sort(pool.begin(), pool.end(),
       [](const auto& a, const auto& b) { return a.score > b.score; });
@@ -242,10 +256,25 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
   session->pending_media_active = true;
   if (session->hwnd && (!session->pending_media_timer_active ||
       (confirmed && session->waiting_for_response))) {
+    UINT delay = confirmed ? kPendingMediaFallbackMs : 3200;
+    if (session->fast_start && confirmed) {
+      // Arm once on the first verified response. NoteProgress may extend the
+      // stage, but never this grace period or the channel's hard deadline.
+      const auto now = GetTickCount64();
+      const auto deadline = std::min(session->stage_deadline, session->hard_deadline);
+      constexpr UINT reserve = kCookieFetchTimeoutMs + kChannelHeadroomMs;
+      if (deadline <= now + reserve) {
+        OnPendingMediaTimeout(session);
+        return;
+      }
+      delay = static_cast<UINT>(std::min<ULONGLONG>(3000, deadline - now - reserve));
+    }
     session->waiting_for_response = !confirmed;
     session->pending_media_timer_active = SetTimer(
         session->hwnd, session->TimerId(kPendingMediaTimerId),
-        confirmed ? kPendingMediaFallbackMs : 3200, nullptr) != 0;
+        delay, nullptr) != 0;
+    if (!session->pending_media_timer_active && confirmed && session->fast_start)
+      OnPendingMediaTimeout(session);
   }
 }
 
@@ -901,13 +930,11 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     if (session->short_media.size() < 64) session->short_media.insert(url);
   }
   auto& pool = session->candidates;
-  pool.erase(std::remove_if(pool.begin(), pool.end(), [&](const auto& c) {
-    return session->short_media.count(c.url) != 0;
-  }), pool.end());
-  if (pool.empty()) CancelPendingMedia(session);
   if (session->fast_start && !playing.empty()) {
     const auto found = std::find_if(pool.begin(), pool.end(),
-        [&](const auto& c) { return c.url == playing && c.verified; });
+        [&](const auto& c) {
+          return c.verified && !session->short_media.count(c.url) && PlaybackConfirms(*snapshot, c);
+        });
     if (found != pool.end()) {
       Offer(session, *found);
       if (session->media_found) return;
@@ -1006,13 +1033,20 @@ void WebViewSnifferHost::Impl::OnMediaFound(
   session->found_media_referer = request_referer;
   session->found_media_origin = request_origin;
   session->found_media_user_agent = request_user_agent;
-  if (cookie.empty() && session->webview2) {
+  UINT cookie_wait = kCookieFetchTimeoutMs;
+  if (session->fast_start) {
+    // A verified response can itself arrive in the final part of the budget.
+    const auto reserved = GetTickCount64() + kChannelHeadroomMs;
+    cookie_wait = session->hard_deadline <= reserved ? 0 :
+        static_cast<UINT>(std::min<ULONGLONG>(cookie_wait, session->hard_deadline - reserved));
+  }
+  if (cookie_wait && cookie.empty() && session->webview2) {
     ComPtr<ICoreWebView2CookieManager> cookie_manager;
     if (SUCCEEDED(session->webview2->get_CookieManager(&cookie_manager)) &&
         cookie_manager) {
       session->cookie_fetch_pending = true;
       if (session->hwnd != nullptr &&
-          SetTimer(session->hwnd, session->TimerId(kCookieTimerId), kCookieFetchTimeoutMs,
+          SetTimer(session->hwnd, session->TimerId(kCookieTimerId), cookie_wait,
                    nullptr) != 0) {
         session->cookie_timer_active = true;
       }
@@ -1157,7 +1191,7 @@ void WebViewSnifferHost::Impl::FinishMediaFound(
       flutter::EncodableValue(std::move(headers));
   flutter::EncodableList backups;
   for (const auto& item : session->candidates) {
-    if (item.url == session->found_media_url) continue;
+    if (item.url == session->found_media_url || session->short_media.count(item.url)) continue;
     flutter::EncodableMap entry;
     using Value = flutter::EncodableValue;
     entry[Value("mediaUrl")] = Value(WideToUtf8(item.url));

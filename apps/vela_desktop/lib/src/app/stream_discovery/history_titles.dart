@@ -42,7 +42,7 @@ BangumiSubjectCandidate? streamFavoriteSubject(StreamFavorite favorite) {
 
 /// Scope concurrent requests to the same configured Bangumi endpoint.
 /// Cancelling a view detaches only that subscriber from the shared lookup.
-final _details = <(String, int, int), Future<BangumiSubjectDetail?>>{};
+final _details = <(String, int, int, bool), Future<BangumiSubjectDetail?>>{};
 
 Future<BangumiSubjectDetail?> streamSubjectDetail(
   HttpBangumiSearchClient client,
@@ -50,7 +50,7 @@ Future<BangumiSubjectDetail?> streamSubjectDetail(
   Future<void>? abortTrigger,
   bool titleOnly = false,
 }) {
-  final key = (client.baseUrl, VelaNetworkSettingsStore.instance.revision, id);
+  final key = (client.baseUrl, VelaNetworkSettingsStore.instance.revision, id, titleOnly);
   final flight = _details.putIfAbsent(key, () async {
     try {
       if (titleOnly) {
@@ -241,11 +241,9 @@ final class StreamHistoryTitles {
         final entries = _pending.remove(id)!;
         _retryAfter[id] = DateTime.now().add(const Duration(minutes: 5));
         try {
-          final detail = await streamSubjectDetail(
-            client!,
-            id,
-            titleOnly: true,
-          );
+          // Both projections use the same endpoint. Keep the full response
+          // here so opening a work during history repair can share the request.
+          final detail = await streamSubjectDetail(client!, id);
           if (detail == null || _disposed) continue;
           final subject = BangumiSubjectCandidate(
             id: id,

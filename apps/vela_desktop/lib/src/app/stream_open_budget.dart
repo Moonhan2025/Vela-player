@@ -487,6 +487,11 @@ Future<StreamOpenResult> openStreamWithBudget({
   var manualPending = probes.first.key == intent.selection.manualSource;
   var opening = false;
   bool stopped() => session.isStopped || done.isCompleted;
+  void recordMatch(SourceItemRef candidate) {
+    session._stats.qualifiedCandidates++;
+    qualified[candidate.key] = candidate;
+  }
+
   Future<void> probeWorker() async {
     probing++;
     try {
@@ -506,6 +511,12 @@ Future<StreamOpenResult> openStreamWithBudget({
           control: op.control,
         );
         if (roundDone.isCompleted) {
+          // The probe may have completed just before admission froze.
+          // Keep its directory for failover, never its lease.
+          if (!stopped() && race.value?.matched == true) {
+            session._stats.completedProbes++;
+            recordMatch(candidate);
+          }
           op.barrier = null;
           await op.abort();
           session._releaseOp(op);
@@ -528,8 +539,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         final result = race.value;
         if (result?.matched != true) exhausted.add(candidate.key);
         if (result?.matched == true) {
-          session._stats.qualifiedCandidates++;
-          qualified[candidate.key] = candidate;
+          recordMatch(candidate);
           matched.add(candidate);
         } else if (result?.businessFailure != null) {
           session._recordBusiness(result!.businessFailure!);

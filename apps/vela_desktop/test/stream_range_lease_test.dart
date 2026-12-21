@@ -929,6 +929,16 @@ void main() {
     expect((await getLocal(lease.uri, headers: range(16, 31))).status, 502);
     expect(cache.lookup(upstream.sourceUri), isNull);
   });
+  test('Helium full response after probe restarts at zero without duplicating the prefix', () async {
+    final upstream = await startUpstream();
+    upstream.lastModified = null;
+    final lease = (await startLease(upstream, maxFetchBytes: mp4.length)).lease;
+    upstream.statusOverride = 200;
+    final response = await getLocal(lease.uri, headers: {'Range': ' Bytes=0- '});
+    expect(response.body, mp4);
+    expect(upstream.requests.map((r) => r.headers['range']),
+        ['bytes=0-15', 'bytes=16-63', 'bytes=0-63']);
+  });
   test('Fix3 sequential probe can become seekable upstream', () async {
     final upstream = await startUpstream();
     upstream.statusOverride = 200;

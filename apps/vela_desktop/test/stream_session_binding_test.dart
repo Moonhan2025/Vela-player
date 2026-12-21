@@ -36,6 +36,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/playback.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 
@@ -782,6 +783,38 @@ final streamFixtures = (
 );
 
 void main() {
+  test('Helium manual numbering keeps identity, special and feature evidence', () {
+    const original = StreamEpisodeQuery(
+      aliases: ['Work'], primaryTitle: 'Work Part.2', partNumber: 2,
+      seasonNumber: 2, episodeNumber: 29, seasonEpisodeNumber: 1,
+      singleFeature: true, confirmedSpecialSort: true, mergedEpisodeNumber: 17,
+    );
+    for (final number in [1, 29]) {
+      final query = StreamSessionBinding.confirmedQuery(original, number);
+      expect(query.episodeNumber, number);
+      expect(query.seasonEpisodeNumber, isNull);
+      expect(query.partNumber, 2);
+      expect(query.primaryTitle, original.primaryTitle);
+      expect(query.singleFeature, isTrue);
+      expect(query.confirmedSpecialSort, isTrue);
+      expect(query.mergedEpisodeNumber, 17);
+      expect(query.numberingConfirmed, isTrue);
+    }
+  });
+
+  test('Helium reselecting a rebuilt work preserves only its own offset', () {
+    StreamRuleSearchItem item(String path) => StreamRuleSearchItem(
+      name: 'Work', url: Uri.https('example.invalid', path), id: 'same',
+    );
+    final key = StreamPlaybackState.numberingKey;
+    final offsets = {key(item('/a')): 16};
+    expect(offsets[key(item('/a'))], 16);
+    expect(offsets[key(item('/b'))], isNull);
+    expect(key(const StreamRuleSearchItem(name: 'Work', id: 'id')), 'id');
+    expect(key(const StreamRuleSearchItem(name: 'Work', source: 'src')), 'src');
+    expect(key(const StreamRuleSearchItem(name: 'Work')), 'Work');
+    expect(key(null), isNull);
+  });
   for (final mode in StreamSourceMode.values) {
     test('Q12-14 local and online catalogue transitions: $mode', () async {
       final h = await _Harness.start();

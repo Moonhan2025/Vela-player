@@ -2116,10 +2116,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   // 搜索·缓存查询 阶段开始：本阶段内的配置读取与查询预处理统一归属到此，便于排错定位
 '@
 
-Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
-    -Marker '// [Vela portable hardening] pipeline-deadline-v2' `
-    -OldVariants @(
-@'
+# Keep exact upgrade anchors for both deployed deadline versions. A timeout
+# can win the race while the handler is still running.
+$pipelineV1 = @'
     // [Vela portable hardening] pipeline-deadline
     // 源Key到对应搜索Promise的映射：统一从注册表查实例与日志标签，新增源无需改此处分发
     const sourceSearchMap = {};
@@ -2161,9 +2160,9 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
       const pipelinePromise = Promise.race([
         sourceSearchMap[source].then(async searchResult => {
           if (timedOut) return;
-          markSourceSuccess(source);
           resultData[source] = searchResult;
           await executeSourceHandlers({ [source]: searchResult }, queryTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
+          if (!timedOut) markSourceSuccess(source);
         }).catch(error => {
           if (!timedOut) markSourceFailure(source, error);
           throw error;
@@ -2179,8 +2178,8 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
       task.promise = pipelinePromise;
       return task;
     });
-'@,
-@'
+'@
+$pipelineOriginal = @'
     // 源Key到对应搜索Promise的映射：统一从注册表查实例与日志标签，新增源无需改此处分发
     const sourceSearchMap = {};
     for (const source of globals.sourceOrderArr) {
@@ -2208,9 +2207,10 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
       task.promise = pipelinePromise;
       return task;
     });
-'@) `
-    -New @'
+'@
+$pipelineV3 = @'
     // [Vela portable hardening] pipeline-deadline-v2
+    // [Vela portable hardening] pipeline-handler-success
     // 源Key到对应搜索Promise的映射：先拦截已禁用与熔断源，再触发 meta.instance.search
     const sourceSearchMap = {};
     const sourceSkipReason = {};
@@ -2263,11 +2263,11 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
       const pipelinePromise = Promise.race([
         sourceSearchMap[source].then(async searchResult => {
           if (timedOut) return;
-          if (startGen === getSourceResetGen(source)) {
-            markSourceSuccess(source, countRawCandidates(searchResult));
-          }
           resultData[source] = searchResult;
           await executeSourceHandlers({ [source]: searchResult }, queryTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
+          if (!timedOut && startGen === getSourceResetGen(source)) {
+            markSourceSuccess(source, countRawCandidates(searchResult));
+          }
         }).catch(error => {
           if (!timedOut && startGen === getSourceResetGen(source)) {
             markSourceFailure(source, error);
@@ -2289,6 +2289,27 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
       return task;
     });
 '@
+
+# Only the legacy match strings have success before the handler.
+$handler = @'
+          resultData[source] = searchResult;
+          await executeSourceHandlers({ [source]: searchResult }, queryTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
+'@
+$handler = Convert-ToLf $handler
+$v1Success = '          if (!timedOut) markSourceSuccess(source);'
+$v2Success = @'
+          if (!timedOut && startGen === getSourceResetGen(source)) {
+            markSourceSuccess(source, countRawCandidates(searchResult));
+          }
+'@
+$v2Success = Convert-ToLf $v2Success
+$legacyV1 = (Convert-ToLf $pipelineV1).Replace("$handler`n$v1Success", "          markSourceSuccess(source);`n$handler")
+$legacyV2 = (Convert-ToLf $pipelineV3).Replace("    // [Vela portable hardening] pipeline-handler-success`n", '')
+$legacyV2 = $legacyV2.Replace("$handler`n$v2Success", $v2Success.Replace('!timedOut && ', '') + "`n$handler")
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela portable hardening] pipeline-handler-success' `
+    -OldVariants @($pipelineOriginal, $legacyV1, $pipelineV1, $legacyV2) `
+    -New $pipelineV3
 
 Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
     -Marker '// [Vela portable hardening] internal-local-comment' `

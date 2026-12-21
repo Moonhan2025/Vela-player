@@ -227,9 +227,10 @@ final class StreamCdnTransport {
       maxBytes: min(transport.maxResponseBytes, 8 * 1024 * 1024),
     );
     final response = result.response;
+    final encoding = response?.headers['transfer-encoding'];
     if (response == null ||
         response.statusCode != 200 ||
-        response.headers['transfer-encoding']?.toLowerCase() != 'chunked' ||
+        encoding?.split(',').last.trim().toLowerCase() != 'chunked' ||
         response.headers.containsKey('content-range') ||
         response.headers.containsKey('content-length') ||
         !validResource(response)) {

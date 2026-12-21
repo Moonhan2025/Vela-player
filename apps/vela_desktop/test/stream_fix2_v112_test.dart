@@ -32,6 +32,19 @@ class _Capture extends Sniffer {
 }
 
 void main() {
+  test('Helium fastStart leaves channel headroom on small budgets', () {
+    for (final ms in [800, 2500, 2999]) {
+      final args = WebViewSniffRequest(
+        sessionId: 'short',
+        url: Uri.parse('https://example.invalid'),
+        timeoutMs: ms,
+        verificationTimeoutMs: ms,
+        fastStart: true,
+      ).toChannelArguments();
+      expect(args['initialTimeoutMs'] as int, inInclusiveRange(10, ms - 100));
+      expect(args['timeoutMs'], ms);
+    }
+  });
   test('directory search and chapter capture inherit adBlocker=false', () async {
     final browser = _Capture();
     final rule = fixtureCompile(
@@ -137,8 +150,9 @@ void main() {
     expect(leases.releaseCalls, leases.issued);
   });
   test('deepest failure survives a rejected directory among 19 sources', () {
-    String message(StreamOpenShardFailure failure) => StreamSessionBinding.failureMessage(
+    String message(StreamOpenShardFailure failure, [String? hint]) => StreamSessionBinding.failureMessage(
       StreamOpenResult(
+        failureHint: hint,
         outcome: StreamOpenOutcome.failed,
         stats: const StreamOpenStats(
           configuredCandidates: 19,
@@ -156,7 +170,12 @@ void main() {
       ),
     );
     expect(message(StreamOpenShardFailure.outputInvalid), contains('输出异常'));
-    expect(message(StreamOpenShardFailure.resolveTimeout), contains('超时'));
+    for (final hint in [null, '  ', ' 嗅探超时（已跟进 2 层嵌套页） ']) {
+      expect(message(StreamOpenShardFailure.resolveTimeout, hint),
+          hint == null || hint.trim().isEmpty
+              ? '在线播放准备超时（嗅探超时），请重试'
+              : '在线播放准备超时（嗅探超时（已跟进 2 层嵌套页）），请重试');
+    }
     expect(message(StreamOpenShardFailure.resolveTransport), contains('解析失败'));
   });
   test('page capture forwards the rule ad setting and preserves the hard limit', () {

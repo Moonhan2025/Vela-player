@@ -427,12 +427,7 @@ final class StreamSessionBinding {
           query.seasonNumber != chapter.query.seasonNumber) {
         return query;
       }
-      return StreamEpisodeQuery(
-        aliases: query.aliases, seasonNumber: query.seasonNumber, kind: query.kind,
-        episodeNumber: choice ? relative : query.episodeNumber,
-        episodeTitle: query.episodeTitle, episodeTitleAliases: query.episodeTitleAliases,
-        segmentPart: query.segmentPart, segmentNumber: query.segmentNumber, year: query.year,
-      );
+      return confirmedQuery(query, choice ? relative : query.episodeNumber);
     }
 
     StreamPlayRequest requestFor(List<CompiledStreamRule> candidates) => StreamPlayRequest(
@@ -1197,6 +1192,21 @@ final class StreamSessionBinding {
     );
   }
 
+  @visibleForTesting
+  static StreamEpisodeQuery confirmedQuery(StreamEpisodeQuery query, int? number) =>
+      StreamEpisodeQuery(
+        aliases: query.aliases, seasonNumber: query.seasonNumber, kind: query.kind,
+        partNumber: query.partNumber,
+        primaryTitle: query.primaryTitle,
+        singleFeature: query.singleFeature,
+        confirmedSpecialSort: query.confirmedSpecialSort,
+        mergedEpisodeNumber: query.mergedEpisodeNumber,
+        numberingConfirmed: true,
+        episodeNumber: number,
+        episodeTitle: query.episodeTitle, episodeTitleAliases: query.episodeTitleAliases,
+        segmentPart: query.segmentPart, segmentNumber: query.segmentNumber, year: query.year,
+      );
+
   static String failureMessage(StreamOpenResult result, {int? episodeNumber}) {
     final hint = result.failureHint?.trim();
     final business = result.businessFailures.toSet();
@@ -1209,7 +1219,10 @@ final class StreamSessionBinding {
       return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
     }
     if (shards.contains(StreamOpenShardFailure.totalTimeout)) return '在线播放准备超时，请重试';
-    if (shards.contains(StreamOpenShardFailure.resolveTimeout)) return '在线播放准备超时（嗅探超时），请重试';
+    if (shards.contains(StreamOpenShardFailure.resolveTimeout)) {
+      final reason = hint == null || hint.isEmpty ? '嗅探超时' : hint;
+      return '在线播放准备超时（$reason），请重试';
+    }
     if (shards.contains(StreamOpenShardFailure.resolveTransport)) {
       return hint == null || hint.isEmpty ? '媒体解析失败，请重试或换源' : '在线播放地址解析失败（$hint），请重试';
     }

@@ -77,6 +77,46 @@ final class _HintedFailure implements Exception, StreamOpenFailureHint {
 }
 
 void main() {
+  testWidgets('Helium probe completing at the round boundary survives query expiry', (tester) async {
+    final a = _item('a'), b = _item('b');
+    final second = Completer<StreamProbeResult>();
+    var releases = 0;
+    final attempts = <SourceItemKey>[];
+    final future = openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent([a, b]),
+      callbacks: StreamOpenCallbacks(
+        singleWinner: true,
+        probe: (item, control) async {
+          if (item.key == a.key) return const StreamProbeResult.matched();
+          control.registerClose(() async { releases++; });
+          return second.future;
+        },
+        resolve: (item, control) async {
+          if (item.key == a.key) {
+            // Deliver B between A's resolve and the round stop notification.
+            scheduleMicrotask(() => scheduleMicrotask(() =>
+                second.complete(const StreamProbeResult.matched())));
+          }
+          return StreamResolvedRequest(sourceKey: item.key);
+        },
+        open: (item, request, control) async {
+          attempts.add(item.key);
+          if (item.key == b.key) return const StreamOpenAttemptResult.opened();
+          await Future<void>.delayed(const Duration(seconds: 13));
+          return const StreamOpenAttemptResult.business(StreamOpenBusinessFailure.rejected);
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 13));
+    final result = await future;
+    expect(attempts, [a.key, b.key]);
+    expect(result.stats.startedProbes, 2);
+    expect(result.stats.completedProbes, 2);
+    expect(result.stats.qualifiedCandidates, 2);
+    expect(releases, 1);
+  });
   test('throwing open unloads once and releases even if the barrier fails', () async {
     final events = <String>[];
     final result = await openStreamWithBudget(

@@ -49,6 +49,26 @@ http.Response _json(Object body) => http.Response.bytes(utf8.encode(jsonEncode(b
 const _root = 'https://example.invalid';
 const _row = {'id': 525565, 'type': 2, 'name': '相反的你和我'};
 void main() {
+  test('Helium history coalesces only requests with the same projection', () async {
+    final gate = Completer<void>();
+    var calls = 0;
+    final client = HttpBangumiSearchClient(
+      baseUrl: _root,
+      client: MockClient((r) async {
+        calls++;
+        await gate.future;
+        return _json({..._row, 'summary': '完整详情'});
+      }),
+    );
+    final light = history.streamSubjectDetail(client, 525565, titleOnly: true);
+    final rich = history.streamSubjectDetail(client, 525565);
+    final alsoRich = history.streamSubjectDetail(client, 525565);
+    gate.complete();
+    expect((await light)?.name, '相反的你和我');
+    expect((await rich)?.summary, '完整详情');
+    expect((await alsoRich)?.summary, '完整详情');
+    expect(calls, 2);
+  });
   test('A17 only identical chapter targets collapse at equal strength', () {
     for (final duplicate in [true, false]) {
       final road = matchStreamChapterRoads(
