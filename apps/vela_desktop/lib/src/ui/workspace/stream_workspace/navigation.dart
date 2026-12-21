@@ -6,7 +6,9 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
+import '../../../media/local_file_media_source_provider.dart';
 import '../../../media/stream_source_probe_pool.dart';
+import '../../vela_shell_page.dart';
 import '../work_source_probe_sheet.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_resume_binding.dart';
@@ -17,6 +19,69 @@ import '../work_detail_view.dart';
 import 'episodes.dart' show applyStreamEpisodeStills;
 import 'playback.dart';
 import 'session.dart';
+
+// Home passes only a subject. Recover the same latest episode even when its
+// source partition isn't eligible for cross-source continuation. The player
+// still checks the resolved source's own breakpoint before seeking.
+StreamWorkResumeOverlay withStreamRecent(
+  StreamWorkResumeProjection projection,
+  Iterable<RecentWatchEntry> history,
+) {
+  final chapters = projection.chapters;
+  final original = StreamWorkResumeOverlay(
+    chapters: chapters,
+    resume: projection.resume,
+  );
+  final id = projection.subjectId;
+  if (id == null || id <= 0 || projection.workId != 'bangumi:$id') {
+    return original;
+  }
+  RecentWatchEntry? latest;
+  for (final entry in history) {
+    if (entry.streamSubjectId == id &&
+        (latest == null || entry.lastOpenedAt.isAfter(latest.lastOpenedAt))) {
+      latest = entry;
+    }
+  }
+  if (latest == null ||
+      latest.episodeKey == projection.resume.chapterKey ||
+      (projection.updatedAt?.isAfter(latest.lastOpenedAt) ?? false)) {
+    return original;
+  }
+  final key = latest.episodeKey;
+  final target = chapters.where((c) => c.chapterKey == key).firstOrNull;
+  if (target == null || target.completed) return original;
+  // Catalogue rows share the online sources list. Inspect each list once
+  // and leave local/NAS episode alignment and progress entirely to the binding.
+  final seen = Set<List<WorkPlaySourceViewData>>.identity();
+  for (final chapter in chapters) {
+    if (seen.add(chapter.sources) &&
+        chapter.sources.any((s) => s.isLocal || s.sourceId.startsWith('ls:'))) {
+      return original;
+    }
+  }
+  final duration = latest.duration.inMilliseconds;
+  final position = latest.lastPosition.inMilliseconds;
+  if (position < 0 || (duration > 0 && position >= duration)) {
+    return original;
+  }
+  return StreamWorkResumeOverlay(
+    resume: WorkResumeViewData(
+      chapterKey: key,
+      positionMs: position,
+      durationMs: duration > 0 ? duration : null,
+    ),
+    chapters: [
+      for (final chapter in chapters)
+        if (chapter.chapterKey == key)
+          chapter.copyWith(isCurrent: true, progress: latest.progress)
+        else if (chapter.isCurrent)
+          chapter.copyWith(isCurrent: false)
+        else
+          chapter,
+    ],
+  );
+}
 
 abstract class StreamNavigationState extends StreamPlaybackState {
   Future<int> fallbackSourceCount() async => playableRulesFromSnapshot(
@@ -233,14 +298,30 @@ abstract class StreamNavigationState extends StreamPlaybackState {
               widget.storeFactory == null && previous?.relations == null
           ? loadStreamSeasonRelations(store.client, subject.id, abortTrigger: abort.future)
           : null;
-      final repository = await resolveRepo();
-      final resumeBinding = repository == null
-          ? null
-          : StreamResumeBinding.repository(
-              repository,
-              localBinding: localBinding,
-              metadataStore: store,
-            );
+      final resumeBinding = StreamResumeBinding(
+        repositoryResolver: resolveRepo,
+        localBinding: localBinding,
+        metadataStore: store,
+      );
+      Future<StreamWorkResumeOverlay> loadResume(
+        BangumiSubjectCandidate candidate,
+        String workId,
+        List<WorkChapterViewData> chapters,
+      ) async {
+        final projection = await resumeBinding.resolveWorkDetail(
+          subjectId: candidate.id,
+          workId: workId,
+          chapters: chapters,
+        );
+        final shell = mounted && !abort.isCompleted
+            ? context.findAncestorWidgetOfExactType<VelaShellPage>()
+            : null;
+        return withStreamRecent(
+          projection,
+          shell?.controller.recentWatch ?? const [],
+        );
+      }
+
       final rawRuleSnapshot = await readRuleSnapshotString();
       final ruleSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
         rawRuleSnapshot,
@@ -292,7 +373,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             ? (_, _, _) async => fallbackChapters
             : loadLocalChapters,
         sharedSources: ruleSources,
-        resumeLoader: subject.id > 0 ? resumeBinding?.workResumeLoader : null,
+        resumeLoader: subject.id > 0 ? loadResume : null,
         selectedChapterKey: selectedChapterKey,
       );
       if (!mounted ||
