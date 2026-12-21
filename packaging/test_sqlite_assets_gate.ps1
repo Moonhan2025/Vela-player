@@ -48,7 +48,14 @@ try {
             [IO.File]::WriteAllBytes($binary, $clean)
         }
     }
+    $metadata = "$fixture/native_assets.json"
+    @{ path = ([char]67 + ':/build/native_assets/windows/sqlite3.dll') } |
+        ConvertTo-Json | Set-Content -LiteralPath $metadata
+    if ((Get-DriveLetterHits -Paths @($metadata)).Count -ne 1) {
+        throw 'Expected a drive-letter path in the build metadata fixture'
+    }
     Invoke-PayloadHygiene -Root $fixture
+    if (Test-Path -LiteralPath $metadata) { throw 'Build metadata survived hygiene' }
     Assert-RunnerPayload -Root $fixture
     Write-Output 'PASS: verified Release SQLite asset after hygiene.'
 } finally {
