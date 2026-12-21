@@ -4,8 +4,11 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'stream_cdn_header_policy_cache.dart';
 import 'stream_transport.dart';
 part 'stream_transport/range_protocol.dart';
+
+typedef _RangeProbe = ({_EntityMetadata metadata, Uint8List bytes});
 
 const int _probeLength = 16;
 const int _maxRequestHeaderBytes = 16 * 1024;
@@ -142,7 +145,7 @@ final class StreamRangeLeaseManager {
       fixedHeaders,
       cancellation: cancellation,
     );
-    final metadata = probe.metadata;
+    final metadata = probe.value.metadata;
     if (_closed) {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.closed);
     }
@@ -186,6 +189,7 @@ final class StreamRangeLeaseManager {
       sourceUri,
       Map<String, String>.from(probe.headers),
       metadata,
+      probe.value.bytes,
       maxChunkBytes,
       maxFetchBytes,
       path,
@@ -314,60 +318,19 @@ final class StreamRangeLeaseManager {
     }
   }
 
-  Future<({_EntityMetadata metadata, Map<String, String> headers})> _probe(
+  Future<({_RangeProbe value, Map<String, String> headers})> _probe(
     Uri sourceUri,
     Map<String, String> fixedHeaders, {
     StreamRequestCancellation? cancellation,
-  }) async {
-    final headers = Map<String, String>.of(fixedHeaders);
-    try {
-      final metadata = await _probeOnce(
-        sourceUri,
-        headers,
-        cancellation: cancellation,
-      );
-      return (metadata: metadata, headers: headers);
-    } on StreamRangeLeaseException catch (error) {
-      if (error.reason != StreamRangeLeaseError.upstreamRejected) rethrow;
-      var currentHeaders = headers;
-      if (currentHeaders.containsKey('origin')) {
-        if (cancellation?.isCancelled ?? false) {
-          throw const StreamRangeLeaseException(
-            StreamRangeLeaseError.cancelled,
-          );
-        }
-        final withoutOrigin = Map<String, String>.of(currentHeaders)
-          ..remove('origin');
-        try {
-          final metadata = await _probeOnce(
-            sourceUri,
-            withoutOrigin,
-            cancellation: cancellation,
-          );
-          return (metadata: metadata, headers: withoutOrigin);
-        } on StreamRangeLeaseException catch (retryError) {
-          if (retryError.reason != StreamRangeLeaseError.upstreamRejected) {
-            rethrow;
-          }
-          currentHeaders = withoutOrigin;
-        }
-      }
-      final stripped = Map<String, String>.of(currentHeaders)
-        ..removeWhere((name, _) => name == 'referer' || name == 'origin');
-      if (stripped.length == currentHeaders.length) rethrow;
-      if (cancellation?.isCancelled ?? false) {
-        throw const StreamRangeLeaseException(StreamRangeLeaseError.cancelled);
-      }
-      final metadata = await _probeOnce(
-        sourceUri,
-        stripped,
-        cancellation: cancellation,
-      );
-      return (metadata: metadata, headers: stripped);
-    }
-  }
+  }) => StreamCdnHeaderPolicyCache.shared.negotiate(
+    sourceUri, fixedHeaders,
+    (headers) => _probeOnce(sourceUri, headers, cancellation: cancellation),
+    (e) => e is StreamRangeLeaseException &&
+        e.reason == StreamRangeLeaseError.upstreamRejected &&
+        cancellation?.isCancelled != true,
+  );
 
-  Future<_EntityMetadata> _probeOnce(
+  Future<_RangeProbe> _probeOnce(
     Uri sourceUri,
     Map<String, String> headers, {
     StreamRequestCancellation? cancellation,
@@ -410,17 +373,19 @@ final class StreamRangeLeaseManager {
         prefix.add(bytes.take(_probeLength - prefix.length).toList());
         if (response.statusCode == 200 && prefix.length == _probeLength) break;
       }
-      return _validateProbeResponse(
+      final bytes = prefix.takeBytes();
+      final metadata = _validateProbeResponse(
         StreamFetchResponse(
           statusCode: response.statusCode,
           uri: sourceUri,
           headers: response.headers,
-          bodyBytes: prefix.takeBytes(),
+          bodyBytes: bytes,
           rangeStart: response.rangeStart,
           rangeEnd: response.rangeEnd,
           totalBytes: response.totalBytes,
         ),
       );
+      return (metadata: metadata, bytes: bytes);
     } on TimeoutException {
       throw const StreamRangeLeaseException(StreamRangeLeaseError.timeout);
     } on _LeaseFailure catch (failure) {
@@ -441,6 +406,7 @@ final class StreamRangeLease {
     this._sourceUri,
     this._fixedHeaders,
     this._metadata,
+    this._prefix,
     this._maxChunkBytes,
     this._maxFetchBytes,
     this._path,
@@ -453,6 +419,7 @@ final class StreamRangeLease {
   Uri? _sourceUri;
   Map<String, String> _fixedHeaders;
   final _EntityMetadata _metadata;
+  final Uint8List _prefix;
   final int _maxChunkBytes;
   final int _maxFetchBytes;
   String? _path;
@@ -752,6 +719,35 @@ final class StreamRangeLease {
     final fixedHeaders = Map<String, String>.unmodifiable(_fixedHeaders);
     var headersWritten = false;
     var cursor = range.start;
+    Future<void> forward(List<int> data) async {
+      if (!headersWritten) {
+        socket.add(
+          latin1.encode(
+            _partialResponseHead(
+              contentType: _metadata.contentType,
+              contentRange:
+                  'bytes ${range.start}-${range.end}/${_metadata.totalBytes}',
+              contentLength: range.length,
+            ),
+          ),
+        );
+        headersWritten = true;
+      }
+      await _writeChunk(
+        socket,
+        data is Uint8List ? data : Uint8List.fromList(data),
+        cancellation,
+        () => _released,
+      );
+    }
+
+    // Return the validated prefix immediately. Preserve the full 206
+    // contract and continue at the first byte we have not fetched.
+    if (rangeHeader.trim().toLowerCase() == 'bytes=0-') {
+      await forward(_prefix);
+      await socket.flush();
+      cursor = _prefix.length;
+    }
     while (cursor <= range.end) {
       if (cancellation.isCancelled || _released) {
         socket.destroy();
@@ -785,28 +781,6 @@ final class StreamRangeLease {
         }
         return;
       }
-      Future<void> forward(List<int> data) async {
-        if (!headersWritten) {
-          socket.add(
-            latin1.encode(
-              _partialResponseHead(
-                contentType: _metadata.contentType,
-                contentRange:
-                    'bytes ${range.start}-${range.end}/${_metadata.totalBytes}',
-                contentLength: range.length,
-              ),
-            ),
-          );
-          headersWritten = true;
-        }
-        await _writeChunk(
-          socket,
-          data is Uint8List ? data : Uint8List.fromList(data),
-          cancellation,
-          () => _released,
-        );
-      }
-
       try {
         final length = _validateRangeResponse(
           response,

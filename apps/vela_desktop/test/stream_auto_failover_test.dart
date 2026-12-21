@@ -101,7 +101,7 @@ void main() {
     expect(s.health.read(s.manual!).attempts, 0);
   });
 
-  testWidgets('WebView rule gives HTTP 2500ms and accepts a raw signed link', (tester) async {
+  testWidgets('WebView rule accepts HTTP before 1200ms and accepts a raw signed link', (tester) async {
     final web = _Sniffer();
     final s = Scenario()..sniffer = web;
     final gate = Completer<void>();
@@ -111,7 +111,7 @@ void main() {
     s.client.page = (_) => 'https://one.example.test/movie.m3u8?a=1&b=2';
     final opening = openStreamPlayRequest(s.request([rule('one', web: true)]));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 1199));
     gate.complete();
     await tester.pump();
     expect(web.attempts, isEmpty);

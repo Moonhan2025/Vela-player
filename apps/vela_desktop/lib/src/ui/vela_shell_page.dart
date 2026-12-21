@@ -2078,15 +2078,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onClose: _closeCommandPalette,
                     ),
                   ),
-                Positioned(
-                  // Keep the toast timer and animation when modal siblings change.
+                ValueListenableBuilder<VelaToastMessage?>(
                   key: const ValueKey('shell-toast'),
-                  top: 56,
-                  left: 18,
-                  child: ValueListenableBuilder<VelaToastMessage?>(
-                    valueListenable: ctrl.toastListenable,
-                    builder: (context, toast, _) => VelaLeftSlideToast(toast: toast),
-                  ),
+                  valueListenable: ctrl.toastListenable,
+                  builder: (context, toast, _) => VelaLeftSlideToast(toast: toast, positionInShell: true),
                 ),
                 if (_splashDone)
                   Positioned.fill(

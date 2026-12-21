@@ -43,9 +43,11 @@ class VelaLeftSlideToast extends StatefulWidget {
   const VelaLeftSlideToast({
     super.key,
     required this.toast,
+    this.positionInShell = false,
   });
 
   final VelaToastMessage? toast;
+  final bool positionInShell;
 
   @override
   State<VelaLeftSlideToast> createState() => _VelaLeftSlideToastState();
@@ -136,10 +138,22 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
   @override
   Widget build(BuildContext context) {
     final msg = _displayed;
-    if (msg == null) return const SizedBox.shrink();
+    final onlineError = msg?.kind == VelaToastKind.error && msg?.title == '在线播放失败';
+    // Use the displayed message through fade-out, even after dismissal.
+    final card = msg == null ? const SizedBox.shrink() : _card(context, msg, onlineError);
+    if (!widget.positionInShell) return card;
+    return Positioned(
+      top: onlineError ? 44 : 56,
+      left: onlineError ? 112 : 18,
+      right: onlineError ? 24 : null,
+      child: onlineError ? Align(alignment: Alignment.topRight, child: card) : card,
+    );
+  }
+
+  Widget _card(BuildContext context, VelaToastMessage msg, bool onlineError) {
 
     final slide = Tween<Offset>(
-      begin: const Offset(-1.12, 0.0),
+      begin: onlineError ? Offset.zero : const Offset(-1.12, 0.0),
       end: Offset.zero,
     ).animate(
       CurvedAnimation(

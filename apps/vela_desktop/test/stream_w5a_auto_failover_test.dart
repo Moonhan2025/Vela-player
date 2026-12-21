@@ -361,7 +361,7 @@ void main() {
     expect(s.client.requests.where((e) => e.path == '/play/2'), hasLength(1));
   });
 
-  test('A10 keep a standby through output, unload before next generation', () async {
+  test('A10 cancel standby, unload before retrying in the next race', () async {
     final s = Scenario(), player = _Player()..verify = false;
     final rules = [rule('primary'), rule('secondary')];
     final r = s.request(rules);
@@ -383,7 +383,8 @@ void main() {
     final opening = binding.play(
       StreamPlayIntent(workId: 'example', chapters: [_chapter(r)], selectedEpisode: r.episode, rules: rules),
     );
-    await Future.wait([player.first.future, standby.future]).timeout(const Duration(seconds: 2));
+    await player.first.future.timeout(const Duration(seconds: 2));
+    expect(standby.isCompleted, isFalse);
     expect(player.opened, hasLength(1));
     expect(s.released, isEmpty);
     expect(s.grants, hasLength(1));
@@ -393,6 +394,7 @@ void main() {
     await binding.onPlaybackFailure(1);
     final result = await opening;
     expect(result.opened, isTrue);
+    expect(standby.isCompleted, isTrue);
     expect(player.stopped, [1]);
     expect(s.released, ['primary.example.test']);
     expect(result.stats!.openAttempts, 2);

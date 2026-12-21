@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'stream_cdn_header_policy_cache.dart';
 import 'stream_transport.dart';
 part 'stream_transport/lease_server.dart';
 
@@ -292,40 +293,13 @@ final class StreamMediaLease {
             variantIndex: variantIndex,
             cancellation: cancellation,
           );
-      HlsVodLoadResult? attempt;
-      var attemptHeaders = effectiveHeaders;
-      try {
-        attempt = await loadWith(attemptHeaders);
-      } on HlsFetchException catch (error) {
-        if (error.statusCode != 403) rethrow;
-        HlsFetchException lastError = error;
-        if (_hasHeader(attemptHeaders, 'origin')) {
-          attemptHeaders = _withDefaultMediaHeaders(
-            _stripHeader(attemptHeaders, 'origin'),
-          );
-          try {
-            attempt = await loadWith(attemptHeaders);
-            effectiveHeaders = attemptHeaders;
-          } on HlsFetchException catch (second) {
-            if (second.statusCode != 403) rethrow;
-            lastError = second;
-          }
-        }
-        if (attempt == null && _hasRefererOrOrigin(attemptHeaders)) {
-          final stripped = _withDefaultMediaHeaders(
-            _stripRefererAndOrigin(attemptHeaders),
-          );
-          try {
-            attempt = await loadWith(stripped);
-            effectiveHeaders = stripped;
-          } on HlsFetchException catch (third) {
-            if (third.statusCode != 403) rethrow;
-            lastError = third;
-          }
-        }
-        if (attempt == null) throw lastError;
-      }
-      loaded = attempt;
+      final result = await StreamCdnHeaderPolicyCache.shared.negotiate(
+        sourceUri, effectiveHeaders, loadWith,
+        (e) => e is HlsFetchException && e.statusCode == 403 &&
+            cancellation?.isCancelled != true,
+      );
+      loaded = result.value;
+      effectiveHeaders = result.headers;
     } on HlsFetchException catch (error) {
       final detailCode = 'http:${error.statusCode ?? error.status.name}';
       if (error.status == StreamFetchStatus.cancelled ||
@@ -689,20 +663,17 @@ final class StreamMediaLease {
         if (resources.containsKey(path)) initialPrefetchSet.add(path);
       }
 
-      final initialSegments = playlist.segments.take(2).toList(growable: false);
-      for (final segment in initialSegments) {
+      // Queue everything required for segment zero before speculative
+      // resources of the next segment. Serving never awaits this worker.
+      for (final segment in playlist.segments.take(2)) {
         final key = segment.key;
         if (key != null && key.method == HlsKeyMethod.aes128) {
           addPrefetchUri(key.uri);
         }
-      }
-      for (final segment in initialSegments) {
         addPrefetchUri(
           segment.initSection?.uri,
           segment.initSection?.byteRange,
         );
-      }
-      for (final segment in initialSegments) {
         addPrefetchUri(segment.uri, segment.byteRange);
       }
       final initialPrefetchPaths = List<String>.unmodifiable(
@@ -747,36 +718,6 @@ final class StreamMediaLease {
     required Uri resourceUri,
   }) {
     return scopedHlsHeaders(headers, mediaOrigin, resourceUri);
-  }
-
-  static bool _hasHeader(Map<String, String> headers, String name) =>
-      headers.keys.any((key) => key.trim().toLowerCase() == name);
-
-  static bool _hasRefererOrOrigin(Map<String, String> headers) =>
-      _hasHeader(headers, 'referer') || _hasHeader(headers, 'origin');
-
-  static Map<String, String> _stripHeader(
-    Map<String, String> headers,
-    String name,
-  ) {
-    final stripped = <String, String>{};
-    for (final entry in headers.entries) {
-      if (entry.key.trim().toLowerCase() == name) continue;
-      stripped[entry.key] = entry.value;
-    }
-    return Map<String, String>.unmodifiable(stripped);
-  }
-
-  static Map<String, String> _stripRefererAndOrigin(
-    Map<String, String> headers,
-  ) {
-    final stripped = <String, String>{};
-    for (final entry in headers.entries) {
-      final lower = entry.key.trim().toLowerCase();
-      if (lower == 'referer' || lower == 'origin') continue;
-      stripped[entry.key] = entry.value;
-    }
-    return Map<String, String>.unmodifiable(stripped);
   }
 
   static Map<String, String> _withDefaultMediaHeaders(

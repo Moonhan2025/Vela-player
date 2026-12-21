@@ -6,6 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
+import '../../../app/stream_directory_discovery.dart';
+import '../../../app/stream_play/probe_coordinator.dart';
+import '../../../media/stream_episode_match.dart';
+import '../../../media/stream_source_probe_pool.dart';
+import '../stream_discovery_binding.dart';
+import '../stream_rule_binding.dart';
+import '../stream_workspace/playback.dart';
+import '../stream_workspace/session.dart' show StreamPane;
 import '../../appearance_tokens_ext.dart';
 
 import '../workspace_transition.dart';
@@ -72,14 +80,69 @@ class WorkDetailView extends StatefulWidget {
 }
 
 class WorkDetailViewState extends WorkChaptersState {
+  final _preheat = StreamCatalogPreheat();
+  Object? _scheduledWork;
+
+  void _syncCatalog(bool visible) {
+    final model = widget.model;
+    final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
+    final subject = workspace?.activeSubject;
+    final chapter = model.allChapters.where((c) =>
+        !c.chapterKey.startsWith('local:') && c.kind == WorkChapterKind.main).firstOrNull;
+    if (!visible || workspace == null || workspace.pane != StreamPane.work ||
+        workspace.seriesGuideOpen || subject == null || chapter == null ||
+        workspace.workModel?.workId != model.workId || model.sourceMode == WorkSourceMode.localOnly) {
+      _preheat.cancel();
+      _scheduledWork = null;
+      return;
+    }
+    final key = (model.workId, model.generation, subject.id, widget.enabledOnlineSourceCount);
+    if (_scheduledWork == key) return;
+    _scheduledWork = key;
+    final detail = workspace.activeSubjectDetail;
+    final pool = workspace.widget.sourceProbePool ?? const StreamSourceProbePool();
+    _preheat.schedule(() async {
+      final raw = await workspace.readRuleSnapshotString();
+      if (!mounted || !workspace.mounted || _scheduledWork != key) return null;
+      final rules = workspace.playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+      final aliases = expandStreamSearchAliases(<String?>[
+        subject.nameCn, subject.name, ...subject.aliases, ...?detail?.aliases,
+        model.title, model.originalTitle,
+      ].map(streamWorkTitle));
+      return StreamEpisodeProbeInput(
+        rules: rules,
+        episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
+        work: StreamEpisodeQuery(
+          aliases: aliases,
+          year: int.tryParse(chapter.year ?? ''),
+          seasonNumber: chapter.seasonNumber ?? streamSubjectSeason(subject, detail),
+          kind: model.isMovie ? StreamEpisodeKind.movie : StreamEpisodeKind.episode,
+          episodeNumber: model.isMovie ? null : chapter.episodeNumber,
+          episodeTitle: chapter.displayTitle,
+        ),
+        httpClient: pool.httpClient,
+        transport: pool.transport,
+        addressPolicy: pool.addressPolicy,
+        resolveProxyForTesting: pool.resolveProxyForTesting,
+        httpRequestTimeout: pool.requestTimeout,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _preheat.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final model = widget.model;
-    syncFrameViewport(
-      TickerMode.valuesOf(context).enabled &&
-          (ModalRoute.isCurrentOf(context) ?? true),
-    );
+    final visible = TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    syncFrameViewport(visible);
+    _syncCatalog(visible);
     final selectedSeason = this.selectedSeason;
     final selectedChapter = this.selectedChapter;
     final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];

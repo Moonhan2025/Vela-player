@@ -143,6 +143,10 @@ constexpr wchar_t kChallengeScript[] =
 
 bool IsAdOrTrackerUrl(const std::wstring& uri);
 
+inline bool BlockEmbeddedScript(bool enabled, const std::wstring& uri) {
+  return enabled && IsAdOrTrackerUrl(uri);
+}
+
 inline bool ValidateFollowIframeUrl(const std::wstring& url,
                              const std::wstring& current_url) {
   if (!vela_webview_internal::ValidateWebViewUrl(url) || url == current_url ||

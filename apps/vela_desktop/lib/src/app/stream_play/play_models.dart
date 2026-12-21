@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../media/stream_catalog_cache.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_rule_adapter.dart' show CompiledStreamRule;
 import '../../media/stream_rule_resolution.dart';
@@ -56,13 +57,15 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.onSourceAttempt,
     this.onWebViewSessionEnded,
     this.healthStore,
+    this.catalogCache,
+    this.isHttpApiRule,
     this.prefetcher,
     super.next,
   }) : _interactiveBudget = budgetConfig,
        super(
-         budgetConfig: (manualRuleId?.trim().isEmpty ?? true) &&
-             rules.length == 1 && rules.single.requiresWebview
-             ? budgetConfig.forAutomaticWebView() : budgetConfig,
+         budgetConfig: (manualRuleId?.trim().isEmpty ?? true) && rules.length == 1 && rules.single.requiresWebview
+             ? budgetConfig.forAutomaticWebView()
+             : budgetConfig,
          rules: (manualRuleId?.trim().isNotEmpty ?? false)
              ? rules
              : (healthStore ?? StreamSourceHealthStore.shared).rank(rules, (r) => r.document.id, preferredRuleId: preferredRuleId),
@@ -89,6 +92,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   final void Function(String name, int index, int total)? onSourceAttempt;
   final void Function(String sessionId)? onWebViewSessionEnded;
   final StreamSourceHealthStore? healthStore;
+  final StreamCatalogCache? catalogCache;
+  final bool Function(CompiledStreamRule)? isHttpApiRule;
   final StreamNextEpisodePrefetcher? prefetcher;
 }
 
@@ -100,10 +105,11 @@ final class RuleCandidate extends StreamProbeSource {
   final nativeTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
   StreamOpenTaskControl? directory, resolution;
+  bool catalogHit = false;
   final admitted = Completer<void>(), issued = Completer<void>();
   final failedMedia = <Uri>{};
   Uri? media;
-  bool retry = false, waitedForIssue = false;
+  bool retry = false;
   bool get hasRemaining => match?.fallbackChapterSelections.isNotEmpty ?? false;
   LeaseOwnership? ownership;
   StreamEpisodeProbeMatch? match;

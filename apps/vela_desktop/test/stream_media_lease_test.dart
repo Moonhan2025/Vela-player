@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_cdn_header_policy_cache.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_media_lease.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 
@@ -110,7 +111,41 @@ Future<int> _rawStatus(String requestText, int port) async {
 }
 
 void main() {
+  setUp(StreamCdnHeaderPolicyCache.shared.clear);
   HttpOverrides.global = null;
+
+  test('F1 first HLS segment is served while second prefetch is stalled', () async {
+    final second = Completer<void>();
+    final gate = Completer<void>();
+    addTearDown(() { if (!gate.isCompleted) gate.complete(); });
+    final upstream = await _serve((request) async {
+      if (request.uri.path.endsWith('.m3u8')) {
+        request.response.headers.contentType = ContentType('application', 'vnd.apple.mpegurl');
+        request.response.write(_mediaPlaylist);
+      } else {
+        if (request.uri.path.endsWith('seg1.ts')) {
+          second.complete();
+          await gate.future;
+        }
+        request.response.headers.contentType = ContentType('video', 'mp2t');
+        request.response.add([10, 11, 12]);
+      }
+      await request.response.close();
+    });
+    final transport = _loopback({'127.0.0.1'});
+    addTearDown(transport.close);
+    final lease = await StreamMediaLease.start(
+      transport: transport,
+      sourceUri: _url(upstream, '/media.m3u8'),
+    );
+    addTearDown(lease.release);
+    await second.future.timeout(const Duration(seconds: 2));
+    final media = await _local(lease.manifestUri);
+    final url = const LineSplitter().convert(media.text).firstWhere((s) => s.startsWith('http'));
+    final first = await _local(Uri.parse(url)).timeout(const Duration(seconds: 2));
+    expect(first.bytes, [10, 11, 12]);
+    gate.complete();
+  });
 
   test('relative master to media to ts works with Range and HEAD', () async {
     final seg0 = Uint8List.fromList(List<int>.generate(10, (i) => i));
@@ -1077,6 +1112,19 @@ void main() {
     expect(key.status, 200);
     expect(key.bytes, keyBytes);
 
+    final previous = seen.length;
+    final cached = await StreamMediaLease.start(
+      transport: transport,
+      sourceUri: _url(upstream, '/hls/reject.m3u8'),
+      prefetchInitialSegments: false,
+      headers: const {
+        'Referer': 'https://example.invalid/page',
+        'Origin': 'https://example.invalid',
+        'User-Agent': 'VelaHls/1.0',
+      },
+    );
+    addTearDown(cached.release);
+    expect(seen.length, previous + 1);
     expect(seen.first.referer, 'https://origin.example.test/page');
     expect(seen.first.origin, 'https://origin.example.test');
     expect(seen.length, greaterThanOrEqualTo(5));

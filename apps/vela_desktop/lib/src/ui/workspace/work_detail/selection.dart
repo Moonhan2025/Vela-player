@@ -586,20 +586,6 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     return number == null ? '--' : number.toString().padLeft(2, '0');
   }
 
-  String sourceSummary(WorkChapterViewData chapter) {
-    final visible = _sourcesForMode(chapter);
-    final local = visible.where((s) => s.isLocal).length;
-    final online = visible.length - local;
-    if (local > 0 && online > 0) return '本地 $local / 在线 $online';
-    final selection = resolveSelection(chapter);
-    if (selection != null) {
-      return '来源：${selection.source.displayName} · ${selection.route.label}';
-    }
-    if (chapter.sources.isEmpty) return '暂无播放来源';
-    if (visible.isEmpty) return '当前来源策略下无可用来源';
-    return '当前来源暂不可用';
-  }
-
   String formatCount(int value) {
     if (value >= 10000) {
       return '${(value / 10000).toStringAsFixed(1)}万';

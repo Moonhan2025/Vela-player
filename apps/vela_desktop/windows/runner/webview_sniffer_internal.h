@@ -255,6 +255,11 @@ struct WebViewSnifferHost::Impl {
     bool page_script_in_flight = false;
     bool play_prompt_in_flight = false;
     bool play_prompt_attempted = false;
+    EventRegistrationToken dom_token{};
+    bool has_dom = false;
+    bool use_legacy_parser = false;
+    bool ad_blocker = true;
+    bool fast_start = false;
     bool capture_html = false;
     int iframe_follow_count = 0;
     std::set<std::wstring> visited_iframe_urls;
@@ -272,6 +277,7 @@ struct WebViewSnifferHost::Impl {
       int score;
       int status;
       std::wstring referer, origin, user_agent, cookie;
+      bool verified = false;
     };
     std::vector<Candidate> candidates;
     std::set<std::wstring> excluded;

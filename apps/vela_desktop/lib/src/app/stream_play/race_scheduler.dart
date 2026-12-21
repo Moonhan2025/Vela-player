@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/remote/auth/stream_media_lease.dart';
 import '../../media/remote/auth/stream_range_lease.dart';
 import '../../media/remote/auth/stream_transport.dart';
+import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../stream_discovery/play_models.dart';
@@ -22,6 +23,12 @@ Future<StreamOpenResult> openStreamPlayRequest(StreamPlayRequest request) async 
     final mapped = state.mapResult(result);
     final winner = state.probes.matches[result.openedSource?.key];
     if (mapped.opened && winner != null) {
+      state.probes.catalog.remember(state.probes.workKey, (
+        ruleId: winner.rule.document.id,
+        revision: catalogRuleRevision(winner.rule),
+        workUrl: winner.selectedItem.url,
+        roadIndex: winner.chapterSelection.roadIndex,
+      ));
       request.onWinner?.call(winner);
       request.prefetcher?.arm(request, winner.rule, selectedItem: winner.selectedItem);
     }
@@ -39,7 +46,18 @@ final class _OpenState {
   _OpenState(this.request, [PreparedStreamEpisode? prepared]) : probes = StreamProbeCoordinator(request) {
     final manual = request.manualRuleId?.trim() ?? '';
     final rules = manual.isNotEmpty ? request.rules.where((r) => r.document.id == manual).toList() : request.rules.toList();
-    if (prepared != null && rules.remove(prepared.match.rule)) rules.insert(0, prepared.match.rule);
+    if (manual.isEmpty) {
+      final api = rules.where(_isApi).toList();
+      rules.removeWhere(api.contains);
+      rules.insertAll(0, api);
+      if (prepared != null && rules.remove(prepared.match.rule)) rules.insert(0, prepared.match.rule);
+      final last = probes.catalog.winner(probes.workKey);
+      final sticky = rules.where((r) => r.document.id == last?.ruleId && catalogRuleRevision(r) == last?.revision).firstOrNull;
+      if (sticky != null) {
+        rules.remove(sticky);
+        rules.insert(0, sticky);
+      }
+    }
     for (final rule in rules) {
       final initial = SourceItemRef(
         endpointId: 'stream-rule:${rule.document.id}',
@@ -58,6 +76,11 @@ final class _OpenState {
       probes.order.add(binding);
     }
   }
+
+  bool _isApi(CompiledStreamRule rule) =>
+      request.isHttpApiRule?.call(rule) ??
+      (rule.stages[StreamRuleStageKind.play]?.responseFormat == StreamRuleResponseFormat.api ||
+          (!rule.requiresWebview && rule.stages[StreamRuleStageKind.search]?.responseFormat == StreamRuleResponseFormat.api));
 
   final StreamPlayRequest request;
   final StreamProbeCoordinator probes;
@@ -81,11 +104,20 @@ final class _OpenState {
       callbacks: StreamOpenCallbacks(
         probe: _probe,
         trackHttpSearch: true,
+        singleWinner: true,
         immediatePhases: true,
         deferPlayerAttempt: request.deferPlayerAttempt,
         hasRemainingRoad: (c) => _bindings[c.key]!.retry,
         resolve: _resolve,
-        open: _handoff.open,
+        open: (candidate, resolved, control) {
+          for (final other in probes.order) {
+            if (other.candidate.key == candidate.key) continue;
+            probes.cancel(other);
+            final lease = other.ownership;
+            if (lease != null && !lease.transferred) unawaited(lease.release());
+          }
+          return _handoff.open(candidate, resolved, control);
+        },
         onFeedback: request.onFeedback,
         awaitUnloadBarrier: unloadBarrier == null
             ? null
@@ -115,37 +147,86 @@ final class _OpenState {
   }
 
   Future<StreamProbeResult> _probe(SourceItemRef candidate, StreamOpenTaskControl control) async {
-    final b = _bindings[candidate.key]!;
-    // Give already cached responses one event turn to finish. A source
-    // issuing a lease gets a short head start, never a slow HTTP probe.
+    var b = _bindings[candidate.key]!;
+    if (b.cancel.isCancelled) {
+      final index = probes.order.indexOf(b);
+      b.session.closeOwnedOnce();
+      b = RuleCandidate(request, b.rule, candidate);
+      probes.order[index] = b;
+      _bindings[candidate.key] = b;
+      probes.matches.remove(candidate.key);
+    }
     control.registerClose(() async {
       if (control.timedOut) probes.report(b, false, 'probeTimeout');
       probes.cancel(b);
     });
     final index = probes.order.indexOf(b);
-    if (index > 0 && !probes.order.first.rule.requiresWebview) {
+    if (index > 0 && !_isApi(b.rule) && !probes.order.first.rule.requiresWebview) {
+      // A cached or fast incumbent gets a bounded lease head start. Never
+      // queue behind a remote directory lookup or stagger HTTP APIs.
       final previous = probes.order[index - 1];
       await Future.any([previous.admitted.future, b.cancel.whenCancelled]);
-      await Future<void>.delayed(Duration.zero);
+      final turn = Completer<void>();
+      final timer = Timer(Duration.zero, turn.complete);
+      await Future.any([turn.future, b.cancel.whenCancelled]);
+      timer.cancel();
       if (previous.issue.isRunning && !previous.issued.isCompleted) {
-        b.waitedForIssue = true;
         await Future.any([previous.issued.future, b.cancel.whenCancelled])
-            .timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+            .timeout(StreamOpenBudgetConfig.webViewRaceDelay, onTimeout: () {});
       }
     }
     if (!b.admitted.isCompleted) b.admitted.complete();
-    if (control.cancelled) return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+    if (control.cancelled || b.cancel.isCancelled) {
+      return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+    }
     b.directory = control;
-    b.session.directoryControl = control;
     b.watch.start();
     probes.announce(b, '目录');
     StreamProbeResult result;
     try {
       final outcome = b.cached == null
-          ? await probes.probeFor(b).runProbe(b, b.cancel)
+          ? await discoverCatalog(
+              probes.probeFor(b),
+              b.rule,
+              b.cancel,
+              probes.catalog,
+              control: control,
+              onHit: (hit) => b.catalogHit = hit,
+            )
           : StreamEpisodeProbeOutcome.matched(b.cached!.match);
-      if (control.cancelled) return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+      if (control.cancelled || b.cancel.isCancelled) {
+        return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+      }
       b.match = outcome.match;
+      final match = b.match;
+      final last = probes.catalog.winner(probes.workKey);
+      if (match != null &&
+          last != null &&
+          request.manualRuleId == null &&
+          request.manualRoadIndex == null &&
+          request.manualRoadName == null &&
+          last.ruleId == b.rule.document.id &&
+          last.revision == catalogRuleRevision(b.rule) &&
+          last.workUrl == match.selectedItem.url) {
+        final preferred = match.fallbackChapterSelections.where((s) => s.roadIndex == last.roadIndex).firstOrNull;
+        if (preferred != null) {
+          final reordered = StreamEpisodeProbeMatch(
+            rule: match.rule,
+            keyword: match.keyword,
+            workIndex: match.workIndex,
+            selectedItem: match.selectedItem,
+            chapterRoads: match.chapterRoads,
+            chapterSelection: preferred,
+            sourceRef: match.sourceRef,
+            chapterMs: match.chapterMs,
+            preloadedHit: match.preloadedHit,
+            fallbackChapterSelections: [match.chapterSelection, ...match.fallbackChapterSelections.where((s) => s != preferred)],
+          );
+          // The single-use grant belongs to the original road, not the directory.
+          b.cached = null;
+          b.match = probes.probeFor(b).selectRoad(reordered, preferred);
+        }
+      }
       result = outcome.probe;
     } catch (_) {
       result = const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport);
@@ -168,38 +249,29 @@ final class _OpenState {
       // Each road gets one discovery and at most one recovery with the
       // failed grants excluded. A stale cache entry is consumed only once.
       final cached = b.cached;
-      final prepared = cached != null && cached.lease.isValid &&
-          selection == match.chapterSelection ? cached.result : null;
-      StreamResolutionMode? mode = prepared == null
-          ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
+      final prepared = cached != null && cached.lease.isValid && selection == match.chapterSelection ? cached.result : null;
+      StreamResolutionMode? mode = prepared == null ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
       while (mode != null && !cancellation.isCancelled) {
         if (!await b.resolution!.resumeStaticResolution()) break;
         if (mode == StreamResolutionMode.automatic) probes.announce(b, '静态解析');
         b.sniff.start();
-        final result = mode == StreamResolutionMode.staticOnly ? prepared! : await resolveStreamSelection(
-          probes.probeFor(b), b, match, selection, cancellation,
-          mode: mode,
-          onPhase: request.onResolutionPhase,
-          excluded: b.failedMedia.map((uri) => uri.toString()).toSet(),
-        );
+        final result = mode == StreamResolutionMode.staticOnly
+            ? prepared!
+            : await resolveStreamSelection(
+                probes.probeFor(b),
+                b,
+                match,
+                selection,
+                cancellation,
+                mode: mode,
+                onPhase: request.onResolutionPhase,
+                excluded: b.failedMedia.map((uri) => uri.toString()).toSet(),
+              );
         b.sniff.stop();
         b.sniffCode = result.diagnosticCode ?? b.sniffCode;
         if (cancellation.isCancelled) break;
         if (result.lease != null) {
           if (!await b.resolution!.resumeStaticResolution()) break;
-          // Retain a validated, single-use grant without starting a second
-          // proxy or asking the user for evidence until the player needs it.
-          final leading = probes.order.where((other) => other != b && other.issue.isRunning && !other.issued.isCompleted).firstOrNull;
-          if (leading != null && !b.waitedForIssue) {
-            final headStart = const Duration(milliseconds: 2500) - leading.issue.elapsed;
-            if (headStart > Duration.zero) {
-              await Future.any([leading.issued.future, cancellation.whenCancelled]).timeout(headStart, onTimeout: () {});
-            }
-          }
-          final prior = _leases.where((l) => !l.released.isCompleted).firstOrNull;
-          if (prior != null && !cancellation.isCancelled) {
-            await b.resolution!.waitForSlot(Future.any([prior.released.future, cancellation.whenCancelled]));
-          }
           if (cancellation.isCancelled) break;
         }
         final primary = result.lease?.consume().grant;
@@ -273,6 +345,7 @@ final class _OpenState {
 
   Future<StreamResolvedRequest> _resolve(SourceItemRef candidate, StreamOpenTaskControl control) async {
     final b = _bindings[candidate.key]!;
+    if (b.cancel.isCancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
     b.retry = false;
     b.resolution = control;
     control.registerClose(() async {
@@ -312,9 +385,7 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
   if (diagnosticCode == 'challenge_window_closed') {
     return '人机验证未完成，请重试';
   }
-  if (status == StreamRuleResolutionStatus.timeout &&
-      diagnosticCode != null &&
-      diagnosticCode.startsWith('webview_timeout:iframe:')) {
+  if (status == StreamRuleResolutionStatus.timeout && diagnosticCode != null && diagnosticCode.startsWith('webview_timeout:iframe:')) {
     final depth = int.tryParse(diagnosticCode.substring('webview_timeout:iframe:'.length));
     if (depth != null && depth > 0) {
       return '嗅探超时（已跟进 $depth 层嵌套页）';

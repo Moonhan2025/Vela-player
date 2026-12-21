@@ -64,8 +64,11 @@ final class StreamOpenBudgetConfig {
   final Duration totalTimeout;
   final Duration feedbackDelay;
 
+  static const webViewRaceDelay = Duration(milliseconds: 1200);
+
   Duration staticPageBudget(Duration? requested, bool reserveBrowser) {
-    final slice = reserveBrowser ? resolveTimeout ~/ 4 : resolveTimeout;
+    final share = resolveTimeout ~/ 4;
+    final slice = reserveBrowser ? (share < webViewRaceDelay ? share : webViewRaceDelay) : resolveTimeout;
     final limit = requested == null || requested > slice ? slice : requested;
     return limit > Duration.zero ? limit : const Duration(microseconds: 1);
   }
@@ -351,6 +354,7 @@ final class StreamOpenCallbacks {
     required this.open,
     this.refreshAuth,
     this.trackHttpSearch = false,
+    this.singleWinner = false,
     this.immediatePhases = false,
     this.deferPlayerAttempt = false,
     this.hasRemainingRoad,
@@ -358,7 +362,7 @@ final class StreamOpenCallbacks {
     this.onFeedback,
   });
 
-  final bool trackHttpSearch, deferPlayerAttempt;
+  final bool trackHttpSearch, deferPlayerAttempt, singleWinner;
   final bool immediatePhases;
   final bool Function(SourceItemRef)? hasRemainingRoad;
   final StreamProbeCallback probe;
@@ -466,7 +470,10 @@ Future<StreamOpenResult> openStreamWithBudget({
     return session._finishWith(StreamOpenOutcome.failed);
   }
 
-  final probes = config.maxProbes == null ? selected : selected.take(config.maxProbes!).toList();
+  final eligible = selected.take(config.maxProbes ?? selected.length).toList();
+  var probes = eligible;
+  final exhausted = <SourceItemKey>{};
+  var roundDone = Completer<void>();
   // Leave time for later batches even if every initial server hangs.
   final batches = (probes.length / config.maxConcurrentProbes).ceil();
   final slice = batches > 1 ? config.queryTimeout ~/ batches : null;
@@ -500,10 +507,16 @@ Future<StreamOpenResult> openStreamWithBudget({
         op.control._remainingStage = () => config.queryTimeout - queryWatch.elapsed;
         final race = await _race(
           Future.sync(() => callbacks.probe(candidate, op.control)),
-          stops: [session.stopFuture, done.future, expired.future],
+          stops: [session.stopFuture, done.future, expired.future, roundDone.future],
           timeout: cursor < probes.length ? slice : null,
           control: op.control,
         );
+        if (roundDone.isCompleted) {
+          op.barrier = null;
+          await op.abort();
+          session._releaseOp(op);
+          break;
+        }
         if (race.isStopped || race.isTimeout || stopped()) {
           op.control._timedOut = !stopped();
           await op.abort();
@@ -511,6 +524,7 @@ Future<StreamOpenResult> openStreamWithBudget({
           if (!stopped()) session._recordShard(StreamOpenShardFailure.probeTimeout);
           if (candidate.key == intent.selection.manualSource) manualPending = false;
           signal.fire();
+          exhausted.add(candidate.key);
           if (race.isTimeout) continue;
           break;
         }
@@ -518,6 +532,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         session._stats.completedProbes++;
         if (candidate.key == intent.selection.manualSource) manualPending = false;
         final result = race.value;
+        if (result?.matched != true) exhausted.add(candidate.key);
         if (result?.matched == true) {
           session._stats.qualifiedCandidates++;
           matched.add(candidate);
@@ -559,17 +574,24 @@ Future<StreamOpenResult> openStreamWithBudget({
     try {
       final race = await _race(
         Future.sync(() => callbacks.resolve(candidate, op.control)),
-        stops: [session.stopFuture, done.future],
+        stops: [session.stopFuture, done.future, roundDone.future],
         timeout: config.resolveTimeout,
         control: op.control,
       );
+      if (roundDone.isCompleted) {
+        op.barrier = null;
+        await op.abort();
+        return;
+      }
       if (stopped() || race.isTimeout) {
+        exhausted.add(candidate.key);
         op.control._timedOut = race.isTimeout && !stopped();
         await op.abort();
         if (!stopped()) session._recordShard(StreamOpenShardFailure.resolveTimeout);
         return;
       }
       if (race.isFailure) {
+        exhausted.add(candidate.key);
         session._recordShard(StreamOpenShardFailure.resolveTransport);
         if (race.error case final StreamOpenFailureHint error) session._recordFailureHint(error.userHint);
         return;
@@ -636,6 +658,13 @@ Future<StreamOpenResult> openStreamWithBudget({
       continue;
     }
     final (candidate, request) = ready.removeAt(0);
+    if (callbacks.singleWinner) {
+      // Freeze admission before handing the sole prepared lease to the player.
+      roundDone.complete();
+      cursor = probes.length;
+      matched.clear();
+      ready.clear();
+    }
     opening = true;
     signal.fire();
     session.phase = StreamOpenFeedbackPhase.opening;
@@ -726,11 +755,29 @@ Future<StreamOpenResult> openStreamWithBudget({
       candidateFinished = true;
       break;
     }
+    if (callbacks.singleWinner && !session.isStopped) {
+      // A rejected output starts a new race under the same total/open
+      // budgets. Never revive cancelled operations or reuse their leases.
+      await Future.wait(workers);
+      exhausted.add(candidate.key);
+      probes = eligible.where((c) => !exhausted.contains(c.key)).toList();
+      if (!session.isStopped && session._stats.openAttempts < config.maxOpenAttempts &&
+          probes.isNotEmpty && !expired.isCompleted) {
+        roundDone = Completer<void>();
+        cursor = 0;
+        for (var i = 0; i < config.maxConcurrentProbes && i < probes.length; i++) {
+          workers.add(probeWorker());
+        }
+      }
+    }
     opening = false;
     if (!session.isStopped &&
         session._stats.openAttempts < config.maxOpenAttempts &&
         callbacks.hasRemainingRoad?.call(candidate) == true) {
-      matched.add(candidate);
+      if (!callbacks.singleWinner || probes.isEmpty || expired.isCompleted) {
+        if (roundDone.isCompleted) roundDone = Completer<void>();
+        matched.add(candidate);
+      }
     }
     signal.fire();
   }

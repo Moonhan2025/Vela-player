@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_cdn_header_policy_cache.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_range_lease.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 
@@ -495,6 +496,7 @@ Future<void> _waitUntil(
 }
 
 void main() {
+  setUp(StreamCdnHeaderPolicyCache.shared.clear);
   HttpOverrides.global = null;
 
   group('negative-first lease construction', () {
@@ -1040,6 +1042,45 @@ void main() {
   });
 
   group('synthetic loopback streaming, seek and upstream validation', () {
+    test('F1 cached noOrigin skips the first 403 on the next lease', () async {
+      final upstream = await _startUpstream();
+      upstream.rejectOriginRequireReferer = true;
+      const headers = {
+        'Origin': 'https://example.invalid',
+        'Referer': 'https://example.invalid/watch',
+      };
+      await _startLease(upstream, headers: headers);
+      expect(upstream.requests, hasLength(2));
+      await _startLease(upstream, headers: headers);
+      expect(upstream.requests, hasLength(3));
+      expect(upstream.requests.last.headers['origin'], isNull);
+      expect(upstream.requests.last.headers['referer'], headers['Referer']);
+    });
+
+    test('F1 bytes=0- serves probe immediately and continues without fetching it twice', () async {
+      final upstream = await _startUpstream();
+      final started = await _startLease(upstream);
+      final gate = upstream.gate = Completer<void>();
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => client.close(force: true));
+      addTearDown(() { if (!gate.isCompleted) gate.complete(); });
+      final request = await client.getUrl(started.lease.uri);
+      request.headers.set('Range', 'bytes=0-');
+      final response = await request.close().timeout(const Duration(seconds: 2));
+      expect(response.statusCode, 206);
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 2))) {
+        bytes.addAll(chunk);
+        if (!gate.isCompleted && bytes.length >= 16) {
+          expect(bytes, _mp4.take(16));
+          gate.complete();
+        }
+      }
+      expect(bytes, _mp4);
+      expect(upstream.requests.map((r) => r.headers['range']),
+          ['bytes=0-15', 'bytes=16-31', 'bytes=32-47', 'bytes=48-63']);
+    });
+
     test('forward and backward seeks stream exact bounded bytes with 206 metadata', () async {
       final upstream = await _startUpstream();
       final started = await _startLease(

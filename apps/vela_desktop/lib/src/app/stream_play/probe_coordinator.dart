@@ -1,17 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:vela_core/vela_core.dart';
 
+import '../../media/stream_catalog_cache.dart';
+import '../../media/remote/auth/stream_transport.dart';
+import '../../media/stream_rule_adapter.dart';
+import '../../media/stream_rule_resolution.dart';
 import '../../media/stream_source_health_store.dart';
 import '../../media/webview_media_sniffer.dart';
 import '../stream_discovery/play_models.dart';
 import '../stream_next_episode_prefetcher.dart';
+import '../stream_open_budget.dart';
 import 'play_models.dart';
 
 final class StreamProbeCoordinator {
   StreamProbeCoordinator(this.request);
 
   final StreamPlayRequest request;
+  late final catalog = request.catalogCache ?? catalogFor(request);
+  late final workKey = catalogWorkKey(request);
   final Stopwatch _totalWatch = Stopwatch()..start();
   final List<RuleCandidate> order = <RuleCandidate>[];
   final Map<SourceItemKey, StreamEpisodeProbeMatch> matches = <SourceItemKey, StreamEpisodeProbeMatch>{};
@@ -24,8 +32,7 @@ final class StreamProbeCoordinator {
   void announce(RuleCandidate b, String stage) {
     if (b.cancel.isCancelled) return;
     // A queued background probe must not overwrite the active native owner.
-    if (!b.nativeTime.isRunning && stage != '代理租约' && stage != '准备播放' &&
-        order.any((other) => other.nativeTime.isRunning)) {
+    if (!b.nativeTime.isRunning && stage != '代理租约' && stage != '准备播放' && order.any((other) => other.nativeTime.isRunning)) {
       return;
     }
     final doc = b.rule.document;
@@ -41,6 +48,7 @@ final class StreamProbeCoordinator {
   void cancel(RuleCandidate b) {
     if (b.cancel.isCancelled) return;
     b.cancel.cancel();
+    if (!b.admitted.isCompleted) b.admitted.complete();
     if (b.watch.isRunning) {
       report(b, false, 'cancelled');
       notifyCancelled(b);
@@ -53,8 +61,10 @@ final class StreamProbeCoordinator {
 
     final id = b.rule.document.id;
     // A superseded request is not a failed source.
-    if (error != 'cancelled' && !(error == 'noMedia' && b.rule.requiresWebview) &&
-        error != 'webview_no_media' && error != 'browser_unavailable' &&
+    if (error != 'cancelled' &&
+        !(error == 'noMedia' && b.rule.requiresWebview) &&
+        error != 'webview_no_media' &&
+        error != 'browser_unavailable' &&
         error != kWebViewRuntimeMissingErrorCode) {
       final failure = switch (error) {
         'wrongWork' || 'wrongSeason' || 'wrongEpisode' || 'selectionRequired' => StreamSourceFailure.catalogMiss,
@@ -68,8 +78,8 @@ final class StreamProbeCoordinator {
       request.onStartupTiming?.call(
         StreamStartupTimingRecord(
           ruleId: id,
-          preloadedHit: b.cached != null || (b.match?.preloadedHit ?? false),
-          chapterMs: b.cached == null ? b.match?.chapterMs ?? b.chapter.elapsedMilliseconds : 0,
+          preloadedHit: b.catalogHit || b.cached != null || (b.match?.preloadedHit ?? false),
+          chapterMs: !b.catalogHit && b.cached == null ? b.match?.chapterMs ?? b.chapter.elapsedMilliseconds : 0,
           sniffMs: b.sniff.elapsedMilliseconds,
           leaseMs: b.issue.elapsedMilliseconds,
           totalMs: _totalWatch.elapsedMilliseconds,
@@ -141,8 +151,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
       final interactive = owner.order.length == 1 ? interactiveBudgetFor(owner.request) : null;
       final budget = (control ?? source.directory)!.browserBudget(
         owner.request.webViewTimeout,
-        competing: owner.order.any((other) => other != source &&
-            !other.cancel.isCancelled && other.watch.isRunning),
+        competing: owner.order.any((other) => other != source && !other.cancel.isCancelled && other.watch.isRunning),
         interactive: interactive,
       );
       final remaining = budget.active;
@@ -219,4 +228,123 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWe
     ),
     const WebViewPageResult.error(errorCode: 'timeout'),
   );
+}
+
+// Custom clients and test transports cannot seed the desktop cache.
+final _customCatalogs = Expando<StreamCatalogCache>();
+
+StreamCatalogCache catalogFor(StreamEpisodeProbeInput input) {
+  final owner = input.httpClient ?? input.transport ?? input.resolveProxyForTesting;
+  if (owner == null) return StreamCatalogCache.shared;
+  return _customCatalogs[owner] ??= StreamCatalogCache();
+}
+
+String catalogWorkKey(StreamEpisodeProbeInput input) {
+  final p = input.addressPolicy;
+  return streamIdentityDigest(
+    jsonEncode([
+      input.episode.resolvedSeriesId,
+      input.work.seasonNumber,
+      p.isLoopbackTest,
+      p.allowsInsecureHttp,
+      p.allowTunFakeIp,
+      p.useSystemProxy,
+      p.useRepositoryProxy,
+    ]),
+  );
+}
+
+String catalogRuleRevision(CompiledStreamRule rule) => streamIdentityDigest(jsonEncode(rule.document.toJson()));
+
+Future<StreamEpisodeProbeOutcome> discoverCatalog(
+  StreamEpisodeProbe probe,
+  CompiledStreamRule rule,
+  StreamRequestCancellation cancel,
+  StreamCatalogCache cache, {
+  StreamOpenTaskControl? control,
+  void Function(bool)? onHit,
+  bool refresh = true,
+}) async {
+  final input = probe.request;
+  late final StreamProbeSource directory;
+  var activeFetches = 0;
+  var finished = false;
+  void closeIfIdle() {
+    if (finished && activeFetches == 0) directory.session.closeOwnedOnce();
+  }
+
+  final client = StreamCatalogClient(cache, catalogWorkKey(input) + catalogRuleRevision(rule), streamIdentityDigest, (
+    request,
+    token,
+  ) async {
+    if (control?.reserveDirectoryRequest(request.stage == StreamRuleStageKind.search) == false) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
+    }
+    // Keep the existing rule-scoped connection pool, DNS and rate limits.
+    // If foreground adopted a warm request, its flight outlives the view.
+    activeFetches++;
+    try {
+      final inner = input.httpClient ?? StreamTransportRuleHttpClient(directory.session.transport);
+      return await inner.send(request, cancellation: token);
+    } finally {
+      activeFetches--;
+      closeIfIdle();
+    }
+  }, generation: control);
+  directory = StreamProbeSource(
+    StreamEpisodeProbeInput(
+      rules: [rule],
+      work: input.work,
+      episode: input.episode,
+      httpClient: client,
+      addressPolicy: input.addressPolicy,
+      transport: input.transport,
+      resolveProxyForTesting: input.resolveProxyForTesting,
+    ),
+    rule,
+  );
+  try {
+    final result = await probe.runProbe(directory, cancel);
+    // A still-airing series can gain an episode within the TTL. Revalidate
+    // once via the full matcher instead of trusting a stale negative.
+    if (refresh && result.match == null && client.reused.isNotEmpty && !cancel.isCancelled && control?.cancelled != true) {
+      cache.evict(client.reused);
+      return await discoverCatalog(probe, rule, cancel, cache, control: control, onHit: onHit, refresh: false);
+    }
+    onHit?.call(result.match != null && client.hit);
+    return result;
+  } finally {
+    finished = true;
+    closeIfIdle();
+  }
+}
+
+/// Only the directory probe runs here. It has no browser or media resolver.
+final class StreamCatalogPreheat {
+  Timer? _timer;
+  StreamRequestCancellation? _active;
+
+  void cancel() {
+    _timer?.cancel();
+    _active?.cancel();
+    _active = null;
+  }
+
+  void schedule(Future<StreamEpisodeProbeInput?> Function() read, {StreamSourceHealthStore? health, StreamCatalogCache? cache}) {
+    cancel();
+    final token = _active = StreamRequestCancellation();
+    _timer = Timer(const Duration(milliseconds: 150), () async {
+      try {
+        final input = await read();
+        if (input == null || token.isCancelled) return;
+        final catalog = cache ?? catalogFor(input);
+        final revision = input.rules.map(catalogRuleRevision).toList()..sort();
+        catalog.syncRules(streamIdentityDigest(revision.join()));
+        final ranked = (health ?? StreamSourceHealthStore.shared).rank(input.rules, (r) => r.document.id);
+        await Future.wait([for (final rule in ranked.take(2)) discoverCatalog(StreamEpisodeProbe(input, null), rule, token, catalog)]);
+      } catch (_) {
+        // Background failures never change visible playback state.
+      }
+    });
+  }
 }

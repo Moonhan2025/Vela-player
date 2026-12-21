@@ -131,7 +131,6 @@ void main() {
       );
       expect(queries, [
         {'title': 'Test'},
-        {'mal': 123},
       ]);
     },
   );
@@ -335,7 +334,7 @@ void main() {
   });
 
   test(
-    '凶乱令嬢 short title and alias follow weak results, year and format veto',
+    '凶乱令嬢 cleaned title and alias follow weak results, year and format veto',
     () async {
       final queries = <String>[];
       const short = '凶乱令嬢ニア・リストン';
@@ -379,7 +378,7 @@ void main() {
         ),
         isNotEmpty,
       );
-      expect(queries, ['$short ～副題～', short, '中文', 'Alias']);
+      expect(queries, ['$short ～副題～', '$short 副題', '中文', 'Alias']);
       expect(
         await client.fetchEpisodeStills(
           2,

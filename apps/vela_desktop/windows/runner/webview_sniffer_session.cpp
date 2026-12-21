@@ -200,6 +200,12 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
       (item.status && item.status != 200 && item.status != 206)) return;
   if (!item.status && session->transient_failures.count(item.url)) return;
   if (item.status) session->transient_failures.erase(item.url);
+  if (session->fast_start && item.status && item.verified &&
+      vela_webview_internal::ValidateWebViewUrl(item.url)) {
+    OnMediaFound(session, item.url, item.match, item.referer, item.origin,
+                 item.user_agent, item.cookie);
+    return;
+  }
   auto& pool = session->candidates;
   const auto old = std::find_if(pool.begin(), pool.end(),
       [&](const auto& other) { return other.url == item.url; });
@@ -302,6 +308,13 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
   std::wstring uri(raw_uri);
   CoTaskMemFree(raw_uri);
 
+  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT &&
+      BlockEmbeddedScript(session->ad_blocker, uri) && shared_environment) {
+    ComPtr<ICoreWebView2WebResourceResponse> empty;
+    if (SUCCEEDED(shared_environment->CreateWebResourceResponse(
+            nullptr, 204, L"No Content", L"", &empty)) && empty &&
+        SUCCEEDED(args->put_Response(empty.Get()))) return;
+  }
   if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
     if (uri == session->target_url && !session->referer.empty()) {
       ComPtr<ICoreWebView2HttpRequestHeaders> headers;
@@ -450,7 +463,8 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
   const int score = 40 + (mime ? 30 : 0) + (hls ? 25 : 0) +
                     (large ? 12 : 0) + (status == 206 ? 5 : 0);
   Offer(session, {uri, *match, score, status, request_referer,
-                  request_origin, request_user_agent, request_cookie});
+                  request_origin, request_user_agent, request_cookie,
+                  mime || (large && type.find(L"octet-stream") != std::wstring::npos)});
 }
 
 void WebViewSnifferHost::Impl::OnNavigationCompleted(
@@ -543,7 +557,7 @@ void WebViewSnifferHost::Impl::RunPageScripts(Session* session) {
   }
   session->poll_ticks += 1;
   RunMediaScript(session);
-  if (!session->play_prompt_attempted && session->poll_ticks >= 4 &&
+  if (!session->play_prompt_attempted && (!session->use_legacy_parser || session->frames.empty()) &&
       !session->play_prompt_in_flight) {
     RunPlayPromptScript(session);
   }
@@ -680,7 +694,8 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
         return S_OK;
       });
   // One in-flight snapshot per document. A slow child never blocks siblings.
-  if (session->poll_ticks >= 4) session->webview->ExecuteScript(kFramePlayScript, nullptr);
+  if (!session->use_legacy_parser)
+    session->webview->ExecuteScript(kFramePlayScript, nullptr);
   for (auto it = session->frames.begin(); it != session->frames.end();) {
     auto& frame = it->second;
     if (!frame.IsAlive()) {
@@ -703,13 +718,16 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
           PostPayload(post, kMsgScriptResult, payload);
           return S_OK;
         });
-    if (session->poll_ticks >= 4) frame.view->ExecuteScript(kFramePlayScript, nullptr);
+    if (session->use_legacy_parser || session->document_loaded)
+      frame.view->ExecuteScript(kFramePlayScript, nullptr);
     frame.pending = SUCCEEDED(frame.view->ExecuteScript(kMediaScript, frame_handler.Get()));
     if (!frame.pending) {
       frame.snapshot.valid = false;
       ++session->script_failures;
     }
   }
+  if (session->use_legacy_parser && session->frames.empty())
+    session->webview->ExecuteScript(kFramePlayScript, nullptr);
   const HRESULT hr =
       session->webview->ExecuteScript(kMediaScript, handler.Get());
   if (FAILED(hr)) {
@@ -895,18 +913,20 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     const auto it = std::find(states.begin(), states.end(), sample.state);
     if (it != states.end()) best = std::max(best, static_cast<int>(it - states.begin()));
   };
-  merge(session->main);
+  if (!session->use_legacy_parser) merge(session->main);
   for (const auto& item : session->frames) {
     complete &= !item.second.pending && item.second.watching && item.second.listening;
     merge(item.second.snapshot);
   }
+  if (session->use_legacy_parser) merge(session->main);
   session->playback = states[best];
   if (!complete && !best) session->playback = "observing";
   if (!session->has_frame_created || !complete || session->videos || session->page_has_video || best ||
       session->fallback_iframe_url.empty() || !session->document_loaded ||
       session->follow_pending || session->follow_attempts >= kMaxIframeFollowDepth ||
-      session->poll_ticks < kIframeFollowPollTicksThreshold ||
-      GetTickCount64() < session->loaded_at + 4500 ||
+      (!session->use_legacy_parser &&
+       (session->poll_ticks < kIframeFollowPollTicksThreshold ||
+        GetTickCount64() < session->loaded_at + 4500)) ||
       session->challenge_window_visible || session->challenge_required_emitted ||
       session->play_prompt_in_flight ||
       session->pending_media_active || !session->candidates.empty() ||

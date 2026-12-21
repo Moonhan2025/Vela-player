@@ -527,7 +527,7 @@ void main() {
     }
 
     testWidgets(
-      'renders cinema hero without BackdropFilter, supports back capsule, U4 inline phase cancel, and floating pill on other tabs',
+      'renders cinema hero without BackdropFilter, supports back capsule, card tap cancellation, and floating pill on other tabs',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 960);
         tester.view.devicePixelRatio = 1.0;
@@ -574,9 +574,9 @@ void main() {
 
         expect(
           find.byKey(const ValueKey<String>('work-detail-play-phase-ep1')),
-          findsOneWidget,
+          findsNothing,
         );
-        expect(find.textContaining('嗅探视频流'), findsWidgets);
+        expect(find.textContaining('嗅探视频流'), findsOneWidget);
 
         await tester.tap(
           find.byKey(const ValueKey<String>('stream-workspace-back-work')),

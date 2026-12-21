@@ -245,7 +245,7 @@ void main() {
     });
   }
 
-  testWidgets('second starts at 2500ms, late losing lease is released exactly once', (tester) async {
+  testWidgets('second starts at 1200ms, late losing lease is released exactly once', (tester) async {
     final s = Scenario();
     final pending = Completer<void>();
     s.wait = (uri) async {
@@ -253,7 +253,7 @@ void main() {
     };
     final future = openStreamPlayRequest(s.request([rule('one'), rule('two'), rule('three')]));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 2499));
+    await tester.pump(const Duration(milliseconds: 1199));
     expect(s.client.requests.map((u) => u.host).toSet(), {'one.example.test'});
     await tester.pump(const Duration(milliseconds: 1));
     expect(s.handoffs, hasLength(1));

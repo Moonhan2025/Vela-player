@@ -63,7 +63,7 @@ void main() {
   });
 
   testWidgets(
-    'history with a still keeps source summary and does not pin an online rule',
+    'history with a still omits redundant source summary and does not pin an online rule',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1000, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -124,7 +124,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(
         find.byKey(const ValueKey('work-detail-source-summary-ep49')),
-        findsOneWidget,
+        findsNothing,
       );
       final button = find.byKey(const ValueKey('work-detail-continue'));
       await tester.ensureVisible(button);

@@ -1641,7 +1641,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     String? coverUrl;
     if (images is Map<Object?, Object?>) {
       for (final size in const ['large', 'medium', 'common', 'grid']) {
-        coverUrl = MediaDisplayInfo.normalizeCoverUrl(images[size]);
+        final image = images[size];
+        coverUrl = MediaDisplayInfo.normalizeCoverUrl(
+          image is String && image.trim().startsWith('http://lain.bgm.tv/')
+              ? image.trim().replaceFirst('http:', 'https:')
+              : image,
+        );
         if (coverUrl != null) break;
       }
     }
@@ -1673,7 +1678,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
-  static const _stillEvidenceVersion = 2;
+  static const _stillEvidenceVersion = 3;
   final _episodeStillsCache =
       <
         int,
@@ -1737,7 +1742,6 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<({int id, int? count, bool finished})?> _resolveAniListId(
     Set<String> candidates,
     Set<String> names,
-    int? malId,
     DateTime? premiere,
     int? year,
     int? count,
@@ -1749,8 +1753,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     var unavailable = false;
     final original = candidates.firstOrNull;
     final season = MediaTitleSanitizer.extractSeasonHint(original ?? '');
-    for (final query in [if (malId != null) null, ...candidates.take(8)]) {
-      final exact = query == null;
+    for (final query in candidates.take(8)) {
       if (await watcher.settled()) return null;
       final request =
           http.AbortableRequest(
@@ -1760,12 +1763,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
             )
             ..headers['Content-Type'] = 'application/json; charset=utf-8'
             ..body = jsonEncode({
-              'query': exact
-                  ? _aniListQuery
-                        .replaceFirst(r'$title: String', r'$mal: Int!')
-                        .replaceFirst(r'search: $title', r'idMal: $mal')
-                  : _aniListQuery,
-              'variables': exact ? {'mal': malId} : {'title': query},
+              'query': _aniListQuery,
+              'variables': {'title': query},
             });
       Object? body;
       try {
@@ -1796,17 +1795,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
                   (separate.contains(type) || separate.contains(format)))) {
             continue;
           }
-          if (malId != null && item['idMal'] != null && item['idMal'] != malId) {
-            continue;
-          }
           final eps = item['episodes'] is int ? item['episodes'] as int : null;
           final finished = item['status'] == 'FINISHED';
-          if (exact) {
-            if (item['idMal'] == malId && media.length == 1) {
-              return (id: id, count: eps, finished: finished);
-            }
-            continue;
-          }
           bool matches(Iterable<Object?> values) => values
               .whereType<String>()
               .map(_normalizeStillTitle)
@@ -2017,21 +2007,23 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       );
     }
     final original = name?.trim() ?? '';
-    final short = original.split(RegExp(r'[～〜~：:―—]|\s[-－]\s')).first.trim();
+    final clean = original
+        .replaceAll(RegExp(r'[～〜~：:―—]|\s[-－]\s'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
     final candidates = {
       original,
-      if (short.length >= 3) short,
+      clean,
       nameCn?.trim() ?? '',
       ...aliases.map((a) => a.trim()),
     }..remove('');
     if (candidates.isEmpty && malId == null) return const {};
     final watcher = _AbortWatcher(abortTrigger);
     try {
-      final match = await _resolveAniListId(
+      final match = malId != null ? null : await _resolveAniListId(
         candidates,
-        [original, nameCn ?? '', ...aliases].map(_normalizeStillTitle).toSet()
+        candidates.map(_normalizeStillTitle).toSet()
           ..remove(''),
-        malId,
         airDates[1],
         year,
         episodeCount,
@@ -2042,12 +2034,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (await watcher.settled()) return const {};
       final rows = <int, ({String url, DateTime? date})>{};
       var lastNumber = 0;
-      if (match != null) {
+      if (malId != null || match != null) {
         final body = await _stillJson(
           http.AbortableRequest(
             'GET',
             Uri.https('api.ani.zip', '/mappings', {
-              'anilist_id': match.id.toString(),
+              if (malId != null) 'mal_id': malId.toString() else 'anilist_id': match!.id.toString(),
             }),
             abortTrigger: abortTrigger,
           ),
@@ -2058,7 +2050,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         final mappings = body['mappings'];
         if (mappings is Map) {
           final linked = mappings['anilist_id'];
-          if (linked != null && linked.toString() != match.id.toString()) {
+          if (match != null && linked != null && linked.toString() != match.id.toString()) {
             return const {};
           }
           final mal = mappings['mal_id'];

@@ -8,6 +8,7 @@
 #include "../../windows/runner/webview_sniffer_host.h"
 #undef private
 #include "../../windows/runner/webview_sniffer_internal.h"
+#include "../../windows/runner/webview_sniffer_scripts.h"
 #include <cstdio>
 #include <shlwapi.h>
 
@@ -77,6 +78,12 @@ int main() {
     };
     // Hold the old COM reference so a new controller cannot reuse its address.
     auto* initial = start();
+    Check(initial->has_dom && initial->has_token_navigation, "both document events subscribed");
+    Check(!initial->use_legacy_parser && initial->ad_blocker && !initial->fast_start,
+          "optional flags default");
+    args[Value("useLegacyParser")] = Value(true);
+    args[Value("adBlocker")] = Value(false);
+    args[Value("fastStart")] = Value(true);
     const auto initial_id = initial->id;
     host.CleanupSession(initial_id);
     const auto epoch = host.environment_epoch;
@@ -91,9 +98,22 @@ int main() {
       return next;
     };
     auto* direct = switch_route("direct", L"--no-proxy-server");
+    Check(direct->use_legacy_parser && !direct->ad_blocker && direct->fast_start,
+          "explicit channel flags");
+    Check(BlockEmbeddedScript(direct->ad_blocker, L"https://example.invalid/ad/embed.js") == false &&
+          BlockEmbeddedScript(true, L"https://example.invalid/ad/embed.js"),
+          "ad blocker can allow embedded player scripts");
     const auto direct_id = direct->id;
+    host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 10, 0, {}, {}, {}, {}});
+    Check(!direct->media_found, "DOM hint waits for verification");
+    host.Offer(direct, {L"https://example.invalid/a.mp4", {L"mp4"}, 80, 206, {}, {}, {}, {}, true});
+    Check(direct->media_found, "verified response skips collection timer");
+    for (const auto* key : {"useLegacyParser", "adBlocker", "fastStart"})
+      args[Value(key)] = Value(1);
     host.CleanupSession(direct_id);
     auto* first = switch_route("system", L"");
+    Check(!first->use_legacy_parser && first->ad_blocker && !first->fast_start,
+          "non-boolean flags default");
     Check(host.environment_epoch == epoch + 2, "distinct proxy environments");
     const auto old_id = first->id;
     const auto old_timeout = first->TimerId(kTimeoutTimerId);
@@ -166,7 +186,28 @@ int main() {
     });
     Check(SUCCEEDED(second->webview->add_WebResourceRequested(intercept.Get(), &fixture)),
           "install offline fixture");
+    // This observer runs after the host handler in the same event turn.
+    // Suppress the poll fallback so only a document event can start sampling.
+    bool sampled_at_dom = false;
+    EventRegistrationToken observer{};
+    auto observe_dom = Microsoft::WRL::Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+        [second, &sampled_at_dom](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs* args) -> HRESULT {
+          UINT64 id = 0;
+          if (SUCCEEDED(args->get_NavigationId(&id)) && id == second->navigation_id &&
+              second->document_uri == L"https://fixture.test/") {
+            sampled_at_dom = second->poll_ticks > 0;
+          }
+          return S_OK;
+        });
+    KillTimer(hwnd, second->TimerId(kPollTimerId));
+    second->poll_timer_active = true;
+    Check(SUCCEEDED(second->webview2->add_DOMContentLoaded(observe_dom.Get(), &observer)),
+          "install DOM observer");
     Check(SUCCEEDED(second->webview->Navigate(L"https://fixture.test/")), "offline iframe page");
+    Check(Pump([&] { return sampled_at_dom; }, 2500), "DOM triggers sampling without polling");
+    second->webview2->remove_DOMContentLoaded(observer);
+    second->poll_timer_active = false;
+    host.EnsurePollTimer(second);
     const bool observed = Pump([&] { return !second->candidates.empty(); }, 5000);
     if (!observed) printf("epoch %llu polls %d loaded %d frames %d active %d\n",
         second->epoch, second->poll_ticks, second->document_loaded, second->frames_created,

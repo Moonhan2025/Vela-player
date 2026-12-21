@@ -23,6 +23,7 @@ class WebViewSnifferHost {
 
   void SetEventCallback(EventCallback callback);
   void Prewarm();
+  // Optional bool flags: useLegacyParser=false, adBlocker=true, fastStart=false.
   void Sniff(const flutter::EncodableMap& args,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result);

@@ -59,9 +59,11 @@ final ValueKey<String> _chapterFinderKey = ValueKey<String>(
 final ValueKey<String> _chapterMoreKey = ValueKey<String>(
   'work-detail-chapter-more-$_chapterKey',
 );
-final ValueKey<String> _sourceSummaryKey = ValueKey<String>(
-  'work-detail-source-summary-$_chapterKey',
-);
+String? _selectedSource(WidgetTester tester) {
+  final state = tester.state<WorkDetailViewState>(find.byType(WorkDetailView));
+  final chapter = state.widget.model.chapterByKey(_chapterKey);
+  return chapter == null ? null : state.resolveSelection(chapter)?.source.displayName;
+}
 
 const List<TrackInfo> _videoTrack = <TrackInfo>[
   TrackInfo(id: '1', type: TrackType.video, isSelected: true),
@@ -557,12 +559,7 @@ Future<void> _openWorkDetail(
   );
   await _pumpUntil(
     tester,
-    () {
-      final summary = find.byKey(_sourceSummaryKey);
-      if (summary.evaluate().isEmpty) return false;
-      final widget = tester.widget<Text>(summary);
-      return (widget.data ?? '').startsWith('来源：');
-    },
+    () => _selectedSource(tester) != null,
     reason: 'work detail sources',
   );
 }
@@ -611,8 +608,7 @@ Future<void> _selectSource(
         .isEmpty,
     reason: 'source picker dialog closed',
   );
-  final summary = tester.widget<Text>(find.byKey(_sourceSummaryKey));
-  expect(summary.data, contains(rule.document.name));
+  expect(_selectedSource(tester), contains(rule.document.name));
 }
 
 Future<void> _waitForBackendOpen(
@@ -980,7 +976,7 @@ void main() {
           reason: 'original work detail scroll offset must be preserved',
         );
         expect(
-          tester.widget<Text>(find.byKey(_sourceSummaryKey)).data,
+          _selectedSource(tester),
           contains(h.betaRule.document.name),
         );
         expect(h.leases.releaseCalls, greaterThanOrEqualTo(1));
@@ -1492,7 +1488,7 @@ void main() {
         );
         await _pumpCycles(tester, cycles: 4);
         expect(
-          tester.widget<Text>(find.byKey(_sourceSummaryKey)).data,
+          _selectedSource(tester),
           contains('本地目录'),
         );
         await _scrollWorkDetailToNonZero(tester);

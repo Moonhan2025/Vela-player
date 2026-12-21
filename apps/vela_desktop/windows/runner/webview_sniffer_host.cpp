@@ -772,8 +772,10 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
           UINT64 id = 0;
           if (args && !s->completing && SUCCEEDED(args->get_NavigationId(&id)) &&
-              s->loading_frames.erase(id))
+              s->loading_frames.erase(id)) {
             s->quiet_after = GetTickCount64() + 1800;
+            if (!s->capture_html) RunPageScripts(s);
+          }
         }
         return S_OK;
       });
@@ -796,6 +798,18 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   }
 
   if (session->webview2) {
+    auto dom = Microsoft::WRL::Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+        [this, post = ui, session_id](ICoreWebView2* sender,
+            ICoreWebView2DOMContentLoadedEventArgs* args) -> HRESULT {
+          auto* s = post->alive ? FindSession(session_id) : nullptr;
+          UINT64 id = 0;
+          if (s && sender == s->webview.Get() && args && !s->capture_html &&
+              !s->document_uri.empty() && SUCCEEDED(args->get_NavigationId(&id)) &&
+              id == s->navigation_id) RunPageScripts(s);
+          return S_OK;
+        });
+    session->has_dom = SUCCEEDED(session->webview2->add_DOMContentLoaded(
+        dom.Get(), &session->dom_token));
     auto response_handler = Microsoft::WRL::Callback<
         ICoreWebView2WebResourceResponseReceivedEventHandler>(
         [this, post = ui, session_id](
@@ -1017,6 +1031,8 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
       raw->has_token_navigation = false;
     }
   }
+  if (raw->webview2 && raw->has_dom)
+    raw->webview2->remove_DOMContentLoaded(raw->dom_token);
   if (raw->webview2 && raw->has_token_response) {
     raw->webview2->remove_WebResourceResponseReceived(raw->token_response);
     raw->has_token_response = false;
@@ -1165,6 +1181,9 @@ void WebViewSnifferHost::Impl::Sniff(
       }
     }
   }
+  session->use_legacy_parser = ReadBoolArg(args, "useLegacyParser", false);
+  session->ad_blocker = ReadBoolArg(args, "adBlocker", true);
+  session->fast_start = ReadBoolArg(args, "fastStart", false);
   session->capture_html = ReadBoolArg(args, "captureHtml", false);
   session->interactive_challenge_allowed =
       ReadBoolArg(args, "interactiveChallengeAllowed", true);

@@ -158,15 +158,6 @@ abstract class WorkChaptersState extends WorkHeroState {
     }
   }
 
-  // The adjacent phase label conveys status. This static arc is decorative.
-  Widget _phaseMark(VelaVisualTokens tokens) => ExcludeSemantics(
-    child: CircularProgressIndicator(
-      value: .75,
-      strokeWidth: 1.8,
-      color: tokens.accentColor,
-    ),
-  );
-
   Widget buildSeasonSection(
     VelaVisualTokens tokens,
     WorkDetailViewModel model,
@@ -565,52 +556,6 @@ abstract class WorkChaptersState extends WorkHeroState {
                           ],
                         ],
                       ),
-                      if (chapter.sources.isNotEmpty)
-                        Text(
-                          sourceSummary(chapter),
-                          key: ValueKey<String>(
-                            'work-detail-source-summary-${chapter.chapterKey}',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 10.5,
-                          ),
-                        ),
-                      if (isLoadingPhase) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Row(
-                          key: ValueKey<String>(
-                            'work-detail-play-phase-${chapter.chapterKey}',
-                          ),
-                          children: <Widget>[
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: _phaseMark(tokens),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: phaseText(
-                                activePhase,
-                                style: TextStyle(
-                                  color: tokens.accentSoftColor,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            const Text(
-                              '取消',
-                              style: TextStyle(
-                                color: Colors.white70,
-                                fontSize: 10.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
                       if (!isLoadingPhase &&
                           progress != null &&
                           !chapter.completed) ...<Widget>[
@@ -653,7 +598,6 @@ abstract class WorkChaptersState extends WorkHeroState {
   }) {
     final progress = chapter.progress?.clamp(0.0, 1.0);
     final leading = chapterLeadingLabel(chapter);
-    final summary = sourceSummary(chapter);
     final isLoadingPhase = activePhase != null;
 
     final row = GestureDetector(
@@ -732,43 +676,6 @@ abstract class WorkChaptersState extends WorkHeroState {
                           ],
                         ],
                       ),
-                      const SizedBox(height: 3),
-                      if (isLoadingPhase)
-                        Row(
-                          key: ValueKey<String>(
-                            'work-detail-play-phase-${chapter.chapterKey}',
-                          ),
-                          children: <Widget>[
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: _phaseMark(tokens),
-                            ),
-                            const SizedBox(width: 6),
-                            phaseText(
-                              activePhase,
-                              suffix: ' · 点击取消',
-                              style: TextStyle(
-                                color: tokens.accentSoftColor,
-                                fontSize: VelaTypographyTokens.caption,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        )
-                      else
-                        Text(
-                          summary,
-                          key: ValueKey<String>(
-                            'work-detail-source-summary-${chapter.chapterKey}',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: VelaTypographyTokens.caption,
-                          ),
-                        ),
                     ],
                   ),
                 ),
