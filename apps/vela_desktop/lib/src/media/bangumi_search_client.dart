@@ -112,6 +112,7 @@ class BangumiEpisodeCatalog {
 
 class BangumiSubjectPage {
   const BangumiSubjectPage({
+    this.searchRowCount,
     required this.items,
     required this.total,
     required this.offset,
@@ -122,6 +123,7 @@ class BangumiSubjectPage {
   });
 
   final List<BangumiSubjectCandidate> items;
+  final int? searchRowCount;
   final int total;
   final int offset;
   final int limit;
@@ -267,7 +269,7 @@ class BangumiSubjectDetail {
       for (final key in const <String>['large', 'common', 'medium', 'grid']) {
         final value = images[key];
         if (value is String && value.trim().isNotEmpty) {
-          coverUrl = value.trim();
+          coverUrl = bangumiCoverUrl(value);
           break;
         }
       }
@@ -840,10 +842,30 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   /// Redirects are evidence of an obsolete binding. Never follow Location.
-  Future<BangumiSubjectLookup> lookupAnimeSubject(
-    int id, {
-    Future<void>? abortTrigger,
-  }) async {
+  Future<BangumiSubjectLookup> lookupAnimeSubject(int id, {Future<void>? abortTrigger}) async {
+    final rich = _detailFlights[(baseUrl, VelaNetworkSettingsStore.instance.revision, id)];
+    if (rich != null) {
+      final detail = await (abortTrigger == null
+          ? rich
+          : Future.any([rich, abortTrigger.then((_) => null)]));
+      if (detail != null) {
+        return (
+          subject: BangumiSubjectCandidate(
+            id: id,
+            name: detail.name,
+            nameCn: detail.nameCn,
+            episodeCount: detail.eps,
+            aliases: detail.aliases,
+            coverUrl: detail.coverUrl,
+          ),
+          failureReason: null,
+          invalid: false,
+        );
+      }
+      if (await _AbortWatcher(abortTrigger).settled()) {
+        return (subject: null, failureReason: 'bangumi_subject_unavailable', invalid: false);
+      }
+    }
     final request = http.AbortableRequest(
       'GET',
       Uri.parse('$baseUrl/v0/subjects/$id'),
@@ -868,7 +890,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
-  static final _malIds = <int, int>{};
+  final _malIds = <(String, int), int>{};
   static int? _linkedMalId(Map<Object?, Object?> body) {
     final fields = body['infobox'];
     if (fields is! List) return null;
@@ -888,8 +910,33 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     return ids.length == 1 ? ids.single : null;
   }
 
-  static final Map<int, BangumiSubjectDetail> _sessionDetailCache =
-      <int, BangumiSubjectDetail>{};
+  final _sessionDetailCache = <(String, int), (DateTime, BangumiSubjectDetail)>{};
+  final _detailFlights = <(String, int, int), Future<BangumiSubjectDetail?>>{};
+
+  // Rich requests must never subscribe to history's title-only projection.
+  Future<BangumiSubjectDetail?> streamSubjectDetail(
+    int id, {
+    Future<void>? abortTrigger,
+    bool bypassCache = false,
+  }) {
+    final key = (baseUrl, VelaNetworkSettingsStore.instance.revision, id);
+    if (bypassCache) _detailFlights.remove(key);
+    final flight = _detailFlights.putIfAbsent(key, () {
+      late final Future<BangumiSubjectDetail?> pending;
+      pending = fetchSubjectDetail(id, bypassCache: bypassCache)
+          .then(
+            (value) =>
+                key.$2 == VelaNetworkSettingsStore.instance.revision && value?.subjectId == id
+                ? value
+                : null,
+          )
+          .whenComplete(() {
+            if (identical(_detailFlights[key], pending)) _detailFlights.remove(key);
+          });
+      return pending;
+    });
+    return abortTrigger == null ? flight : Future.any([flight, abortTrigger.then((_) => null)]);
+  }
 
   /// Fetches rich subject detail (summary, rating distribution, tags,
   /// collection stats, studio) with a session-level memory cache. Returns
@@ -900,9 +947,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     bool bypassCache = false,
   }) async {
     if (subjectId <= 0) return null;
-    if (!bypassCache) {
-      final cached = _sessionDetailCache[subjectId];
-      if (cached != null) return cached;
+    final key = (baseUrl, subjectId);
+    final cached = _sessionDetailCache[key];
+    if (!bypassCache &&
+        cached != null &&
+        _clock().difference(cached.$1) < const Duration(minutes: 10)) {
+      return cached.$2;
     }
     try {
       final request = http.AbortableRequest(
@@ -919,10 +969,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
       final detail = BangumiSubjectDetail.tryParse(body);
       if (detail != null && detail.subjectId == subjectId) {
-        _malIds.remove(subjectId);
-        final mal = _linkedMalId(response.body!);
-        if (mal != null) _malIds[subjectId] = mal;
-        _sessionDetailCache[subjectId] = detail;
+        if (bypassCache || identical(_sessionDetailCache[key], cached)) {
+          _malIds.remove(key);
+          final mal = _linkedMalId(response.body!);
+          if (mal != null) _malIds[key] = mal;
+          if (_sessionDetailCache.length >= 256) {
+            _sessionDetailCache.remove(_sessionDetailCache.keys.first);
+          }
+          _sessionDetailCache[key] = (_clock(), detail);
+        }
       }
       return detail;
     } catch (_) {
@@ -1114,12 +1169,82 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
       if (page.isComplete) {
         if (offset == 0) {
-          _pages.removeWhere((k, _) => k.$1 == key.$1 && k.$2 == keyword && k.$3 == limit && k.$4 > 0);
+          if (page.items.isNotEmpty) {
+            page = await _withSeasonLinks(page, abortTrigger);
+            if (await _AbortWatcher(abortTrigger).settled()) {
+              return BangumiSubjectPage(
+                items: const [],
+                total: 0,
+                offset: offset,
+                limit: limit,
+                status: BangumiFetchStatus.failed,
+                issue: BangumiFetchIssue.cancelled,
+              );
+            }
+          }
+          _pages.removeWhere(
+            (k, _) => k.$1 == key.$1 && k.$2 == keyword && k.$3 == limit && k.$4 > 0,
+          );
         }
         _rememberSearch(key, page, term);
       }
       return page;
     });
+  }
+
+  Future<BangumiSubjectPage> _withSeasonLinks(BangumiSubjectPage page, Future<void>? abort) async {
+    final first = page.items.where((item) => item.type == 2).firstOrNull;
+    if (first == null || await _AbortWatcher(abort).settled()) return page;
+    final stop = Completer<void>();
+    final signal = Future.any<void>([stop.future, ?abort]);
+    final timer = Timer(const Duration(milliseconds: 900), stop.complete);
+    try {
+      final request = http.AbortableRequest(
+        'GET',
+        Uri.parse('$baseUrl/v0/subjects/${first.id}/subjects'),
+        abortTrigger: signal,
+      )..followRedirects = false;
+      final rows = await Future.any<Object?>([
+        _readJson(request).then((r) => r.status == 200 ? r.body : null),
+        signal.then((_) => null),
+      ]);
+      if (rows is! List) return page;
+      final byId = <int, BangumiSubjectCandidate>{};
+      for (final item in page.items) {
+        byId[item.id] = mergeBangumiAliases(item, byId[item.id]);
+      }
+      for (final row in rows.whereType<Map<Object?, Object?>>()) {
+        if (row['type'] != 2 ||
+            !const {
+              '续集',
+              '續集',
+              '前传',
+              '前傳',
+              'prequel',
+              'sequel',
+            }.contains(row['relation']?.toString().trim().toLowerCase())) {
+          continue;
+        }
+        final item = _parseCandidate(row);
+        if (item == null || (item.name.trim().isEmpty && item.nameCn.isEmpty)) continue;
+        byId[item.id] = mergeBangumiAliases(byId[item.id] ?? item, item);
+      }
+      return BangumiSubjectPage(
+        items: List.unmodifiable(byId.values),
+        searchRowCount: page.items.length,
+        total: page.total,
+        offset: page.offset,
+        limit: page.limit,
+        status: page.status,
+        issue: page.issue,
+        httpStatus: page.httpStatus,
+      );
+    } catch (_) {
+      return page;
+    } finally {
+      timer.cancel();
+      if (!stop.isCompleted) stop.complete();
+    }
   }
 
   /// On-demand current-season discovery (quarter derived from [now]/clock).
@@ -1624,13 +1749,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       for (final field in infobox.whereType<Map<Object?, Object?>>()) {
         final key = field['key'];
         if (key is! String ||
-            !const {'别名', '英文名', '中文名'}.contains(key.trim())) {
+            !const {'别名', '別名', '英文名', '中文名', '其他名称', '罗马字'}.contains(key.trim())) {
           continue;
         }
         final value = field['value'];
         if (value is List<Object?>) {
-          for (final item in value.whereType<Map<Object?, Object?>>()) {
-            addAlias(item['v']);
+          for (final item in value) {
+            addAlias(item is Map ? item['v'] : item);
           }
         } else {
           addAlias(value);
@@ -1642,11 +1767,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (images is Map<Object?, Object?>) {
       for (final size in const ['large', 'medium', 'common', 'grid']) {
         final image = images[size];
-        coverUrl = MediaDisplayInfo.normalizeCoverUrl(
-          image is String && image.trim().startsWith('http://lain.bgm.tv/')
-              ? image.trim().replaceFirst('http:', 'https:')
-              : image,
-        );
+        coverUrl = MediaDisplayInfo.normalizeCoverUrl(bangumiCoverUrl(image));
         if (coverUrl != null) break;
       }
     }
@@ -1986,7 +2107,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Future<void>? abortTrigger,
   }) async {
     if (subjectId <= 0) return const {};
-    final malId = _malIds[subjectId];
+    final malId = _malIds[(baseUrl, subjectId)];
     final evidence = jsonEncode([
       _stillEvidenceVersion,
       malId,

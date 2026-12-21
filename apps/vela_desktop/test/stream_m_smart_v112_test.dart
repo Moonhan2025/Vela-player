@@ -1,4 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_desktop/src/app/stream_session_binding.dart';
+import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace.dart';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -14,37 +24,46 @@ import 'package:vela_desktop/src/media/stream_search_query_planner.dart';
 import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
 import 'package:vela_desktop/src/ui/workspace/work_source_probe_sheet.dart';
 
-CompiledStreamRule _rule([String name = '示例源']) => const StreamRuleImporter()
-    .importPayload({
-      'name': name,
-      'version': '1',
-      'enabled': true,
-      'baseUrl': 'https://example.invalid',
-      'searchMode': 'xpath',
-      'searchURL': '/search?q=@keyword',
-      'searchList': '//li',
-      'searchName': './a/text()',
-      'searchResult': './a/@href',
-      'chapterMode': 'xpath',
-      'chapterRoads': '//div',
-      'chapterResult': './a',
-    })
-    .entries
-    .single
-    .compiled!;
+CompiledStreamRule _rule([String name = '示例源', bool paged = false]) =>
+    const StreamRuleImporter()
+        .importPayload({
+          'name': name,
+          'version': '1',
+          'enabled': true,
+          'baseUrl': 'https://example.invalid',
+          'searchMode': 'xpath',
+          'searchURL': paged
+              ? '/search?q=@keyword&page=@page'
+              : '/search?q=@keyword',
+          'searchList': '//li',
+          'searchName': './a/text()',
+          'searchResult': './a/@href',
+          'chapterMode': 'xpath',
+          'chapterRoads': '//div',
+          'chapterResult': './a',
+        })
+        .entries
+        .single
+        .compiled!;
 
 final class _Client implements StreamRuleHttpClient {
   _Client(this.results);
   final List<String> Function(String) results;
   final queries = <String>[];
+  final pages = <String?>[];
   Completer<void>? gate;
+  Completer<void>? firstGate;
   @override
   Future<StreamRuleHttpResult> send(
     StreamRuleTransportRequest request, {
     required StreamRequestCancellation cancellation,
   }) async {
     final q = request.uri.queryParameters['q'];
-    if (q != null) queries.add(q);
+    if (q != null) {
+      queries.add(q);
+      pages.add(request.uri.queryParameters['page']);
+    }
+    if (queries.length == 1) await firstGate?.future;
     await gate?.future;
     final names = q == null ? <String>[] : results(q);
     final rows = [
@@ -81,7 +100,307 @@ const _clean = 'CLANNAD AFTER STORY';
 const _full = '赛博朋克：边缘行者 2';
 const _short = '边缘行者 第二季';
 
+final class _MemoryWorkspaceStore implements StreamWorkspaceStore {
+  final Map<String, StreamFavorite> favorites = <String, StreamFavorite>{};
+  String? ruleSnapshot;
+
+  @override
+  Future<List<StreamFavorite>> listFavorites({int limit = 500}) async =>
+      favorites.values.take(limit).toList(growable: false);
+
+  @override
+  Future<void> addFavorite({
+    required String workId,
+    required String label,
+    required Map<String, Object?> payload,
+  }) async {}
+
+  @override
+  Future<void> removeFavorite(String workId) async {}
+
+  @override
+  Future<String?> readRuleSnapshot() async => ruleSnapshot;
+
+  @override
+  Future<bool> writeRuleSnapshot(String rawJson) async {
+    ruleSnapshot = rawJson;
+    return true;
+  }
+}
+
 void main() {
+  testWidgets(
+    'P2 single retry owns its row after a queued bulk worker returns',
+    (tester) async {
+      final first = _rule('源甲'), second = _rule('源乙');
+      var calls = 0;
+      final client = _Client((_) => [++calls == 1 ? '星海' : '其他作品'])
+        ..firstGate = Completer<void>();
+      Map<String, StreamSourceProbeUpdate>? cache;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkSourceProbeSheet(
+            workTitle: '星海',
+            keywords: const ['星海'],
+            rules: [first, second],
+            probePool: StreamSourceProbePool(
+              httpClient: client,
+              maxConcurrency: 1,
+            ),
+            onResultsUpdated: (value) => cache = value,
+            onPlayItem: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(ValueKey('work-source-probe-menu-${second.document.id}')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('重新检索该源'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(cache![second.document.id]?.items.single.name, '星海');
+      client.firstGate!.complete();
+      await tester.pumpAndSettle();
+      expect(cache![second.document.id]?.items.single.name, '星海');
+      expect(cache![first.document.id]?.items.single.name, '其他作品');
+    },
+  );
+
+  test('A04 panel and directory skip wrong season and find page two', () async {
+    final rule = _rule('分页', true);
+    for (final panel in [false, true]) {
+      var i = 0;
+      final client = _Client((_) => [++i == 1 ? '星海 第一季' : '星海 第二季']);
+      const work = StreamEpisodeQuery(aliases: ['星海 第二季'], episodeNumber: 1);
+      if (panel) {
+        final result = await StreamSourceProbePool(httpClient: client)
+            .probeSingle(rule, keywords: work.aliases);
+        expect(result.items.single.name, '星海 第二季');
+      } else {
+        final input = StreamEpisodeProbeInput(
+          rules: [rule],
+          work: work,
+          episode: LogicalEpisodeKey('星海', 'ep:1'),
+          httpClient: client,
+        );
+        final source = StreamProbeSource(input, rule);
+        addTearDown(source.session.closeOwnedOnce);
+        final result = await StreamEpisodeProbe(
+          input,
+          null,
+        ).runProbe(source, StreamRequestCancellation());
+        expect(result.match?.selectedItem.name, '星海 第二季');
+      }
+      expect(client.pages, ['1', '2']);
+    }
+  });
+  test(
+    'A02 matching evidence beyond network cap stops the first request',
+    () async {
+      final client = _Client((_) => ['命中目标']);
+      await StreamSourceProbePool(httpClient: client).probeSingle(
+        _rule(),
+        keywords: [for (var i = 0; i < 20; i++) '别名$i', '命中目标'],
+      );
+      expect(client.queries, ['别名0']);
+    },
+  );
+  testWidgets('P2 stale cached rule version forces fresh results', (
+    tester,
+  ) async {
+    final rule = _rule();
+    final client = _Client((_) => ['星海']);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkSourceProbeSheet(
+          workTitle: '星海',
+          keywords: const ['星海'],
+          rules: [rule],
+          probePool: StreamSourceProbePool(httpClient: client),
+          initialCachedResults: {
+            rule.document.id: StreamSourceProbeUpdate(
+              ruleId: rule.document.id,
+              ruleName: '旧版',
+              ruleVersion: 'old',
+              priorityIndex: 0,
+              status: StreamSourceProbeStatus.empty,
+            ),
+          },
+          onPlayItem: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(client.queries, ['星海']);
+    expect(find.text('1 个来源 · 1 个结果'), findsOneWidget);
+  });
+
+  testWidgets(
+    'A03 direct panel consumes selection and retries locked ordinal',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final rule = _rule();
+      final store = _MemoryWorkspaceStore()
+        ..ruleSnapshot = StreamRuleBindingSnapshot(
+          rules: [
+            StreamRuleStoredRule(
+              document: rule.document,
+              enabled: true,
+              compiled: rule,
+            ),
+          ],
+        ).toJsonString();
+      final intents = <StreamPlayIntent>[];
+      final client = HttpBangumiSearchClient(
+        baseUrl: 'https://example.invalid',
+        client: MockClient((r) async {
+          const subject = {
+            'id': 8,
+            'type': 2,
+            'name': 'Star S2',
+            'name_cn': '星海 第二季',
+            'eps': 1,
+            'aliases': ['独立别名 第二季'],
+          };
+          final Object payload = switch (r.url.path) {
+            '/v0/search/subjects' => {
+              'data': [subject],
+              'total': 1,
+            },
+            '/v0/episodes' => {
+              'data': [
+                {'id': 801, 'type': 0, 'sort': 29, 'name': '开端'},
+              ],
+              'total': 1,
+            },
+            '/v0/subjects/8' => subject,
+            _ => [],
+          };
+          return http.Response.bytes(utf8.encode(jsonEncode(payload)), 200);
+        }),
+      );
+      Future<StreamSessionResult?> play(StreamPlayIntent intent) async {
+        intents.add(intent);
+        return StreamSessionResult(
+          outcome: intents.length == 1
+              ? StreamSessionOutcome.selectionRequired
+              : StreamSessionOutcome.opened,
+        );
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VelaAppearanceScope(
+            tokens: VelaVisualTokens.fromPreferences(
+              const AppearancePreferences(reduceMotion: true),
+            ),
+            child: Scaffold(
+              body: StreamWorkspace(
+                onClose: () {},
+                workspaceStore: store,
+                storeFactory: () => BangumiDiscoveryStore(client: client),
+                sourceProbePool: StreamSourceProbePool(
+                  httpClient: _Client((_) => ['独立别名 第二季']),
+                ),
+                onPlayIntent: play,
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump(const Duration(milliseconds: 250));
+        }
+      }
+
+      await settle();
+      for (final key in [
+        'stream-discovery-subject-currentSeason-8',
+        'work-detail-open-source-probe',
+      ]) {
+        final item = find.byKey(ValueKey(key));
+        await tester.ensureVisible(item);
+        await tester.tap(item);
+        await settle();
+      }
+      expect(find.text('1 个来源 · 1 个结果'), findsOneWidget);
+      await tester.tap(find.text('独立别名 第二季'));
+      await settle();
+      expect(intents.single.manualWorkItem?.name, '独立别名 第二季');
+      await tester.tap(find.textContaining('本季编号'));
+      await settle();
+      expect(intents.last.chapters.single.query.episodeNumber, 1);
+      expect(intents.last.manualWorkItem, same(intents.first.manualWorkItem));
+    },
+  );
+  test(
+    'A02 manual source supplies local season without changing query',
+    () async {
+      final rule = _rule();
+      const work = StreamEpisodeQuery(
+        aliases: ['CLANNAD 〜AFTER STORY〜'],
+        episodeNumber: 1,
+      );
+      final input = StreamEpisodeProbeInput(
+        rules: [rule],
+        work: work,
+        episode: LogicalEpisodeKey('work', 'ep:1'),
+        httpClient: _Client((_) => []),
+        manualRuleId: rule.document.id,
+        manualWorkKeyword: '团子大家族',
+        manualWorkIndex: 0,
+        manualWorkItem: StreamRuleSearchItem(
+          name: '团子大家族第二季',
+          url: Uri.https('example.invalid', '/w/1'),
+        ),
+      );
+      final source = StreamProbeSource(input, rule);
+      addTearDown(source.session.closeOwnedOnce);
+      final result = await StreamEpisodeProbe(
+        input,
+        null,
+      ).runProbe(source, StreamRequestCancellation());
+      expect(result.match, isNotNull);
+      expect(work.inferredSeason, isNull);
+    },
+  );
+  testWidgets('P2 clear restores search and all aliases', (tester) async {
+    final client = _Client((q) => [q]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkSourceProbeSheet(
+          workTitle: '确认作品 · 星海',
+          keywords: const ['星海', '天空'],
+          rules: [_rule()],
+          probePool: StreamSourceProbePool(httpClient: client),
+          onPlayItem: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '手动');
+    await tester.tap(
+      find.byKey(const ValueKey('work-source-probe-search-submit')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('work-source-probe-search-clear')),
+    );
+    await tester.pumpAndSettle();
+    expect(client.queries, ['星海', '手动', '手動', '星海']);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '星海',
+    );
+  });
   test(
     'planner preserves tier information and deduplicates after sanitization',
     () {
@@ -138,7 +457,10 @@ void main() {
     ('星海 Cour 2', 2),
   ]) {
     test('season $title', () {
-      expect(extractExplicitStreamSeasonNumbers(title), {n});
+      expect(
+        extractExplicitStreamSeasonNumbers(title),
+        RegExp('部分|クール|Part|Cour').hasMatch(title) ? <int>{} : {n},
+      );
       expect(_match(title, [title]).uniqueAllowedIndex, 0);
       expect(
         _match(title, [
@@ -223,20 +545,7 @@ void main() {
     expect(_match('進擊的巨人', ['进击的巨人']).uniqueAllowedIndex, 0);
   });
   test('dub and extras rank below original unless requested', () {
-    for (final label in [
-      '国配',
-      '粤配',
-      '中配',
-      '台配',
-      '国语',
-      '粤语',
-      '解说',
-      '预告',
-      'PV',
-      '花絮',
-      '剪辑',
-      '真人',
-    ]) {
+    for (final label in ['国配', '粤配', '中配', '台配', '国语', '粤语']) {
       final names = ['星海物语 $label', '星海物语'];
       expect(_match('星海物语', names).rankedAllowedIndexes, [1, 0], reason: label);
       expect(
@@ -247,7 +556,7 @@ void main() {
     }
   });
   test(
-    'pool sends sanitized query once, no fallback even for unrelated hits',
+    'pool sends sanitized query once, fallback after unrelated hits',
     () async {
       final client = _Client((_) => ['逆转裁判', '蜡笔小新']);
       final pool = StreamSourceProbePool(httpClient: client);
@@ -256,7 +565,7 @@ void main() {
         for (final q in [_decorated, _clean])
           pool.probeSingle(rule, keywords: [q, '别名']),
       ]);
-      expect(client.queries, [_clean]);
+      expect(client.queries, [_clean, '别名']);
     },
   );
   test(
@@ -282,36 +591,33 @@ void main() {
     },
   );
   test('pool falls through zero hits only and stops at alias', () async {
-    final client = _Client((q) => q == '原名' ? ['命中'] : []);
+    final client = _Client((q) => q == '原名' ? ['原名 第二季'] : []);
     final result = await StreamSourceProbePool(httpClient: client)
         .probeSingle(_rule(), keywords: ['星海物語 2', '原名', '其他']);
     expect(client.queries, ['星海物語 2', '星海物語', '星海物语', '原名']);
     expect(result.matchedKeyword, '原名');
   });
-  test(
-    'directory search stops on nonempty wrong work and shares concurrent sends',
-    () async {
-      final client = _Client((q) => ['无关作品']);
-      final rule = _rule();
-      final input = StreamEpisodeProbeInput(
-        rules: [rule],
-        work: const StreamEpisodeQuery(
-          aliases: [_decorated, '别名'],
-          episodeNumber: 1,
-        ),
-        episode: LogicalEpisodeKey('work', 'ep:1'),
-        httpClient: client,
-      );
-      final source = StreamProbeSource(input, rule);
-      addTearDown(source.session.closeOwnedOnce);
-      final probe = StreamEpisodeProbe(input, null);
-      await Future.wait([
-        for (var i = 0; i < 2; i++)
-          probe.runProbe(source, StreamRequestCancellation()),
-      ]);
-      expect(client.queries, [_clean]);
-    },
-  );
+  test('directory search continues on nonempty wrong work and shares concurrent sends', () async {
+    final client = _Client((q) => ['无关作品']);
+    final rule = _rule();
+    final input = StreamEpisodeProbeInput(
+      rules: [rule],
+      work: const StreamEpisodeQuery(
+        aliases: [_decorated, '别名'],
+        episodeNumber: 1,
+      ),
+      episode: LogicalEpisodeKey('work', 'ep:1'),
+      httpClient: client,
+    );
+    final source = StreamProbeSource(input, rule);
+    addTearDown(source.session.closeOwnedOnce);
+    final probe = StreamEpisodeProbe(input, null);
+    await Future.wait([
+      for (var i = 0; i < 2; i++)
+        probe.runProbe(source, StreamRequestCancellation()),
+    ]);
+    expect(client.queries, [_clean, '别名']);
+  });
   test('directory reaches chapter one via the first non-empty tier', () async {
     final client = _Client(
       (q) => q == '赛博朋克 边缘行者' ? ['边缘行者 第二季 国配', _short] : [],
@@ -344,7 +650,7 @@ void main() {
     ) => StreamSourceProbeUpdate(
       ruleId: source.document.id,
       ruleName: source.document.name,
-      ruleVersion: '1',
+      ruleVersion: source.document.version,
       priorityIndex: priority,
       status: StreamSourceProbeStatus.hit,
       items: items,
@@ -372,9 +678,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('年份差异'), findsOneWidget);
+    expect(find.textContaining('年份差异'), findsNothing);
     expect(find.textContaining('存在歧义'), findsOneWidget);
-    expect(find.text('2 个来源 · 3 个结果'), findsOneWidget);
+    expect(find.text('2 个来源 · 2 个结果'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('示例源')).dy,
       lessThan(tester.getTopLeft(find.text('备选源')).dy),
@@ -410,16 +716,16 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('1 个来源 · 2 个结果'), findsOneWidget);
+      expect(find.text('1 个来源 · 1 个结果'), findsOneWidget);
       expect(find.text('逆转裁判'), findsNothing);
       expect(find.text('蜡笔小新'), findsNothing);
-      expect(find.textContaining('季号不一致'), findsOneWidget);
-      expect(
-        tester.getTopLeft(find.text(_clean)).dy,
-        lessThan(tester.getTopLeft(find.text('$_clean 第二季')).dy),
-      );
       await tester.tap(find.textContaining('无关结果'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('季号不一致'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text(_clean).last).dy,
+        lessThan(tester.getTopLeft(find.text('$_clean 第二季')).dy),
+      );
       expect(find.text('逆转裁判'), findsOneWidget);
       await tester.tap(find.text('$_clean 第二季'));
       await tester.pumpAndSettle();

@@ -77,12 +77,20 @@ final class BangumiDataFallbackClient {
           final raw = site['id'].toString();
           final id = int.tryParse(raw);
           if (id == null || id <= 0 || '$id' != raw) continue;
-          result[id] ??= BangumiSubjectCandidate(
+          final previous = result[id];
+          result[id] = BangumiSubjectCandidate(
             id: id,
-            name: title,
-            nameCn: names.firstOrNull ?? '',
-            aliases: List.unmodifiable(names.skip(1)),
-            episodeCount: item['type'] == 'movie' ? 1 : null,
+            name: previous?.name ?? title,
+            nameCn: previous?.nameCn ?? names.firstOrNull ?? '',
+            aliases: List.unmodifiable({
+              ...?previous?.aliases,
+              ...names.skip(previous == null ? 1 : 0),
+              if (previous != null &&
+                  previous.name != title &&
+                  title.isNotEmpty)
+                title,
+            }),
+            episodeCount: item['type'] == 'movie' ? 1 : previous?.episodeCount,
           );
         }
       }
@@ -249,9 +257,15 @@ final class BangumiDataFallbackClient {
         continue;
       }
       final translations = item['titleTranslate'];
-      final names = translations is Map
-          ? translations['zh-Hans'] ?? translations['zh-Hant']
-          : null;
+      final names = <String>[
+        if (translations is Map)
+          for (final lang in ['zh-Hans', 'zh-Hant'])
+            if (translations[lang] case final List<Object?> values)
+              ...values
+                  .whereType<String>()
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty),
+      ];
       final sites = item['sites'];
       final site = sites is List
           ? sites
@@ -270,9 +284,8 @@ final class BangumiDataFallbackClient {
         subject: BangumiSubjectCandidate(
           id: id > 0 ? id : 0,
           name: title.trim(),
-          nameCn: names is List
-              ? names.whereType<String>().firstOrNull ?? ''
-              : '',
+          nameCn: names.firstOrNull ?? '',
+          aliases: List.unmodifiable(names.skip(1)),
         ),
       ));
     }

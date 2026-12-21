@@ -282,6 +282,7 @@ final class StreamSourceProbePool {
     required List<String> keywords,
     StreamRequestCancellation? cancellation,
     int? maxConcurrency,
+    StreamEpisodeQuery? target,
   }) {
     final controller = StreamController<StreamSourceProbeUpdate>();
     final effectiveCancel = StreamRequestCancellation();
@@ -334,6 +335,7 @@ final class StreamSourceProbePool {
           final update = await probeSingle(
             rule,
             keywords: normalizedKeywords,
+            target: target ?? StreamEpisodeQuery(aliases: keywords),
             priorityIndex: index,
             cancellation: effectiveCancel,
           );
@@ -357,11 +359,12 @@ final class StreamSourceProbePool {
   }
 
   /// Plan variants for up to [defaultMaxKeywords] input titles. Stop at
-  /// the first nonempty response or failure, without starting WebView2.
+  /// the first relevant response or failure, without starting WebView2.
   Future<StreamSourceProbeUpdate> probeSingle(
     CompiledStreamRule rule, {
     required List<String> keywords,
     int priorityIndex = 0,
+    StreamEpisodeQuery? target,
     StreamRequestCancellation? cancellation,
   }) async {
     final watch = Stopwatch()..start();
@@ -411,7 +414,19 @@ final class StreamSourceProbePool {
       title: names.first,
       aliases: names.skip(1).toList(),
     );
-    for (final keyword in plan) {
+    final search = rule.stages[StreamRuleStageKind.search]!;
+    final paged = RegExp(r'@page\b|\{\s*page\s*\}').hasMatch(
+      [search.urlTemplate, search.queryTemplate, search.bodyTemplate].join(' '),
+    );
+    final attempts = [
+      (plan.first, 1),
+      if (paged) (plan.first, 2),
+      for (final name in plan.skip(1)) (name, 1),
+    ];
+    final work = target ?? StreamEpisodeQuery(aliases: keywords);
+    List<StreamRuleSearchItem>? fallback;
+    String? fallbackKeyword;
+    for (final (keyword, page) in attempts.take(defaultMaxKeywords)) {
       if (cancellation?.isCancelled ?? false) {
         return finish(
           status: StreamSourceProbeStatus.failed,
@@ -421,7 +436,11 @@ final class StreamSourceProbePool {
 
       final StreamRuleTransportRequest request;
       try {
-        request = adapter.buildSearchRequest(rule, keyword: keyword);
+        request = adapter.buildSearchRequest(
+          rule,
+          keyword: keyword,
+          page: page,
+        );
       } on StreamRuleFormatException {
         return finish(
           status: StreamSourceProbeStatus.failed,
@@ -446,7 +465,7 @@ final class StreamSourceProbePool {
         scope: (httpClient ?? transport ?? this, requestTimeout),
         rule: rule,
         query: keyword,
-        page: 1,
+        page: page,
         cancellation: cancellation,
         fetch: (token) => _fetch(request, approvedHosts, token),
       );
@@ -499,6 +518,15 @@ final class StreamSourceProbePool {
       }
 
       if (items.isNotEmpty) {
+        final result = matchStreamSearchResults(
+          work: work,
+          candidates: items.map(streamSearchCandidate).toList(),
+        );
+        if (result.tier == StreamMatchTier.rejected) {
+          fallback ??= items;
+          fallbackKeyword ??= keyword;
+          continue;
+        }
         return finish(
           status: StreamSourceProbeStatus.hit,
           items: items,
@@ -507,6 +535,13 @@ final class StreamSourceProbePool {
       }
     }
 
+    if (fallback != null) {
+      return finish(
+        status: StreamSourceProbeStatus.hit,
+        items: fallback,
+        matchedKeyword: fallbackKeyword,
+      );
+    }
     return finish(status: StreamSourceProbeStatus.empty);
   }
 

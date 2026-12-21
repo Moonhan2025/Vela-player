@@ -119,7 +119,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Subtitle reflects total sources & total results.
-      expect(find.text('3 个来源 · 3 个结果'), findsOneWidget);
+      expect(find.text('3 个来源 · 1 个结果'), findsOneWidget);
 
       // Hit rules sort above failed rule.
       final hitAY = tester
@@ -130,15 +130,18 @@ void main() {
           .dy;
       expect(hitAY, lessThan(failedY));
 
-      // First hit rule is auto-expanded; second hit rule expands on tap.
-      expect(find.text('Frieren S2'), findsOneWidget);
-      expect(find.text('Frieren DM84'), findsNothing);
+      // The relevant source expands first. Rejected works remain manually accessible.
+      expect(find.text('Frieren S2'), findsNothing);
+      expect(find.text('Frieren DM84'), findsOneWidget);
       await tester.tap(
-        find.byKey(ValueKey<String>('work-source-probe-header-${hitRuleB.document.id}')),
+        find.byKey(
+          ValueKey<String>('work-source-probe-header-${hitRuleA.document.id}'),
+        ),
       );
       await tester.pumpAndSettle();
       expect(find.text('Frieren DM84'), findsOneWidget);
 
+      expect(find.text('Frieren S2'), findsOneWidget);
       // Tapping play button on second item of hitRuleA closes dialog and emits locked selection.
       await tester.tap(
         find.byKey(ValueKey<String>('work-source-probe-play-${hitRuleA.document.id}-1')),

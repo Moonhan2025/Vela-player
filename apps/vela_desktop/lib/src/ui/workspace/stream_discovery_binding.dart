@@ -8,7 +8,7 @@ import '../../app/stream_discovery/session_models.dart';
 import '../../media/bangumi_search_client.dart';
 import '../../media/bangumi_data_fallback_client.dart';
 import 'stream_discovery_view.dart';
-import 'stream_workspace/episodes.dart' show parseStreamSeasonText;
+import '../../media/stream_episode_match.dart';
 import 'work_detail_view.dart';
 
 /// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
@@ -95,18 +95,17 @@ int? streamSubjectSeason(BangumiSubjectCandidate subject, [
   StreamSeasonRelations? relations,
 ]) {
   final primary = [subject.name, subject.nameCn, ?detail?.name, ?detail?.nameCn];
-  for (final titles in [primary, [...subject.aliases, ...?detail?.aliases]]) {
-    final hints = titles
-        .map((title) => MediaTitleSanitizer.extractSeasonHint(title) ?? parseStreamSeasonText(title))
-        .whereType<int>()
-        .where((n) => n > 0)
-        .toSet();
+  for (final titles in [
+    primary,
+    [...subject.aliases, ...?detail?.aliases],
+  ]) {
+    final hints = titles.expand(extractExplicitStreamSeasonNumbers).where((n) => n > 0).toSet();
     if (hints.isNotEmpty) return hints.length == 1 ? hints.single : null;
   }
   if (relations?.hasPrequel == true || detail?.isMovie == true) return null;
   final sequel = RegExp(
-    r'[续續続][集篇作編编]|^続|[后後]篇|最[终終]季|完[结結]篇|[Ⅱ-Ⅻ]'
-    r'|\b(?:sequel|final season|ii|iii|iv|v)\b',
+    r'[续續続][集篇作編编]|^続|[后後]篇|最[终終]季|完[结結]篇|[Ⅱ-Ⅻ]|(?:part|cour|vol)[. _-]*[0-9]|部分|クール'
+    r'|\b(?:sequel|after story|final season|ii|iii|iv|v)\b',
     caseSensitive: false,
   );
   if ([...primary, ...subject.aliases, ...?detail?.aliases].any(sequel.hasMatch)) {
@@ -435,7 +434,7 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
 }
 
 bool _pageHasMore(BangumiSubjectPage page) =>
-    page.items.isNotEmpty && page.offset + page.items.length < page.total;
+    page.items.isNotEmpty && page.offset + (page.searchRowCount ?? page.items.length) < page.total;
 
 String _calendarDayLabel(BangumiCalendarDay day) {
   final cn = day.weekdayCn.trim();

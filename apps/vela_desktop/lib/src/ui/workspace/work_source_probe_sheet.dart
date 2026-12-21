@@ -56,10 +56,12 @@ class WorkSourceProbeSheet extends StatefulWidget {
     this.onSetPreferredRule,
     this.preferredRuleId,
     this.workYear,
+    this.target,
   });
 
   final String workTitle;
   final int? workYear;
+  final StreamEpisodeQuery? target;
   final List<CompiledStreamRule> rules;
   final List<String> keywords;
   final StreamSourceProbePool probePool;
@@ -82,10 +84,12 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   final _showUnrelated = <String>{};
   final _rankings = Expando<List<StreamSearchMatch>>();
 
-  late final _target = StreamEpisodeQuery(
-    aliases: [widget.workTitle, ...widget.keywords],
-    year: widget.workYear,
-  );
+  late final _target =
+      widget.target ??
+      StreamEpisodeQuery(
+        aliases: [widget.workTitle, ...widget.keywords],
+        year: widget.workYear,
+      );
 
   List<StreamSearchMatch> _ranked(StreamSourceProbeUpdate update) =>
       _rankings[update] ??=
@@ -101,8 +105,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   static int _rank(StreamSearchMatch match) {
     if (match.tier == StreamMatchTier.exactAllowed) return 0;
-    if (match.reason == StreamMatchReason.titleMismatch ||
-        match.reason == StreamMatchReason.queryInvalid) {
+    if (match.tier == StreamMatchTier.rejected) {
       return 2;
     }
     return 1;
@@ -139,12 +142,16 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   late final TextEditingController _searchController;
   late List<String> _activeKeywords;
   bool _usingManualQuery = false;
+  final _retried = <String>{};
+  String get _original =>
+      StreamSourceProbePool.normalizeKeywords(widget.keywords).firstOrNull ??
+      widget.workTitle;
 
   @override
   void initState() {
     super.initState();
     _preferredRuleId = widget.preferredRuleId;
-    _searchController = TextEditingController(text: widget.workTitle);
+    _searchController = TextEditingController(text: _original);
     _activeKeywords = List<String>.of(widget.keywords);
     final cached = widget.initialCachedResults;
     if (cached != null && _cacheCoversRules(cached)) {
@@ -170,7 +177,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   void _submitManualSearch() {
     final trimmed = _searchController.text.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || trimmed == _original) {
+      _searchController.text = _original;
       _usingManualQuery = false;
       _activeKeywords = List<String>.of(widget.keywords);
     } else {
@@ -184,7 +192,11 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     if (widget.rules.isEmpty) return cached.isEmpty;
     for (final rule in widget.rules) {
       final entry = cached[rule.document.id];
-      if (entry == null || !entry.isDone) return false;
+      if (entry == null ||
+          !entry.isDone ||
+          entry.ruleVersion != rule.document.version) {
+        return false;
+      }
     }
     return true;
   }
@@ -198,6 +210,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
       cancel.cancel();
     }
     _singleCancellations.clear();
+    _retried.clear();
   }
 
   void _notifyCache() {
@@ -237,11 +250,14 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final stream = widget.probePool.probeAll(
       rules: widget.rules,
       keywords: _activeKeywords,
+      target: _target,
       cancellation: cancel,
     );
     _subscription = stream.listen(
       (update) {
-        if (!mounted || cancel.isCancelled) return;
+        if (!mounted || cancel.isCancelled || _retried.contains(update.ruleId)) {
+          return;
+        }
         setState(() {
           _results[update.ruleId] = update;
           _maybeAutoExpandFirstHit();
@@ -262,6 +278,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     int priorityIndex,
   ) async {
     final ruleId = rule.document.id;
+    _retried.add(ruleId);
     _singleCancellations.remove(ruleId)?.cancel();
     _showUnrelated.remove(ruleId);
     final cancel = StreamRequestCancellation();
@@ -280,6 +297,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final update = await widget.probePool.probeSingle(
       rule,
       keywords: _activeKeywords,
+      target: _target,
       priorityIndex: priorityIndex,
       cancellation: cancel,
     );
@@ -501,7 +519,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                           ),
                           onPressed: () {
                             _searchController.clear();
-                            setState(() {});
+                            _submitManualSearch();
                           },
                           icon: const Icon(
                             Icons.close_rounded,

@@ -37,6 +37,12 @@ final class StreamEpisodeQuery {
   const StreamEpisodeQuery({
     required this.aliases,
     this.seasonNumber,
+    this.partNumber,
+    this.mergedEpisodeNumber,
+    this.numberingConfirmed = false,
+    this.singleFeature = false,
+    this.confirmedSpecialSort = false,
+    this.primaryTitle,
     this.kind = StreamEpisodeKind.episode,
     this.episodeNumber,
     this.seasonEpisodeNumber,
@@ -49,6 +55,15 @@ final class StreamEpisodeQuery {
 
   final List<String> aliases;
   final int? seasonNumber;
+  final int? partNumber;
+  final String? primaryTitle;
+  final bool singleFeature;
+  final bool confirmedSpecialSort;
+  // Only supplied by an explicit catalogue anchor or a user selection.
+  final int? mergedEpisodeNumber;
+  final bool numberingConfirmed;
+
+  int? get inferredPart => partNumber ?? _unique({for (final a in aliases) ...tokens.workParts(a)});
 
   int? get inferredSeason => seasonNumber ?? _inferSeason(aliases);
   final StreamEpisodeKind kind;
@@ -62,12 +77,10 @@ final class StreamEpisodeQuery {
 }
 
 int? _inferSeason(List<String> aliases) {
-  for (final alias in aliases) {
-    final seasons = tokens.extractExplicitStreamSeasonNumbers(alias);
-    if (seasons.isNotEmpty) return seasons.length == 1 ? seasons.single : null;
-  }
-  return null;
+  return _unique({for (final a in aliases) ...tokens.extractExplicitStreamSeasonNumbers(a)});
 }
+
+int? _unique(Set<int> values) => values.length == 1 ? values.single : null;
 
 @immutable
 final class StreamSearchCandidate {
@@ -145,6 +158,7 @@ final class StreamChapterRoad {
     required this.roadNumber,
     required this.roadName,
     required this.chapterNames,
+    this.chapterTargets = const [],
     this.selfReportedFingerprint,
   });
 
@@ -152,6 +166,8 @@ final class StreamChapterRoad {
   final int roadNumber;
   final String roadName;
   final List<String> chapterNames;
+  // Only used for duplicate detection. An absent target is never a duplicate.
+  final List<String?> chapterTargets;
 
   /// Kept for caller mapping only; never used as identity evidence.
   final String? selfReportedFingerprint;
@@ -193,6 +209,7 @@ final class StreamRoadMatchResult {
     required this.roadNumber,
     required this.roadName,
     this.numberingConflict = false,
+    this.selectedChapterIndex,
     required this.tier,
     required this.matches,
   });
@@ -203,15 +220,17 @@ final class StreamRoadMatchResult {
   final StreamMatchTier tier;
   final List<StreamChapterMatch> matches;
   final bool numberingConflict;
+  final int? selectedChapterIndex;
 
   List<int> get allowedChapterIndexes => <int>[
     for (final match in matches)
       if (match.tier == StreamMatchTier.exactAllowed) match.chapterIndex,
   ];
 
-  int? get uniqueAllowedChapterIndex => tier == StreamMatchTier.exactAllowed && allowedChapterIndexes.isNotEmpty
-      ? allowedChapterIndexes.reduce((a, b) => matches[b].strength > matches[a].strength ? b : a)
-      : null;
+  int? get uniqueAllowedChapterIndex {
+    if (tier != StreamMatchTier.exactAllowed) return null;
+    return selectedChapterIndex ?? (allowedChapterIndexes.length == 1 ? allowedChapterIndexes.single : null);
+  }
 }
 
 StreamSearchMatchResult matchStreamSearchResults({
@@ -257,10 +276,12 @@ List<StreamRoadMatchResult> matchStreamChapterRoads({
   required StreamEpisodeQuery work,
   required List<StreamChapterRoad> roads,
   int? confirmedSeasonNumber,
+  int? confirmedPartNumber,
 }) {
-  final workTitles = _workTitles(work);
+  final workTitles = _workTitles(work, confirmedSeasonNumber);
   return List<StreamRoadMatchResult>.unmodifiable(<StreamRoadMatchResult>[
-    for (final road in roads) _matchRoad(road, work, workTitles, confirmedSeasonNumber: confirmedSeasonNumber),
+    for (final road in roads)
+      _matchRoad(road, work, workTitles, confirmedSeasonNumber: confirmedSeasonNumber, confirmedPartNumber: confirmedPartNumber),
   ]);
 }
 
@@ -301,8 +322,10 @@ StreamSearchMatch _matchSearchCandidate(
     if (raw.isEmpty) continue;
     if (BangumiTitleMatcher.isMergedTitle(raw)) continue;
     final canonical = tokens.canonicalTitle(raw);
-    seasons.addAll(tokens.workSeasons(canonical));
-    kinds.addAll(tokens.detectKinds(canonical));
+    if (i == 0) {
+      seasons.addAll(tokens.workSeasons(canonical));
+      kinds.addAll(tokens.detectKinds(canonical));
+    }
     final base = tokens.searchBaseCompact(canonical);
     if (base.isEmpty) continue;
     String? bestAlias;
@@ -350,6 +373,7 @@ StreamSearchMatch _matchSearchCandidate(
         containsOnly = true;
       }
     }
+    if (i > 0 && matchedTitleIndex == 0 && matchedStrength == 3) continue;
     if (bestAlias != null &&
         (bestStrength > matchedStrength || (bestStrength == matchedStrength && bestAliasLength > bestMatchedAliasLength))) {
       matchedTitleIndex = i;
@@ -357,6 +381,11 @@ StreamSearchMatch _matchSearchCandidate(
       matchedStrength = bestStrength;
       bestMatchedAliasLength = bestAliasLength;
     }
+  }
+  if (matchedTitleIndex != null && matchedTitleIndex != 0) {
+    final alternate = tokens.canonicalTitle(titles[matchedTitleIndex]);
+    if (seasons.isEmpty) seasons.addAll(tokens.workSeasons(alternate));
+    if (kinds.isEmpty) kinds.addAll(tokens.detectKinds(alternate));
   }
   final parsedSeason = seasons.length == 1 ? seasons.single : null;
   final parsedKind = kinds.length == 1 ? kinds.single : null;
@@ -370,7 +399,13 @@ StreamSearchMatch _matchSearchCandidate(
   if (matchedTitleIndex == null) {
     return reject(containsOnly ? StreamMatchReason.titleContainsOnly : StreamMatchReason.titleMismatch);
   }
-  if (seasons.length > 1) {
+  if (work.year != null && candidate.year != null && (work.year! - candidate.year!).abs() > 1) {
+    return reject(StreamMatchReason.yearMismatch);
+  }
+  if ([candidate.title, titles[matchedTitleIndex], ?candidate.subtitle].any(tokens.isExtra)) {
+    return reject(StreamMatchReason.kindMismatch);
+  }
+  if (seasons.length > 1 || workTitles.seasonConflict) {
     return StreamSearchMatch(
       index: index,
       tier: StreamMatchTier.ambiguousConfirm,
@@ -381,16 +416,19 @@ StreamSearchMatch _matchSearchCandidate(
       parsedKind: parsedKind,
     );
   }
-  final markers = {for (final name in titles) ...tokens.arcs(name)};
-  if (!setEquals(workTitles.markers, markers)) return reject(StreamMatchReason.segmentMismatch);
+  final matchedTitle = titles[matchedTitleIndex];
+  final markers = tokens.arcs(candidate.title);
+  if (markers.isEmpty) markers.addAll(tokens.arcs(matchedTitle));
+  final expectedMarkers = tokens.arcs(matchedAlias!);
+  if (!setEquals(expectedMarkers, markers)) return reject(StreamMatchReason.segmentMismatch);
+  final parts = tokens.workParts(candidate.title);
+  if (parts.isEmpty) parts.addAll(tokens.workParts(matchedTitle));
+  if (parts.any((n) => n != workTitles.part)) return reject(StreamMatchReason.segmentMismatch);
   final workSeason = workTitles.season;
   if (seasons.isNotEmpty) {
     if (seasons.single != workSeason) {
       return reject(StreamMatchReason.seasonMismatch);
     }
-  }
-  if (work.year != null && candidate.year != null && (work.year! - candidate.year!).abs() > 1) {
-    return reject(StreamMatchReason.yearMismatch);
   }
   if (kinds.length > 1 || (tokens.isCollection(candidate.title) && !workTitles.collection)) {
     return StreamSearchMatch(
@@ -409,6 +447,10 @@ StreamSearchMatch _matchSearchCandidate(
     if (candidateKind != null) {
       return reject(StreamMatchReason.kindMismatch);
     }
+  } else if (candidateKind == null &&
+      (expectedKind == StreamEpisodeKind.special || (expectedKind == StreamEpisodeKind.movie && work.singleFeature)) &&
+      matchedStrength == 3) {
+    // TV directories also carry labelled specials. Check the chapter below.
   } else if (candidateKind == null) {
     return StreamSearchMatch(
       index: index,
@@ -421,6 +463,18 @@ StreamSearchMatch _matchSearchCandidate(
     );
   } else if (candidateKind != expectedKind) {
     return reject(StreamMatchReason.kindMismatch);
+  }
+  if (workTitles.partConflict || (parts.isEmpty && workTitles.part != null)) {
+    return StreamSearchMatch(
+      index: index,
+      tier: StreamMatchTier.ambiguousConfirm,
+      reason: workTitles.partConflict ? StreamMatchReason.segmentConflict : StreamMatchReason.segmentUnconfirmed,
+      matchedTitleIndex: matchedTitleIndex,
+      matchedAlias: matchedAlias,
+      strength: matchedStrength * 100,
+      parsedSeasonNumber: parsedSeason,
+      parsedKind: parsedKind,
+    );
   }
   if (seasons.isEmpty && workSeason >= 2) {
     return StreamSearchMatch(
@@ -460,6 +514,7 @@ StreamRoadMatchResult _matchRoad(
   StreamEpisodeQuery work,
   _WorkTitles workTitles, {
   int? confirmedSeasonNumber,
+  int? confirmedPartNumber,
 }) {
   final expectedSeason = workTitles.season;
   final roadSeasons = tokens.parseSeasons(tokens.canonicalTitle(road.roadName));
@@ -486,6 +541,35 @@ StreamRoadMatchResult _matchRoad(
     }
     roadSeasonConflict = hasMulti || distinctSeasons.length > 1 || (hasPlain && hasWrong);
   }
+  final roadParts = tokens.workParts(road.roadName);
+  final part = workTitles.part;
+  final scopedPart = part != null && (confirmedPartNumber == part || roadParts.contains(part));
+  // A unique exact episode title can identify a merged-season number even
+  // when the subject catalogue uses absolute sorts and part-local ordinals.
+  final anchorTitles = {
+    for (final title in [?work.episodeTitle, ...work.episodeTitleAliases])
+      if (tokens.compact(title).length >= 2 && tokens.parseEpisodes(tokens.canonicalTitle(title)).numbers.isEmpty)
+        tokens.compact(title),
+  };
+  final anchors = <int>[];
+  if (part != null && anchorTitles.isNotEmpty && !work.numberingConfirmed) {
+    for (final name in road.chapterNames) {
+      final canonical = tokens.canonicalTitle(name);
+      if (!anchorTitles.contains(tokens.chapterBaseCompact(canonical))) continue;
+      final number = _unique(tokens.parseEpisodes(canonical).numbers);
+      if (number != null && number > 0) anchors.add(number);
+    }
+  }
+  final merged = work.mergedEpisodeNumber ?? (anchors.length == 1 ? anchors.single : null);
+  final scopedSpecial =
+      work.kind == StreamEpisodeKind.special &&
+      work.confirmedSpecialSort &&
+      scopedSeason != null &&
+      work.episodeNumber != null &&
+      work.episodeNumber! > 1 &&
+      road.chapterNames.any(
+        (name) => tokens.parseEpisodes(tokens.canonicalTitle(name)).numbers.contains(work.episodeNumber! - 1),
+      );
   final matches = <StreamChapterMatch>[
     for (var i = 0; i < road.chapterNames.length; i++)
       _matchChapter(
@@ -495,6 +579,9 @@ StreamRoadMatchResult _matchRoad(
         work: work,
         workTitles: workTitles,
         scopedSeason: scopedSeason,
+        scopedPart: scopedPart,
+        scopedSpecial: scopedSpecial,
+        merged: merged,
         roadSeasonConflict: roadSeasonConflict,
       ),
   ];
@@ -507,22 +594,44 @@ StreamRoadMatchResult _matchRoad(
         ?match.parsedEpisodeNumber,
   };
   // Neighbouring episodes can expose a mixed list even when one target is missing.
+  final missingAnchor =
+      part != null &&
+      part > 1 &&
+      !scopedPart &&
+      !work.numberingConfirmed &&
+      merged == null &&
+      exactMatches.isEmpty &&
+      matches.any((m) => m.reason == StreamMatchReason.segmentUnconfirmed || m.reason == StreamMatchReason.episodeNumberMismatch);
   final conflictingNumbers =
-      workTitles.season > 1 &&
-      absolute != null &&
-      relative != null &&
-      relative > 0 &&
-      absolute > relative &&
-      numbers.any((n) => n > absolute - relative && numbers.contains(n - (absolute - relative)));
-  final conflictingSeason = roadSeasons.any((n) => n != expectedSeason);
+      missingAnchor ||
+      exactMatches.map((m) => m.parsedEpisodeNumber).toSet().length > 1 ||
+      (workTitles.season > 1 &&
+          part == null &&
+          absolute != null &&
+          relative != null &&
+          relative > 0 &&
+          absolute > relative &&
+          numbers.any((n) => n > absolute - relative && numbers.contains(n - (absolute - relative))));
+  final conflictingSeason =
+      roadSeasons.any((n) => n != expectedSeason) ||
+      roadParts.any((n) => n != part) ||
+      tokens.isExtra(road.roadName) ||
+      workTitles.partConflict ||
+      (workTitles.seasonConflict && confirmedSeasonNumber == null);
   final exactCount = exactMatches.length;
-  final uniqueExactMatch = exactCount == 1 ? exactMatches.single : null;
+  final highest = exactMatches.fold<int>(0, (n, m) => m.strength > n ? m.strength : n);
+  final best = exactMatches.where((m) => m.strength == highest);
+  final targets = <Object>{
+    for (final m in best)
+      (m.chapterIndex < road.chapterTargets.length ? road.chapterTargets[m.chapterIndex] : null) ?? m.chapterIndex,
+  };
+  final uniqueExactMatch = targets.length == 1 ? best.first : null;
   final blockingAmbiguousCount = matches
       .where(
         (match) => match.tier == StreamMatchTier.ambiguousConfirm && !_isNonTargetEpisodeAmbiguity(match, work, uniqueExactMatch),
       )
       .length;
-  final tier = conflictingSeason || conflictingNumbers || blockingAmbiguousCount > 0
+  final tier = conflictingSeason || conflictingNumbers || blockingAmbiguousCount > 0 || targets.length > 1
       ? StreamMatchTier.ambiguousConfirm
       : exactCount > 0
       ? StreamMatchTier.exactAllowed
@@ -531,6 +640,7 @@ StreamRoadMatchResult _matchRoad(
     roadIndex: road.roadIndex,
     roadNumber: road.roadNumber,
     numberingConflict: conflictingNumbers,
+    selectedChapterIndex: tier == StreamMatchTier.exactAllowed ? uniqueExactMatch?.chapterIndex : null,
     roadName: road.roadName,
     tier: tier,
     matches: List<StreamChapterMatch>.unmodifiable(matches),
@@ -554,6 +664,9 @@ StreamChapterMatch _matchChapter({
   required _WorkTitles workTitles,
   int? scopedSeason,
   bool roadSeasonConflict = false,
+  required bool scopedPart,
+  required bool scopedSpecial,
+  required int? merged,
 }) {
   StreamChapterMatch make(
     StreamMatchTier tier,
@@ -627,7 +740,12 @@ StreamChapterMatch _matchChapter({
     ambiguity = StreamMatchReason.kindConflict;
   }
   final expectedKind = work.kind;
+  final parts = tokens.workParts(canonical);
+  if (parts.any((n) => n != workTitles.part)) return rejected(StreamMatchReason.segmentMismatch);
+  if (tokens.isExtra(canonical)) return rejected(StreamMatchReason.kindMismatch);
   final isSingleFeatureLabel = tokens.isSingleFeatureChapterLabel(canonical);
+  final feature = work.singleFeature && isSingleFeatureLabel && (parsedKind == null || parsedKind == StreamEpisodeKind.movie);
+  final numberedSpecial = scopedSpecial && parsedKind == null && parsedEpisode == work.episodeNumber;
   final allowSingleFeatureKind =
       (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.ova) &&
       episodes.numbers.isEmpty &&
@@ -638,10 +756,10 @@ StreamChapterMatch _matchChapter({
               tokens.movieLabel.hasMatch(canonical) &&
               !MediaTitleSanitizer.hasMovieHint(canonical)));
   if (expectedKind == StreamEpisodeKind.episode || expectedKind == StreamEpisodeKind.segment) {
-    if (parsedKind != null) {
+    if (parsedKind != null && !feature) {
       return rejected(StreamMatchReason.kindMismatch);
     }
-  } else if (parsedKind != expectedKind && !allowSingleFeatureKind) {
+  } else if (parsedKind != expectedKind && !allowSingleFeatureKind && !numberedSpecial) {
     return rejected(StreamMatchReason.kindMismatch);
   }
 
@@ -675,8 +793,22 @@ StreamChapterMatch _matchChapter({
             work.episodeNumber == 1 &&
             (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.ova) &&
             (allowSingleFeatureKind || isSingleFeatureLabel);
-        if (!allowSingleFeatureEpisode) {
+        if (!allowSingleFeatureEpisode && !feature) {
           ambiguity ??= StreamMatchReason.episodeNumberMissing;
+        }
+      } else if (workTitles.part != null && !work.numberingConfirmed) {
+        final local = parts.isNotEmpty || scopedPart;
+        if (parsedNumber != merged &&
+            parsedNumber != work.episodeNumber &&
+            !(local && parsedNumber == work.seasonEpisodeNumber)) {
+          return rejected(StreamMatchReason.episodeNumberMismatch);
+        }
+        if (!local &&
+            workTitles.part! > 1 &&
+            parsedNumber != merged &&
+            (work.seasonEpisodeNumber == null || parsedNumber == work.seasonEpisodeNumber)) {
+          if (merged != null) return rejected(StreamMatchReason.episodeNumberMismatch);
+          return ambiguous(StreamMatchReason.segmentUnconfirmed);
         }
       } else if (!_matchesEpisodeNumber(work, workTitles.season, parsedNumber)) {
         return rejected(StreamMatchReason.episodeNumberMismatch);
@@ -720,6 +852,7 @@ StreamChapterMatch _matchChapter({
   };
   final aliasForms = tokens.aliasRemovalForms(work.aliases);
   final singleFeatureLabel =
+      feature ||
       (expectedKind == StreamEpisodeKind.movie || expectedKind == StreamEpisodeKind.ova) &&
       tokens.isSingleFeatureChapterLabel(canonical);
   final remainder = singleFeatureLabel ? '' : tokens.chapterRemainderCompact(canonical, aliasForms);
@@ -754,7 +887,10 @@ StreamChapterMatch _matchChapter({
       expectedKind == StreamEpisodeKind.special ||
       expectedKind == StreamEpisodeKind.ova ||
       expectedKind == StreamEpisodeKind.recap) {
-    if (baseCompact.isNotEmpty && !workTitles.byBase.containsKey(baseCompact) && !episodeTitles.contains(baseCompact)) {
+    if (!numberedSpecial &&
+        baseCompact.isNotEmpty &&
+        !workTitles.byBase.containsKey(baseCompact) &&
+        !episodeTitles.contains(baseCompact)) {
       return rejected(StreamMatchReason.titleMismatch);
     }
   }
@@ -792,10 +928,11 @@ bool _matchesEpisodeNumber(StreamEpisodeQuery work, int season, int parsedNumber
 }
 
 final class _WorkTitles {
-  const _WorkTitles(this.byBase, this.markers, this.editions, this.season, this.collection);
+  const _WorkTitles(this.byBase, this.part, this.editions, this.season, this.collection, this.seasonConflict, this.partConflict);
   final int season;
   final bool collection;
-  final Set<String> markers;
+  final int? part;
+  final bool seasonConflict, partConflict;
   final Set<String> editions;
 
   final Map<String, String> byBase;
@@ -803,7 +940,7 @@ final class _WorkTitles {
   bool get isEmpty => byBase.isEmpty;
 }
 
-_WorkTitles _workTitles(StreamEpisodeQuery work) {
+_WorkTitles _workTitles(StreamEpisodeQuery work, [int? confirmedSeason]) {
   final aliases = work.aliases;
   final byBase = <String, String>{};
   for (final alias in aliases) {
@@ -812,23 +949,27 @@ _WorkTitles _workTitles(StreamEpisodeQuery work) {
     if (BangumiTitleMatcher.isMergedTitle(trimmed)) continue;
     final base = tokens.searchBaseCompact(tokens.canonicalTitle(trimmed));
     if (base.isEmpty) continue;
-    byBase.putIfAbsent(base, () => trimmed);
+    if (!byBase.containsKey(base) || tokens.arcs(trimmed).length > tokens.arcs(byBase[base]!).length) {
+      byBase[base] = trimmed;
+    }
     final stripped = stripStreamSeasonBaseAlias(trimmed);
     if (stripped != null) byBase.putIfAbsent(tokens.searchBaseCompact(tokens.canonicalTitle(stripped)), () => stripped);
   }
   return _WorkTitles(
     byBase,
-    {for (final alias in aliases) ...tokens.arcs(alias)},
+    work.inferredPart,
     {for (final alias in aliases) ...tokens.editions(alias)},
-    work.inferredSeason ?? 1,
+    work.inferredSeason ?? confirmedSeason ?? 1,
     aliases.any(tokens.isCollection),
+    work.seasonNumber == null && aliases.expand(tokens.extractExplicitStreamSeasonNumbers).toSet().length > 1,
+    work.partNumber == null && aliases.expand(tokens.workParts).toSet().length > 1,
   );
 }
 
 final RegExp _streamSeasonSuffixPattern = RegExp(
   r'(?:[\(（\[【]\s*)?(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*(?:季|期|部(?:分)?|クール)|'
-  r'[ⅡⅢⅣⅤⅱⅲⅳⅴ]|(?<![a-z0-9])(?:III|II|IV|V)|(?:Part|Cour)\s*0*[0-9]{1,2}|'
-  r'最[终終]季|完[结結]篇|[前后後]篇|\[\s*re\s*\]|(?<=\s)[1-9]\d?|'
+  r'[ⅡⅢⅣⅤⅱⅲⅳⅴ]|(?<![a-z0-9])(?:III|II|IV|V)|(?:Part|Cour|Vol)[._-]?\s*0*[0-9]{1,2}|'
+  r'(?<![a-z])(?:The +)?Final +Season|最[终終]季|完[结結]篇|[前后後]篇|\[\s*re\s*\]|(?<=\s)[1-9]\d?|'
   r'[Ss](?:eason)?\s*0*[0-9]{1,2}|'
   r'[0-9]{1,2}(?:st|nd|rd|th)\s+[Ss]eason)(?:\s*[\)）\]】])?\s*$',
   caseSensitive: false,

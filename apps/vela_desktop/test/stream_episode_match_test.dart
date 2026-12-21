@@ -589,8 +589,8 @@ void main() {
     expect(roads[0].matches[0].tier, StreamMatchTier.exactAllowed);
     expect(roads[0].matches[1].tier, StreamMatchTier.exactAllowed);
     expect(roads[0].matches[2].tier, StreamMatchTier.rejected);
-    expect(roads[0].tier, StreamMatchTier.exactAllowed);
-    expect(roads[0].uniqueAllowedChapterIndex, 0);
+    expect(roads[0].tier, StreamMatchTier.ambiguousConfirm);
+    expect(roads[0].uniqueAllowedChapterIndex, isNull);
 
     expect(roads[1].roadIndex, 1);
     expect(roads[1].roadNumber, 2);
@@ -803,8 +803,8 @@ void main() {
     ).single;
     expect(road.tier, StreamMatchTier.exactAllowed);
     expect(road.uniqueAllowedChapterIndex, 0);
-    expect(road.matches[1].reason, StreamMatchReason.episodeNumberMissing);
-    expect(road.matches[2].reason, StreamMatchReason.episodeNumberMissing);
+    expect(road.matches[1].reason, StreamMatchReason.kindMismatch);
+    expect(road.matches[2].reason, StreamMatchReason.kindMismatch);
     expect(road.matches[3].reason, StreamMatchReason.episodeRange);
 
     final conflict = matchStreamChapterRoads(
@@ -833,7 +833,6 @@ void main() {
       '群星物语 第二季 无修 未删减 粤语 日配 中配 完结 TV版 2025',
       '群星物语 II',
       '群星物语Ⅱ',
-      '群星物语 Part 2',
     ]) {
       final match = _oneSearch(work, StreamSearchCandidate(title: raw));
       expect(match.tier, StreamMatchTier.exactAllowed, reason: raw);

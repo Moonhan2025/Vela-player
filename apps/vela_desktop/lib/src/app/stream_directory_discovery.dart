@@ -14,6 +14,7 @@ import '../media/stream_search_query_planner.dart';
 import '../media/stream_source_probe_pool.dart';
 import '../media/webview_media_sniffer.dart';
 import 'stream_open_budget.dart';
+import 'stream_discovery/episode_tokens.dart' show workParts;
 export '../media/stream_episode_match.dart' show stripStreamSeasonBaseAlias;
 
 @immutable
@@ -714,14 +715,16 @@ int? _confirmedSearchSeason(StreamSearchMatch match, StreamEpisodeQuery work) {
   return expectedSeason == 1 ? 1 : null;
 }
 
-int? _confirmedLockedWorkSeason(StreamRuleSearchItem item, StreamEpisodeQuery work) {
-  final expectedSeason = work.inferredSeason ?? 1;
-  final explicitSeasons = extractExplicitStreamSeasonNumbers(item.name);
-  if (explicitSeasons.length > 1) return null;
-  if (explicitSeasons.length == 1 && explicitSeasons.single != expectedSeason) {
-    return null;
-  }
-  return expectedSeason;
+({int? season, bool conflict}) _confirmedLockedWorkSeason(StreamRuleSearchItem item, StreamEpisodeQuery work) {
+  final expected = work.inferredSeason;
+  final seasons = extractExplicitStreamSeasonNumbers(item.name);
+  final parts = workParts(item.name);
+  final conflict =
+      seasons.length > 1 ||
+      (expected != null && seasons.any((n) => n != expected)) ||
+      parts.length > 1 ||
+      (work.inferredPart != null && parts.any((n) => n != work.inferredPart));
+  return (season: expected ?? seasons.firstOrNull, conflict: conflict);
 }
 
 StreamProbeResult _probeFetchFailure(StreamFetchStatus status) {
@@ -803,7 +806,11 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final lockedItem = hasLockedWork ? request.manualWorkItem : null;
     final preload = lockedItem != null && (lockedItem.url != null || (lockedItem.source ?? '').trim().isNotEmpty);
     if (!preload) binding.search.start();
-    final aliases = hasLockedWork ? [lockedKeyword] : StreamSearchQueryPlanner.fromAliases(request.work.aliases);
+    final aliases = hasLockedWork
+        ? [lockedKeyword]
+        : request.work.primaryTitle == null
+        ? StreamSearchQueryPlanner.fromAliases(request.work.aliases)
+        : StreamSearchQueryPlanner.plan(title: request.work.primaryTitle!, aliases: request.work.aliases);
     if (aliases.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
     }
@@ -828,7 +835,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final paged =
         !hasLockedWork &&
         RegExp(r'@page\b|\{\s*page\s*\}').hasMatch([search.urlTemplate, search.queryTemplate, search.bodyTemplate].join(' '));
-    for (final (i, alias) in aliases.indexed) {
+    for (final (i, alias) in aliases.take(StreamSourceProbePool.defaultMaxKeywords).indexed) {
       for (var page = 1; page <= (paged && i == 0 ? 2 : 1); page++) {
         if (cancellation.isCancelled || seen.length >= 3) break;
         List<StreamRuleSearchItem> items;
@@ -851,20 +858,30 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
             return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
           }
         }
+        var qualified = hasLockedWork;
         final choices = <_SelectedWorkMatch>[];
         if (hasLockedWork) {
           if (!preload && lockedWorkIndex >= items.length) break;
           final item = items[preload ? 0 : lockedWorkIndex];
           final season = _confirmedLockedWorkSeason(item, request.work);
-          if (season == null) return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.wrongSeason());
-          choices.add(_SelectedWorkMatch(keyword: alias, index: lockedWorkIndex, item: item, confirmedSeasonNumber: season));
+          if (season.conflict) return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.wrongSeason());
+          choices.add(
+            _SelectedWorkMatch(keyword: alias, index: lockedWorkIndex, item: item, confirmedSeasonNumber: season.season),
+          );
         } else {
           final result = matchStreamSearchResults(
             work: request.work,
             candidates: items.map(streamSearchCandidate).toList(growable: false),
           );
+          qualified = result.allowedIndexes.isNotEmpty;
           final unconfirmed =
-              result.matches.where((e) => e.reason == StreamMatchReason.seasonUnconfirmed && e.strength >= 200).toList()
+              result.matches
+                  .where(
+                    (e) =>
+                        (e.reason == StreamMatchReason.seasonUnconfirmed || e.reason == StreamMatchReason.segmentUnconfirmed) &&
+                        e.strength >= 200,
+                  )
+                  .toList()
                 ..sort((a, b) => b.strength.compareTo(a.strength));
           for (final index in [...result.rankedAllowedIndexes, ...unconfirmed.map((e) => e.index)]) {
             choices.add(
@@ -876,7 +893,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
               ),
             );
           }
-          if (choices.isEmpty) remember(StreamProbeResult.business(_classifySearchFailure(result)));
+          if (!qualified) remember(StreamProbeResult.business(_classifySearchFailure(result)));
         }
         for (final choice in choices) {
           if (cancellation.isCancelled || seen.length >= 3) break;
@@ -894,7 +911,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
           if (found.match != null) return found;
           remember(found.probe);
         }
-        if (items.isNotEmpty) return StreamEpisodeProbeOutcome.failure(best);
+        if (qualified) return StreamEpisodeProbeOutcome.failure(best);
       }
     }
     return StreamEpisodeProbeOutcome.failure(best);
@@ -1035,6 +1052,10 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
           roadNumber: roads[i].number,
           roadName: roads[i].name,
           chapterNames: <String>[for (final episode in roads[i].episodes) episode.name],
+          chapterTargets: [
+            for (final chapter in roads[i].episodes)
+              chapter.url?.toString() ?? ((chapter.rawUrl ?? '').isNotEmpty ? chapter.rawUrl : null),
+          ],
         ),
     ];
     if (!cancellation.isCancelled) request.onRoads?.call(rule.document.id, List.unmodifiable(roads));
@@ -1042,6 +1063,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
       work: request.work,
       roads: chapterRoads,
       confirmedSeasonNumber: workMatch.confirmedSeasonNumber,
+      confirmedPartNumber: workParts(workMatch.item.name).firstOrNull,
     );
     final qualifying = <({int roadIndex, int episodeIndex})>[];
     for (final result in roadMatches) {

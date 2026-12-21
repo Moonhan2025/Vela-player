@@ -136,13 +136,13 @@ void main() {
            "aliases":[" Old title ",null,"Old title",""],
            "infobox":[null,{"key":" 英文名 ","value":" English title "},
              {"key":"中文名","value":"中文译名"},
-             {"key":"别名","value":["ignored",{},{"v":8},{"v":" "},
+             {"key":"别名","value":["String title",{},{"v":8},{"v":" "},
                {"v":"Old title"},{"v":"Romanized title"},{"v":"English title"}]},
              {"key":"官方网站","value":"ignored"}]}]}
         ''')),
       );
       final result = (await client.searchAnime('Anime')).single;
-      expect(result.aliases, ['Old title', 'English title', '中文译名', 'Romanized title']);
+      expect(result.aliases, ['Old title', 'English title', '中文译名', 'String title', 'Romanized title']);
     });
 
     test('chooses the first valid cover in large, medium, common, grid order', () async {

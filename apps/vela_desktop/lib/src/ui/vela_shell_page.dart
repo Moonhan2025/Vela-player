@@ -1781,9 +1781,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         storeFactory: widget.streamStoreFactory,
                         pickRuleJsonFiles: widget.streamRuleJsonPicker,
                         localBinding: _streamLocalBinding,
-                        onPlayIntent: (intent) async {
-                          await widget.controller.openStreamPlay(intent);
-                        },
+                        onPlayIntent: widget.controller.openStreamPlay,
                         onPlayLocalTarget: (target) async {
                           await widget.controller.openLogicalEpisode(
                             target.logicalEpisodeKey,

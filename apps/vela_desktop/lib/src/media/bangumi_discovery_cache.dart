@@ -9,6 +9,32 @@ import '../config/vela_data_dir.dart';
 import '../quality/network_settings.dart';
 import 'bangumi_search_client.dart';
 
+String? bangumiCoverUrl(Object? raw) {
+  if (raw is! String) return null;
+  final value = raw.trim();
+  return value.startsWith('http://lain.bgm.tv/')
+      ? value.replaceFirst('http:', 'https:')
+      : value;
+}
+
+BangumiSubjectCandidate mergeBangumiAliases(
+  BangumiSubjectCandidate latest,
+  BangumiSubjectCandidate? previous,
+) {
+  if (previous == null || previous.id != latest.id) return latest;
+  return BangumiSubjectCandidate(
+    id: latest.id,
+    name: latest.name,
+    nameCn: latest.nameCn,
+    type: latest.type,
+    episodeCount: latest.episodeCount ?? previous.episodeCount,
+    aliases: List.unmodifiable({...latest.aliases, ...previous.aliases}),
+    coverUrl: bangumiCoverUrl(latest.coverUrl ?? previous.coverUrl),
+    score: latest.score,
+    rank: latest.rank,
+  );
+}
+
 /// Disk cache snapshot for a Bangumi discovery payload.
 @immutable
 final class BangumiDiscoveryCacheEntry<T> {
@@ -132,7 +158,7 @@ final class BangumiDiscoveryCache {
           subject.type == 2 &&
           (subject.name.trim().isNotEmpty ||
               subject.nameCn.trim().isNotEmpty)) {
-        _memory[subject.id] = subject;
+        _memory[subject.id] = mergeBangumiAliases(subject, _memory[subject.id]);
       }
     }
   }
@@ -140,7 +166,11 @@ final class BangumiDiscoveryCache {
   /// Warm once per profile, including expired pages for offline display.
   Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async {
     final disk = await (_diskIndex ??= _readIndex());
-    return Map.unmodifiable({...disk, ..._memory});
+    return Map.unmodifiable({
+      ...disk,
+      for (final e in _memory.entries)
+        e.key: mergeBangumiAliases(e.value, disk[e.key]),
+    });
   }
 
   Future<Map<int, BangumiSubjectCandidate>> _readIndex() async {
@@ -159,9 +189,12 @@ final class BangumiDiscoveryCache {
         for (final item in items) {
           if (item.type != 2) continue;
           final date = dates[item.id];
-          if (date != null && !envelope.cachedAt.isAfter(date)) continue;
+          if (date != null && !envelope.cachedAt.isAfter(date)) {
+            subjects[item.id] = mergeBangumiAliases(subjects[item.id]!, item);
+            continue;
+          }
           dates[item.id] = envelope.cachedAt;
-          subjects[item.id] = item;
+          subjects[item.id] = mergeBangumiAliases(item, subjects[item.id]);
         }
       }
     } on FileSystemException {
@@ -292,9 +325,7 @@ final class BangumiDiscoveryCache {
         for (final entry in aliasesRaw)
           if (entry is String && entry.isNotEmpty) entry,
     ];
-    final coverUrl = raw['coverUrl'] is String
-        ? raw['coverUrl'] as String
-        : null;
+    final coverUrl = bangumiCoverUrl(raw['coverUrl']);
     final rawScore = raw['score'];
     final score = rawScore is num && rawScore.isFinite && rawScore > 0
         ? rawScore.toDouble()
@@ -314,13 +345,13 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  static Map<String, Object?> _encodeSubjectPage(BangumiSubjectPage page) =>
+  Map<String, Object?> _encodeSubjectPage(BangumiSubjectPage page) =>
       <String, Object?>{
         'total': page.total,
         'offset': page.offset,
         'limit': page.limit,
         'items': <Map<String, Object?>>[
-          for (final item in page.items) _encodeCandidate(item),
+          for (final item in page.items) _encodeCandidate(_memory[item.id] ?? item),
         ],
       };
 
@@ -350,7 +381,7 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  static Map<String, Object?> _encodeCalendar(BangumiCalendarResult calendar) =>
+  Map<String, Object?> _encodeCalendar(BangumiCalendarResult calendar) =>
       <String, Object?>{
         'days': <Map<String, Object?>>[
           for (final day in calendar.days)
@@ -360,7 +391,7 @@ final class BangumiDiscoveryCache {
               'weekdayEn': day.weekdayEn,
               'weekdayJa': day.weekdayJa,
               'items': <Map<String, Object?>>[
-                for (final item in day.items) _encodeCandidate(item),
+                for (final item in day.items) _encodeCandidate(_memory[item.id] ?? item),
               ],
             },
         ],

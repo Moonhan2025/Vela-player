@@ -23,7 +23,13 @@ final class StreamAddressPolicy {
 
   /// Public artwork follows global settings, independently of rule routing.
   const StreamAddressPolicy.artwork()
-    : this._(false, false, useSystemProxy: true, useGlobalRoute: true);
+    : this._(
+        false,
+        false,
+        allowTunFakeIp: true,
+        useSystemProxy: true,
+        useGlobalRoute: true,
+      );
 
   const StreamAddressPolicy.desktop({
     bool allowTunFakeIp = true,
@@ -58,7 +64,11 @@ final class StreamAddressPolicy {
   bool allowsAddress(InternetAddress address) {
     if (_loopbackTest) return isLoopbackAddress(address);
     if (isPublicAddress(address)) return true;
-    return _allowTunFakeIp && isTunFakeIpAddress(address);
+    return _allowTunFakeIp &&
+        isTunFakeIpAddress(address) &&
+        (!useGlobalRoute ||
+            address.type == InternetAddressType.IPv4 ||
+            address.rawAddress.first == 0xfd);
   }
 
   static bool isTunFakeIpAddress(InternetAddress address) {

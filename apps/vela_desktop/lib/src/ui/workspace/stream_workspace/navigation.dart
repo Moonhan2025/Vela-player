@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
-import '../../../app/stream_discovery/history_titles.dart';
 import '../../../media/bangumi_search_client.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../work_source_probe_sheet.dart';
@@ -125,12 +124,14 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     int subjectId,
     int generation,
     Completer<void> abort,
+    bool bypassCache,
   ) async {
     if (subjectId <= 0) return;
     final client = store.client;
     try {
-      final detail = await streamSubjectDetail(client,
+      final detail = await client.streamSubjectDetail(
         subjectId,
+        bypassCache: bypassCache,
         abortTrigger: abort.future,
       );
       if (!mounted ||
@@ -216,10 +217,16 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     int generation,
     Completer<void> abort, {
     String? selectedChapterKey,
+    bool bypassCache = false,
   }) async {
     try {
       clearFrameTargets();
-      final detailReady = _loadSubjectDetail(subject.id, generation, abort);
+      final detailReady = _loadSubjectDetail(
+        subject.id,
+        generation,
+        abort,
+        bypassCache,
+      );
       final localBinding = widget.localBinding;
       final previous = localBinding?.cachedCatalog(subject.id);
       final relationsReady = localBinding != null && subject.id > 0 &&
@@ -477,7 +484,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         generation: generation,
       );
     });
-    unawaited(loadWorkDetail(subject, generation, abort));
+    unawaited(loadWorkDetail(subject, generation, abort, bypassCache: true));
   }
 
   void onWorkFavoriteChanged(bool value) {

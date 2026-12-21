@@ -15,7 +15,7 @@ final class StreamSearchQueryPlan extends UnmodifiableListView<String> {
 }
 
 abstract final class StreamSearchQueryPlanner {
-  static final _decoration = RegExp(r'[\s～~☆★♪♥・：:—–「」『』]+');
+  static final _decoration = RegExp(r'[\s〜～~☆★♪♥・：:—–「」『』]+');
   static final _punctuation = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
   static final _letter = RegExp(r'\p{L}', unicode: true);
 
@@ -39,6 +39,16 @@ abstract final class StreamSearchQueryPlanner {
 
     final primary = sanitize(title);
     add(primary, 0);
+    final part = RegExp(
+      r'(?<![a-z0-9])(part|cour|vol) *[._-]? *([0-9]{1,2})$',
+      caseSensitive: false,
+    ).firstMatch(primary);
+    if (part != null) {
+      final parent = primary.substring(0, part.start).trim();
+      add('$parent ${part[1]} ${part[2]}', 1);
+      add('$parent ${part[1]}${part[2]}', 1);
+      add(parent, 1);
+    }
     final stripped =
         stripStreamSeasonBaseAlias(title) ??
         stripStreamSeasonBaseAlias(primary);
