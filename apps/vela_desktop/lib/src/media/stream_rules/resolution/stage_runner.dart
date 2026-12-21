@@ -1,4 +1,182 @@
-part of '../stream_rule_resolution.dart';
+import 'dart:async';
+import 'dart:convert';
+
+import '../../remote/auth/stream_transport.dart';
+import '../../stream_rule_adapter.dart';
+import '../../webview_media_sniffer.dart';
+import 'error_mapper.dart';
+import 'media_extractor.dart';
+import 'models.dart';
+import 'webview_bridge.dart';
+
+final class StreamRuleResolver {
+  StreamRuleResolver({
+    required this._transport,
+    required Iterable<String> approvedHosts,
+    this._adapter = const StreamRuleAdapter(),
+    Duration requestTimeout = const Duration(seconds: 8),
+    Duration leaseTtl = const Duration(seconds: 30),
+    int maxPageBytes = 2 * 1024 * 1024,
+    DateTime Function()? clock,
+    this._webViewSniffer,
+    this._webViewTimeout = const Duration(seconds: 90),
+    this._onWebViewChallengeRequired,
+  }) : _approvedHosts = _normalizeApprovedHosts(approvedHosts),
+       _requestTimeout = requestTimeout,
+       _leaseTtl = leaseTtl,
+       _maxPageBytes = maxPageBytes,
+       _clock = clock ?? DateTime.now {
+    if (requestTimeout <= Duration.zero) {
+      throw ArgumentError.value(requestTimeout, 'requestTimeout');
+    }
+    if (leaseTtl <= Duration.zero) {
+      throw ArgumentError.value(leaseTtl, 'leaseTtl');
+    }
+    if (maxPageBytes <= 0) {
+      throw ArgumentError.value(maxPageBytes, 'maxPageBytes');
+    }
+    if (_webViewTimeout <= Duration.zero) {
+      throw ArgumentError.value(_webViewTimeout, 'webViewTimeout');
+    }
+  }
+
+  factory StreamRuleResolver.forTransport(
+    StreamTransport transport, {
+    StreamRuleAdapter adapter = const StreamRuleAdapter(),
+    Duration requestTimeout = const Duration(seconds: 8),
+    Duration leaseTtl = const Duration(seconds: 30),
+    int maxPageBytes = 2 * 1024 * 1024,
+    DateTime Function()? clock,
+    StreamWebViewSniffer? webViewSniffer,
+    Duration webViewTimeout = const Duration(seconds: 90),
+    WebViewChallengeCallback? onWebViewChallengeRequired,
+  }) => StreamRuleResolver(
+    transport: StreamTransportRuleHttpClient(transport),
+    approvedHosts: transport.allowedHosts,
+    adapter: adapter,
+    requestTimeout: requestTimeout,
+    leaseTtl: leaseTtl,
+    maxPageBytes: maxPageBytes,
+    clock: clock,
+    webViewSniffer: webViewSniffer,
+    webViewTimeout: webViewTimeout,
+    onWebViewChallengeRequired: onWebViewChallengeRequired,
+  );
+
+  final StreamRuleHttpClient _transport;
+  final Set<String> _approvedHosts;
+  final StreamRuleAdapter _adapter;
+  final Duration _requestTimeout;
+  final Duration _leaseTtl;
+  final int _maxPageBytes;
+  final DateTime Function() _clock;
+  final StreamWebViewSniffer? _webViewSniffer;
+  final Duration _webViewTimeout;
+  final WebViewChallengeCallback? _onWebViewChallengeRequired;
+
+  static Set<String> _normalizeApprovedHosts(Iterable<String> hosts) {
+    final normalized = <String>{};
+    for (final raw in hosts) {
+      final host = raw.trim().toLowerCase();
+      if (host.isEmpty ||
+          host.length > 253 ||
+          host.contains('/') ||
+          host.contains('\\') ||
+          host.contains('@') ||
+          host.contains(' ') ||
+          host.endsWith('.')) {
+        throw ArgumentError.value(raw, 'approvedHosts');
+      }
+      if (!host.contains(':')) {
+        final labels = host.split('.');
+        final labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+        if (labels.any((label) => !labelPattern.hasMatch(label))) {
+          throw ArgumentError.value(raw, 'approvedHosts');
+        }
+      }
+      normalized.add(host);
+    }
+    return Set<String>.unmodifiable(normalized);
+  }
+
+  Future<StreamRuleResolutionResult> resolve({
+    required CompiledStreamRule rule,
+    required String keyword,
+    required StreamRuleWorkMatchIndex workMatchIndex,
+    required StreamRuleChapterSelection chapterSelection,
+    StreamRequestCancellation? cancellation,
+    Set<String> excludedMediaUrls = const {},
+    bool forceWebViewSniff = false,
+    StreamResolutionMode mode = StreamResolutionMode.automatic,
+    StreamResolutionTrace? onPhase,
+    StreamRuleSearchItem? preloadedWorkItem,
+    List<StreamRuleChapterRoad>? preloadedChapterRoads,
+  }) {
+    if (cancellation?.isCancelled ?? false) {
+      return Future<StreamRuleResolutionResult>.value(
+        resolutionFailure(
+          StreamRuleResolutionStatus.cancelled,
+          fetchStatus: StreamFetchStatus.cancelled,
+        ),
+      );
+    }
+    if (!rule.compatible ||
+        (!rule.playReady && !rule.requiresWebview) ||
+        !rule.stages.containsKey(StreamRuleStageKind.search) ||
+        !rule.stages.containsKey(StreamRuleStageKind.chapter)) {
+      return Future<StreamRuleResolutionResult>.value(
+        resolutionFailure(StreamRuleResolutionStatus.invalidRule),
+      );
+    }
+    final internalCancel = StreamRequestCancellation();
+    if (cancellation != null) {
+      unawaited(
+        cancellation.whenCancelled.then((_) => internalCancel.cancel()),
+      );
+    }
+    return _ResolutionRun(
+      resolver: this,
+      rule: rule,
+      keyword: keyword,
+      workMatchIndex: workMatchIndex,
+      chapterSelection: chapterSelection,
+      cancel: internalCancel,
+      excludedMediaUrls: Set.unmodifiable(excludedMediaUrls),
+      mode: forceWebViewSniff ? StreamResolutionMode.browserRecovery : mode,
+      onPhase: onPhase,
+      preloadedWorkItem: preloadedWorkItem,
+      preloadedChapterRoads: preloadedChapterRoads,
+    ).execute();
+  }
+}
+
+final RegExp _benignHtmlDoctype = RegExp(
+  r'^(?:\uFEFF)?\s*<!doctype\s+html\s*>',
+  caseSensitive: false,
+);
+
+StreamRuleTransportResponse _ruleParserResponse(
+  StreamRuleTransportResponse response,
+) {
+  final match = _benignHtmlDoctype.firstMatch(response.bodyText);
+  if (match == null) return response;
+  final body = response.bodyText;
+  return StreamRuleTransportResponse(
+    statusCode: response.statusCode,
+    bodyText: body.substring(0, match.start) + body.substring(match.end),
+    headers: response.headers,
+    finalUri: response.finalUri,
+  );
+}
+
+final class _FetchOutcome {
+  const _FetchOutcome._({this.response, this.failure});
+
+  final StreamRuleTransportResponse? response;
+  final StreamRuleResolutionResult? failure;
+
+  bool get ok => failure == null && response != null;
+}
 
 final class _ResolutionRun {
   _ResolutionRun({
@@ -22,7 +200,19 @@ final class _ResolutionRun {
   final StreamRuleChapterSelection chapterSelection;
   final StreamRequestCancellation cancel;
   final Set<String> excludedMediaUrls;
-  List<WebViewSniffResult> _alternatives = const [];
+  late final mediaValidator = MediaValidator(
+    resolver._approvedHosts,
+    excludedMediaUrls,
+  );
+  late final _bridge = ResolutionWebViewBridge(
+    rule: rule,
+    cancel: cancel,
+    excludedMediaUrls: excludedMediaUrls,
+    mediaValidator: mediaValidator,
+    webViewSniffer: resolver._webViewSniffer,
+    webViewTimeout: resolver._webViewTimeout,
+    onWebViewChallengeRequired: resolver._onWebViewChallengeRequired,
+  );
   final StreamResolutionMode mode;
   final StreamResolutionTrace? onPhase;
   final StreamRuleSearchItem? preloadedWorkItem;
@@ -31,15 +221,16 @@ final class _ResolutionRun {
   bool get _cancelled => cancel.isCancelled;
 
   bool get _canUseWebView =>
-      mode != StreamResolutionMode.staticOnly && resolver._webViewSniffer != null;
+      mode != StreamResolutionMode.staticOnly &&
+      resolver._webViewSniffer != null;
 
-  StreamRuleResolutionResult _cancelledFailure() => resolver._failure(
+  StreamRuleResolutionResult _cancelledFailure() => resolutionFailure(
     StreamRuleResolutionStatus.cancelled,
     fetchStatus: StreamFetchStatus.cancelled,
   );
 
   StreamRuleResolutionResult _failure(StreamRuleResolutionStatus status) =>
-      resolver._failure(status);
+      resolutionFailure(status);
 
   Future<StreamRuleResolutionResult> execute() async {
     final adapter = resolver._adapter;
@@ -55,7 +246,7 @@ final class _ResolutionRun {
       try {
         searchRequest = adapter.buildSearchRequest(rule, keyword: keyword);
       } on StreamRuleFormatException catch (error) {
-        return _ruleError(error);
+        return mapRuleError(error);
       } catch (_) {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
@@ -67,7 +258,7 @@ final class _ResolutionRun {
       );
       if (!searchOutcome.ok) return searchOutcome.failure!;
       final searchResponse = searchOutcome.response!;
-      final searchStatusFailure = _checkHttpStatus(searchResponse.statusCode);
+      final searchStatusFailure = checkHttpStatus(searchResponse.statusCode);
       if (searchStatusFailure != null) return searchStatusFailure;
       if (_cancelled) return _cancelledFailure();
 
@@ -78,7 +269,7 @@ final class _ResolutionRun {
           _ruleParserResponse(searchResponse),
         );
       } on StreamRuleFormatException catch (error) {
-        return _ruleError(error);
+        return mapRuleError(error);
       } catch (_) {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
@@ -105,12 +296,12 @@ final class _ResolutionRun {
             );
             if (reparsed.isNotEmpty) searchItems = reparsed;
           } on StreamRuleFormatException catch (error) {
-            return _ruleError(error);
+            return mapRuleError(error);
           } catch (_) {
             return _failure(StreamRuleResolutionStatus.parseFailed);
           }
         } else if (capturedResponse != null) {
-          return _checkHttpStatus(capturedResponse.statusCode)!;
+          return checkHttpStatus(capturedResponse.statusCode)!;
         }
       }
       if (searchItems.isEmpty) {
@@ -151,7 +342,7 @@ final class _ResolutionRun {
           keyword: keyword,
         );
       } on StreamRuleFormatException catch (error) {
-        return _ruleError(error);
+        return mapRuleError(error);
       } catch (_) {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
@@ -163,7 +354,7 @@ final class _ResolutionRun {
       );
       if (!chapterOutcome.ok) return chapterOutcome.failure!;
       final chapterResponse = chapterOutcome.response!;
-      final chapterStatusFailure = _checkHttpStatus(chapterResponse.statusCode);
+      final chapterStatusFailure = checkHttpStatus(chapterResponse.statusCode);
       if (chapterStatusFailure != null) return chapterStatusFailure;
       if (_cancelled) return _cancelledFailure();
 
@@ -173,7 +364,7 @@ final class _ResolutionRun {
           _ruleParserResponse(chapterResponse),
         );
       } on StreamRuleFormatException catch (error) {
-        return _ruleError(error);
+        return mapRuleError(error);
       } catch (_) {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
@@ -200,12 +391,12 @@ final class _ResolutionRun {
             );
             if (reparsed.isNotEmpty) roads = reparsed;
           } on StreamRuleFormatException catch (error) {
-            return _ruleError(error);
+            return mapRuleError(error);
           } catch (_) {
             return _failure(StreamRuleResolutionStatus.parseFailed);
           }
         } else if (capturedResponse != null) {
-          return _checkHttpStatus(capturedResponse.statusCode)!;
+          return checkHttpStatus(capturedResponse.statusCode)!;
         }
       }
     }
@@ -244,7 +435,7 @@ final class _ResolutionRun {
           );
         }
       } on StreamRuleFormatException catch (error) {
-        return _ruleError(error);
+        return mapRuleError(error);
       } catch (_) {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
@@ -275,14 +466,14 @@ final class _ResolutionRun {
     final invalid = _validateOutbound(pageRequest);
     if (invalid != null) return invalid;
     StreamRuleTransportResponse? pageResponse;
-    _MediaCandidate? media;
-    var mediaHeaders = _mediaGrantHeaders();
+    MediaCandidate? media;
+    var mediaHeaders = _bridge.mediaGrantHeaders();
 
     Future<StreamRuleResolutionResult?> staticPage() async {
       final outcome = await _fetch(pageRequest);
       if (!outcome.ok) return outcome.failure!;
       pageResponse = outcome.response!;
-      final httpError = _checkHttpStatus(pageResponse!.statusCode);
+      final httpError = checkHttpStatus(pageResponse!.statusCode);
       if (httpError != null) return httpError;
       if (_cancelled) return _cancelledFailure();
       var sawUnsafe = false;
@@ -295,17 +486,20 @@ final class _ResolutionRun {
             _ruleParserResponse(pageBody),
           );
         } on StreamRuleFormatException catch (error) {
-          return _ruleError(error);
+          return mapRuleError(error);
         } catch (_) {
           return _failure(StreamRuleResolutionStatus.parseFailed);
         }
         if (lines.isNotEmpty) {
-          final baseUri = _mediaBaseUri(pageBody, pageRequest.uri);
+          final baseUri = mediaValidator.mediaBaseUri(
+            pageBody,
+            pageRequest.uri,
+          );
           if (baseUri == null) {
             return _failure(StreamRuleResolutionStatus.unsafeMedia);
           } else {
             for (final line in lines) {
-              final validation = _validateMediaUri(
+              final validation = mediaValidator.validateMediaUri(
                 line.url.toString(),
                 baseUri: baseUri,
                 declaredType: null,
@@ -322,32 +516,35 @@ final class _ResolutionRun {
         final pageBody = pageResponse!;
         final bodyBytes = utf8.encode(pageBody.bodyText).length;
         if (bodyBytes > resolver._maxPageBytes) {
-          return resolver._failure(
+          return resolutionFailure(
             StreamRuleResolutionStatus.transportFailure,
             fetchStatus: StreamFetchStatus.responseTooLarge,
           );
         }
-        final challenge = _looksLikeChallenge(
+        final challenge = streamRuleLooksLikeChallenge(
           pageBody.headers,
           pageBody.bodyText,
         );
         if (challenge) {
-          return resolver._failure(
+          return resolutionFailure(
             StreamRuleResolutionStatus.challengeDetected,
             diagnosticCode: 'challenge_detected',
           );
         }
-        final staticTags = _extractStaticMediaTags(pageBody.bodyText);
+        final staticTags = extractStaticMediaTags(pageBody.bodyText);
         final direct = adapter.preferDirectMedia
             ? adapter.directMediaUri(pageBody, baseUri: pageRequest.uri)
             : null;
         final tags = [
-          if (direct != null) _StaticMediaTag(src: direct.toString()),
+          if (direct != null) StaticMediaTag(src: direct.toString()),
           ...staticTags,
-          ..._extractInlinePlayerMediaUrls(pageBody.bodyText),
+          ...extractInlinePlayerMediaUrls(pageBody.bodyText),
         ];
         if (tags.isNotEmpty) {
-          final baseUri = _mediaBaseUri(pageBody, pageRequest.uri);
+          final baseUri = mediaValidator.mediaBaseUri(
+            pageBody,
+            pageRequest.uri,
+          );
           if (baseUri == null) {
             return _failure(StreamRuleResolutionStatus.unsafeMedia);
           } else {
@@ -361,7 +558,7 @@ final class _ResolutionRun {
                 sawUnsafe = true;
                 continue;
               }
-              final validation = _validateMediaUri(
+              final validation = mediaValidator.validateMediaUri(
                 tag.src,
                 baseUri: baseUri,
                 declaredType: tag.type,
@@ -371,16 +568,18 @@ final class _ResolutionRun {
                 if (media == null) {
                   media = candidate;
                 } else if (candidate.uri != media!.uri &&
-                    !_alternatives.any((e) => e.mediaUri == candidate.uri)) {
-                  _alternatives = [
-                    ..._alternatives,
+                    !_bridge.alternatives.any(
+                      (e) => e.mediaUri == candidate.uri,
+                    )) {
+                  _bridge.alternatives = [
+                    ..._bridge.alternatives,
                     WebViewSniffResult.found(
                       mediaUrl: candidate.uri.toString(),
                       mediaKind: candidate.kind,
                       headers: mediaHeaders,
                     ),
                   ];
-                  if (_alternatives.length >= 11) break;
+                  if (_bridge.alternatives.length >= 11) break;
                 }
               }
               if (validation.unsafe) sawUnsafe = true;
@@ -415,7 +614,7 @@ final class _ResolutionRun {
     }
     if (_cancelled) return _cancelledFailure();
     if (media == null) {
-      final sniffed = await _sniffWebView(
+      final sniffed = await _bridge.sniffWebView(
         _pageUriForSniff(pageResponse, pageRequest),
       );
       final failure = sniffed.failure;
@@ -433,9 +632,9 @@ final class _ResolutionRun {
     final candidate = media;
     if (candidate == null) return _failure(StreamRuleResolutionStatus.noMedia);
     final now = resolver._clock();
-    final lease = StreamRuleMediaLease._(
+    return resolutionSuccess(
       mediaUri: candidate.uri,
-      alternatives: List.unmodifiable(_alternatives),
+      alternatives: List.unmodifiable(_bridge.alternatives),
       kind: candidate.kind,
       workName: selected.name,
       roadName: road.name.trim().isEmpty
@@ -446,14 +645,10 @@ final class _ResolutionRun {
       createdAt: now,
       expiresAt: now.add(resolver._leaseTtl),
       clock: resolver._clock,
-    );
-    return StreamRuleResolutionResult._(
-      status: StreamRuleResolutionStatus.ok,
-      safeMessage: StreamRuleResolutionStatus.ok.safeMessage,
-      lease: lease,
       afterLeaseRejection: switch (mode) {
         StreamResolutionMode.staticOnly => StreamResolutionMode.automatic,
-        StreamResolutionMode.automatic when replayable && rule.requiresWebview =>
+        StreamResolutionMode.automatic
+            when replayable && rule.requiresWebview =>
           StreamResolutionMode.browserRecovery,
         _ => null,
       },
@@ -486,7 +681,7 @@ final class _ResolutionRun {
     );
     if (capture.ok) return _FetchOutcome._(response: capture.response!);
     return _FetchOutcome._(
-      failure: resolver._failure(
+      failure: resolutionFailure(
         capture.status ?? StreamRuleResolutionStatus.transportFailure,
         fetchStatus: capture.fetchStatus,
         diagnosticCode: capture.diagnosticCode,
@@ -529,7 +724,7 @@ final class _ResolutionRun {
       if (_isWebViewFallbackHttpStatus(response.statusCode)) {
         return true;
       }
-      return _looksLikeChallenge(response.headers, response.bodyText);
+      return streamRuleLooksLikeChallenge(response.headers, response.bodyText);
     }
     final failure = outcome.failure;
     return failure != null &&
@@ -556,299 +751,6 @@ final class _ResolutionRun {
     return request.uri;
   }
 
-  Future<_WebViewSniffOutcome> _sniffWebView(Uri pageUri) async {
-    if (_cancelled) {
-      return _WebViewSniffOutcome.failure(_cancelledFailure());
-    }
-    final sniffer = resolver._webViewSniffer!;
-    final sessionId = resolver._nextWebViewSessionId(rule);
-    final request = WebViewSniffRequest(
-      sessionId: sessionId,
-      url: pageUri,
-      excludedUrls: excludedMediaUrls,
-      headers: _mediaGrantHeaders(),
-      timeoutMs: resolver._webViewTimeout.inMilliseconds,
-      interactiveChallengeAllowed: true,
-    );
-    final completer = Completer<_WebViewSniffOutcome>();
-    StreamSubscription<WebViewChallengeEvent>? challengeSubscription;
-    StreamSubscription<String>? closedSubscription;
-    Timer? timeoutTimer;
-
-    void disposeListeners() {
-      final challenge = challengeSubscription;
-      final closed = closedSubscription;
-      challengeSubscription = null;
-      closedSubscription = null;
-      if (challenge != null) unawaited(challenge.cancel());
-      if (closed != null) unawaited(closed.cancel());
-      timeoutTimer?.cancel();
-      timeoutTimer = null;
-    }
-
-    void cancelRemote() {
-      unawaited(_cancelSniffSession(sniffer, sessionId));
-    }
-
-    void completeWith(_WebViewSniffOutcome outcome) {
-      if (completer.isCompleted) return;
-      disposeListeners();
-      completer.complete(outcome);
-    }
-
-    challengeSubscription = sniffer.challengeRequired.listen((event) {
-      if (event.sessionId != sessionId || completer.isCompleted) return;
-      final callback = resolver._onWebViewChallengeRequired;
-      if (callback != null) {
-        unawaited(_invokeChallengeCallback(callback, event));
-      } else {
-        unawaited(_showSniffChallenge(sniffer, sessionId));
-      }
-    }, onError: (Object _) {});
-    closedSubscription = sniffer.challengeWindowClosed.listen((
-      closedSessionId,
-    ) {
-      if (closedSessionId != sessionId || completer.isCompleted) return;
-      cancelRemote();
-      completeWith(
-        _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.cancelled,
-            fetchStatus: StreamFetchStatus.cancelled,
-            diagnosticCode: 'challenge_window_closed',
-          ),
-        ),
-      );
-    }, onError: (Object _) {});
-    if (sniffer is! BudgetedWebViewSniffer) {
-      timeoutTimer = Timer(resolver._webViewTimeout, () {
-        if (completer.isCompleted) return;
-        cancelRemote();
-        completeWith(
-          _WebViewSniffOutcome.failure(
-            resolver._failure(
-              StreamRuleResolutionStatus.timeout,
-              fetchStatus: StreamFetchStatus.timeout,
-              diagnosticCode: 'webview_timeout',
-            ),
-          ),
-        );
-      });
-    }
-    unawaited(
-      cancel.whenCancelled.then((_) {
-        if (completer.isCompleted) return;
-        cancelRemote();
-        completeWith(_WebViewSniffOutcome.failure(_cancelledFailure()));
-      }),
-    );
-    unawaited(() async {
-      try {
-        final result = await sniffer.sniff(request);
-        if (completer.isCompleted) return;
-        if (_cancelled) {
-          cancelRemote();
-          completeWith(_WebViewSniffOutcome.failure(_cancelledFailure()));
-          return;
-        }
-        final outcome = _mapSniffResult(result, pageUri);
-        if (!outcome.ok) cancelRemote();
-        completeWith(outcome);
-      } catch (_) {
-        if (completer.isCompleted) return;
-        cancelRemote();
-        completeWith(
-          _WebViewSniffOutcome.failure(
-            resolver._failure(
-              StreamRuleResolutionStatus.browserFailure,
-              diagnosticCode: 'webview_sniff_failed',
-            ),
-          ),
-        );
-      }
-    }());
-    return completer.future;
-  }
-
-  _WebViewSniffOutcome _mapSniffResult(WebViewSniffResult result, Uri pageUri) {
-    if (result.found) {
-      final choices = <WebViewSniffResult>[];
-      var unsafe = false;
-      for (final option in [result, ...result.alternatives.take(11)]) {
-        final raw = option.mediaUrl;
-        final kind = option.mediaKind;
-        if (raw == null || kind == null) continue;
-        final validation = _validateMediaUri(
-          raw,
-          baseUri: pageUri,
-          declaredType: kind == StreamMediaKind.hls
-              ? 'application/vnd.apple.mpegurl'
-              : 'video/mp4',
-          allowMismatchedExtension: true,
-        );
-        final media = validation.candidate;
-        if (media == null) {
-          unsafe = unsafe || validation.unsafe;
-          continue;
-        }
-        choices.add(
-          WebViewSniffResult.found(
-            mediaUrl: media.uri.toString(),
-            mediaKind: media.kind,
-            headers: _mergeMediaHeaders(option.headers),
-          ),
-        );
-      }
-      if (choices.isEmpty) {
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            unsafe
-                ? StreamRuleResolutionStatus.unsafeMedia
-                : StreamRuleResolutionStatus.noMedia,
-            diagnosticCode: 'webview_invalid_media_url',
-          ),
-        );
-      }
-      _alternatives = List.unmodifiable(choices.skip(1));
-      final first = choices.first;
-      return _WebViewSniffOutcome.success(
-        _MediaCandidate(uri: first.mediaUri!, kind: first.mediaKind!),
-        first.headers,
-      );
-    }
-    final code = result.errorCode ?? 'no_media';
-    switch (code) {
-      case 'cancelled':
-        return _WebViewSniffOutcome.failure(_cancelledFailure());
-      case 'timeout':
-        final depth = result.iframeDepth;
-        final timeoutCode = depth != null && depth > 0
-            ? 'webview_timeout:iframe:$depth'
-            : 'webview_timeout';
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.timeout,
-            fetchStatus: StreamFetchStatus.timeout,
-            diagnosticCode: timeoutCode,
-          ),
-        );
-      case 'challenge_detected':
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.challengeDetected,
-            diagnosticCode: 'challenge_detected',
-          ),
-        );
-      case 'site_blocked':
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.siteBlocked,
-            diagnosticCode: 'site_blocked',
-          ),
-        );
-      case 'challenge_window_closed':
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.cancelled,
-            fetchStatus: StreamFetchStatus.cancelled,
-            diagnosticCode: 'challenge_window_closed',
-          ),
-        );
-      case kWebViewRuntimeMissingErrorCode:
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.browserFailure,
-            diagnosticCode: kWebViewRuntimeMissingErrorCode,
-          ),
-        );
-      case 'no_media':
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.noMedia,
-            diagnosticCode: 'webview_no_media',
-          ),
-        );
-      case 'invalid_media_url':
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.unsafeMedia,
-            diagnosticCode: 'webview_invalid_media_url',
-          ),
-        );
-      default:
-        return _WebViewSniffOutcome.failure(
-          resolver._failure(
-            StreamRuleResolutionStatus.browserFailure,
-            diagnosticCode: code,
-          ),
-        );
-    }
-  }
-
-  Future<void> _invokeChallengeCallback(
-    WebViewChallengeCallback callback,
-    WebViewChallengeEvent event,
-  ) async {
-    try {
-      await callback(event);
-    } catch (_) {}
-  }
-
-  Future<void> _showSniffChallenge(
-    StreamWebViewSniffer sniffer,
-    String sessionId,
-  ) async {
-    try {
-      await sniffer.showChallengeWindow(sessionId);
-    } catch (_) {}
-  }
-
-  Future<void> _cancelSniffSession(
-    StreamWebViewSniffer sniffer,
-    String sessionId,
-  ) async {
-    try {
-      await sniffer.cancelSession(sessionId);
-    } catch (_) {}
-  }
-
-  Map<String, String> _mergeMediaHeaders(Map<String, String> sniffHeaders) {
-    final merged = Map<String, String>.from(_mediaGrantHeaders());
-    for (final entry in safeWebViewResponseHeaders(sniffHeaders).entries) {
-      if (entry.key.toLowerCase() == 'cookie') {
-        merged['Cookie'] = entry.value;
-        continue;
-      }
-      try {
-        StreamRuleSafety.validateHeader(entry.key, entry.value);
-      } on StreamRuleFormatException {
-        continue;
-      }
-      merged[entry.key] = entry.value;
-    }
-    return Map<String, String>.unmodifiable(merged);
-  }
-
-  Map<String, String> _mediaGrantHeaders() {
-    String? referer;
-    String? userAgent;
-    for (final stage in rule.stages.values) {
-      for (final entry in stage.headers.entries) {
-        final lower = entry.key.toLowerCase();
-        if (lower == 'referer' && referer == null) referer = entry.value;
-        if (lower == 'user-agent' && userAgent == null) userAgent = entry.value;
-      }
-    }
-    final headers = <String, String>{};
-    if (referer != null && referer.trim().isNotEmpty) {
-      headers['Referer'] = referer;
-    }
-    if (userAgent != null && userAgent.trim().isNotEmpty) {
-      headers['User-Agent'] = userAgent;
-    }
-    return Map<String, String>.unmodifiable(headers);
-  }
-
   Map<String, String> _playVariables(
     StreamRuleSearchItem selected,
     StreamRuleChapterRoad road,
@@ -868,30 +770,11 @@ final class _ResolutionRun {
     };
   }
 
-  StreamRuleResolutionResult _ruleError(StreamRuleFormatException error) {
-    final code = error.code;
-    final status = switch (code) {
-      'challenge_detected' => StreamRuleResolutionStatus.challengeDetected,
-      'http_status' => StreamRuleResolutionStatus.httpError,
-      'stage_not_compiled' => StreamRuleResolutionStatus.invalidRule,
-      _ => StreamRuleResolutionStatus.parseFailed,
-    };
-    return resolver._failure(status, diagnosticCode: code);
-  }
-
-  StreamRuleResolutionResult? _checkHttpStatus(int statusCode) {
-    if (statusCode >= 200 && statusCode < 300) return null;
-    return resolver._failure(
-      StreamRuleResolutionStatus.httpError,
-      httpStatusCode: statusCode,
-    );
-  }
-
   StreamRuleResolutionResult? _validateOutbound(
     StreamRuleTransportRequest request,
   ) {
     if (request.method != 'GET' && request.method != 'POST') {
-      return resolver._failure(
+      return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
         fetchStatus: StreamFetchStatus.invalidRequest,
       );
@@ -899,7 +782,7 @@ final class _ResolutionRun {
     final uri = request.uri;
     final scheme = uri.scheme.toLowerCase();
     if (scheme != 'http' && scheme != 'https') {
-      return resolver._failure(
+      return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
         fetchStatus: StreamFetchStatus.schemeNotAllowed,
       );
@@ -907,14 +790,14 @@ final class _ResolutionRun {
     if (!StreamRuleUrlGuard.isSafeUri(uri) ||
         uri.hasFragment ||
         uri.userInfo.isNotEmpty) {
-      return resolver._failure(
+      return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
         fetchStatus: StreamFetchStatus.invalidRequest,
       );
     }
     final host = uri.host.toLowerCase();
     if (host.endsWith('.') || !resolver._approvedHosts.contains(host)) {
-      return resolver._failure(
+      return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
         fetchStatus: StreamFetchStatus.hostNotAllowed,
       );
@@ -923,7 +806,7 @@ final class _ResolutionRun {
       try {
         StreamRuleSafety.validateHeader(entry.key, entry.value);
       } on StreamRuleFormatException {
-        return resolver._failure(
+        return resolutionFailure(
           StreamRuleResolutionStatus.transportFailure,
           fetchStatus: StreamFetchStatus.blockedHeader,
         );
@@ -949,7 +832,7 @@ final class _ResolutionRun {
       if (completer.isCompleted) return;
       completer.complete(
         _FetchOutcome._(
-          failure: resolver._failure(
+          failure: resolutionFailure(
             StreamRuleResolutionStatus.timeout,
             fetchStatus: StreamFetchStatus.timeout,
           ),
@@ -978,7 +861,7 @@ final class _ResolutionRun {
         timer.cancel();
         completer.complete(
           _FetchOutcome._(
-            failure: resolver._failure(
+            failure: resolutionFailure(
               StreamRuleResolutionStatus.transportFailure,
               fetchStatus: StreamFetchStatus.protocolError,
             ),
@@ -1000,7 +883,7 @@ final class _ResolutionRun {
               !{'http', 'https'}.contains(uri.scheme) ||
               !resolver._approvedHosts.contains(uri.host.toLowerCase()))) {
         return _FetchOutcome._(
-          failure: resolver._failure(
+          failure: resolutionFailure(
             StreamRuleResolutionStatus.unsafeMedia,
             fetchStatus: StreamFetchStatus.blockedRedirect,
           ),
@@ -1016,99 +899,11 @@ final class _ResolutionRun {
       _ => StreamRuleResolutionStatus.transportFailure,
     };
     return _FetchOutcome._(
-      failure: resolver._failure(
+      failure: resolutionFailure(
         status,
         fetchStatus: fetchStatus,
         httpStatusCode: result.statusCode,
       ),
     );
-  }
-
-  bool _isApprovedUri(Uri uri) {
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') return false;
-    if (uri.hasFragment || uri.userInfo.isNotEmpty) return false;
-    if (!StreamRuleUrlGuard.isSafeUri(uri)) return false;
-    final host = uri.host.toLowerCase();
-    if (host.endsWith('.') || !resolver._approvedHosts.contains(host)) {
-      return false;
-    }
-    final raw = uri.toString();
-    if (StreamRuleSafety.containsSecretValue(raw) ||
-        StreamRuleSafety.containsDangerousValue(raw)) {
-      return false;
-    }
-    return true;
-  }
-
-  bool _isPublicMediaUri(Uri uri) {
-    final scheme = uri.scheme.toLowerCase();
-    if ((scheme != 'http' && scheme != 'https') ||
-        uri.host.isEmpty ||
-        uri.hasFragment ||
-        uri.userInfo.isNotEmpty) {
-      return false;
-    }
-    final host = uri.host.toLowerCase();
-    if (host.endsWith('.') ||
-        host == 'localhost' ||
-        host.endsWith('.localhost')) {
-      return false;
-    }
-    final literal = InternetAddress.tryParse(host);
-    if (literal != null) {
-      if (!StreamAddressPolicy.isPublicAddress(literal)) return false;
-    } else {
-      if (host.contains(':')) return false;
-      final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
-      if (host.length > 253 ||
-          host.split('.').any((part) => !label.hasMatch(part))) {
-        return false;
-      }
-    }
-    if (!StreamRuleUrlGuard.isSafeUri(uri)) return false;
-    final raw = uri.toString();
-    if (StreamRuleSafety.containsSecretValue(raw.split("?").first) ||
-        StreamRuleSafety.containsDangerousValue(raw)) {
-      return false;
-    }
-    return true;
-  }
-
-  Uri? _mediaBaseUri(StreamRuleTransportResponse response, Uri requestUri) {
-    final finalUri = response.finalUri;
-    if (finalUri != null) {
-      return _isApprovedUri(finalUri) ? finalUri : null;
-    }
-    return _isApprovedUri(requestUri) ? requestUri : null;
-  }
-
-  _MediaValidation _validateMediaUri(
-    String raw, {
-    required Uri baseUri,
-    required String? declaredType,
-    bool allowMismatchedExtension = false,
-  }) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return const _MediaValidation.unsafe();
-    final Uri resolved;
-    try {
-      resolved = StreamRuleUrlGuard.resolveMediaUrl(trimmed, baseUri: baseUri);
-    } on StreamRuleFormatException {
-      return const _MediaValidation.unsafe();
-    }
-    if (excludedMediaUrls.contains(resolved.toString())) {
-      return const _MediaValidation.unsupported();
-    }
-    if (!_isPublicMediaUri(resolved)) {
-      return const _MediaValidation.unsafe();
-    }
-    final kind = _mediaKindFor(
-      resolved,
-      declaredType,
-      allowMismatchedExtension: allowMismatchedExtension,
-    );
-    if (kind == null) return const _MediaValidation.unsupported();
-    return _MediaValidation.valid(_MediaCandidate(uri: resolved, kind: kind));
   }
 }

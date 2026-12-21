@@ -1,19 +1,35 @@
-part of '../stream_rule_resolution.dart';
+import 'dart:convert';
+import 'dart:io';
 
-bool streamRuleLooksLikeChallenge(Map<String, String> headers, String body) =>
-    _looksLikeChallenge(headers, body);
+import '../../remote/auth/stream_transport.dart';
+import '../../stream_rule_adapter.dart';
 
-bool _looksLikeChallenge(Map<String, String> headers, String body) {
-  for (final entry in headers.entries) {
-    final name = entry.key.toLowerCase();
-    final value = entry.value.toLowerCase();
-    if ((name == 'cf-mitigated' || name == 'x-challenge') &&
-        value.contains('challenge')) {
-      return true;
-    }
-  }
-  final lower = body.toLowerCase();
-  return _challengeMarkers.any((marker) => lower.contains(marker));
+final class MediaCandidate {
+  const MediaCandidate({required this.uri, required this.kind});
+
+  final Uri uri;
+  final StreamMediaKind kind;
+}
+
+final class MediaValidation {
+  const MediaValidation._({this.candidate, this.unsafe = false});
+
+  const MediaValidation.valid(MediaCandidate candidate)
+    : this._(candidate: candidate);
+
+  const MediaValidation.unsupported() : this._();
+
+  const MediaValidation.unsafe() : this._(unsafe: true);
+
+  final MediaCandidate? candidate;
+  final bool unsafe;
+}
+
+final class StaticMediaTag {
+  const StaticMediaTag({required this.src, this.type});
+
+  final String src;
+  final String? type;
 }
 
 StreamMediaKind? _mediaKindFor(
@@ -62,8 +78,8 @@ bool _hasDisallowedExtension(String path) {
   return dot < segment.length - 1;
 }
 
-List<_StaticMediaTag> _extractStaticMediaTags(String body) {
-  final tags = <_StaticMediaTag>[];
+List<StaticMediaTag> extractStaticMediaTags(String body) {
+  final tags = <StaticMediaTag>[];
   final lower = body.toLowerCase();
   final length = body.length;
   var index = 0;
@@ -125,7 +141,7 @@ List<_StaticMediaTag> _extractStaticMediaTags(String body) {
           ? attrs['src']
           : attrs['data-src'];
       if (src != null && src.trim().isNotEmpty) {
-        tags.add(_StaticMediaTag(src: src.trim(), type: attrs['type']?.trim()));
+        tags.add(StaticMediaTag(src: src.trim(), type: attrs['type']?.trim()));
       }
     }
     if (!closing && name == 'iframe') {
@@ -138,13 +154,13 @@ List<_StaticMediaTag> _extractStaticMediaTags(String body) {
             for (final value in values) {
               final candidate = value.trim();
               if (candidate.isNotEmpty && _looksLikeMediaReference(candidate)) {
-                tags.add(_StaticMediaTag(src: candidate));
+                tags.add(StaticMediaTag(src: candidate));
               }
             }
           }
         }
         if (_looksLikeMediaReference(src)) {
-          tags.add(_StaticMediaTag(src: src));
+          tags.add(StaticMediaTag(src: src));
         }
       }
     }
@@ -160,7 +176,7 @@ List<_StaticMediaTag> _extractStaticMediaTags(String body) {
       if (tags.length >= 64) break;
       final candidate = match.group(0)!.replaceAll(r'\/', '/');
       if (_looksLikeMediaReference(candidate)) {
-        tags.add(_StaticMediaTag(src: candidate));
+        tags.add(StaticMediaTag(src: candidate));
       }
     }
   }
@@ -171,9 +187,9 @@ final RegExp _playerAaaaPattern = RegExp(
   r'player_aaaa\s*=\s*(\{[^<]{1,8192}\})',
 );
 
-List<_StaticMediaTag> _extractInlinePlayerMediaUrls(String body) {
-  if (!body.contains('player_aaaa')) return const <_StaticMediaTag>[];
-  final tags = <_StaticMediaTag>[];
+List<StaticMediaTag> extractInlinePlayerMediaUrls(String body) {
+  if (!body.contains('player_aaaa')) return const <StaticMediaTag>[];
+  final tags = <StaticMediaTag>[];
   for (final match in _playerAaaaPattern.allMatches(body)) {
     if (tags.length >= 16) break;
     final jsonText = match.group(1);
@@ -218,7 +234,7 @@ List<_StaticMediaTag> _extractInlinePlayerMediaUrls(String body) {
       continue;
     }
     if (candidate.isEmpty || !_looksLikeMediaReference(candidate)) continue;
-    tags.add(_StaticMediaTag(src: candidate));
+    tags.add(StaticMediaTag(src: candidate));
   }
   return tags;
 }
@@ -352,4 +368,99 @@ String? _safeEntityChar(int? code) {
     return null;
   }
   return String.fromCharCode(code);
+}
+
+final class MediaValidator {
+  MediaValidator(this.approvedHosts, this.excludedMediaUrls);
+
+  final Set<String> approvedHosts;
+  final Set<String> excludedMediaUrls;
+
+  bool _isApprovedUri(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+    if (uri.hasFragment || uri.userInfo.isNotEmpty) return false;
+    if (!StreamRuleUrlGuard.isSafeUri(uri)) return false;
+    final host = uri.host.toLowerCase();
+    if (host.endsWith('.') || !approvedHosts.contains(host)) {
+      return false;
+    }
+    final raw = uri.toString();
+    if (StreamRuleSafety.containsSecretValue(raw) ||
+        StreamRuleSafety.containsDangerousValue(raw)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _isPublicMediaUri(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.hasFragment ||
+        uri.userInfo.isNotEmpty) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host.endsWith('.') ||
+        host == 'localhost' ||
+        host.endsWith('.localhost')) {
+      return false;
+    }
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      if (!StreamAddressPolicy.isPublicAddress(literal)) return false;
+    } else {
+      if (host.contains(':')) return false;
+      final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+      if (host.length > 253 ||
+          host.split('.').any((part) => !label.hasMatch(part))) {
+        return false;
+      }
+    }
+    if (!StreamRuleUrlGuard.isSafeUri(uri)) return false;
+    final raw = uri.toString();
+    if (StreamRuleSafety.containsSecretValue(raw.split("?").first) ||
+        StreamRuleSafety.containsDangerousValue(raw)) {
+      return false;
+    }
+    return true;
+  }
+
+  Uri? mediaBaseUri(StreamRuleTransportResponse response, Uri requestUri) {
+    final finalUri = response.finalUri;
+    if (finalUri != null) {
+      return _isApprovedUri(finalUri) ? finalUri : null;
+    }
+    return _isApprovedUri(requestUri) ? requestUri : null;
+  }
+
+  MediaValidation validateMediaUri(
+    String raw, {
+    required Uri baseUri,
+    required String? declaredType,
+    bool allowMismatchedExtension = false,
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const MediaValidation.unsafe();
+    final Uri resolved;
+    try {
+      resolved = StreamRuleUrlGuard.resolveMediaUrl(trimmed, baseUri: baseUri);
+    } on StreamRuleFormatException {
+      return const MediaValidation.unsafe();
+    }
+    if (excludedMediaUrls.contains(resolved.toString())) {
+      return const MediaValidation.unsupported();
+    }
+    if (!_isPublicMediaUri(resolved)) {
+      return const MediaValidation.unsafe();
+    }
+    final kind = _mediaKindFor(
+      resolved,
+      declaredType,
+      allowMismatchedExtension: allowMismatchedExtension,
+    );
+    if (kind == null) return const MediaValidation.unsupported();
+    return MediaValidation.valid(MediaCandidate(uri: resolved, kind: kind));
+  }
 }
