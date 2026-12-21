@@ -1,16 +1,68 @@
-part of '../../media/stream_episode_match.dart';
+import 'package:vela_core/vela_core.dart';
+
+enum StreamEpisodeKind { episode, movie, special, ova, recap, segment }
+
+enum StreamSegmentPart { none, first, middle, last }
 
 final RegExp _sxeSeason = RegExp(r'(?<![a-z0-9])s(\d{1,2})\s*e(\d{1,4})(?![0-9])', caseSensitive: false);
 final RegExp _seasonPrefix = RegExp(r'(?<![a-z0-9])s(?:eason)?\s*[._-]?\s*(\d{1,2})(?![0-9a-z])', caseSensitive: false);
 final RegExp _ordinalSeason = RegExp(r'(?<![0-9])(\d{1,2})\s*(?:st|nd|rd|th)\s+season(?![a-z])', caseSensitive: false);
 final RegExp _chineseSeason = RegExp(r'第\s*([0-9]{1,2}|[零〇一二两兩三四五六七八九十百]+)\s*(?:季|期|部(?!分))');
 final RegExp _arabicPeriodSeason = RegExp(r'(?<![0-9])([0-9]{1,2})\s*期');
-final RegExp _romanTwoSeason = RegExp(r'(?:(?<![a-z])ii(?![a-z])|[Ⅱⅱ])');
-final RegExp _partSeason = RegExp(r'(?<![a-z0-9])part\s*[._-]?\s*([0-9]{1,2})(?![0-9])', caseSensitive: false);
-final RegExp _specialMarker = RegExp(r'(?<![a-z])(?:sp|specials?)(?=$|[^a-z])|特别篇|特別篇|特别编|番外篇|番外|小剧场|小劇場|特典', caseSensitive: false);
+final _romanSeason = RegExp(r'(?<![a-z0-9])(?:iii|ii|iv|v)(?![a-z0-9])');
+final _bareSeason = RegExp(r'\s+([1-9]\d?)$');
+final _cour = RegExp(r'第\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]+)\s*(?:部分|クール)');
+final _arc = RegExp(r'最终季|完结篇|前篇|后篇|\[\s*re\s*\]');
+final _edition = RegExp(r'国配|粤配|中配|台配|国语|粤语|解说|预告|(?<![a-z])pv(?![a-z])|花絮|剪辑|真人');
+
+Set<String> editions(String title) => {for (final m in _edition.allMatches(canonicalTitle(title))) m[0]!};
+
+Set<String> arcs(String title) {
+  final value = canonicalTitle(title);
+  final markers = {for (final m in _arc.allMatches(value)) m[0]!.replaceAll(' ', '')};
+  // A standalone Part 2 remains a season hint. In S3 Part 2 both
+  // coordinates must agree; S3 alone is no longer sufficient.
+  if (_hasPart(value) && parseSeasons(_withoutParts(value)).isNotEmpty) {
+    for (final pattern in [_partSeason, _cour]) {
+      for (final match in pattern.allMatches(value)) {
+        final n = int.tryParse(match[1]!) ?? _parseChineseNumeral(match[1]!);
+        if (n != null) markers.add('part:$n');
+      }
+    }
+  }
+  return markers;
+}
+
+bool _hasPart(String title) => _partSeason.hasMatch(title) || _cour.hasMatch(title);
+String _withoutParts(String title) => title.replaceAll(_partSeason, ' ').replaceAll(_cour, ' ').trim();
+
+bool isCollection(String title) => canonicalTitle(title).contains('合集');
+
+String _workName(String title) =>
+    _applyRemovals(title.replaceAll(_edition, ' ').replaceAll(_arc, ' '), _releaseTagRemoval).trim();
+
+Set<int> workSeasons(String canonical) {
+  final cleaned = _workName(canonical);
+  if (_hasPart(cleaned)) {
+    final explicit = parseSeasons(_withoutParts(cleaned));
+    if (explicit.isNotEmpty) return explicit;
+  }
+  final seasons = parseSeasons(cleaned);
+  final bare = _bareSeason.firstMatch(cleaned);
+  if (bare != null && RegExp(r'\p{L}', unicode: true).hasMatch(cleaned.substring(0, bare.start))) {
+    seasons.add(int.parse(bare[1]!));
+  }
+  return seasons;
+}
+
+final RegExp _partSeason = RegExp(r'(?<![a-z0-9])(?:part|cour)\s*[._-]?\s*([0-9]{1,2})(?![0-9])', caseSensitive: false);
+final RegExp _specialMarker = RegExp(
+  r'(?<![a-z])(?:sp|specials?)(?=$|[^a-z])|特别篇|特別篇|特别编|番外篇|番外|小剧场|小劇場|特典',
+  caseSensitive: false,
+);
 final RegExp _ovaMarker = RegExp(r'(?<![a-z])(?:ova|oad)(?=$|[^a-z])', caseSensitive: false);
 final RegExp _recapMarker = RegExp(r'总集篇?|總集篇?|recap', caseSensitive: false);
-final RegExp _movieLabel = RegExp(r'正片|全片');
+final RegExp movieLabel = RegExp(r'正片|全片');
 
 final List<RegExp> _seasonRemoval = <RegExp>[
   _sxeSeason,
@@ -18,7 +70,8 @@ final List<RegExp> _seasonRemoval = <RegExp>[
   _ordinalSeason,
   _chineseSeason,
   _arabicPeriodSeason,
-  _romanTwoSeason,
+  _romanSeason,
+  _cour,
   _partSeason,
 ];
 final List<RegExp> _releaseTagRemoval = <RegExp>[
@@ -31,9 +84,9 @@ final RegExp _singleFeatureToken = RegExp(
   caseSensitive: false,
 );
 
-bool _isSingleFeatureChapterLabel(String canonical) {
+bool isSingleFeatureChapterLabel(String canonical) {
   if (!_singleFeatureToken.hasMatch(canonical)) return false;
-  final stripped = _chapterBaseCompact(canonical).replaceAll(_singleFeatureToken, '');
+  final stripped = chapterBaseCompact(canonical).replaceAll(_singleFeatureToken, '');
   return stripped.isEmpty;
 }
 
@@ -41,7 +94,7 @@ bool _isSingleFeatureChapterLabel(String canonical) {
 Set<int> extractExplicitStreamSeasonNumbers(String title) {
   final trimmed = title.trim();
   if (trimmed.isEmpty) return const <int>{};
-  return Set<int>.unmodifiable(_parseSeasons(_canonical(trimmed)));
+  return Set<int>.unmodifiable(workSeasons(canonicalTitle(trimmed)));
 }
 
 final List<RegExp> _kindRemoval = <RegExp>[
@@ -95,14 +148,16 @@ final RegExp _techToken = RegExp(
   caseSensitive: false,
 );
 
-String _canonical(String input) {
-  final symbols = MediaTitleSanitizer.normalizeTitleSymbols(input.trim());
+String canonicalTitle(String input) {
+  final symbols = MediaTitleSanitizer.normalizeTitleSymbols(
+    input.trim().replaceAllMapped(RegExp('[ⅡⅢⅣⅤⅱⅲⅳⅴ]'), (m) => ' ${m[0]!.toUpperCase()} '),
+  );
   return DanmakuTextConverter.convert(symbols, DanmakuScriptMode.toSimplified).toLowerCase();
 }
 
 String _spacedify(String input) => input.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
 
-String _compact(String input) => _spacedify(_canonical(input)).replaceAll(' ', '');
+String compact(String input) => _spacedify(canonicalTitle(input)).replaceAll(' ', '');
 
 String _stripBrackets(String canonical) {
   final stripped = canonical.replaceAll(RegExp(r'\[[^\]]*\]'), ' ').replaceAll(RegExp(r'【[^】]*】'), ' ');
@@ -126,15 +181,18 @@ String _compactWithTech(String input) {
   return spaced.replaceAll(' ', '');
 }
 
-String _searchBaseCompact(String canonical) {
-  var working = _stripBrackets(canonical);
-  working = _applyRemovals(working, _seasonRemoval);
+String searchBaseCompact(String canonical) => searchBaseWords(canonical).replaceAll(' ', '');
+
+String searchBaseWords(String canonical) {
+  if (RegExp(r'^\d+$').hasMatch(canonical)) return canonical;
+  var working = _stripBrackets(_workName(canonical)).replaceAll('合集', ' ');
+  working = _applyRemovals(working, _seasonRemoval).trim().replaceFirst(_bareSeason, '');
   working = _applyRemovals(working, _kindRemoval);
   working = _applyRemovals(working, _releaseTagRemoval);
-  return _compactWithTech(working);
+  return _spacedify(working).replaceAll(_techToken, ' ').trim();
 }
 
-String _chapterBaseCompact(String canonical) {
+String chapterBaseCompact(String canonical) {
   var working = _stripBrackets(canonical);
   working = _applyRemovals(working, _seasonRemoval);
   working = _applyRemovals(working, _episodeRemoval);
@@ -144,14 +202,14 @@ String _chapterBaseCompact(String canonical) {
   return _compactWithTech(working);
 }
 
-Set<int> _chapterExplicitSeasons(String rawName) {
+Set<int> chapterExplicitSeasons(String rawName) {
   final trimmed = rawName.trim();
   if (trimmed.isEmpty) return const <int>{};
   final baseName = MediaTitleSanitizer.stripVideoExtension(MediaTitleSanitizer.stripDirectory(trimmed));
-  return _parseSeasons(_canonical(baseName));
+  return parseSeasons(canonicalTitle(baseName));
 }
 
-String? _chapterTitlePrefixCompact(String canonical) {
+String? chapterTitlePrefixCompact(String canonical) {
   int? markerStart;
   final rangeMatch = _chapterRangeUnit.firstMatch(canonical) ?? _bareRange.firstMatch(canonical.trim());
   if (rangeMatch != null) markerStart = rangeMatch.start;
@@ -175,12 +233,12 @@ String? _chapterTitlePrefixCompact(String canonical) {
   return _compactWithTech(working);
 }
 
-List<String> _aliasRemovalForms(List<String> aliases) {
+List<String> aliasRemovalForms(List<String> aliases) {
   final forms = <String>{};
   for (final alias in aliases) {
     final trimmed = alias.trim();
     if (trimmed.isEmpty) continue;
-    final canonical = _canonical(trimmed);
+    final canonical = canonicalTitle(trimmed);
     if (canonical.isNotEmpty) forms.add(canonical);
     final base = _applyRemovals(
       _applyRemovals(
@@ -195,7 +253,7 @@ List<String> _aliasRemovalForms(List<String> aliases) {
   return sorted;
 }
 
-String _chapterRemainderCompact(String canonical, List<String> aliasForms) {
+String chapterRemainderCompact(String canonical, List<String> aliasForms) {
   var working = _stripBrackets(canonical);
   for (final form in aliasForms) {
     working = working.replaceAll(form, ' ');
@@ -208,7 +266,7 @@ String _chapterRemainderCompact(String canonical, List<String> aliasForms) {
   return _compactWithTech(working);
 }
 
-Set<int> _parseSeasons(String canonical) {
+Set<int> parseSeasons(String canonical) {
   final seasons = <int>{};
   for (final match in _sxeSeason.allMatches(canonical)) {
     final season = int.tryParse(match[1]!);
@@ -235,7 +293,14 @@ Set<int> _parseSeasons(String canonical) {
     final season = int.tryParse(match[1]!);
     if (season != null) seasons.add(season);
   }
-  if (_romanTwoSeason.hasMatch(canonical)) seasons.add(2);
+  for (final match in _cour.allMatches(canonical)) {
+    final token = match[1]!;
+    final n = int.tryParse(token) ?? _parseChineseNumeral(token);
+    if (n != null) seasons.add(n);
+  }
+  for (final match in _romanSeason.allMatches(canonical)) {
+    seasons.add(const {'ii': 2, 'iii': 3, 'iv': 4, 'v': 5}[match[0]]!);
+  }
   if (seasons.isEmpty) {
     final fallback = MediaTitleSanitizer.extractSeasonHint(canonical);
     if (fallback != null) seasons.add(fallback);
@@ -243,9 +308,9 @@ Set<int> _parseSeasons(String canonical) {
   return seasons;
 }
 
-bool _isBareEpisodeNumber(String canonical) => RegExp(r'^\d{1,3}$').hasMatch(_spacedify(canonical));
+bool isBareEpisodeNumber(String canonical) => RegExp(r'^\d{1,3}$').hasMatch(_spacedify(canonical));
 
-({Set<int> numbers, bool hasRange}) _parseEpisodes(String canonical) {
+({Set<int> numbers, bool hasRange}) parseEpisodes(String canonical) {
   final trimmed = canonical.trim();
   if (_chapterRangeUnit.hasMatch(canonical) || _bareRange.hasMatch(trimmed)) {
     return (numbers: const <int>{}, hasRange: true);
@@ -274,7 +339,7 @@ bool _isBareEpisodeNumber(String canonical) => RegExp(r'^\d{1,3}$').hasMatch(_sp
   return (numbers: numbers, hasRange: false);
 }
 
-({Set<StreamSegmentPart> parts, Set<int> numbers}) _parseSegments(String canonical) {
+({Set<StreamSegmentPart> parts, Set<int> numbers}) parseSegments(String canonical) {
   final parts = <StreamSegmentPart>{};
   if (_segmentFirst.hasMatch(canonical)) parts.add(StreamSegmentPart.first);
   if (_segmentMiddle.hasMatch(canonical)) parts.add(StreamSegmentPart.middle);
@@ -290,9 +355,9 @@ bool _isBareEpisodeNumber(String canonical) => RegExp(r'^\d{1,3}$').hasMatch(_sp
   return (parts: parts, numbers: numbers);
 }
 
-Set<StreamEpisodeKind> _detectKinds(String canonical) {
+Set<StreamEpisodeKind> detectKinds(String canonical) {
   final kinds = <StreamEpisodeKind>{};
-  if (MediaTitleSanitizer.hasMovieHint(canonical) || _movieLabel.hasMatch(canonical)) {
+  if (MediaTitleSanitizer.hasMovieHint(canonical) || movieLabel.hasMatch(canonical)) {
     kinds.add(StreamEpisodeKind.movie);
   }
   if (_specialMarker.hasMatch(canonical)) {

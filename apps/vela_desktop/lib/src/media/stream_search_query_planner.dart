@@ -1,0 +1,78 @@
+import 'dart:collection';
+
+import 'package:vela_core/vela_core.dart';
+
+import 'stream_episode_match.dart';
+
+typedef StreamSearchQueryStep = ({String query, int tier});
+
+/// Remains a read-only `List<String>` for the original discovery contract.
+final class StreamSearchQueryPlan extends UnmodifiableListView<String> {
+  StreamSearchQueryPlan._(this.steps)
+    : super(steps.map((step) => step.query).toList(growable: false));
+
+  final List<StreamSearchQueryStep> steps;
+}
+
+abstract final class StreamSearchQueryPlanner {
+  static final _decoration = RegExp(r'[\s～~☆★♪♥・：:—–「」『』]+');
+  static final _punctuation = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
+  static final _letter = RegExp(r'\p{L}', unicode: true);
+
+  static String sanitize(String title) =>
+      title.replaceAll(_decoration, ' ').trim();
+
+  static StreamSearchQueryPlan plan({
+    required String title,
+    List<String> aliases = const [],
+    String? originalTitle,
+  }) {
+    final seen = <String>{};
+    final steps = <StreamSearchQueryStep>[];
+    void add(String? raw, int tier) {
+      if (raw == null) return;
+      final query = sanitize(raw);
+      if (query.isNotEmpty && seen.add(query.toLowerCase())) {
+        steps.add((query: query, tier: tier));
+      }
+    }
+
+    final primary = sanitize(title);
+    add(primary, 0);
+    final stripped =
+        stripStreamSeasonBaseAlias(title) ??
+        stripStreamSeasonBaseAlias(primary);
+    final core = sanitize(stripped ?? primary);
+    final letters = _letter.allMatches(core).length;
+    final usable =
+        letters >= 3 || (letters == 2 && _punctuation.hasMatch(core));
+    if (usable) add(core, 1);
+    final clean = (usable ? core : primary).replaceAll(_punctuation, '');
+    add(clean, 2);
+    for (final mode in [
+      DanmakuScriptMode.toSimplified,
+      DanmakuScriptMode.toTraditional,
+    ]) {
+      add(DanmakuTextConverter.convert(clean, mode), 2);
+    }
+    add(originalTitle, 3);
+    for (final alias in aliases) {
+      add(alias, 3);
+    }
+    return StreamSearchQueryPlan._(List.unmodifiable(steps));
+  }
+
+  static List<String> fromAliases(List<String> aliases) {
+    final names = aliases.where((s) => sanitize(s).isNotEmpty).toList();
+    if (names.isEmpty) return const [];
+    // History expansion can put stripped aliases before the real title.
+    // Preserve the caller's short primary for abbreviated history labels.
+    final primary = _letter.allMatches(names.first).length < 3
+        ? names.first
+        : names.firstWhere(
+            (s) => stripStreamSeasonBaseAlias(s) == names.first,
+            orElse: () => names.first,
+          );
+    return plan(title: primary, aliases: names);
+  }
+}

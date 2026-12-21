@@ -294,7 +294,7 @@ void main() {
     final work = _work(year: 2024);
     final mismatch = _oneSearch(
       work,
-      const StreamSearchCandidate(title: 'Star Story', year: 2023),
+      const StreamSearchCandidate(title: 'Star Story', year: 2022),
     );
     expect(mismatch.tier, StreamMatchTier.rejected);
     expect(mismatch.reason, StreamMatchReason.yearMismatch);

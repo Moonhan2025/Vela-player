@@ -10,6 +10,8 @@ import '../quality/windows_proxy_resolver.dart';
 import '../media/stream_episode_match.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
+import '../media/stream_search_query_planner.dart';
+import '../media/stream_source_probe_pool.dart';
 import '../media/webview_media_sniffer.dart';
 import 'stream_open_budget.dart';
 export '../media/stream_episode_match.dart' show stripStreamSeasonBaseAlias;
@@ -304,8 +306,20 @@ final class StreamEpisodeProbe {
     Duration timeout,
     StreamRuleResponseFormat responseFormat, {
     required bool allowWebViewCapture,
+    (String, int)? searchKey,
   }) async {
-    final initial = await _fetchForProbe(binding, request, cancellation, timeout);
+    Future<StreamRuleHttpResult> fetch(StreamRequestCancellation token) =>
+        _fetchForProbe(binding, request, token, timeout);
+    final initial = searchKey == null
+        ? await fetch(cancellation)
+        : await StreamSearchFlights.send(
+            scope: (this.request.httpClient ?? this.request.transport ?? binding.session, timeout),
+            rule: binding.rule,
+            query: searchKey.$1,
+            page: searchKey.$2,
+            cancellation: cancellation,
+            fetch: fetch,
+          );
     final canUseWebView = binding.rule.requiresWebview || sniffer != null;
     if (!canUseWebView || !allowWebViewCapture || !_probeBlocked(initial, request)) {
       return _ProbeStageFetchResult(initial);
@@ -687,30 +701,15 @@ String _stablePathFromRaw(String? raw) {
 
 String streamIdentityDigest(String value) => sha256.convert(utf8.encode(value)).toString().substring(0, 24);
 
-List<String> _alternateTitles(StreamRuleSearchItem item) {
-  final titles = <String>[];
-  for (final key in const <String>['aliases', 'alternateTitles', 'alternativeTitles', 'otherNames']) {
-    final raw = item.extra[key];
-    if (raw == null) continue;
-    for (final part in raw.split(RegExp(r'[|;,，；]'))) {
-      final trimmed = part.trim();
-      if (trimmed.isNotEmpty) titles.add(trimmed);
-    }
-  }
-  return titles;
-}
-
-int? _candidateYear(StreamRuleSearchItem item) => int.tryParse(item.extra['year']?.trim() ?? '');
-
 int? _confirmedSearchSeason(StreamSearchMatch match, StreamEpisodeQuery work) {
-  final expectedSeason = work.seasonNumber ?? 1;
+  final expectedSeason = work.inferredSeason ?? 1;
   final parsed = match.parsedSeasonNumber;
   if (parsed != null) return parsed == expectedSeason ? parsed : null;
   return expectedSeason == 1 ? 1 : null;
 }
 
 int? _confirmedLockedWorkSeason(StreamRuleSearchItem item, StreamEpisodeQuery work) {
-  final expectedSeason = work.seasonNumber ?? 1;
+  final expectedSeason = work.inferredSeason ?? 1;
   final explicitSeasons = extractExplicitStreamSeasonNumbers(item.name);
   if (explicitSeasons.length > 1) return null;
   if (explicitSeasons.length == 1 && explicitSeasons.single != expectedSeason) {
@@ -785,7 +784,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         binding.approvedHosts.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
     }
-    final lockedKeyword = request.manualWorkKeyword?.trim();
+    final lockedKeyword = request.manualWorkKeyword == null ? null : StreamSearchQueryPlanner.sanitize(request.manualWorkKeyword!);
     final lockedWorkIndex = request.manualWorkIndex;
     final hasLockedWork =
         lockedKeyword != null &&
@@ -797,7 +796,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final seen = <String>{};
     final lockedItem = hasLockedWork ? request.manualWorkItem : null;
     final preload = lockedItem != null && (lockedItem.url != null || (lockedItem.source ?? '').trim().isNotEmpty);
-    final aliases = hasLockedWork ? [lockedKeyword] : _keywords(request.work.aliases);
+    final aliases = hasLockedWork ? [lockedKeyword] : StreamSearchQueryPlanner.fromAliases(request.work.aliases);
     if (aliases.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
     }
@@ -840,11 +839,9 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
               () => webViewCapturesUsed++,
             );
           } on StreamProbeResult catch (failure) {
-            remember(failure);
-            break;
+            return StreamEpisodeProbeOutcome.failure(failure);
           } on StreamRuleFormatException {
-            remember(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
-            break;
+            return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
           }
         }
         final choices = <_SelectedWorkMatch>[];
@@ -857,10 +854,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         } else {
           final result = matchStreamSearchResults(
             work: request.work,
-            candidates: [
-              for (final item in items)
-                StreamSearchCandidate(title: item.name, alternateTitles: _alternateTitles(item), year: _candidateYear(item)),
-            ],
+            candidates: items.map(streamSearchCandidate).toList(growable: false),
           );
           final unconfirmed =
               result.matches.where((e) => e.reason == StreamMatchReason.seasonUnconfirmed && e.strength >= 200).toList()
@@ -884,7 +878,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
           if (found.match != null) return found;
           remember(found.probe);
         }
-        if (choices.any((c) => c.confirmedSeasonNumber != null)) break;
+        if (items.isNotEmpty) return StreamEpisodeProbeOutcome.failure(best);
       }
     }
     return StreamEpisodeProbeOutcome.failure(best);
@@ -909,6 +903,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
       timeout,
       rule.stages[StreamRuleStageKind.search]?.responseFormat ?? StreamRuleResponseFormat.xpath,
       allowWebViewCapture: allowCapture,
+      searchKey: (alias, page),
     );
     if (searchStage.usedWebView) capturedPage();
     final searchOutcome = searchStage.result;
@@ -1114,20 +1109,4 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
       ),
     );
   }
-}
-
-List<String> _keywords(List<String> aliases) {
-  final raw = aliases.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-  if (raw.isEmpty) return [];
-  final original = raw.first;
-  final base = stripStreamSeasonBaseAlias(original) ?? original;
-  final clean = base.replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), '').trim();
-  return <String>{
-    original,
-    base,
-    ...raw,
-    clean,
-    DanmakuTextConverter.convert(clean, DanmakuScriptMode.toSimplified),
-    DanmakuTextConverter.convert(clean, DanmakuScriptMode.toTraditional),
-  }.where((e) => e.isNotEmpty).take(3).toList();
 }

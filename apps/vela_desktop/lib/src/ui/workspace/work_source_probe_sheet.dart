@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/remote/auth/stream_transport.dart';
+import '../../media/stream_episode_match.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_source_probe_pool.dart';
 import '../appearance_tokens_ext.dart';
@@ -29,11 +30,14 @@ final class WorkSourceProbePlaySelection {
   final StreamRuleSearchItem item;
 }
 
-typedef WorkSourceProbePlayCallback =
-    void Function(WorkSourceProbePlaySelection selection);
+typedef WorkSourceProbePlayCallback = void Function(
+  WorkSourceProbePlaySelection selection,
+);
 
-typedef WorkSourceProbeSetPreferredCallback =
-    Future<void> Function(String ruleId, String ruleName);
+typedef WorkSourceProbeSetPreferredCallback = Future<void> Function(
+  String ruleId,
+  String ruleName,
+);
 
 enum _SourceRowMenuAction { setPreferred, retryRule }
 
@@ -51,9 +55,11 @@ class WorkSourceProbeSheet extends StatefulWidget {
     this.onResultsUpdated,
     this.onSetPreferredRule,
     this.preferredRuleId,
+    this.workYear,
   });
 
   final String workTitle;
+  final int? workYear;
   final List<CompiledStreamRule> rules;
   final List<String> keywords;
   final StreamSourceProbePool probePool;
@@ -72,6 +78,57 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
       <String, StreamSourceProbeUpdate>{};
   final Set<String> _expandedRuleIds = <String>{};
   final Set<String> _manuallyToggledRuleIds = <String>{};
+
+  final _showUnrelated = <String>{};
+  final _rankings = Expando<List<StreamSearchMatch>>();
+
+  late final _target = StreamEpisodeQuery(
+    aliases: [widget.workTitle, ...widget.keywords],
+    year: widget.workYear,
+  );
+
+  List<StreamSearchMatch> _ranked(StreamSourceProbeUpdate update) =>
+      _rankings[update] ??=
+          matchStreamSearchResults(
+            work: _target,
+            candidates: update.items.map(streamSearchCandidate).toList(),
+          ).matches.toList()..sort((a, b) {
+            final rank = _rank(a).compareTo(_rank(b));
+            if (rank != 0) return rank;
+            final strength = b.strength.compareTo(a.strength);
+            return strength != 0 ? strength : a.index.compareTo(b.index);
+          });
+
+  static int _rank(StreamSearchMatch match) {
+    if (match.tier == StreamMatchTier.exactAllowed) return 0;
+    if (match.reason == StreamMatchReason.titleMismatch ||
+        match.reason == StreamMatchReason.queryInvalid) {
+      return 2;
+    }
+    return 1;
+  }
+
+  int _relatedCount(StreamSourceProbeUpdate update) =>
+      _ranked(update).takeWhile((match) => _rank(match) < 2).length;
+
+  int _sourceRank(StreamSourceProbeUpdate update) {
+    final first = _ranked(update).firstOrNull;
+    return first == null ? 3 : _rank(first);
+  }
+
+  static String? _reason(StreamSearchMatch match) => switch (match.reason) {
+    StreamMatchReason.exactMatch => null,
+    StreamMatchReason.seasonMismatch => '季号不一致',
+    StreamMatchReason.yearMismatch => '年份差异超过一年',
+    StreamMatchReason.seasonUnconfirmed => '未标明季号',
+    StreamMatchReason.kindMismatch => '正片或特别篇类型不符',
+    StreamMatchReason.kindUnconfirmed => '未标明作品类型',
+    StreamMatchReason.segmentMismatch => '篇章或重制版本不一致',
+    StreamMatchReason.titleContainsOnly => '标题仅部分相符',
+    StreamMatchReason.titleMismatch ||
+    StreamMatchReason.queryInvalid => '标题不匹配',
+    _ => '作品信息存在歧义',
+  };
 
   StreamRequestCancellation? _cancellation;
   StreamSubscription<StreamSourceProbeUpdate>? _subscription;
@@ -154,6 +211,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     _cancelAllInFlight();
     _results.clear();
     _expandedRuleIds.clear();
+    _showUnrelated.clear();
     _manuallyToggledRuleIds.clear();
     _autoExpandedFirstHit = false;
 
@@ -199,9 +257,13 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _retrySingleRule(CompiledStreamRule rule, int priorityIndex) async {
+  Future<void> _retrySingleRule(
+    CompiledStreamRule rule,
+    int priorityIndex,
+  ) async {
     final ruleId = rule.document.id;
     _singleCancellations.remove(ruleId)?.cancel();
+    _showUnrelated.remove(ruleId);
     final cancel = StreamRequestCancellation();
     _singleCancellations[ruleId] = cancel;
 
@@ -235,7 +297,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final sorted = _sortedUpdates();
     for (final update in sorted) {
       if (update.status == StreamSourceProbeStatus.hit &&
-          update.items.isNotEmpty) {
+          _relatedCount(update) > 0) {
         if (!_manuallyToggledRuleIds.contains(update.ruleId)) {
           _expandedRuleIds.add(update.ruleId);
         }
@@ -247,7 +309,10 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   List<StreamSourceProbeUpdate> _sortedUpdates() {
     final list = _results.values.toList(growable: false)
-      ..sort(compareStreamSourceProbeUpdates);
+      ..sort((a, b) {
+        final rank = _sourceRank(a).compareTo(_sourceRank(b));
+        return rank != 0 ? rank : compareStreamSourceProbeUpdates(a, b);
+      });
     return list;
   }
 
@@ -317,7 +382,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final doneSources = sorted.where((item) => item.isDone).length;
     final totalItems = sorted.fold<int>(
       0,
-      (sum, item) => sum + item.items.length,
+      (sum, item) => sum + _relatedCount(item),
     );
     final isProbing = totalSources > 0 && doneSources < totalSources;
 
@@ -399,10 +464,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                 textInputAction: TextInputAction.search,
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _submitManualSearch(),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                ),
+                style: const TextStyle(color: Colors.white, fontSize: 13),
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: '输入关键词重新检索源站…',
@@ -577,6 +639,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   ) {
     final hasItems =
         update.status == StreamSourceProbeStatus.hit && update.items.isNotEmpty;
+    final ranked = _ranked(update);
+    final count = _relatedCount(update);
+    final showNoise = _showUnrelated.contains(update.ruleId);
     final isExpanded = hasItems && _expandedRuleIds.contains(update.ruleId);
     final isPreferred = _preferredRuleId == update.ruleId;
 
@@ -586,7 +651,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
         color: tokens.insetSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
         border: Border.all(
-          color: hasItems
+          color: count > 0
               ? tokens.accentColor.withValues(alpha: 0.28)
               : tokens.hairlineBorderColor,
         ),
@@ -708,10 +773,26 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  for (var i = 0; i < update.items.length; i++) ...<Widget>[
-                    if (i > 0) const SizedBox(height: 6),
-                    _buildWorkItemCard(tokens, update, i, update.items[i]),
-                  ],
+                  for (final match in ranked.take(count))
+                    _buildWorkItemCard(tokens, update, match),
+                  if (count > 0 && count < ranked.length)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        if (showNoise) {
+                          _showUnrelated.remove(update.ruleId);
+                        } else {
+                          _showUnrelated.add(update.ruleId);
+                        }
+                      }),
+                      child: Text(
+                        showNoise
+                            ? '收起无关结果'
+                            : '展开无关结果（${ranked.length - count}）',
+                      ),
+                    ),
+                  if (count == 0 || showNoise)
+                    for (final match in ranked.skip(count))
+                      _buildWorkItemCard(tokens, update, match),
                 ],
               ),
             ),
@@ -728,7 +809,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     switch (update.status) {
       case StreamSourceProbeStatus.hit:
         return Text(
-          '${update.items.length} 个结果',
+          _relatedCount(update) == 0
+              ? '仅无关结果（${update.items.length}）'
+              : '${_relatedCount(update)} 个结果',
           style: TextStyle(
             color: tokens.accentColor,
             fontSize: 12,
@@ -779,56 +862,74 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   Widget _buildWorkItemCard(
     VelaVisualTokens tokens,
     StreamSourceProbeUpdate update,
-    int workIndex,
-    StreamRuleSearchItem item,
+    StreamSearchMatch match,
   ) {
-    return Material(
-      color: tokens.surfaceColor.withValues(alpha: 0.72),
-      borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: ValueKey<String>(
-          'work-source-probe-item-${update.ruleId}-$workIndex',
-        ),
-        onTap: () => _handleSelectPlayItem(update, workIndex, item),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
+    final workIndex = match.index;
+    final item = update.items[workIndex];
+    final reason = _reason(match);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: tokens.surfaceColor.withValues(alpha: 0.72),
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey<String>(
+            'work-source-probe-item-${update.ruleId}-$workIndex',
           ),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  item.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+          onTap: () => _handleSelectPlayItem(update, workIndex, item),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              border: Border.all(color: tokens.hairlineBorderColor),
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (reason != null)
+                        Text(
+                          '$reason · 点击手动选择',
+                          style: const TextStyle(
+                            color: kControlCenterWarning,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                key: ValueKey<String>(
-                  'work-source-probe-play-${update.ruleId}-$workIndex',
+                const SizedBox(width: 10),
+                Container(
+                  key: ValueKey<String>(
+                    'work-source-probe-play-${update.ruleId}-$workIndex',
+                  ),
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: tokens.accentColor,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    size: 17,
+                    color: tokens.onAccentColor,
+                  ),
                 ),
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: tokens.accentColor,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  size: 17,
-                  color: tokens.onAccentColor,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
