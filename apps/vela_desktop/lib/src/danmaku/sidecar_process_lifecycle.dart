@@ -107,14 +107,16 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   SidecarLifecycleState _state = SidecarLifecycleState.idle;
   int? _spawnExitCode;
   int? _activePort;
-  bool _unhardened = false;
+  List<String> missingCapabilities = const [];
+  String? _effectiveProxy;
+  static const _proxyCapability = '弹幕出站代理';
   DateTime? _retryAt;
   int _failureCount = 0;
   SidecarFailureKind _failureKind = SidecarFailureKind.none;
 
   int? get activePort => _activePort;
   bool get usingFallbackPort => _spawnedProcess != null && _activePort != null && _activePort != _sidecarPort;
-  bool get unhardenedSidecarDetected => _unhardened;
+  bool get unhardenedSidecarDetected => missingCapabilities.isNotEmpty;
   bool get inFailureBackoff => _retryAt?.isAfter(_clock()) ?? false;
   SidecarFailureKind get lastFailureKind => _failureKind;
 
@@ -312,7 +314,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
         _activePort = Uri.parse(healthyEndpoint).port;
         // Re-probing a live external process must not erase its cooldown.
         if (!wasExternal) _resetBreaker(healthyEndpoint);
-        _unhardened = false; // External ownership cannot be inferred from launcher files.
+        missingCapabilities = const []; // External ownership cannot be inferred from launcher files.
         _setState(SidecarLifecycleState.external);
         return true;
       }
@@ -500,7 +502,12 @@ ready.catch((error) => {
       supports('worker.js', '/_vela/admin/sources'),
     ]);
     if (!isCurrent(generation)) return null;
-    _unhardened = checks.contains(false);
+    const capabilities = [
+      '代理开关', '来源超时保护（新版）', _proxyCapability, '本地监听限制', '来源管理接口',
+    ];
+    missingCapabilities = List.unmodifiable([
+      for (final i in [1, 0, 2, 3, 4]) if (!checks[i]) capabilities[i],
+    ]);
     final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
     final candidates = <String>[p.join(sidecarDir, 'node.exe'), if (envNode.isNotEmpty) envNode, 'node.exe'];
     var failedToStart = false;
@@ -1014,6 +1021,9 @@ ready.catch((error) => {
     env['PROXY_URL'] = '';
     env['DANMU_API_HOST'] = '127.0.0.1';
     env['DANMU_API_PORT'] = '$port';
+    // The bundled API caches the whole aggregate, including partial searches.
+    // It has no per-result TTL switch. Use its shortest supported interval.
+    env['SEARCH_CACHE_MINUTES'] = '1';
     // Only supply defaults to a managed child without a configured order.
     if (!await hasConfiguredSourceOrder()) {
       env['SOURCE_ORDER'] = 'dandan,bilibili,bahamut,tencent,youku,iqiyi,imgo,'
@@ -1031,7 +1041,8 @@ ready.catch((error) => {
       env[key] = url;
     }
     env['VELA_OUTBOUND_PROXY_URL'] = url;
-    if (_unhardened && url.isNotEmpty) {
+    _effectiveProxy = url;
+    if (missingCapabilities.contains(_proxyCapability) && url.isNotEmpty) {
       _lastProxyWarningCode = 'unsupported_outbound_proxy';
       _lastProxyNotice = '当前弹幕服务可能不支持弹幕代理，请更新内置服务';
     }
@@ -1086,7 +1097,11 @@ ready.catch((error) => {
       }
     }
 
-    if (next.effectiveFingerprint == _outboundProxy.effectiveFingerprint) {
+    final resolved = await resolveEffectiveOutboundProxy(next);
+    final effective = resolved.proxyUrl?.trim() ?? '';
+    if (next.effectiveFingerprint == _outboundProxy.effectiveFingerprint &&
+        (next.mode != DanmakuOutboundProxyMode.system ||
+            effective == _effectiveProxy)) {
       return DanmuProxyApplyResult(
         applied: false,
         restarted: false,
@@ -1097,7 +1112,6 @@ ready.catch((error) => {
       );
     }
 
-    final resolved = await resolveEffectiveOutboundProxy(next);
     if (_disposed) {
       return DanmuProxyApplyResult(
         applied: false,
@@ -1109,6 +1123,7 @@ ready.catch((error) => {
     }
 
     clearFailureBackoff();
+    _effectiveProxy = effective;
     _outboundProxy = next;
     _lastProxyWarningCode = resolved.warningCode;
     _lastProxyNotice = resolved.notice;

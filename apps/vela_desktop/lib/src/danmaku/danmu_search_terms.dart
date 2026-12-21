@@ -302,7 +302,7 @@ abstract final class DanmuSearchTerms {
   }
 
   static final _partSuffix = RegExp(
-    r'(?:第\s*(\d+)\s*(?:部分|クール)|\b(?:part|cour)\s*(\d+))\s*$',
+    r'(?:第\s*(\d+)\s*(?:部分|クール)|\b(?:part|cour)\s*\.?\s*(\d+))\s*$',
     caseSensitive: false,
   );
 
@@ -370,6 +370,14 @@ abstract final class DanmuSearchTerms {
       }
     }
 
+    final part = edition(trimmedPrimary).part;
+    if (part != null) {
+      final stem = cleanProviderTitle(trimmedPrimary).replaceFirst(_partSuffix, '').trim();
+      addKeyword(tier1, trimmedPrimary);
+      addKeyword(tier1, '$stem Part $part');
+      addKeyword(tier1, '$stem Part$part');
+      addKeyword(tier1, stem);
+    }
     if (trimmedPrimary != primary.trim() ||
         MediaTitleSanitizer.hasMovieHint(trimmedPrimary)) {
       addKeyword(tier1, trimmedPrimary);
@@ -429,7 +437,7 @@ abstract final class DanmuSearchTerms {
     final fileSeason = fileClaims.seasonNumber;
     final scoringQueryTitle = rawScoringBase.isNotEmpty &&
             fileSeason != null &&
-            fileSeason >= 2 &&
+            fileSeason >= 2 && part == null &&
             MediaTitleSanitizer.extractSeasonHint(rawScoringBase) == null
         ? '$rawScoringBase S$fileSeason'
         : rawScoringBase;
@@ -473,6 +481,7 @@ abstract final class DanmuSearchTerms {
   static String _titleFromFileName(String fileName) {
     var value = fileName;
     value = value.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
+    value = _preserveEdition(value);
     value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
     value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
     value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
@@ -506,6 +515,19 @@ abstract final class DanmuSearchTerms {
     return bases;
   }
 
+  static String _preserveEdition(String value) =>
+      value.replaceAllMapped(
+      RegExp(r'[【（(]([^）)】]+)[）)】]'),
+      (m) {
+        final tag = m[1]!.trim();
+        if (_seasonTag.hasMatch(tag) || _partSuffix.hasMatch(tag) ||
+            RegExp(r'最终季|最終季|篇$|^Final Season$', caseSensitive: false).hasMatch(tag)) {
+          return ' $tag ';
+        }
+        return m[0]!;
+      },
+    );
+
   static String cleanProviderTitle(String raw) {
     var value = raw.trim();
     // A leading lenticular bracket can be the actual name (【我推的孩子】).
@@ -513,6 +535,7 @@ abstract final class DanmuSearchTerms {
       RegExp(r'^【([^】]+)】(?=\s*(?:$|第|\(|（|【))'),
       (m) => m[1]!,
     );
+    value = _preserveEdition(value);
     value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
     value = value.replaceAllMapped(
       RegExp(r'[（(]([上中下])[）)]'),
@@ -524,7 +547,42 @@ abstract final class DanmuSearchTerms {
       RegExp(r'\bfrom\s+\S+\s*$', caseSensitive: false),
       ' ',
     );
-    return value.trim();
+    return value.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  /// Compare the complete edition. Provider decorations are optional on the
+  /// detail response, but any supplied qualifier must agree with the pick.
+  static bool sameCatalogue(String expected, String actual,
+      {String source = '', bool requireEvidence = false}) {
+    final a = cleanProviderTitle(expected);
+    final b = cleanProviderTitle(actual);
+    if (a.isEmpty || b.isEmpty || !sameFullTitle(a, b)) return false;
+    final feed = RegExp(r'\bfrom\s+(\S+)$', caseSensitive: false);
+    final wanted = feed.firstMatch(expected)?[1];
+    final returned = feed.firstMatch(actual)?[1] ?? source;
+    if (wanted != null && (requireEvidence || returned.isNotEmpty) && wanted != returned) {
+      return false;
+    }
+    final year = featureYear(expected);
+    final other = featureYear(actual);
+    if (year != null && (requireEvidence || other != null) && year != other) return false;
+    return !nonTv(actual) || nonTv(expected);
+  }
+
+  static bool manualMatch(String keyword, String title, String type) {
+    if (!nonTv(keyword) && (nonTv(title, type) ||
+        RegExp(r'真人|电视剧|電視劇|live.action',caseSensitive:false).hasMatch('$title $type'))) {
+      return false;
+    }
+    final expected = edition(keyword);
+    final hit = edition(title);
+    if (expected.part != null && expected.part != hit.part) return false;
+    if (expected.season != null && expected.season != hit.season) return false;
+    if (expected.part == null && (hit.part ?? 1) > 1 ||
+        expected.season == null && (hit.season ?? 1) > 1) {
+      return false;
+    }
+    return true;
   }
 
   static String baseTitleOf(String raw) {

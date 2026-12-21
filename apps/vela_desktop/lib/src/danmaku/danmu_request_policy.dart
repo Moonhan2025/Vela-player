@@ -95,8 +95,11 @@ class _ServerBreaker {
 final class DanmuMatchRun {
   DanmuMatchRun({this._isCurrent});
   final bool Function()? _isCurrent;
+  Object? sidecarSessionId;
+  void Function()? onBindingReady;
   bool get active => _isCurrent?.call() ?? true;
   bool rateLimited = false;
+  bool incompleteSearch = false;
 }
 
 /// One manual lookup owns its deadline and feedback, never the shared pool.
@@ -124,6 +127,8 @@ final class DanmuManualQuery extends DanmuMatchRun {
     return left < timeout ? left : timeout;
   }
 
+  List<String> missingCapabilities = const [];
+  List<String> aliases = const [];
   bool unprotected = false;
   bool unknownProtection = false;
   bool timedOut = false;
@@ -149,7 +154,9 @@ final class DanmuManualQuery extends DanmuMatchRun {
   String? notice({required bool hasResults}) {
     final messages = <String>[];
     if (unprotected) {
-      messages.add('当前弹幕服务缺少来源超时保护，弹幕代理可能不生效，请更新内置服务');
+      messages.add(missingCapabilities.isEmpty
+          ? '当前弹幕服务版本较旧，请更新内置服务'
+          : '当前弹幕服务缺少${missingCapabilities.join("、")}，请更新内置服务');
     } else if (unknownProtection) {
       messages.add('无法确认外部弹幕服务是否支持来源超时保护，请检查服务版本');
     }
@@ -349,6 +356,7 @@ class DanmuRequestPolicy {
     Duration budget,
     Future<T> Function(Duration budget) call, {
     bool Function(Object error)? countsAsBreakerFailure,
+    bool Function()? incomplete,
     Set<String>? timedOutEndpoints,
     bool explicitRetry = false,
     bool supplement = false,
@@ -374,12 +382,17 @@ class DanmuRequestPolicy {
     _lifecycle.beginRequest();
     try {
       final value = await call(budget);
-      if (run is DanmuManualQuery && !run.active) {
+      if (run?.active == false) {
         breaker.releaseProbe();
         return DanmuServerOutcome<T>.skipped();
       }
       if (!isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
       if (ownsBreaker()) {
+        if (incomplete?.call() == true) {
+          // A usable subset is not evidence that a failed endpoint recovered.
+          breaker.releaseProbe();
+          return DanmuServerOutcome<T>.success(value);
+        }
         breaker.recordSuccess();
         if (explicitRetry && identical(_limitedUntil[key], blockedAtStart)) {
           _limitedUntil.remove(key);
@@ -387,7 +400,7 @@ class DanmuRequestPolicy {
       }
       return DanmuServerOutcome<T>.success(value);
     } catch (error) {
-      if (run is DanmuManualQuery && !run.active) {
+      if (run?.active == false) {
         breaker.releaseProbe();
         return DanmuServerOutcome<T>.skipped();
       }

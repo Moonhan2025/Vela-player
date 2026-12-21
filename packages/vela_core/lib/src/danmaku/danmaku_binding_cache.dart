@@ -34,6 +34,10 @@ class DanmakuEpisodeBinding {
     required this.mediaCanonicalId,
     required this.episodeKey,
     required this.episodeId,
+    this.sidecarSessionId = initialSession,
+    this.catalogId,
+    this.bangumiTitle,
+    this.providerEpisodeNumber,
     required this.label,
     required this.serverUrl,
     required this.serverLabel,
@@ -43,7 +47,19 @@ class DanmakuEpisodeBinding {
 
   final String mediaCanonicalId;
   final String episodeKey;
+
+  /// Diagnostic and offline fingerprint only unless the live session matches.
   final int episodeId;
+  // Never serialized. Neither restarts nor imports can revive an old handle.
+  final Object? sidecarSessionId;
+
+  /// Legacy in-memory producers issue a handle for their initial live child.
+  /// Deserialization and archive reconstruction must always opt out.
+  static const initialSession = Object();
+
+  final String? catalogId;
+  final String? bangumiTitle;
+  final int? providerEpisodeNumber;
   final String label;
   final String serverUrl;
   final String serverLabel;
@@ -71,6 +87,9 @@ class DanmakuEpisodeBinding {
         'mediaCanonicalId': mediaCanonicalId,
         'episodeKey': episodeKey,
         'episodeId': episodeId,
+        'catalogId': ?catalogId,
+        'bangumiTitle': ?bangumiTitle,
+        'providerEpisodeNumber': ?providerEpisodeNumber,
         'label': label,
         'serverUrl': serverUrl,
         'serverLabel': serverLabel,
@@ -96,6 +115,10 @@ class DanmakuEpisodeBinding {
       mediaCanonicalId: canonicalId,
       episodeKey: episodeKey,
       episodeId: episodeId,
+      sidecarSessionId: null,
+      catalogId: raw['catalogId']?.toString().trim(),
+      bangumiTitle: raw['bangumiTitle'] as String?,
+      providerEpisodeNumber: (raw['providerEpisodeNumber'] as num?)?.toInt(),
       label: label,
       serverUrl: serverUrl,
       serverLabel: serverLabel,
@@ -111,6 +134,7 @@ class DanmakuSeriesBinding {
   const DanmakuSeriesBinding({
     required this.seriesKey,
     required this.bangumiId,
+    this._catalogId,
     required this.bangumiTitle,
     required this.serverUrl,
     required this.serverLabel,
@@ -126,6 +150,13 @@ class DanmakuSeriesBinding {
   });
 
   final String seriesKey;
+  static bool validCatalogId(String id) =>
+      id.isNotEmpty && id.length <= 256 && id != '.' && id != '..' &&
+      !RegExp(r'[\x00-\x20/\x5c?#]').hasMatch(id);
+
+  final String? _catalogId;
+  /// Opaque provider identifier. The numeric field remains for legacy readers.
+  String get catalogId => _catalogId ?? '$bangumiId';
   final int bangumiId;
   final String bangumiTitle;
   final String serverUrl;
@@ -186,7 +217,7 @@ class DanmakuSeriesBinding {
   Map<String, Object?> toJson() => <String, Object?>{
     'seriesKey': seriesKey,
     if (seasonNumber != null || partNumber != null) 'storageKey': storageKey,
-    'bangumiId': bangumiId,
+    'bangumiId': catalogId == '$bangumiId' ? bangumiId : catalogId,
     'bangumiTitle': bangumiTitle,
     'serverUrl': serverUrl,
     'serverLabel': serverLabel,
@@ -206,7 +237,10 @@ class DanmakuSeriesBinding {
     final rawSeriesKey = raw['seriesKey'];
     final seriesKey = rawSeriesKey is String ? rawSeriesKey.trim() : '';
     final rawBangumiId = raw['bangumiId'];
-    final bangumiId = rawBangumiId is num ? rawBangumiId.toInt() : null;
+    final catalog = rawBangumiId is String ? rawBangumiId.trim() : '';
+    if (catalog.isNotEmpty && !validCatalogId(catalog)) return null;
+    final bangumiId = rawBangumiId is num ? rawBangumiId.toInt() :
+        catalog.isEmpty ? null : int.tryParse(catalog) ?? 0;
     final rawBangumiTitle = raw['bangumiTitle'];
     final bangumiTitle =
         rawBangumiTitle is String ? rawBangumiTitle.trim() : '';
@@ -223,6 +257,7 @@ class DanmakuSeriesBinding {
     return DanmakuSeriesBinding(
       seriesKey: seriesKey,
       bangumiId: bangumiId,
+      catalogId: catalog.isEmpty ? null : catalog,
       bangumiTitle: bangumiTitle,
       serverUrl: serverUrl,
       serverLabel: serverLabel,

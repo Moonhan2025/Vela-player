@@ -188,6 +188,7 @@ class DanmuSearchService {
           deadline,
           _policy.searchRequestTimeout,
         );
+        var partial = false;
         final outcome = await _policy.guarded(
           generation,
           query.server,
@@ -195,10 +196,15 @@ class DanmuSearchService {
           (timeout) async {
             final hits = await _transport.searchAnimeOn(
               query.server, query.title, timeout: timeout, generation: generation,
+              onPartial: (_) {
+                partial = true;
+                run?.incompleteSearch = true;
+              },
             );
             if (done) throw StateError('Alias no longer needed');
             return hits;
           },
+          incomplete: () => partial,
           countsAsBreakerFailure: (error) => !done &&
               (error is! DanmuHttpStatusException || error.countsAsBreakerFailure),
           timedOutEndpoints: searchTimeouts,
@@ -220,8 +226,11 @@ class DanmuSearchService {
     }
 
     final root = identities.map(DanmuSearchTerms.subtitleRoot).nonNulls.firstOrNull;
+    final requested = DanmuSearchTerms.edition(primary);
     final editions = identities.map(DanmuSearchTerms.edition)
-        .where((e) => e.base == root && e.season != null && e.part != null)
+        .where((e) => e.part != null && ((e.base == root && e.season != null) ||
+            (requested.part != null && e.base == requested.base &&
+                (requested.season != null || RegExp(r'最终季|最終季|final season', caseSensitive: false).hasMatch(e.base)))))
         .toSet();
     final split = !singleMovie && editions.length == 1 ? editions.single : null;
     final exactTitles = identities.map((t) => t.trim().toLowerCase()).toSet();
@@ -673,6 +682,7 @@ class DanmuSearchService {
           provider: pool[i].anime.source,
           posterHintUrl: pool[i].anime.posterHintUrl,
           label: '$rawName · ${ep.episodeTitle}',
+          catalogId: pool[i].anime.bangumiId,
           bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
           bangumiTitle: rawName,
           aliases: aliasesByTitle[(name.toLowerCase(), aliasYear(rawName))]!.toList(growable: false),
@@ -780,6 +790,7 @@ class DanmuSearchService {
             provider: pool[i].anime.source,
             posterHintUrl: pool[i].anime.posterHintUrl,
             label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
+            catalogId: pool[i].anime.bangumiId,
             bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
             bangumiTitle: pool[i].anime.animeTitle,
             aliases: aliases,
@@ -888,6 +899,7 @@ class DanmuSearchService {
       server: entry.server,
       episodeId: hit.episodeId,
       label: '${anime.animeTitle} · ${hit.episodeTitle}',
+      catalogId: anime.bangumiId,
       bangumiId: DanmuApiTransport.parseBangumiId(anime.bangumiId),
       bangumiTitle: anime.animeTitle,
       providerEpisodeNumber: hit.parsedEpisodeNumber,
@@ -920,40 +932,46 @@ class DanmuSearchService {
     final limit = query != null && _policy.searchDeadline > manualLimit
         ? manualLimit : _policy.searchDeadline;
     final deadline = query?.cap(limit) ?? limit;
-    final outcomes = await Future.wait(
-      targets.map((target) async {
-        final budget = _policy.remainingBudget(
-          startedAt,
-          deadline,
-          _policy.searchRequestTimeout,
-        );
-        var outcome = await _policy.guarded(
-          generation,
-          target,
-          budget,
-          (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout,
-              generation: generation, cancelled: query?.cancelled),
+    final plan = DanmuSearchTerms.buildSearchPlan(trimmed, '', query?.aliases ?? const []);
+    final words = {trimmed, ...plan.tier1, ...plan.tier2}.take(6);
+    final outcomes = await Future.wait(targets.map((target) async {
+      final hits = <DanmuAnimeSearchResult>[];
+      final seen = <String>{};
+      for (final word in words) {
+        if (!_policy.isCurrent(generation) || query?.active == false) break;
+        final budget = _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeout);
+        var partial = false;
+        final outcome = await _policy.guarded(
+          generation, target, budget,
+          (timeout) => _transport.searchAnimeOn(target, word, timeout: timeout,
+              generation: generation, cancelled: query?.cancelled,
+              onPartial: (timeout) {
+                partial = true;
+                if (query == null || !query.active) return;
+                query.incompleteSearch = true;
+                if (timeout) {
+                  query.timedOut = true;
+                } else {
+                  query.failed = true;
+                }
+              }),
+          incomplete: () => partial,
           run: query,
         );
-        final root = DanmuSearchTerms.subtitleRoot(trimmed);
-        if (root != null && outcome.value?.isEmpty == true &&
-            !_policy.isAutoDispatchPaused && _policy.isCurrent(generation)) {
-          outcome = await _policy.guarded(
-            generation,
-            target,
-            _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeout),
-            (timeout) => _transport.searchAnimeOn(target, root, timeout: timeout,
-              generation: generation, cancelled: query?.cancelled),
-            run: query,
-          );
+        if (!_policy.isCurrent(generation) || query?.active == false) break;
+        query?.observe(outcome, _policy.endpointBreakerSnapshot(target, manual: true));
+        final batch = outcome.value;
+        if (batch == null) break;
+        final fresh = batch.where((h) => seen.add(h.bangumiId)).toList();
+        hits.addAll(fresh);
+        _emitBatch(target, fresh, onPartialResults);
+        if (!partial && batch.any((hit) => DanmuSearchTerms.manualMatch(
+            trimmed, hit.animeTitle, hit.typeDescription))) {
+          break;
         }
-        if (_policy.isCurrent(generation) && query?.active != false) {
-          query?.observe(outcome, _policy.endpointBreakerSnapshot(target, manual: true));
-          _emitBatch(target, outcome.value, onPartialResults);
-        }
-        return outcome;
-      }),
-    );
+      }
+      return hits;
+    }));
     if (!_policy.isCurrent(generation) || query?.active == false) {
       query?.failed = true;
       return const <DanmuAnimeSearchResult>[];
@@ -961,8 +979,7 @@ class DanmuSearchService {
     final out = <DanmuAnimeSearchResult>[];
     final seen = <String>{};
     for (var i = 0; i < targets.length; i++) {
-      for (final result in outcomes[i].value ??
-          const <DanmuAnimeSearchResult>[]) {
+      for (final result in outcomes[i]) {
         final key = '${targets[i].url}|${result.bangumiId}';
         if (seen.add(key)) out.add(result);
       }

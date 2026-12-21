@@ -361,6 +361,9 @@ class DiskDanmakuBindingStore
 
   @override
   Future<void> put(DanmakuEpisodeBinding binding) => _mutate(() async {
+    if (_directTargets.remove(binding.key.storageKey) != null && repository != null) {
+      await _persistDocumentMetaOnlyOrFull();
+    }
     await _memory.put(binding);
     _recordIdentity(
       storageKey: binding.key.storageKey,
@@ -377,6 +380,9 @@ class DiskDanmakuBindingStore
     DanmakuEpisodeBinding binding,
     MediaEpisodeIdentity identity,
   ) => _mutate(() async {
+    if (_directTargets.remove(binding.key.storageKey) != null && repository != null) {
+      await _persistDocumentMetaOnlyOrFull();
+    }
     await _memory.put(binding);
     _recordIdentity(
       storageKey: binding.key.storageKey,
@@ -452,6 +458,10 @@ class DiskDanmakuBindingStore
       mediaCanonicalId: key.mediaCanonicalId,
       episodeKey: key.episodeKey,
       episodeId: source.binding.episodeId,
+      sidecarSessionId: source.binding.sidecarSessionId,
+      catalogId: source.binding.catalogId,
+      bangumiTitle: source.binding.bangumiTitle,
+      providerEpisodeNumber: source.binding.providerEpisodeNumber,
       label: source.binding.label,
       serverUrl: source.binding.serverUrl,
       serverLabel: source.binding.serverLabel,
@@ -487,14 +497,24 @@ class DiskDanmakuBindingStore
   @override
   DanmakuSeriesBinding? getSeries(String seriesKey, {int? seasonNumber, int? partNumber}) {
     if (!_loaded) warmUp();
-    return _memory.getSeries(seriesKey, seasonNumber: seasonNumber, partNumber: partNumber);
+    final key = DanmakuSeriesBinding.scopedKey(seriesKey, seasonNumber, partNumber);
+    return _pendingSeries[key] ?? _memory.getSeries(seriesKey, seasonNumber: seasonNumber, partNumber: partNumber);
   }
 
+  // Read through a queued write even while a previous archive/DB write stalls.
+  final _pendingSeries = <String, DanmakuSeriesBinding>{};
+
   @override
-  Future<void> putSeries(DanmakuSeriesBinding binding) => _mutate(() async {
-    await _memory.putSeries(binding);
-    await _persist(requireSave: binding.isManual);
-  });
+  Future<void> putSeries(DanmakuSeriesBinding binding) {
+    final key = binding.storageKey;
+    _pendingSeries[key] = binding;
+    return _mutate(() async {
+      await _memory.putSeries(binding);
+      await _persist(requireSave: binding.isManual);
+    }).whenComplete(() {
+      if (identical(_pendingSeries[key], binding)) _pendingSeries.remove(key);
+    });
+  }
 
   @override
   Future<void> removeSeries(String seriesKey, {int? seasonNumber, int? partNumber}) => _mutate(() async {

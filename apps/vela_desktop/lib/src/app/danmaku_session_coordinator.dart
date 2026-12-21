@@ -112,7 +112,7 @@ class DanmakuSessionCoordinator {
   bool _isCurrentMediaSession(int generation) =>
       !_disposed && generation == _mediaSessionGeneration;
 
-  /// Two-phase (local 2.5 s / remote 5.5 s) progressive danmaku loader with
+  /// Two-phase (local 2.5 s / remote 18 s) progressive danmaku loader with
   /// episode-generation fencing and a `(MediaIdentity, episodeKey)` binding
   /// cache fast path.
   late final DanmakuAutoLoadCoordinator _danmakuAutoLoad;
@@ -248,7 +248,14 @@ class DanmakuSessionCoordinator {
     _danmakuLoadStartedForCurrentItem = false;
   }
 
+  int? _playingGeneration;
   void cancelLoad() {
+    // Logical navigation also calls this before it knows whether it can
+    // open the next episode. Only a committed media change retires the pool.
+    if (_playingGeneration == _mediaSessionGeneration &&
+        _currentItem != null && isOnline(_currentItem!)) {
+      return;
+    }
     _cancelManualQueries();
     _sourceAdjustmentsMs.remove(VelaDanmakuPipeline.supplementalSourceId);
     _appliedExplicitOffsetSources.remove(VelaDanmakuPipeline.supplementalSourceId);
@@ -262,6 +269,7 @@ class DanmakuSessionCoordinator {
   }
 
   void onMediaClosing(int generation) {
+    _playingGeneration = null;
     _closingBurstGeneration = generation;
     _burstPeaks.value = const [];
     cancelLoad();
@@ -274,6 +282,7 @@ class DanmakuSessionCoordinator {
   }
 
   void loadForCurrent(MediaItem item, int generation) {
+    _playingGeneration = generation;
     _clearPreview();
     _localDanmakuHintShown = false;
     final cancelled = _loadCancelled = Completer<void>();
@@ -647,8 +656,8 @@ class DanmakuSessionCoordinator {
 
   /// Streams anime search candidates from the sidecar.
   ///
-  /// [onPartialResults] receives one batch per endpoint as soon as that
-  /// endpoint settles. It is forwarded untouched and deliberately never calls
+  /// [onPartialResults] receives new hits as each endpoint or fallback
+  /// settles. It is forwarded untouched and deliberately never calls
   /// [`_onChanged`]: streaming state belongs to the search dialog's own
   /// `setState`, and notifying here would rebuild the whole stage (including
   /// the Plan B host sync) once per endpoint.
@@ -659,6 +668,11 @@ class DanmakuSessionCoordinator {
   }) {
     final run = query ?? DanmuManualQuery();
     final media = _mediaSessionGeneration;
+    final titles = danmakuSearchTitles;
+    if (titles.any((name) => DanmuSearchTerms.sameFullTitle(name, keyword)) ||
+        keyword.trim() == suggestedSearchKeyword.trim()) {
+      run.aliases = titles;
+    }
     return _manualQuery(run, (pipeline) => pipeline.searchSidecarAnime(
       keyword,
       query: run,
@@ -684,6 +698,8 @@ class DanmakuSessionCoordinator {
     required String label,
     String? serverUrl,
     String? serverLabel,
+    Object? sidecarSessionId,
+    String? catalogId,
     int? bangumiId,
     String? bangumiTitle,
     int? providerEpisodeNumber,
@@ -710,7 +726,23 @@ class DanmakuSessionCoordinator {
       bindingForRestore: () => _danmakuBindingCache.get(key),
     );
     _beginManualRetry();
-    final execution = DanmuMatchRun();
+    Future<bool>? seriesWrite;
+    final execution = DanmuMatchRun(isCurrent: current)
+      ..sidecarSessionId = sidecarSessionId;
+    void stageSeries() {
+      if (!current() || seriesWrite != null || !inheritSeries) return;
+      seriesWrite = _rememberManualSeries(
+        providerEpisodeNumber: providerEpisodeNumber,
+        item: item, identity: identity, label: label,
+        serverUrl: serverUrl ?? pipeline.lastMatchedServerUrl,
+        serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
+        catalogId: catalogId ?? bangumiId?.toString(),
+        bangumiTitle: bangumiTitle,
+      ).then((_) => true, onError: (Object _) => false);
+    }
+    if (providerEpisodeNumber != null || bangumiTitle?.isNotEmpty == true) {
+      execution.onBindingReady = stageSeries;
+    }
     final res = await pipeline.bindSidecarEpisode(
       execution: execution,
       episodeKey: episodeKey,
@@ -731,18 +763,23 @@ class DanmakuSessionCoordinator {
       await _syncAllSourceOffsets();
       if (!current()) return false;
       try {
-        await _rememberManualDanmakuBinding(
-          providerEpisodeNumber: providerEpisodeNumber,
-          inheritSeries: inheritSeries,
-          item: item,
-          identity: identity,
-          episodeId: episodeId,
-          label: label,
-          serverUrl: serverUrl ?? pipeline.lastMatchedServerUrl,
-          serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
-          bangumiId: bangumiId,
-          bangumiTitle: bangumiTitle,
-        );
+        stageSeries();
+        if (key.isValid) {
+          await _persistDanmakuBinding(DanmakuEpisodeBinding(
+            mediaCanonicalId: key.mediaCanonicalId, episodeKey: episodeKey,
+            episodeId: episodeId, label: label,
+            serverUrl: serverUrl ?? pipeline.lastMatchedServerUrl,
+            serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
+            sidecarSessionId: execution.sidecarSessionId,
+            catalogId: catalogId ?? bangumiId?.toString(),
+            providerEpisodeNumber: providerEpisodeNumber,
+            bangumiTitle: bangumiTitle, updatedAt: _clock(), isManual: true,
+          ), identity);
+        }
+        if (await seriesWrite == false) {
+          if (current()) _publishToast('已绑定本集，本季后续集保存失败', kind: VelaToastKind.warning);
+          return false;
+        }
       } catch (_) {
         if (current()) _publishToast('弹幕绑定保存失败，请重试', kind: VelaToastKind.warning);
         return false;
@@ -924,7 +961,8 @@ class DanmakuSessionCoordinator {
     };
     final before = effective();
     final previousUpdate = pipeline.lastRefresh;
-    final execution = DanmuMatchRun();
+    final execution = DanmuMatchRun(isCurrent: () =>
+        _isCurrentMediaSession(generation) && load == _danmakuAutoLoad.currentGeneration);
     final ok = await pipeline.refreshArchiveSources(
       execution: execution,
       sourceIds: expectedSources,
@@ -994,40 +1032,23 @@ class DanmakuSessionCoordinator {
     return number == null || ordinal == null || number == ordinal ? null : number - ordinal;
   }
 
-  /// Persists an explicit user binding as `isManual: true` so it outranks (and
-  /// is never overwritten by) an automatically matched binding for the same
-  /// episode.
-  Future<void> _rememberManualDanmakuBinding({
+  /// Stage a calibrated series before publishing the selected comments.
+  Future<void> _rememberManualSeries({
     required int? providerEpisodeNumber,
-    required bool inheritSeries,
     required MediaItem item,
     required MediaEpisodeIdentity? identity,
-    required int episodeId,
     required String label,
     required String serverUrl,
     required String serverLabel,
-    int? bangumiId,
+    String? catalogId,
     String? bangumiTitle,
   }) async {
     final key = _key(item, identity);
     if (!key.isValid) return;
-    final now = DateTime.now();
-    await _persistDanmakuBinding(
-      DanmakuEpisodeBinding(
-        mediaCanonicalId: key.mediaCanonicalId,
-        episodeKey: key.episodeKey,
-        episodeId: episodeId,
-        label: label,
-        serverUrl: serverUrl,
-        serverLabel: serverLabel,
-        updatedAt: now,
-        isManual: true,
-      ),
-      identity,
-    );
+    final now = _clock();
     final context = _titles(item, identity, null);
-    if (!inheritSeries ||
-        context.nonMain ||
+    if (context.nonMain ||
+        DanmuSearchTerms.nonTv(bangumiTitle ?? label) ||
         DanmuSearchTerms.special.hasMatch('$label ${bangumiTitle ?? ''}')) {
       return;
     }
@@ -1042,7 +1063,7 @@ class DanmakuSessionCoordinator {
         ).number;
     final seriesStore = _seriesBindingStore;
     if (sourceNumber == null || (selected != null && selected <= 0)) return;
-    if (bangumiId != null && bangumiId > 0 && seriesStore != null) {
+    if (catalogId != null && catalogId.isNotEmpty && seriesStore != null) {
       final parsedName = LocalFileMediaSourceProvider.parseTitleAndEpisode(
         _matchName(item, identity),
       );
@@ -1056,7 +1077,8 @@ class DanmakuSessionCoordinator {
         await seriesStore.putSeries(
           DanmakuSeriesBinding(
             seriesKey: seriesKey,
-            bangumiId: bangumiId,
+            bangumiId: int.tryParse(catalogId) ?? 0,
+            catalogId: catalogId,
             seasonNumber: context.season,
             partNumber: context.part,
             numberingMode: context.seasonEpisode == null ? 'absolute' : 'season',
@@ -1185,6 +1207,7 @@ class DanmakuSessionCoordinator {
     }
     if (_danmakuBindingCache.get(bindingKey)?.isManual == true) return;
     final now = DateTime.now();
+    Future<void>? episodeWrite;
     try {
       if (bindingKey.isValid &&
           _danmakuBindingCache.get(bindingKey)?.isManual != true) {
@@ -1192,6 +1215,10 @@ class DanmakuSessionCoordinator {
           mediaCanonicalId: bindingKey.mediaCanonicalId,
           episodeKey: bindingKey.episodeKey,
           episodeId: matched.episodeId,
+          sidecarSessionId: matched.sidecarSessionId,
+          catalogId: matched.catalogId ?? matched.bangumiId?.toString(),
+          bangumiTitle: matched.bangumiTitle,
+          providerEpisodeNumber: matched.providerEpisodeNumber,
           label: matched.label,
           serverUrl: matched.serverUrl,
           serverLabel: matched.serverLabel,
@@ -1206,17 +1233,14 @@ class DanmakuSessionCoordinator {
         if (poster != null && item.kind == MediaSourceKind.localFile) {
           _rememberMatchedPoster?.call(item, poster);
         }
-        await _persistDanmakuBinding(binding, identity);
-        if (_disposed || generation != _danmakuAutoLoad.currentGeneration) {
-          return;
-        }
+        episodeWrite = _persistDanmakuBinding(binding, identity).catchError((Object _) {});
       }
       final seriesStore = _seriesBindingStore;
       if (matched is! VerifiedSeriesMatch) return;
       final context = _titles(item, identity, null);
       if (context.nonMain) return;
-      final bangumiId = matched.bangumiId;
-      if (bangumiId != null && bangumiId > 0 && seriesStore != null) {
+      final catalogId = matched.catalogId ?? matched.bangumiId?.toString();
+      if (catalogId != null && catalogId.isNotEmpty && seriesStore != null) {
         // Metadata can arrive while a match is in flight. Store both
         // bindings under the namespace that initiated this request.
         final seriesKey = identity != null && bindingKey.isValid
@@ -1232,7 +1256,8 @@ class DanmakuSessionCoordinator {
           await seriesStore.putSeries(
             DanmakuSeriesBinding(
               seriesKey: seriesKey,
-              bangumiId: bangumiId,
+              bangumiId: matched.bangumiId ?? 0,
+              catalogId: catalogId,
               seasonNumber: context.season,
               partNumber: context.part,
               numberingMode: context.seasonEpisode == null ? 'absolute' : 'season',
@@ -1254,6 +1279,8 @@ class DanmakuSessionCoordinator {
       }
     } catch (_) {
       // Cache persistence is best-effort.
+    } finally {
+      await episodeWrite;
     }
   }
 
@@ -1269,12 +1296,13 @@ class DanmakuSessionCoordinator {
     final archive = pipeline.offlineArchive;
     if (archive == null) return null;
     final subject = _subject(identity.series);
-    final context = _titles(item, identity, null);
-    final absolute = context.absolute;
+    final local = int.tryParse(item.metadata['seasonEpisodeNumber'] ?? '');
+    final raw = identity.episodeKey;
+    // Never reinterpret an absolute E26 as season-local E26.
     final episodes = {
-      key.episodeKey, identity.episodeKey,
-      if (absolute != null && context.seasonEpisode != null && context.season != null &&
-          !context.nonMain) 's${_digits(context.season!)}e${_digits(absolute)}',
+      key.episodeKey,
+      if (local == null || !RegExp(r'^s\d+e\d+$', caseSensitive: false).hasMatch(raw))
+        raw,
     };
     final store = _danmakuBindingCache;
     if (store is DiskDanmakuBindingStore) await store.load();
@@ -1322,27 +1350,32 @@ class DanmakuSessionCoordinator {
   ({
     DanmakuBindingKey key,
     bool Function() current,
+    void Function(bool Function()) adopt,
     Future<DanmakuBindingKey?> archive,
     Future<bool> ready,
     Future<_StreamPool> work,
   })?
   _preload;
 
-  void discardStreamPreload() => _preload = null;
+  void discardStreamPreload() {
+    _preload?.adopt(() => false);
+    _preload = null;
+  }
 
   void preloadStream(MediaItem item, bool Function() ownsAttempt) {
-    _preload = null;
+    discardStreamPreload();
     final pipeline = danmakuPipeline;
     final identity = item.episodeIdentity;
     if (_disposed || pipeline is! VelaDanmakuPipeline || identity == null) {
       return;
     }
     final key = _key(item, identity);
+    var owner = ownsAttempt;
     final epoch = pipeline.currentFence.archiveEpoch;
     final bindingRevision = pipeline.currentFence.bindingRevision;
     bool current() =>
         !_disposed &&
-        ownsAttempt() &&
+        owner() &&
         pipeline.currentFence.bindingRevision == bindingRevision &&
         pipeline.currentFence.archiveEpoch == epoch;
 
@@ -1390,19 +1423,8 @@ class DanmakuSessionCoordinator {
         }
         DanmuMatchFetchResult? result;
         if (bound != null) {
-          final comments = await client.fetchCommentsByEpisodeId(
-            bound.episodeId,
-            sourceId: 'danmu_api',
-            server: bound.serverUrl,
-            timeoutOverride: remaining,
-          );
-          result = DanmuMatchFetchResult(
-            label: bound.label,
-            episodeId: bound.episodeId,
-            comments: comments,
-            serverUrl: bound.serverUrl,
-            serverLabel: bound.serverLabel,
-          );
+          result = await client.fetchBinding(bound,
+              execution: DanmuMatchRun(isCurrent: allowed), budget: remaining);
         } else {
           result = await _runSeriesOrTitleDanmakuMatch(
             pipeline: pipeline,
@@ -1440,10 +1462,26 @@ class DanmakuSessionCoordinator {
     _preload = (
       key: key,
       current: current,
+      adopt: (next) => owner = next,
       archive: archive,
       ready: ready.future,
       work: fetch(),
     );
+  }
+
+  Future<DanmuMatchFetchResult?> _fetchBinding(
+    VelaDanmakuPipeline pipeline, DanmakuEpisodeBinding binding,
+    DanmuMatchRun execution, Duration budget,
+  ) async {
+    final client = pipeline.sidecarLifecycle;
+    if (client is DanmuApiSidecarClient) {
+      return client.fetchBinding(binding, execution: execution, budget: budget);
+    }
+    // Non-sidecar backends own their own (stable) identifier namespace.
+    final comments = await pipeline.fetchSidecarComments(binding.episodeId,
+        execution: execution, serverUrl: binding.serverUrl, timeoutOverride: budget);
+    return DanmuMatchFetchResult(label: binding.label, episodeId: binding.episodeId,
+        comments: comments, serverUrl: binding.serverUrl, serverLabel: binding.serverLabel);
   }
 
   Future<DanmuMatchFetchResult?> _runSeriesOrTitleDanmakuMatch({
@@ -1478,14 +1516,14 @@ class DanmakuSessionCoordinator {
           !seriesBinding.isExpired(_clock())) {
         final lifecycle = pipeline.sidecarLifecycle;
         final direct = preloadClient ??
-            (seriesBinding.labelOffset != null && lifecycle is DanmuApiSidecarClient
+            (lifecycle is DanmuApiSidecarClient
                 ? lifecycle : null);
         matched = direct != null
             ? await direct.fetchEpisodeByBangumiId(
                 execution: execution,
                 labelOffset: seriesBinding.labelOffset,
                 sourceId: 'danmu_api',
-                bangumiId: seriesBinding.bangumiId,
+                bangumiId: seriesBinding.catalogId,
                 episodeNumber: target,
                 bangumiTitle: seriesBinding.bangumiTitle,
                 serverUrl: seriesBinding.serverUrl,
@@ -1656,6 +1694,7 @@ class DanmakuSessionCoordinator {
     final raw = _matchName(item, identity);
     final edition = DanmuSearchTerms.edition(identity?.series.title ?? raw);
     final file = MediaTitleSanitizer.parseFilename(raw);
+    final part = int.tryParse(item.metadata['partNumber'] ?? '') ?? edition.part;
     final episodeTitle = identity?.episodeTitle ?? item.displayTitle;
     final keySeason = RegExp(
       r'^s([0-9]+)e[0-9]+$',
@@ -1675,10 +1714,10 @@ class DanmakuSessionCoordinator {
       seasonEpisode: int.tryParse(item.metadata['seasonEpisodeNumber'] ?? ''),
       season:
           int.tryParse(item.metadata['seasonNumber'] ?? '') ??
-          file.seasonNumber ??
+          (part == null ? file.seasonNumber : null) ??
           edition.season ??
           int.tryParse(keySeason ?? ''),
-      part: int.tryParse(item.metadata['partNumber'] ?? '') ?? edition.part,
+      part: part,
       complete: item.metadata['catalogComplete'] == 'true',
       nonMain:
           item.metadata['nonMain'] == 'true' ||
@@ -1713,10 +1752,13 @@ class DanmakuSessionCoordinator {
             pending.current()
         ? pending
         : null;
-    if (preload != null) _preload = null;
-    bool current() =>
-        _isCurrentMediaSession(generation) &&
-        (preload == null || preload.current());
+    bool current() => _isCurrentMediaSession(generation);
+    if (preload != null) {
+      _preload = null;
+      final owner = _loadCancelled;
+      preload.adopt(() => current() && identical(owner, _loadCancelled));
+    }
+    _StreamPool? prefetched;
     final previousLoad = _danmakuAutoLoad.currentGeneration;
     bool canStart() =>
         current() && previousLoad == _danmakuAutoLoad.currentGeneration;
@@ -1931,10 +1973,11 @@ class DanmakuSessionCoordinator {
               final sources = pipeline.currentSources
                   .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
                   .toList(growable: false);
+              final preview = autoMatchedResult?.trusted == false;
               _publishToast(
-                '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
+                preview ? '弹幕匹配待确认 · 仅本集预览' : '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
                 subtitle: sources.isEmpty ? null : sources.first.label,
-                kind: VelaToastKind.success,
+                kind: preview ? VelaToastKind.info : VelaToastKind.success,
               );
             }
           } else if ((manualRecovery ||
@@ -2025,18 +2068,23 @@ class DanmakuSessionCoordinator {
         if (entry != null && entry.isManual && !entry.isExpired(_clock())) {
           originalManual = entry;
         }
-        final prewarmed = await preload?.ready ?? false;
-        if (!valid()) return false;
-        if (prewarmed) {
+        if (await preload?.ready ?? false) {
           warmupSettled = true;
-          return true;
+          return valid();
         }
+        if (!valid()) return false;
         timing.milestone('sidecarStart');
         final ok = await pipeline.ensureSidecarAvailable();
         warmupSettled = true;
         if (!ok || !valid()) return false;
         timing.milestone('sidecarReady');
         return true;
+      },
+      joinPreload: preload == null ? null : () async {
+        const wait = Duration(milliseconds: 750);
+        prefetched = await preload.work.then<_StreamPool?>((v) => v)
+            .timeout(wait, onTimeout: () => null);
+        if (prefetched == null) preload.adopt(() => false);
       },
       allowBoundFallback: () => _rateLimitedGeneration != handle.generation,
       fetchBoundRemote: (binding, remainingBudget) async {
@@ -2073,43 +2121,27 @@ class DanmakuSessionCoordinator {
           }
           return null;
         }
-        final prefetched = await preload?.work;
         if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
         final cached = prefetched?.status == _PreloadStatus.success
             ? prefetched?.result
             : null;
-        if (prefetched?.bound?.episodeId == binding.episodeId &&
-            prefetched?.bound?.serverUrl == binding.serverUrl &&
-            cached != null) {
-          return DanmakuRemoteFetchSnapshot(
-            episodeId: cached.episodeId,
-            label: cached.label,
-            serverUrl: cached.serverUrl,
-            serverLabel: cached.serverLabel,
-            comments: cached.comments,
-            fromBindingCache: true,
-          );
-        }
-        pipeline.recordFirstScreenRemoteRequest();
-        final requestBudget = remaining();
-        if (requestBudget <= Duration.zero) return null;
-        final execution = DanmuMatchRun(isCurrent: current);
-        final List<DanmakuComment> comments;
+        final execution = DanmuMatchRun(isCurrent: () =>
+            current() && handle.generation == _danmakuAutoLoad.currentGeneration &&
+            pipeline.matchesFence(fence));
+        final DanmuMatchFetchResult? result;
         try {
-          comments = await pipeline.fetchSidecarComments(
-            binding.episodeId,
-            execution: execution,
-            serverUrl: binding.serverUrl,
-            timeoutOverride: requestBudget,
-          );
+          if (identical(prefetched?.bound, binding) && cached != null) {
+            result = cached;
+          } else {
+            pipeline.recordFirstScreenRemoteRequest();
+            result = await _fetchBinding(pipeline, binding, execution, remaining());
+          }
         } finally {
-          if (current() && pipeline.matchesFence(fence) && execution.rateLimited) {
+          if (execution.active && execution.rateLimited) {
             _rateLimitedGeneration = handle.generation;
           }
         }
-        if (!current() || !pipeline.matchesFence(fence) || comments.isEmpty) {
-          return null;
-        }
+        if (!execution.active || result == null || result.comments.isEmpty) return null;
         _scheduleExtraMissingAndStaleRefresh(
           pipeline: pipeline,
           item: item,
@@ -2128,11 +2160,11 @@ class DanmakuSessionCoordinator {
           boundEpisode: binding,
         );
         return DanmakuRemoteFetchSnapshot(
-          episodeId: binding.episodeId,
-          label: binding.label,
+          episodeId: result.episodeId,
+          label: result.label,
           serverUrl: binding.serverUrl,
           serverLabel: binding.serverLabel,
-          comments: comments,
+          comments: result.comments,
           fromBindingCache: true,
         );
       },
@@ -2170,14 +2202,13 @@ class DanmakuSessionCoordinator {
           }
           return null;
         }
-        final prefetched = await preload?.work;
         if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
         pipeline.recordFirstScreenRemoteRequest();
         final usePreload =
             prefetched != null &&
-            prefetched.status == _PreloadStatus.success &&
-            prefetched.bound == null &&
-            prefetched.result?.comments.isNotEmpty == true;
+            prefetched?.status == _PreloadStatus.success &&
+            prefetched?.bound == null &&
+            prefetched?.result?.comments.isNotEmpty == true;
         final activeIdentity = _currentIdentity ?? identity;
         final currentExtra = _titles(
           item,
@@ -2192,9 +2223,11 @@ class DanmakuSessionCoordinator {
             : mediaTitle;
         final matchBudget = remaining();
         if (matchBudget <= Duration.zero) return null;
-        final execution = DanmuMatchRun(isCurrent: current);
+        final execution = DanmuMatchRun(isCurrent: () =>
+            current() && handle.generation == _danmakuAutoLoad.currentGeneration &&
+            pipeline.matchesFence(fence));
         final matched = usePreload
-            ? prefetched.result
+            ? prefetched?.result
             : await _runSeriesOrTitleDanmakuMatch(
                 execution: execution,
                 current: current,
@@ -2469,20 +2502,17 @@ class DanmakuSessionCoordinator {
 
         try {
           if (await pipeline.ensureSidecarAvailable() && unchanged()) {
-            final comments = await pipeline.fetchSidecarComments(
-              originalManual.episodeId,
-              serverUrl: originalManual.serverUrl,
-              timeoutOverride: _danmakuAutoLoad.budgets.totalRemoteBudget,
-            );
+            final recovered = await _fetchBinding(pipeline, originalManual,
+                DanmuMatchRun(isCurrent: unchanged), _danmakuAutoLoad.budgets.totalRemoteBudget);
             if (!unchanged()) return;
-            if (comments.isNotEmpty) {
+            if (recovered != null && recovered.comments.isNotEmpty) {
               await pipeline.applyRemoteComments(
                 episodeKey: bindingKey.episodeKey,
-                comments: comments,
+                comments: recovered.comments,
                 label: originalManual.label,
                 serverUrl: originalManual.serverUrl,
                 serverLabel: originalManual.serverLabel,
-                episodeId: originalManual.episodeId,
+                episodeId: recovered.episodeId,
               );
               return;
             }
@@ -2765,6 +2795,14 @@ class DanmakuSessionCoordinator {
         pipeline.isSourceEnabled('danmu_api') &&
         _danmakuBindingCache.get(bindingKey)?.isManual != true;
     if (!current() || _hasMatchedRemoteDanmaku(pipeline)) return;
+    final saved = _persistAutoDanmakuBindings(
+      item: item,
+      identity: _currentIdentity,
+      bindingKey: bindingKey,
+      fallbackTitle: fallbackTitle,
+      matched: matched,
+      generation: generation,
+    );
     await pipeline.applyRemoteArchiveComments(
       expectedFence: fence,
       persistToArchive: matched.trusted,
@@ -2781,22 +2819,14 @@ class DanmakuSessionCoordinator {
     unawaited(_supplementIfSparse(
       pipeline, item, bindingKey, sessionGeneration, generation, matched: matched,
     ));
-    if (!current()) return;
-    await _persistAutoDanmakuBindings(
-      item: item,
-      identity: _currentIdentity,
-      bindingKey: bindingKey,
-      fallbackTitle: fallbackTitle,
-      matched: matched,
-      generation: generation,
-    );
+    await saved;
     if (!current()) return;
     if (!_localDanmakuHintShown && pipeline.totalMergedCount > 0) {
       _localDanmakuHintShown = true;
       _publishToast(
-        '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
+        matched.trusted ? '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条' : '弹幕加载成功 · 仅本集预览，匹配待确认',
         subtitle: matched.label,
-        kind: VelaToastKind.success,
+        kind: matched.trusted ? VelaToastKind.success : VelaToastKind.info,
       );
     }
   }
@@ -2816,7 +2846,7 @@ class DanmakuSessionCoordinator {
   }) async {
     final episodeKey = bindingKey.episodeKey;
     if (fence != null && !pipeline.matchesFence(fence)) return;
-    if (matched != null && !matched.trusted && (pipeline.hasOfflineArchive ||
+    if (matched != null && !matched.trusted && (pipeline.hasSidecarClient || pipeline.hasOfflineArchive ||
         pipeline.runtimeSettings?.lowMemoryMode == true)) {
       await pipeline.applyRemoteArchiveComments(
         expectedFence: fence,

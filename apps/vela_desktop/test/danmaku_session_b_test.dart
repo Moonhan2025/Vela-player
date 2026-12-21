@@ -62,11 +62,14 @@ class _SessionPipeline extends VelaDanmakuPipeline {
 }
 
 class _Archive implements OfflineDanmakuArchive {
+  final reads = <String>[];
   final writes = <DanmakuBindingKey>[];
   @override
-  Future<List<OfflineDanmakuIndexEntry>> list(
-    DanmakuBindingKey episode,
-  ) async => [];
+  Future<List<OfflineDanmakuIndexEntry>> list(DanmakuBindingKey episode) async {
+    reads.add(episode.episodeKey);
+    return [];
+  }
+
   @override
   Future<void> write(OfflineDanmakuIndexEntry entry, Uint8List body) async {
     writes.add(entry.episode);
@@ -86,6 +89,7 @@ class _Client extends DanmuApiSidecarClient {
   final matchBudgets = <Duration?>[];
   Duration missDelay = Duration.zero;
   int? seriesNumber;
+  Object? catalog;
   final boundRequests = <(int, String?)>[];
 
   @override
@@ -93,7 +97,7 @@ class _Client extends DanmuApiSidecarClient {
     DanmuMatchRun? execution,
     int? labelOffset,
     required String sourceId,
-    required int bangumiId,
+    required Object bangumiId,
     required int episodeNumber,
     String? bangumiTitle,
     String? serverUrl,
@@ -101,6 +105,7 @@ class _Client extends DanmuApiSidecarClient {
     Duration? deadlineOverride,
   }) async {
     seriesNumber = episodeNumber;
+    catalog = bangumiId;
     return result(900 + episodeNumber);
   }
 
@@ -139,6 +144,7 @@ class _Client extends DanmuApiSidecarClient {
   }
 
   DanmuMatchFetchResult result(int id) => DanmuMatchFetchResult(
+    sidecarSessionId: sidecarSessionId,
     trusted: trusted,
     bangumiTitle: catalogue,
     label: 'pool $id',
@@ -294,6 +300,7 @@ void main() {
         mediaCanonicalId: key.mediaCanonicalId,
         episodeKey: key.episodeKey,
         episodeId: 77,
+        sidecarSessionId: client.sidecarSessionId,
         label: 'user',
         serverUrl: 'https://bound.example',
         serverLabel: 'bound',
@@ -314,7 +321,7 @@ void main() {
       await pumpEventQueue();
     }
 
-    MediaItem online(int number, {bool special = false}) => MediaItem(
+    MediaItem online(int number, {bool special = false, bool dual = false}) => MediaItem(
       id: 'ep$number',
       providerId: 'stream',
       kind: MediaSourceKind.communityExtension,
@@ -322,6 +329,7 @@ void main() {
       displayTitle: 'Orbit',
       metadata: {
         'seasonNumber': '2',
+        if(dual) 'absoluteEpisodeNumber':'$number',
         'seasonEpisodeNumber': '${number - 25}',
         if (special) 'nonMain': 'true',
       },
@@ -460,7 +468,103 @@ void main() {
       expect(client.seriesNumber, isNull);
     });
 
-    test('preload wait is deducted from the formal remote budget', () async {
+    test('local E01 never probes absolute E26 in the same season', () async {
+      item = online(26, dual: true);
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(archive.reads, isNot(contains('s02e26')));
+    });
+
+    test('adoption releases the speculative attempt', () async {
+      item = online(26);
+      var owns = true;
+      session.preloadStream(item, () => owns);
+      session.loadForCurrent(item, generation);
+      owns = false;
+      await pumpEventQueue(times: 50);
+      expect(pipeline.lastMatchedEpisodeId, 101);
+      expect(client.matches, 1);
+    });
+
+    test('failed logical navigation keeps the playing pool', () async {
+      item = online(26);
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(pipeline.totalMergedCount, isPositive);
+      session.cancelLoad();
+      expect(pipeline.totalMergedCount, isPositive);
+    });
+
+    test(
+      'next episode inherits opaque catalogue while offsets are blocked',
+      () async {
+        item = online(26);
+        await session.setGlobalDanmakuOffsetMs(500);
+        pipeline.offsetGate = Completer<void>();
+        final pending = session.bindDanmakuEpisode(
+          episodeId: 77,
+          label: 'Orbit · 第1话',
+          catalogId: 'ss42',
+          bangumiTitle: 'Orbit',
+          providerEpisodeNumber: 1,
+        );
+        await pipeline.offsetStarted.future.timeout(const Duration(seconds: 2));
+        item = online(27);
+        generation++;
+        session.cancelLoad();
+        session.loadForCurrent(item, generation);
+        pipeline.offsetGate!.complete();
+        expect(await pending, isFalse);
+        await settle();
+        expect(client.catalog, 'ss42');
+        expect(client.seriesNumber, 2);
+        expect(pipeline.lastMatchedEpisodeId, 902);
+      },
+    );
+
+    test('manual series is visible before offset sync finishes', () async {
+      item = online(26);
+      await session.setGlobalDanmakuOffsetMs(500);
+      pipeline.offsetGate = Completer<void>();
+      final pending = session.bindDanmakuEpisode(
+        episodeId: 77,
+        label: 'Orbit · 第1话',
+        bangumiId: 91,
+        bangumiTitle: 'Orbit',
+        providerEpisodeNumber: 1,
+      );
+      await pipeline.offsetStarted.future.timeout(const Duration(seconds: 2));
+      final early = cache.getSeries('series');
+      pipeline.offsetGate!.complete();
+      await pending;
+      expect(early?.bangumiId, 91);
+    });
+
+    test('restored numeric id cannot be used as remote authority', () async {
+      item = online(26);
+      await cache.put(
+        DanmakuEpisodeBinding.fromJson({
+          'mediaCanonicalId': 'series',
+          'episodeKey': 'ep26',
+          'episodeId': 77,
+          'label': 'Orbit · 第1话',
+          'serverUrl': 'https://example.invalid',
+          'serverLabel': 'source',
+          'updatedAt': DateTime.now().toIso8601String(),
+          'isManual': true,
+          'catalogId': '91',
+          'providerEpisodeNumber': 1,
+          'bangumiTitle': 'Orbit',
+        })!,
+      );
+      session.preloadStream(item, () => true);
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(client.boundRequests, isEmpty);
+      expect(pipeline.lastMatchedEpisodeId, 901);
+    });
+
+    test('preload miss preserves the formal remote budget', () async {
       item = online(26);
       client.emptyMatches = 1;
       client.missDelay = const Duration(milliseconds: 70);
@@ -468,7 +572,10 @@ void main() {
       session.loadForCurrent(item, generation);
       await client.matching.future.timeout(const Duration(seconds: 2));
       expect(client.matchBudgets, hasLength(2));
-      expect(client.matchBudgets.last!.inMilliseconds, inInclusiveRange(1, 120));
+      expect(
+        client.matchBudgets.last!.inMilliseconds,
+        inInclusiveRange(125, 150),
+      );
     });
 
     test('empty speculative match is retried by formal stream load', () async {

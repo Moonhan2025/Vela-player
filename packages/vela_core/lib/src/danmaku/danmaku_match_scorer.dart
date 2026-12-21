@@ -155,6 +155,16 @@ int? _validEpisode(int? episode) => episode != null && episode >= 0 ? episode : 
 int? _positiveDuration(int? duration) => duration != null && duration > 0 ? duration : null;
 
 abstract final class DanmakuMatchScorer {
+  static final _part = RegExp(
+    r'\b(?:part|cour)\s*\.?\s*(\d+)\b|第\s*(\d+)\s*(?:部分|クール)',
+    caseSensitive: false,
+  );
+
+  static int? partOf(String raw) {
+    final match = _part.firstMatch(raw);
+    return match == null ? null : int.tryParse(match[1] ?? match[2]!);
+  }
+
   static const _highConfidence = 0.82;
   static final _season = RegExp(
     r'第\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*[季期部]'
@@ -257,7 +267,10 @@ abstract final class DanmakuMatchScorer {
         : 0.5;
     final source = jsonDouble(input.sourceReliability, 0.0, 1.0) ?? 0.7;
     final hash = input.hasHashMatch ? 0.20 : 0.0;
-    final conflict = seasonConflict || episodeConflict;
+    final part = partOf(input.queryTitle);
+    final other = partOf(input.candidateTitle);
+    final partConflict = part != null && other != null && part != other;
+    final conflict = seasonConflict || episodeConflict || partConflict;
     final total = (title * 0.56 + episode * 0.21 + duration * 0.15 +
         source * 0.08 + hash).clamp(0.0, conflict ? 0.69 : 1.0);
 
@@ -274,7 +287,7 @@ abstract final class DanmakuMatchScorer {
       sourceScore: source,
       isHighConfidence: total >= _highConfidence,
       explanation: 'title=${title.toStringAsFixed(3)}, season=$seasonEvidence, '
-          'episode=$episodeEvidence, duration=$durationEvidence, '
+          'part=${partConflict ? 'conflict' : 'compatible'}, episode=$episodeEvidence, duration=$durationEvidence, '
           'source=${source.toStringAsFixed(3)}, hashBonus=${hash.toStringAsFixed(2)}',
     );
   }

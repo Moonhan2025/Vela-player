@@ -170,6 +170,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   late final _match = DanmuMatchService(
     _servers, _transport, _policy, _search,
     preferDandan: _canPreferDandan,
+    sessionId: () => sidecarSessionId,
   );
 
   // An external server owns its ordering. For a packaged server, respect
@@ -213,6 +214,18 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   bool get isManagedRunning => _lifecycle.isManagedRunning;
   int? get activePort => _lifecycle.activePort;
   bool get usingFallbackPort => _lifecycle.usingFallbackPort;
+  List<String> get missingCapabilities => _lifecycle.missingCapabilities;
+
+  Object _session = Object();
+  int _sessionGeneration = -1;
+  Object get sidecarSessionId {
+    if (_sessionGeneration != _policy.generation) {
+      _sessionGeneration = _policy.generation;
+      _session = Object();
+    }
+    return _session;
+  }
+
   bool get unhardenedSidecarDetected => _lifecycle.unhardenedSidecarDetected;
   bool get inFailureBackoff => _lifecycle.inFailureBackoff;
   SidecarFailureKind get lastFailureKind => _lifecycle.lastFailureKind;
@@ -317,13 +330,55 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     extraTitles: extraTitles,
   );
 
+  static final _legacyOwners = Expando<Object>();
+
+  /// A numeric handle belongs only to the child that issued it. An external
+  /// child has no observable generation, so re-read its catalogue every time.
+  Future<DanmuMatchFetchResult?> fetchBinding(
+    DanmakuEpisodeBinding binding, {
+    required DanmuMatchRun execution,
+    Duration? budget,
+  }) async {
+    final session = sidecarSessionId;
+    final initial = identical(binding.sidecarSessionId, DanmakuEpisodeBinding.initialSession) &&
+        _policy.generation == 0 && isManagedRunning &&
+        identical(_legacyOwners[binding] ??= session, session);
+    if (state != SidecarLifecycleState.external &&
+        (initial || identical(binding.sidecarSessionId, session))) {
+      final comments = await fetchCommentsByEpisodeId(binding.episodeId,
+        execution: execution, sourceId: 'danmu_api', server: binding.serverUrl,
+        timeoutOverride: budget);
+      if (comments.isEmpty || !identical(session, sidecarSessionId)) return null;
+      return DanmuMatchFetchResult(trusted: true, label: binding.label,
+          sidecarSessionId: session,
+          episodeId: binding.episodeId, comments: comments,
+          serverUrl: binding.serverUrl, serverLabel: binding.serverLabel,
+          catalogId: binding.catalogId, bangumiTitle: binding.bangumiTitle,
+          providerEpisodeNumber: binding.providerEpisodeNumber);
+    }
+    final fields = binding.label.split(' · ');
+    final title = binding.bangumiTitle ?? (fields.length > 1 ? fields.first : '');
+    final number = binding.providerEpisodeNumber ??
+        DanmuSearchTerms.episodeEvidence(fields.last).number;
+    if (number == null || title.isEmpty) return null;
+    final labelled = DanmuSearchTerms.episodeEvidence(
+        DanmuSearchTerms.episodeLabel(binding.label, title)).number;
+    return fetchEpisodeByBangumiId(
+      execution: execution, sourceId: 'danmu_api',
+      bangumiId: binding.catalogId ?? '', episodeNumber: number,
+      labelOffset: labelled == null || labelled == number ? null : labelled - number,
+      bangumiTitle: title, serverUrl: binding.serverUrl, serverLabel: binding.serverLabel,
+      deadlineOverride: budget,
+    );
+  }
+
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
   /// without running anime search.
   Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
     DanmuMatchRun? execution,
     int? labelOffset,
     required String sourceId,
-    required int bangumiId,
+    required Object bangumiId,
     required int episodeNumber,
     String? bangumiTitle,
     String? serverUrl,
@@ -350,7 +405,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// The whole fan-out is bounded by [searchDeadline]; a slow or wedged
   /// endpoint can no longer add its own timeout on top of the others.
   ///
-  /// [onPartialResults] is invoked once for each endpoint that produces
+  /// [onPartialResults] is invoked for each endpoint batch that produces
   /// results, as soon as that endpoint settles, so a fast local sidecar can be
   /// rendered without waiting for a wedged peer. Batches arrive in completion
   /// order (not configured order), so consumers must merge by
@@ -471,7 +526,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Read managed source health only, never probe an external admin surface.
   Future<void> readSearchHealth(DanmuManualQuery query) async {
     final token = adminToken;
-    if (!query.active || !isManagedRunning || token == null || query.unprotected) return;
+    if (!query.active || !isManagedRunning || token == null || missingCapabilities.contains('来源管理接口')) return;
     try {
       final snapshot = await _transport.fetchManagedSourceStatuses(
         _servers.first.url, token, timeout: const Duration(milliseconds: 300),

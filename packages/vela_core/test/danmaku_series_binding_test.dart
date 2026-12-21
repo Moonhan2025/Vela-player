@@ -63,7 +63,7 @@ void main() {
       expect(
         DanmakuSeriesBinding.fromJson(<String, Object?>{
           'seriesKey': 'show-1',
-          'bangumiId': 'not-an-int',
+          'bangumiId': '../not-an-id',
           'updatedAt': now.toIso8601String(),
         }),
         isNull,

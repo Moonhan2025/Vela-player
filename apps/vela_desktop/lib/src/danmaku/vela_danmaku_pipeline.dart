@@ -462,8 +462,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   bool _validPrimary(OfflineDanmakuIndexEntry entry, _DecodedArchiveBucket body) {
     if (entry.sourceId != 'danmu_api' || entry.providerKey.isNotEmpty) return true;
     final bound = _bindingForRestore?.call();
-    if (bound != null && (bound.episodeId != body.episodeId ||
-        bound.serverUrl != body.serverUrl)) {
+    // New handles may differ after restart. Only accept a replacement with
+    // the same endpoint and complete episode label, never a numeric collision.
+    if (bound != null && (bound.serverUrl != body.serverUrl ||
+        (bound.episodeId != body.episodeId &&
+            (bound.bangumiTitle == null || bound.label != body.label)) ||
+        (bound.bangumiTitle != null && body.bangumiTitle != null &&
+            !DanmuSearchTerms.sameCatalogue(bound.bangumiTitle!, body.bangumiTitle!)))) {
       return false;
     }
     if (bound?.isManual == true) return true;
@@ -1267,6 +1272,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         _restoredArchiveEntries.remove(supplementalSourceId);
       }
       if (sourceId == 'danmu_api') {
+        if (episodeId != null) _restoredArchiveEntries.remove(sourceId);
         _trustedPrimary = persistToArchive;
         if (!persistToArchive) _cachedRemote = null;
       }
@@ -1382,8 +1388,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         enabled: previous?.info.enabled ?? isSourceEnabled(sourceId),
       ),
       rawComments: List<DanmakuComment>.of(comments),
-      platformId: platformId ?? previous?.platformId,
-      canonicalTargetKey: canonicalTargetKey ?? previous?.canonicalTargetKey,
+      platformId: platformId,
+      canonicalTargetKey: canonicalTargetKey,
     )..manualOffsetMs = previous?.manualOffsetMs;
   }
 
@@ -1553,6 +1559,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       return false;
     }
     run.preparing = false;
+    run.sidecarSessionId = client.sidecarSessionId;
+    run.missingCapabilities = client.missingCapabilities;
     run.unprotected = client.unhardenedSidecarDetected;
     run.unknownProtection = client.state == SidecarLifecycleState.external &&
         const {'127.0.0.1', '::1', 'localhost'}.contains(Uri.tryParse(client.baseEndpoint)?.host);
@@ -1604,6 +1612,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     if (client != null &&
         await _ensureManualSidecar(client) &&
         _isCurrentLoad(revision, fence)) {
+      final session = client.sidecarSessionId;
+      if (execution?.sidecarSessionId != null &&
+          !identical(execution!.sidecarSessionId, session)) {
+        return _discardedLoad(episodeKey);
+      }
+      execution?.sidecarSessionId = session;
       final comments = await client.fetchCommentsByEpisodeId(
         episodeId,
         execution: execution,
@@ -1611,7 +1625,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         server: serverUrl,
       );
       if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
-      if (comments.isNotEmpty) {
+      if (comments.isNotEmpty && identical(client.sidecarSessionId, session)) {
+        execution?.onBindingReady?.call();
         return applyRemoteArchiveComments(
           manualBinding: true,
           episodeKey: episodeKey,
@@ -1822,7 +1837,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? timeoutOverride,
     bool allowSidecarWakeup = false,
   }) async {
-    execution ??= DanmuMatchRun();
+    execution ??= DanmuMatchRun(isCurrent: () => matchesFence(fence));
     final mappedNumber = seriesBinding == null || episodeNumber == null
         ? null
         : context != null
@@ -1909,6 +1924,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               mediaCanonicalId: mediaCanonicalId,
               episodeKey: episodeKey,
               episodeId: id,
+              sidecarSessionId: null,
+              catalogId: _lastMatchedBangumiId?.toString(),
+              bangumiTitle: _lastMatchedBangumiTitle,
               label: _lastMatchedLabel,
               serverUrl: _lastMatchedServerUrl,
               serverLabel: _lastMatchedServerLabel,
@@ -1916,22 +1934,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             );
           }
           if (boundEpisode != null) {
-            final comments = await client.fetchCommentsByEpisodeId(
-              boundEpisode.episodeId,
-              execution: execution,
-              sourceId: 'danmu_api',
-              server: boundEpisode.serverUrl,
-              timeoutOverride: timeoutOverride,
-            );
-            if (comments.isNotEmpty) {
-              fetched = DanmuMatchFetchResult(
-                label: boundEpisode.label,
-                episodeId: boundEpisode.episodeId,
-                comments: comments,
-                serverUrl: boundEpisode.serverUrl,
-                serverLabel: boundEpisode.serverLabel,
-              );
-            }
+            fetched = await client.fetchBinding(boundEpisode,
+                execution: execution, budget: timeoutOverride);
           }
           if (fetched == null &&
               boundEpisode != null &&
@@ -1945,7 +1949,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fetched = await client.fetchEpisodeByBangumiId(
               execution: execution,
               sourceId: 'danmu_api',
-              bangumiId: seriesBinding.bangumiId,
+              bangumiId: seriesBinding.catalogId,
               episodeNumber: mappedNumber!,
               labelOffset: seriesBinding.labelOffset,
               bangumiTitle: seriesBinding.bangumiTitle,

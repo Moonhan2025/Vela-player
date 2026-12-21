@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import 'danmaku_parser.dart';
 import 'danmu_api_models.dart';
+import 'danmu_search_terms.dart';
 
 /// The last observer to leave closes the underlying request. A cancelled
 /// dialog cannot cancel a matching preload.
@@ -14,6 +15,8 @@ final class _PendingSearch {
   final abort = Completer<void>();
   late final Future<List<DanmuAnimeSearchResult>> result;
   int observers = 0;
+  bool partial = false;
+  bool timedOut = false;
 }
 
 /// Borrows the sidecar client's HTTP connection pool.
@@ -143,7 +146,10 @@ class DanmuApiTransport {
         errorCode: 'http_${resp.statusCode}',
       );
     }
-    if (resp.statusCode != 200) return List<T>.empty();
+    if (resp.statusCode != 200) {
+      throw DanmuHttpStatusException(statusCode: resp.statusCode,
+          countsAsBreakerFailure: false, errorCode: 'http_${resp.statusCode}');
+    }
     try {
       return parse(utf8.decode(resp.bodyBytes, allowMalformed: true));
     } on FormatException {
@@ -203,6 +209,7 @@ class DanmuApiTransport {
           episodeId: episodeId,
           animeTitle: (raw['animeTitle']?.toString() ?? '').trim(),
           episodeTitle: (raw['episodeTitle']?.toString() ?? '').trim(),
+          catalogId: (raw['bangumiId'] ?? raw['animeId'])?.toString(),
           bangumiId: parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
           posterHintUrl: _posterHint(raw, direct: true),
           durationMs: parseBangumiId(raw['durationMs']),
@@ -228,6 +235,7 @@ class DanmuApiTransport {
     required Duration timeout,
     Future<void>? cancelled,
     int generation = 0,
+    void Function(bool timedOut)? onPartial,
   }) async {
     final endpoint = _endpoint(server.url);
     final key = (endpoint, keyword, generation);
@@ -236,7 +244,7 @@ class DanmuApiTransport {
       entry.result = _request(
         '$endpoint/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
         null,
-        (data) => _parseAnime(data, server),
+        (data) => _parseAnime(data, server, entry),
         cancelled: entry.abort.future,
       );
       return entry;
@@ -247,7 +255,9 @@ class DanmuApiTransport {
         pending.result,
         cancelled.then((_) => throw http.RequestAbortedException()),
       ]);
-      return await result.timeout(timeout);
+      final hits = await result.timeout(timeout);
+      if (pending.partial) onPartial?.call(pending.timedOut);
+      return hits;
     } finally {
       if (--pending.observers == 0) {
         if (identical(_pending[key], pending)) _pending.remove(key);
@@ -256,13 +266,17 @@ class DanmuApiTransport {
     }
   }
 
-  static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server) {
+  static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server, _PendingSearch entry) {
     final decoded = jsonDecode(data);
-    if (decoded is! Map<String, Object?>) {
-      return const <DanmuAnimeSearchResult>[];
+    if (decoded is! Map<String, Object?> || decoded['success'] == false) {
+      throw const FormatException('Search failed');
     }
+    final timeouts = decoded['timedOutSources'];
+    entry.timedOut = decoded['timedOut'] == true ||
+        (timeouts is List<Object?> && timeouts.isNotEmpty);
+    entry.partial = entry.timedOut || decoded['partial'] == true;
     final animes = decoded['animes'];
-    if (animes is! List<Object?>) return const <DanmuAnimeSearchResult>[];
+    if (animes is! List<Object?>) return const [];
 
     final results = <DanmuAnimeSearchResult>[];
     for (final raw in animes) {
@@ -296,17 +310,22 @@ class DanmuApiTransport {
   Future<List<DanmuEpisodeInfo>> fetchEpisodesOn(
     DanmuServer server,
     String bangumiId, {
+    String? expectedTitle,
     required Duration timeout,
     Future<void>? cancelled,
-  }) =>
-      _request(
-        '${_endpoint(server.url)}/api/v2/bangumi/$bangumiId',
+  }) {
+    if (!DanmakuSeriesBinding.validCatalogId(bangumiId)) {
+      return Future.value(const []);
+    }
+    return _request(
+        '${_endpoint(server.url)}/api/v2/bangumi/${Uri.encodeComponent(bangumiId)}',
         timeout,
-        _parseEpisodes,
+        (data) => _parseEpisodes(data, expectedTitle),
         cancelled: cancelled,
       );
+  }
 
-  static List<DanmuEpisodeInfo> _parseEpisodes(String data) {
+  static List<DanmuEpisodeInfo> _parseEpisodes(String data, String? expectedTitle) {
     final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?>) {
       return const <DanmuEpisodeInfo>[];
@@ -314,6 +333,12 @@ class DanmuApiTransport {
     final bangumi = decoded['bangumi'];
     if (bangumi is! Map<String, Object?>) {
       return const <DanmuEpisodeInfo>[];
+    }
+    final title = bangumi['animeTitle']?.toString().trim() ?? '';
+    if (expectedTitle != null && expectedTitle.isNotEmpty && title.isNotEmpty &&
+        !DanmuSearchTerms.sameCatalogue(expectedTitle, title,
+            source: bangumi['source']?.toString() ?? '')) {
+      return const [];
     }
     final episodes = bangumi['episodes'];
     if (episodes is! List<Object?>) return const <DanmuEpisodeInfo>[];

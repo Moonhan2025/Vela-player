@@ -21,7 +21,7 @@ class DanmakuScopeDialog extends StatefulWidget {
 }
 
 class _ScopeState extends State<DanmakuScopeDialog> {
-  late bool series = !widget.special;
+  late bool series = !widget.special && !DanmuSearchTerms.nonTv(widget.title);
   @override
   Widget build(BuildContext context) {
     final a = widget.video, b = widget.provider;
@@ -235,8 +235,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   /// Absorbs one batch without ever moving an already painted row.
   ///
-  /// The first non-empty batch paints the list (closing the full-area spinner);
-  /// anything arriving later is parked in [_deferredSlowAnimes].
+  /// Append the first matching edition immediately, even if a movie won
+  /// the race. Other batches remain available in the expandable tail.
   void _absorbBatch(int generation, List<DanmuAnimeSearchResult> results) {
     if (!mounted || generation != _searchGeneration) return;
     final fresh = <DanmuAnimeSearchResult>[];
@@ -244,10 +244,13 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       if (_seenResultKeys.add(_resultKey(result))) fresh.add(result);
     }
     if (fresh.isEmpty) return;
-    final paintFirst = _animes.isEmpty;
+    final word = _activeKeyword ?? '';
+    bool relevant(DanmuAnimeSearchResult hit) =>
+        DanmuSearchTerms.manualMatch(word, hit.animeTitle, hit.typeDescription);
+    final paintFirst = _animes.isEmpty || (!_animes.any(relevant) && fresh.any(relevant));
     setState(() {
       if (paintFirst) {
-        _animes = List<DanmuAnimeSearchResult>.unmodifiable(fresh);
+        _animes = List<DanmuAnimeSearchResult>.unmodifiable([..._animes, ...fresh]);
       } else {
         _deferredSlowAnimes = List<DanmuAnimeSearchResult>.unmodifiable(<DanmuAnimeSearchResult>[
           ..._deferredSlowAnimes,
@@ -323,8 +326,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _seenResultKeys.add(_resultKey(result));
     }
     if (fresh.isEmpty) return;
-    _animes = List<DanmuAnimeSearchResult>.unmodifiable(fresh);
+    _animes = List<DanmuAnimeSearchResult>.unmodifiable([..._animes, ...fresh]);
   }
+
+  Object? _episodeSession;
 
   Future<void> _selectAnime(DanmuAnimeSearchResult anime) async {
     final run = _startQuery();
@@ -338,7 +343,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       final eps = await widget.controller.danmakuSessionCoordinator.fetchDanmakuEpisodes(
         anime.bangumiId, serverUrl: anime.serverUrl, query: run,
       );
-      if (mounted && generation == _searchGeneration) _episodes = eps;
+      if (mounted && generation == _searchGeneration) {
+        _episodeSession = run.sidecarSessionId;
+        _episodes = eps;
+      }
     } catch (_) {
       run.failed = true;
     } finally {
@@ -394,6 +402,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         title: '${anime.animeTitle} · ${episode.episodeTitle}'
             '${episode.labelledNumber != null && episode.labelledNumber != provider ? "（目录序号 $provider）" : ""}',
         special:
+            DanmuSearchTerms.nonTv(anime.animeTitle, anime.typeDescription) ||
             provider == null ||
             item?.metadata['nonMain'] == 'true' ||
             episode.episodeTitle.contains('特殊篇') ||
@@ -416,6 +425,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       label: label,
       serverUrl: anime.serverUrl,
       serverLabel: anime.serverLabel,
+      sidecarSessionId: _episodeSession,
+      catalogId: anime.bangumiId,
       bangumiId: int.tryParse(anime.bangumiId),
       bangumiTitle: anime.animeTitle,
     );
@@ -888,7 +899,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       }
       final missed = _emptyKeyword;
       if (missed != null) {
-        final alternatives = widget.controller.danmakuSessionCoordinator.danmakuSearchTitles
+        final plan = DanmuSearchTerms.buildSearchPlan(missed, '',
+            widget.controller.danmakuSessionCoordinator.danmakuSearchTitles);
+        final alternatives = [...plan.tier1, ...plan.tier2]
             .where((name) => name.toLowerCase() != missed.toLowerCase())
             .take(4);
         return Center(

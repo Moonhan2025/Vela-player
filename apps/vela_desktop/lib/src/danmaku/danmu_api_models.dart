@@ -124,7 +124,10 @@ class DanmuMatchFetchResult {
     required this.serverUrl,
     required this.serverLabel,
     this.bangumiId,
+    this.catalogId,
     this.bangumiTitle,
+    this.providerEpisodeNumber,
+    this.sidecarSessionId,
     this.trusted = false,
     this.fetchSupplement,
     this.quality,
@@ -137,7 +140,11 @@ class DanmuMatchFetchResult {
   final String serverUrl;
   final String serverLabel;
   final int? bangumiId;
+  final String? catalogId;
   final String? bangumiTitle;
+
+  final Object? sidecarSessionId;
+  final int? providerEpisodeNumber;
 
   /// Only unique automatic matches or confirmed bindings may be reused.
   final bool trusted;
@@ -156,6 +163,7 @@ typedef DanmuServerMatch = ({
   String animeTitle,
   String episodeTitle,
   int? bangumiId,
+  String? catalogId,
   String? posterHintUrl,
   int? durationMs,
   bool hasHashMatch,
@@ -168,6 +176,7 @@ class DanmuEpisodeCandidate {
     required this.episodeId,
     required this.label,
     this.bangumiId,
+    this.catalogId,
     this.bangumiTitle,
     this.aliases = const [],
     this.provider = '',
@@ -185,6 +194,7 @@ class DanmuEpisodeCandidate {
   final int episodeId;
   final String label;
   final int? bangumiId;
+  final String? catalogId;
   final String? bangumiTitle;
   final String provider;
   final String? posterHintUrl;

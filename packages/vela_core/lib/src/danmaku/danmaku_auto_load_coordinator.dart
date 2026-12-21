@@ -191,6 +191,7 @@ class DanmakuAutoLoadCoordinator {
     )
     autoMatchRemote,
     Future<bool> Function()? prepareRemote,
+    Future<void> Function()? joinPreload,
     bool Function()? allowBoundFallback,
     required void Function(DanmakuAutoLoadUpdate update) onUpdate,
   }) {
@@ -285,6 +286,7 @@ class DanmakuAutoLoadCoordinator {
 
     // --- Phase 2: Remote background supplement (bounded by totalRemoteBudget) ---
     var remoteSettled = false;
+    DanmakuEpisodeBinding? resolvedBinding;
 
     DanmakuEpisodeBinding? activeBinding() {
       final entry = bindingKey.isValid ? bindingCache?.get(bindingKey) : null;
@@ -312,7 +314,8 @@ class DanmakuAutoLoadCoordinator {
               (binding == null ||
                   !binding.isManual ||
                   (remote.fromBindingCache &&
-                      remote.episodeId == binding.episodeId &&
+                      // Re-resolving the same selection can issue a new ID.
+                      identical(binding, resolvedBinding) &&
                       remote.serverUrl == binding.serverUrl));
           if (hasRemote) {
             onUpdate(
@@ -373,6 +376,12 @@ class DanmakuAutoLoadCoordinator {
               finishRemote(null, timedOut: false);
               return;
             }
+            // Readiness, bounded speculation and the formal lookup have
+            // independent clocks. A cancelled join cannot restart this load.
+            if (joinPreload != null) {
+              await joinPreload();
+              if (!_isCurrent(gen) || remoteSettled) return;
+            }
             startedAt = _clock();
             remoteTimer = _registerTimer(budgets.totalRemoteBudget, () {
               finishRemote(null, timedOut: true);
@@ -388,6 +397,7 @@ class DanmakuAutoLoadCoordinator {
               try {
                 final bound = await fetchBoundRemote(cached, budget);
                 if (bound != null && bound.comments.isNotEmpty) {
+                  resolvedBinding = cached;
                   result = DanmakuRemoteFetchSnapshot(
                     episodeId: bound.episodeId,
                     label: bound.label,
