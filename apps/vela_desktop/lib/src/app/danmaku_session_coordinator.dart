@@ -2370,10 +2370,12 @@ class DanmakuSessionCoordinator {
             : _startMatch(() => current() &&
                 handle.generation == _danmakuAutoLoad.currentGeneration &&
                 pipeline.matchesFence(fence));
-        final unknownFeature = !usePreload && !_firstMeasured.isCompleted && !_retriedFeature &&
-            resolvedExtra.online && resolvedExtra.singleFeature && !resolvedExtra.isSpecial &&
-            (resolvedExtra.mainEpisodeCount ?? 1) == 1 && (episodeNumber ?? 1) == 1;
         final measurement = _firstMeasured;
+        // Preload always searches at zero seconds, even when the first
+        // measurement has already arrived by the time we adopt its result.
+        final unknownFeature = (usePreload || !measurement.isCompleted) &&
+            resolvedExtra.online && resolvedExtra.complete && resolvedExtra.singleFeature &&
+            !resolvedExtra.vetoesFeature(episodeNumber) && calibratedAt == null;
         var matched = usePreload
             ? prefetched?.result
             : await _runSeriesOrTitleDanmakuMatch(
@@ -2389,20 +2391,27 @@ class DanmakuSessionCoordinator {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
-        if (unknownFeature && (matched == null || matched.comments.isEmpty) &&
-            !execution.rateLimited && current() && pipeline.matchesFence(fence) &&
-            remaining() > Duration.zero && bindingStore.get(bindingKey)?.isManual != true) {
+        if (unknownFeature && matched?.verifiedFeature != true) {
+          bool canRecheck() => current() && identical(measurement, _firstMeasured) &&
+              execution.active && pipeline.matchesFence(fence) && remaining() > Duration.zero &&
+              bindingStore.get(bindingKey)?.isManual != true;
+          if (!canRecheck()) return null;
           final seconds = await measurement.future.timeout(remaining(), onTimeout: () => 0);
-          if (seconds >= 2700 && current() && identical(measurement, _firstMeasured) &&
-              !_retriedFeature && execution.active && pipeline.matchesFence(fence) &&
-              remaining() > Duration.zero && bindingStore.get(bindingKey)?.isManual != true) {
+          if (seconds <= 0 || !canRecheck()) return null;
+          if (seconds >= 2700) {
+            // A confirmed TV match at zero seconds is still provisional.
+            // Bypass automatic series lookup and never fall back to that TV
+            // identity if the measured feature search misses.
+            if (_retriedFeature || execution.rateLimited) return null;
             _retriedFeature = true;
-            matched = await _runSeriesOrTitleDanmakuMatch(
-              execution: execution, current: current, pipeline: pipeline, seriesKey: seriesKey,
+            final retryBudget = remaining();
+            matched = await pipeline.matchSidecarEpisode(
+              execution: execution,
               fileName: fileName, fileHash16Mb: activeIdentity?.partialFileHash16Mb,
-              fileSizeBytes: fileSize, mediaTitle: effectiveTitle, episodeNumber: episodeNumber,
-              context: resolvedExtra, budget: remaining(),
+              fileSizeBytes: fileSize, fallbackTitle: effectiveTitle, fallbackEpisodeNumber: episodeNumber,
+              context: resolvedExtra.withBudget(retryBudget), deadlineOverride: retryBudget,
             );
+            if (!canRecheck()) return null;
           }
         }
         if (matched?.promotion != null && _measuredSeconds > 0) {
@@ -2416,6 +2425,7 @@ class DanmakuSessionCoordinator {
         if (!current() ||
             !pipeline.matchesFence(fence) ||
             matched == null ||
+            (unknownFeature && _measuredSeconds >= 2700 && !matched.verifiedFeature) ||
             matched.comments.isEmpty) {
           return null;
         }

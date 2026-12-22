@@ -24,23 +24,25 @@ final class DiscoverySeriesMembers extends UnmodifiableListView<BangumiSubjectCa
 /// subject ID so same-name works and movies never collide by title.
 BangumiSubjectCandidate resolveStreamSubject(
   BangumiSubjectCandidate subject,
-  BangumiSubjectDetail? detail,
-) {
-  if (detail == null || detail.subjectId != subject.id || subject.id <= 0) {
-    return subject;
-  }
-  final original = streamWorkTitle(detail.name) ?? '';
-  final chinese = streamWorkTitle(detail.nameCn) ?? '';
+  BangumiSubjectDetail? detail, {
+  int? minimumEpisodeCount,
+}) {
+  if (detail?.subjectId != subject.id || subject.id <= 0) detail = null;
+  var total = subject.episodeCount;
+  if (detail != null && detail.eps > (total ?? 0)) total = detail.eps;
+  if ((minimumEpisodeCount ?? 0) > (total ?? 0)) total = minimumEpisodeCount;
+  if (detail == null && total == subject.episodeCount) return subject;
+  final original = streamWorkTitle(detail?.name) ?? '';
+  final chinese = streamWorkTitle(detail?.nameCn) ?? '';
   final hasName = original.isNotEmpty || chinese.isNotEmpty;
   return BangumiSubjectCandidate(
     id: subject.id,
     name: hasName ? (original.isEmpty ? chinese : original) : subject.name,
     nameCn: hasName ? chinese : subject.nameCn,
     type: subject.type,
-    episodeCount: detail.eps > 1 || (detail.eps == 1 && (subject.episodeCount ?? 0) <= 1)
-        ? detail.eps : subject.episodeCount,
-    aliases: List.unmodifiable({...detail.aliases, ...subject.aliases}),
-    coverUrl: detail.coverUrl ?? subject.coverUrl,
+    episodeCount: total,
+    aliases: List.unmodifiable({...?detail?.aliases, ...subject.aliases}),
+    coverUrl: detail?.coverUrl ?? subject.coverUrl,
     score: subject.score,
     rank: subject.rank,
   );
@@ -166,6 +168,28 @@ final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntr
   final BangumiSubjectCandidate? subject;
   final String? year;
   final StreamSeasonRelations? relations;
+
+  String? verifiedYear(int? id) {
+    if (id == null || id <= 0 || subject?.id != id) return null;
+    final value = year;
+    return value != null && RegExp(r'^[1-9][0-9]{3}$').hasMatch(value) ? value : null;
+  }
+
+  // Row completeness describes pagination. It cannot override a larger
+  // subject total, or establish a new release year for the same ID.
+  StreamEpisodeCatalog withEvidence({
+    required BangumiSubjectCandidate candidate,
+    required String? confirmedYear,
+    required StreamSeasonRelations? links,
+  }) {
+    if (identical(candidate, subject) && confirmedYear == year && links == relations) {
+      return this;
+    }
+    return StreamEpisodeCatalog(this,
+      season: alignment.targetSeasonNumber, complete: alignment.catalogComplete,
+      subject: candidate, year: confirmedYear, relations: links,
+    );
+  }
 }
 
 /// Read the identifiers already projected by StreamLocalBinding. These keys
@@ -573,11 +597,13 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   final previous = previousCatalog?.subject?.id == subject.id ? previousCatalog : null;
   final links = relations ?? previous?.relations;
   final entries = catalog?.subjectId == subject.id ? catalog!.episodes : const <BangumiEpisodeEntry>[];
-  final candidate = resolveStreamSubject(subject, detail);
+  final candidate = resolveStreamSubject(subject, detail,
+      minimumEpisodeCount: previous?.subject?.episodeCount);
+  final confirmedYear = previous?.verifiedYear(subject.id) ?? streamSubjectYear(detail);
   final keepPrevious = previous != null && previous.isNotEmpty &&
       (entries.isEmpty || (catalog?.isComplete != true && previous.alignment.catalogComplete));
   final episodes = keepPrevious
-      ? previous
+      ? previous.withEvidence(candidate: candidate, confirmedYear: confirmedYear, links: links)
       : StreamEpisodeCatalog.fromCatalog(
           catalog,
           subjectId: subject.id,
@@ -585,7 +611,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
           // Retain that evidence for alignment, never as the display name.
           season: streamSubjectSeason(subject, detail, entries, links),
           subject: candidate,
-          year: streamSubjectYear(detail) ?? previous?.year,
+          year: confirmedYear,
           relations: links,
         );
   final alignment = episodes.alignment;
@@ -616,6 +642,8 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     }
   }
 
+  // Keep the requested year on the chapter so the binding guard can
+  // compare it with the independently confirmed catalogue year.
   final year = streamSubjectYear(detail) ?? episodes.year;
   final localByKey = <String, WorkChapterViewData>{};
   for (final chapter in localChapters) {

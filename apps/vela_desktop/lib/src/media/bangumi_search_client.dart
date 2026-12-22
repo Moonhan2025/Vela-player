@@ -2230,8 +2230,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   static Map<int, String> _alignStills(
     Map<int, EpisodeStillRow> rows,
     Map<int, DateTime?> dates,
-    int? finishedCount,
-    int lastNumber, {
+    int? finishedCount, {
     required bool continuous,
     required bool sameSeason,
     required int? expected,
@@ -2249,7 +2248,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final number = rows[key]!.absoluteEpisodeNumber;
       return number == null || absolute[n] == null || absolute[n] == number;
     }
-    final short = finishedCount != null && lastNumber > 0 && lastNumber < finishedCount;
+    // Recompute coverage for each projection, including old cached snapshots.
+    // Raw API keys can include trailers or placeholders for another season.
+    final localRows = rows.keys.where((n) => targetSeason == null ||
+        rows[n]!.seasonNumber == null || rows[n]!.seasonNumber == targetSeason).toSet();
+    final short = finishedCount != null && localRows.length < finishedCount;
     bool compatible(int key, int n) {
       final row = rows[key]!;
       return absoluteAgrees(key, n) && (targetSeason == null || row.seasonNumber == null ||
@@ -2263,6 +2266,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     final result = <int, String>{};
     final used = <int>{};
     int? divergence;
+    for (final n in dates.keys) {
+      final row = rows[n];
+      if (row != null && (!absoluteAgrees(n, n) ||
+          (row.episodeNumber != null && row.episodeNumber != n))) {
+        if (divergence == null || n < divergence) divergence = n;
+      }
+    }
     int day(DateTime d) =>
         DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch ~/
         Duration.millisecondsPerDay;
@@ -2372,12 +2382,26 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     // A finished shorter sequence may omit an inserted episode anywhere.
     // Without a date anchor, the numeric suffix cannot identify that cut.
     if (short) {
+      // An isolated foreign row inside an otherwise numbered season is
+      // a hole, not a renumbered short run. Keep only its proven prefix.
+      if (localRows.contains(finishedCount)) {
+        for (var n = 1; n <= finishedCount; n++) {
+          if (!localRows.contains(n) || rows[n]!.episodeNumber != n ||
+              !compatible(n, n) || (divergence != null && n >= divergence)) {
+            break;
+          }
+          if (!used.contains(n)) result.putIfAbsent(n, () => rows[n]!.url);
+        }
+      }
       return Map.unmodifiable(result);
     }
     for (final n in dates.keys) {
       final row = rows[n];
       if (row == null || !compatible(n, n) || used.contains(n) || result.containsKey(n)) continue;
-      if (divergence != null && n >= divergence) continue;
+      if (divergence != null && n >= divergence &&
+          !(absolute[n] != null && row.absoluteEpisodeNumber == absolute[n])) {
+        continue;
+      }
       result[n] = row.url;
     }
     return Map.unmodifiable(result);
@@ -2443,7 +2467,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           ? episodeCount ?? airDates.length
           : snapshot.finishedCount == airDates.length ? snapshot.finishedCount : null;
       return _alignStills(
-        snapshot.rows, airDates, finished, snapshot.lastNumber,
+        snapshot.rows, airDates, finished,
         continuous: catalogComplete && mapping.continuous &&
             seasons.length <= 1 && (targetSeason ?? 1) > 0 &&
             (targetSeason == null || mapping.season == null || targetSeason == mapping.season),

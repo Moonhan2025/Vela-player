@@ -153,7 +153,8 @@ abstract final class DanmuSearchTerms {
   static final _episodeToken = RegExp(
     r'(?:第\s*)?(?:\d+|[零〇一二三四五六七八九十百兩两]+)\s*[话集話回]|'
     r'第\s*\d+(?=$|[\s\]】):：·])|'
-    r'(?<![a-z0-9])(?:s\d{1,2}\s*e|(?:episode|ep?)\.?|\d{1,2}\s*[x×])\s*\d+(?![a-z0-9])',
+    r'(?<![a-z0-9])(?:s\d{1,2}\s*e|(?:episode|ep?)\.?|\d{1,2}\s*[x×])\s*\d+'
+    r'(?=v(?:er\.?)?\s*\d+|end\b|fin\b|[^a-z0-9]|$)',
     caseSensitive: false,
   );
 
@@ -185,15 +186,9 @@ abstract final class DanmuSearchTerms {
     return !evidence.conflict && (evidence.number == null || evidence.number == 1);
   }
 
-  static final _tvType = RegExp(
-    r'\bTV\b|TV动画|TV動畫|TV版|番剧|番劇',
-    caseSensitive: false,
-  );
-
   static bool incompatibleFilmType(String type) {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(type);
-    return special.hasMatch(text) || _tvType.hasMatch(text) ||
-        _liveAction.hasMatch(text) || _sequel.hasMatch(text);
+    return special.hasMatch(text) || !mediaAgrees(true, [text]) || _sequel.hasMatch(text);
   }
 
   static final _sequel = RegExp(r'[（(【\[]\s*(?:续篇|續篇|続編)\s*[)）】\]]');
@@ -203,7 +198,7 @@ abstract final class DanmuSearchTerms {
       (season ?? 1) <= 1 && _sequel.hasMatch(raw) && !_sequel.hasMatch(query);
 
   static bool nonTv(String raw, [String type = '']) =>
-      movieTag.hasMatch(raw) ||
+      !mediaAgrees(false, [raw, type]) || movieTag.hasMatch(raw) ||
       MediaTitleSanitizer.hasMovieHint(raw) ||
       special.hasMatch(raw) ||
       special.hasMatch(type) || filmType(type) ||
@@ -214,8 +209,11 @@ abstract final class DanmuSearchTerms {
 
   // Some catalogues put the feature marker only in the type field. Use
   // this key exclusively for tagged films, never for TV or untyped hits.
-  static final movieTag = RegExp(r'【(?:3D)?(?:剧场版|劇場版|电影版?|電影版?)】', caseSensitive: false);
-  static final _featureYear = RegExp(r'(?:^|[\s.(\[-])((?:19|20)\d{2})(?=$|[\s.)\]-])');
+  static final movieTag = RegExp(
+    r'【(?:3D)?(?:剧场版|劇場版|(?:动画|動畫)?(?:电影|電影)版?|劇場アニメ|映画|movie|film|theatrical)】',
+    caseSensitive: false,
+  );
+  static final _featureYear = RegExp(r'(?:^|[\s.(【\[-])((?:19|20)\d{2})(?=$|[\s.)】\]-])');
   static final _featureMarker = RegExp(r'剧场版|劇場版|电影版|電影版|\bgekijou?ban\b', caseSensitive: false);
   static final _featurePunctuation = RegExp(r'[\s\p{P}\u200b]+', unicode: true);
 
@@ -247,39 +245,166 @@ abstract final class DanmuSearchTerms {
   static bool dubbed(String raw) => _dub.hasMatch(
       DanmakuTextConverter.convert(raw, DanmakuScriptMode.toSimplified));
 
-  // Capture version identity before presentation tags and punctuation disappear.
-  static final _version = RegExp(
-    r'(?:国语|国配|中配|中文配音|普通话|粤语|粤配|日语|英语|台配|无修|导演剪辑|'
-    r'加长|未删减|重制|修复|(?<![a-z])(?:bd|dvd|blu-ray)(?![a-z]))(?:版)?',
-    caseSensitive: false,
-  );
+  // Keep contradictory kinds: "电影(真人)" must never collapse to movie.
+  static String _normalized(String value) => DanmakuTextConverter.convert(
+      normalizeWidth(value), DanmakuScriptMode.toSimplified).toLowerCase().trim();
 
-  static (int?, String) _versionMarkers(String raw) {
-    final text = DanmakuTextConverter.convert(normalizeWidth(raw),
-        DanmakuScriptMode.toSimplified).toLowerCase();
-    final tags = _version.allMatches(text).map((m) => m[0]!).toSet().toList()..sort();
-    return (AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(text)), tags.join('|'));
+  static final _kinds = <String, RegExp>{
+    'tv': RegExp(r'电视动画|テレビアニメ|番剧|连载动画|动画剧集|日番|'
+        r'(?<![a-z0-9])(?:tv(?:\s*(?:动画|series))?|anime\s+series)(?![a-z0-9])'),
+    'movie': RegExp(r'剧场版|动画电影|电影版?|剧场アニメ|映画|'
+        r'(?<![a-z0-9])(?:movie|film|theatrical)(?![a-z0-9])'),
+    'ova': RegExp(r'(?<![a-z0-9])(?:ova|oad)\d*(?![a-z0-9])'),
+    'ona': RegExp(r'(?<![a-z0-9])ona(?![a-z0-9])'),
+    'special': RegExp(r'特别篇|番外篇?|特典|(?<![a-z0-9])(?:sp|special)\d*(?![a-z0-9])'),
+    'liveAction': RegExp(r'真人版?|电视剧|[日韩美]剧|実写|(?<![a-z])live[\s_-]*action(?![a-z])'),
+  };
+
+  static Set<String> mediaKind(String raw) {
+    final text = _normalized(raw).replaceFirst(_feedSuffix, '');
+    return {for (final e in _kinds.entries) if (e.value.hasMatch(text)) e.key};
   }
 
-  static String versionIdentity(String raw) => _versionMarkers(raw).toString();
+  static bool mediaAgrees(bool movie, Iterable<String> fields) {
+    for (final text in fields) {
+      for (final kind in mediaKind(text)) {
+        // ONA is also used for ordinary serialized streaming releases.
+        if (movie ? kind != 'movie' : kind != 'tv' && kind != 'ona') return false;
+      }
+    }
+    return true;
+  }
 
-  static bool detailEditionAgrees(String raw, String detail) {
+  static final _feedSuffix = RegExp(r'\bfrom\s+\S+\s*$');
+  static final _brackets = RegExp(r'【([^【】]*)】|\[([^\[\]]*)\]|\(([^()]*)\)');
+  static final _editionLabels = <String, String>{
+    'web': r'网络(?:放送|版)|网路版|(?<![a-z0-9])web(?:[\s_-]*(?:dl|rip))?(?![a-z0-9])',
+    'bd': r'蓝光|(?<![a-z0-9])(?:bd|blu[\s_-]*ray)(?![a-z0-9])',
+    'dvd': r'(?<![a-z0-9])dvd(?![a-z0-9])',
+    'tv-cut': r'(?<![a-z0-9])tv版',
+    'remake': r'重制|重製|(?<![a-z])(?:remake|remaster(?:ed)?)(?![a-z])',
+    'director': r"导演剪辑|director['’]?s\s+cut",
+    'special-cut': r'特别剪辑',
+    'theatrical-cut': r'剧场剪辑',
+    'edit': r'剪辑版',
+    'full': r'完整版',
+    'uncut': r'未删减|无修正?|uncensored|uncut',
+    'cut': r'删减',
+    'correction': r'修正版',
+    'revision': r'修订版',
+    'recap': r'总集篇|総集編|总集编',
+    'extended': r'加长',
+    'restored': r'修复',
+    'zh': r'国语|国配|中配|中文配音|普通话|(?:chinese|mandarin)[\s_-]*dub(?:bed)?',
+    'yue': r'粤语|粤配|cantonese[\s_-]*dub(?:bed)?',
+    'tw': r'台配',
+    'hk': r'港配',
+    'en': r'英配|英语|英文|english[\s_-]*dub(?:bed)?',
+    'ja': r'日配|日语|japanese[\s_-]*dub(?:bed)?',
+    'ko': r'韩配|韩语|korean[\s_-]*dub(?:bed)?',
+    'original': r'原声配音',
+    'dual': r'双语',
+    'multi': r'多语',
+    'dub': r'配音|吹替(?:え)?|(?<![a-z])dub(?:bed)?(?![a-z])',
+  };
+  static final _qualifierPatterns = {
+    for (final e in _editionLabels.entries)
+      e.key: RegExp('(?:${e.value})(?:配音)?版?'),
+  };
+
+  // Remove only recognized metadata from each bracket. An unknown remainder
+  // is significant even when the same bracket also contains a known tag.
+  static Set<String> editionQualifiers(String raw, {
+    bool ignorePresentation = false, bool typeField = false,
+  }) {
+    final text = _normalized(raw).replaceFirst(_feedSuffix, '').trim();
+    final result = <String>{};
+    String extract(String value) {
+      for (final e in _qualifierPatterns.entries) {
+        if (e.value.hasMatch(value)) {
+          result.add(e.key);
+          value = value.replaceAll(e.value, ' ');
+        }
+      }
+      return value;
+    }
+
+    final plain = text.replaceAll(_brackets, '').trim();
+    extract(ignorePresentation ? plain.replaceFirst(_presentation, '') : plain);
+    for (final m in _brackets.allMatches(text)) {
+      final tag = (m[1] ?? m[2] ?? m[3]!).trim();
+      if (tag.isEmpty || RegExp(r'^(?:\d{4}|from\s+\S+)$').hasMatch(tag) ||
+          RegExp(r'^(?:第\s*\d+\s*[话話集回]|(?:episode|ep?\.?)\s*\d+)$').hasMatch(tag) ||
+          (!typeField && (tag == plain ||
+              (m.start == 0 && tag == cleanProviderTitle(text))))) {
+        continue;
+      }
+      var rest = extract(tag);
+      for (final pattern in _kinds.values) {
+        rest = rest.replaceAll(pattern, ' ');
+      }
+      rest = rest.replaceAll(RegExp(r'日本动画|日本动漫|动漫|动画|动画片|アニメ'), '')
+          .replaceAll(_featurePunctuation, '');
+      if (rest.isNotEmpty) result.add('tag:$rest');
+    }
+    return result;
+  }
+
+  static bool sameQualifiers(String a, String b) {
+    final left = editionQualifiers(a);
+    final right = editionQualifiers(b);
+    return left.length == right.length && left.containsAll(right);
+  }
+
+  static String versionIdentity(String raw) {
+    final tags = editionQualifiers(raw).toList()..sort();
+    return (AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(raw)), tags).toString();
+  }
+
+  // Details can omit metadata. They cannot introduce an unrequested cut,
+  // language or media kind, even when their title field is absent.
+  static bool detailEditionAgrees(String raw, String detail, {
+    String searchType = '', String detailType = '', bool? movie,
+  }) {
+    if (movie != null && !mediaAgrees(movie, [raw, searchType, detail, detailType])) return false;
+    final expected = editionQualifiers(raw);
+    if ((detail.isNotEmpty && !expected.containsAll(editionQualifiers(detail))) ||
+        [searchType, detailType].any((value) => value.isNotEmpty &&
+            !expected.containsAll(editionQualifiers(value, typeField: true)))) {
+      return false;
+    }
     if (detail.isEmpty) return true;
-    final (season, tags) = _versionMarkers(detail);
-    final (expectedSeason, expectedTags) = _versionMarkers(raw);
-    return (season == null || season == expectedSeason) &&
-        (tags.isEmpty || tags == expectedTags) &&
+    final season = AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(detail));
+    return (season == null || season == AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(raw))) &&
         (!_namedEdition.hasMatch(detail) || compatibleEdition(raw, detail));
   }
+
+  static final _structure = RegExp(
+    r'^(?:第\s*[零〇一二三四五六七八九十百兩两\d]+\s*[季期部章]|'
+    r'(?:season|part|cour|s)\s*\.?\s*\d+|'
+    r'(?:第\s*)?[零〇一二三四五六七八九十百兩两\d]+\s*[集话話回期]|'
+    r'(?:第|episode|ep?|\d{1,2}[x×])\s*\.?\s*\d+|\d+)',
+    caseSensitive: false,
+  );
+  static final _revision = RegExp(
+    r'^(?:v(?:er\.?)?\s*\d+|改|修正|end|fin|完)(?=$|[\s\p{P}\p{S}]|v\d|改|修正|end|fin|完)',
+    unicode: true, caseSensitive: false,
+  );
+  static final _separators = RegExp(r'^[\s\p{P}\p{S}]+', unicode: true);
 
   static String episodeBody(String label) {
     final text = normalizeWidth(label).trim()
         .replaceFirst(RegExp(r'^【[^】]+】\s*'), '');
     if (episodeEvidence(text).conflict) return '';
-    // Use exactly the ordinal tokens accepted by episodeEvidence, including
-    // repeated numbering in different scripts. Punctuation alone proves nothing.
-    final body = text.replaceAll(_episodeToken, ' ')
-        .replaceFirst(RegExp(r'^[\s\p{P}\d]+', unicode: true), '').trim();
+    var body = text.replaceFirst(_separators, '');
+    while (body.isNotEmpty) {
+      final rest = body.replaceFirst(_structure, '');
+      if (rest == body) break;
+      body = rest.replaceFirst(_separators, '');
+      while (_revision.hasMatch(body)) {
+        body = body.replaceFirst(_revision, '').replaceFirst(_separators, '');
+      }
+    }
     return RegExp(r'[\p{L}]', unicode: true).hasMatch(body) ? body : '';
   }
 
@@ -320,19 +445,31 @@ abstract final class DanmuSearchTerms {
       text.runes.map((c) => c >= 0xff01 && c <= 0xff5e ? c - 0xfee0 : c));
 
   static bool filmType(String type) => const {
-    '剧场版', '劇場版', '电影', '電影', '电影版', '電影版', '映画', 'movie',
-  }.contains(normalizeWidth(type).trim().toLowerCase());
+    '剧场版', '电影', '电影版', '动画电影', '剧场アニメ', '映画', 'movie', 'film', 'theatrical',
+  }.contains(_normalized(type));
 
   static final _featureExtra = RegExp(
     r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
-    r'番外|音频解说|音頻解說|音轨|音軌|[纯純仅僅]音[频頻]|'
-    r'(?<![a-z0-9])(?:audio[\s_-]+only|pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
+    r'番外|音[频頻轨軌]|无画面|無畫面|[纯純仅僅](?:声音|聲音)|只有声音|只有聲音|'
+    r'原声|原聲|广播剧|廣播劇|ドラマcd|音声のみ|映像なし|コメンタリー|インタビュー|'
+    r'(?<![a-z0-9])(?:(?:audio|voice)[\s_-]*only|no[\s_-]*video|ost|bgm|sound[\s_-]*track|'
+    r'audio(?:[\s_-]*track)?|interview|bonus|extras?|behind[\s_-]*the[\s_-]*scenes|'
+    r'pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
     r'opening|ending|mv|sp|ova|oad|recap)\d*(?![a-z0-9])',
     caseSensitive: false,
   );
 
   static bool featureExtra(String raw) => [raw, normalizeWidth(raw)].any(
       (s) => special.hasMatch(s) || extraEpisode.hasMatch(s) || _featureExtra.hasMatch(s));
+
+  static bool featureBinding(String title, String row, {required bool explicit}) {
+    if ((!explicit && !mediaKind(title).contains('movie')) ||
+        incompatibleFilmType(title) || !featureEpisode(row)) {
+      return false;
+    }
+    return RegExp(r'正片|本篇|本編|本片').hasMatch(row) ||
+        (featureName(row).isNotEmpty && featureName(row) == featureName(title));
+  }
 
   static bool matchesFilm(
     String raw,
@@ -738,6 +875,7 @@ abstract final class DanmuSearchTerms {
   /// detail response, but any supplied qualifier must agree with the pick.
   static bool sameCatalogue(String expected, String actual,
       {String source = '', bool requireEvidence = false}) {
+    if (requireEvidence && !sameQualifiers(expected, actual)) return false;
     final a = cleanProviderTitle(expected);
     final b = cleanProviderTitle(actual);
     if (a.isEmpty || b.isEmpty || !sameFullTitle(a, b)) return false;

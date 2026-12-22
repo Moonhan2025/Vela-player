@@ -217,11 +217,28 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   bool get usingFallbackPort => _lifecycle.usingFallbackPort;
   List<String> get missingCapabilities => _lifecycle.missingCapabilities;
 
+  // Episode handles can be recycled after restart. Keep proof only for the
+  // issuing child and original server, catalogue, episode and label.
+  final _features = <(String, String?, int, String)>{};
+
+  DanmuMatchFetchResult? _rememberFeature(DanmuMatchFetchResult? result) {
+    if (result != null && identical(sidecarSessionId, result.sidecarSessionId)) {
+      final key = (result.serverUrl, result.catalogId, result.episodeId, result.label);
+      _features.remove(key);
+      if (result.trusted && result.verifiedFeature) {
+        _features.add(key);
+        if (_features.length > 256) _features.remove(_features.first);
+      }
+    }
+    return result;
+  }
+
   Object _session = Object();
   int _sessionGeneration = -1;
   Object get sidecarSessionId {
     if (_sessionGeneration != _policy.generation) {
       _sessionGeneration = _policy.generation;
+      _features.clear();
       _session = Object();
     }
     return _session;
@@ -308,7 +325,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         context: context,
         extraTitles: extraTitles,
         deadlineOverride: deadlineOverride,
-      );
+      ).then(_rememberFeature);
 
   DanmuMatchRun? _boundSupplement;
 
@@ -366,7 +383,14 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         execution: execution, sourceId: 'danmu_api', server: binding.serverUrl,
         timeoutOverride: budget);
       if (comments.isEmpty || !identical(session, sidecarSessionId)) return null;
+      final title = binding.bangumiTitle ?? binding.label.split(' · ').first;
+      final row = DanmuSearchTerms.episodeLabel(binding.label, title);
+      final verified = _features.contains(
+          (binding.serverUrl, binding.catalogId, binding.episodeId, binding.label));
+      final feature = verified || DanmuSearchTerms.featureBinding(title, row,
+          explicit: DanmuMatchService.expectsFeature(execution));
       return DanmuMatchFetchResult(trusted: true, label: binding.label,
+          verifiedFeature: feature,
           sidecarSessionId: session,
           episodeId: binding.episodeId, comments: comments,
           serverUrl: binding.serverUrl, serverLabel: binding.serverLabel,
@@ -412,7 +436,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         serverUrl: serverUrl,
         serverLabel: serverLabel,
         deadlineOverride: deadlineOverride,
-      );
+      ).then(_rememberFeature);
 
   /// Searches anime candidates via `GET /api/v2/search/anime`.
   ///
