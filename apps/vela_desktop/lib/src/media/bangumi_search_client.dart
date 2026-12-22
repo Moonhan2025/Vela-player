@@ -14,6 +14,9 @@ import '../quality/windows_proxy_resolver.dart';
 import '../startup/session_events.dart';
 import 'bangumi_data_fallback_client.dart';
 import 'bangumi_discovery_cache.dart';
+import 'bangumi_series_graph.dart';
+import 'episode_still_cache.dart';
+import 'stream_cover_cache.dart';
 import 'remote/auth/stream_transport/http_hop_client.dart' show HttpHopClient;
 import 'remote/auth/stream_transport/request_context.dart' show RequestContext;
 import 'remote/auth/stream_transport/transport_types.dart'
@@ -196,28 +199,43 @@ class BangumiSubjectTag {
 /// Search-only metadata stays on the desktop side of the title contract.
 /// Keeping it separate prevents tags from becoming identity/search aliases.
 final class _TaggedSubject extends BangumiSubjectCandidate {
-  _TaggedSubject(BangumiSubjectCandidate item, this.seriesTags)
+  _TaggedSubject(BangumiSubjectCandidate item, this.seriesTags, [this.airDate])
     : super(
         id: item.id, name: item.name, nameCn: item.nameCn, type: item.type,
         episodeCount: item.episodeCount, aliases: item.aliases,
         coverUrl: item.coverUrl, score: item.score, rank: item.rank,
       );
 
+  final DateTime? airDate;
   final Set<String> seriesTags;
 }
 
 extension BangumiSearchMetadata on BangumiSubjectCandidate {
+  DateTime? get seriesAirDate => switch (this) {
+    _TaggedSubject(:final airDate) => airDate,
+    _ => null,
+  };
+
   Set<String> get seriesTags => switch (this) {
     _TaggedSubject(:final seriesTags) => seriesTags,
     _ => const {},
   };
 }
 
+List<BangumiSubjectCandidate> mergeSearchResults(Iterable<BangumiSubjectCandidate> items) {
+  final byId = <int, BangumiSubjectCandidate>{};
+  for (final item in items) {
+    if (item.id > 0) byId[item.id] = _mergeSearchItem(byId[item.id] ?? item, item);
+  }
+  return List.unmodifiable(byId.values);
+}
+
 BangumiSubjectCandidate _mergeSearchItem(BangumiSubjectCandidate item, BangumiSubjectCandidate? previous) {
   if (previous == null) return item;
   final merged = mergeBangumiAliases(item, previous);
   final tags = {...item.seriesTags, ...previous.seriesTags};
-  return tags.isEmpty ? merged : _TaggedSubject(merged, Set.unmodifiable(tags));
+  final date = item.seriesAirDate ?? previous.seriesAirDate;
+  return tags.isEmpty && date == null ? merged : _TaggedSubject(merged, Set.unmodifiable(tags), date);
 }
 
 /// Collection statistics from Bangumi `/v0/subjects/{id}`.
@@ -650,12 +668,16 @@ final class ProxyAwareHttpClientProvider {
 
 class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   HttpBangumiSearchClient({
+    BangumiDataFallbackClient? fallback,
+    Directory? stillDirectory,
     http.Client? client,
     String? baseUrl,
     this.timeout = const Duration(seconds: 5),
     DateTime Function()? clock,
     ProxyAwareHttpClientProvider? proxyClientProvider,
-  })  : _client = client,
+  })  : _fallback = fallback ?? (client == null ? BangumiDataFallbackClient.shared : null),
+        _stillDisk = client == null || stillDirectory != null ? EpisodeStillCache(stillDirectory) : null,
+        _client = client,
         _explicitBaseUrl = baseUrl,
         _ownsClient = client == null,
         _clock = clock ?? DateTime.now,
@@ -1171,6 +1193,25 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int limit = 20,
     int offset = 0,
     Future<void>? abortTrigger,
+  }) => _searchPage(cleanKeyword, bypassCache: bypassCache,
+      limit: limit, offset: offset, abortTrigger: abortTrigger, baseOnly: false);
+
+  Future<BangumiSubjectPage> searchAnimeBasePage(
+    String cleanKeyword, {
+    bool bypassCache = false,
+    int limit = 20,
+    int offset = 0,
+    Future<void>? abortTrigger,
+  }) => _searchPage(cleanKeyword, bypassCache: bypassCache,
+      limit: limit, offset: offset, abortTrigger: abortTrigger, baseOnly: true);
+
+  Future<BangumiSubjectPage> _searchPage(
+    String cleanKeyword, {
+    required bool baseOnly,
+    required bool bypassCache,
+    required int limit,
+    required int offset,
+    Future<void>? abortTrigger,
   }) {
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty || limit < 1 || limit > 100 || offset < 0) {
@@ -1183,7 +1224,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         issue: BangumiFetchIssue.invalidArgument,
       ));
     }
-    final key = (baseUrl, keyword, limit, offset);
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    final scope = baseOnly ? 'base:$revision:$baseUrl' : baseUrl;
+    final key = (scope, keyword, limit, offset);
     final hit = _cachedSearch(key, bypassCache);
     if (hit != null) return Future.value(hit);
     Future<BangumiSubjectPage> fetch(String term) => _fetchSubjectPage(
@@ -1196,7 +1239,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       abortTrigger: abortTrigger,
     );
     // Subsequent pages must follow the same variant as the first page.
-    final firstPage = _pages[(baseUrl, keyword, limit, 0)];
+    final firstPage = _pages[(scope, keyword, limit, 0)];
     var term = offset > 0 && firstPage != null && !bypassCache &&
             _clock().difference(firstPage.$1) < const Duration(minutes: 10)
         ? firstPage.$3 : keyword;
@@ -1207,9 +1250,16 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         term = _variant(keyword);
         if (term != keyword) page = await fetch(term);
       }
+      if (baseOnly && (await _AbortWatcher(abortTrigger).settled() ||
+          revision != VelaNetworkSettingsStore.instance.revision)) {
+        return BangumiSubjectPage(
+          items: const [], total: 0, offset: offset, limit: limit,
+          status: BangumiFetchStatus.failed, issue: BangumiFetchIssue.cancelled,
+        );
+      }
       if (page.isComplete) {
         if (offset == 0) {
-          if (page.items.isNotEmpty) {
+          if (!baseOnly && page.items.isNotEmpty) {
             page = await _withSeasonLinks(page, abortTrigger);
             if (await _AbortWatcher(abortTrigger).settled()) {
               return BangumiSubjectPage(
@@ -1230,6 +1280,82 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
       return page;
     });
+  }
+
+  final _graphs = <(String, int, int, int), BangumiSeriesGraph>{};
+  final _seriesFlights = <(String, int, int, int), SeriesFlight>{};
+
+  (String, int, int, int) _graphKey(int id) =>
+      (baseUrl, VelaNetworkSettingsStore.instance.revision, id, 1);
+
+  BangumiSeriesGraph? cachedSeriesGraph(int subjectId) {
+    final key = _graphKey(subjectId);
+    final hit = _graphs[key];
+    if (hit == null || _clock().difference(hit.fetchedAt) >= const Duration(minutes: 10)) {
+      _graphs.remove(key);
+      return null;
+    }
+    return hit;
+  }
+
+  Future<BangumiSeriesGraph?> fetchSeriesGraph(
+    BangumiSubjectCandidate root, {
+    bool bypassCache = false,
+    Future<void>? abortTrigger,
+  }) async {
+    if (await _AbortWatcher(abortTrigger).settled()) return null;
+    if (root.id <= 0 || root.type != 2 ||
+        (root.name.trim().isEmpty && root.nameCn.trim().isEmpty)) {
+      return null;
+    }
+    final key = _graphKey(root.id);
+    final hit = cachedSeriesGraph(root.id);
+    if (!bypassCache && hit != null) return hit;
+    final pending = _seriesFlights[key];
+    if (pending != null && !pending.stop.isCompleted) return pending.observe(abortTrigger);
+    final flight = _seriesFlights[key] = SeriesFlight();
+    final abort = flight.stop.future;
+    bool cancelled() => flight.stop.isCompleted || key != _graphKey(root.id);
+    final network = VelaNetworkSettingsStore.instance.listenable;
+    void invalidate() {
+      if (!flight.stop.isCompleted && key != _graphKey(root.id)) flight.stop.complete();
+    }
+    network.addListener(invalidate);
+    flight.result = buildSeriesGraph(
+      root: root,
+      clock: _clock,
+      cancelled: cancelled,
+      merge: _mergeSearchItem,
+      parse: _parseCandidate,
+      date: (item) => item.seriesAirDate,
+      adjacent: (id) async {
+        final response = await _readJson(http.AbortableRequest(
+          'GET', Uri.parse('$baseUrl/v0/subjects/$id/subjects'), abortTrigger: abort,
+        )..followRedirects = false);
+        return response.status == 200 && response.body is List ? response.body as List : null;
+      },
+      heat: () async {
+        final name = root.nameCn.trim().isEmpty ? root.name.trim() : root.nameCn.trim();
+        final page = await _fetchSubjectPage({
+          'keyword': stripStreamSeasonBaseAlias(name) ?? name,
+          'sort': 'heat',
+          'filter': {'type': [2]},
+        }, limit: 20, offset: 0, abortTrigger: abort, graphHeat: true);
+        return page.isComplete ? page.items : null;
+      },
+    ).then((graph) async {
+      await Future<void>.microtask(() {});
+      if (cancelled()) return null;
+      if (graph != null && graph.complete) {
+        _graphs[key] = graph;
+        if (_graphs.length > 64) _graphs.remove(_graphs.keys.first);
+      }
+      return graph;
+    }).catchError((Object _) => null).whenComplete(() {
+      network.removeListener(invalidate);
+      if (identical(_seriesFlights[key], flight)) _seriesFlights.remove(key);
+    });
+    return flight.observe(abortTrigger);
   }
 
   Future<BangumiSubjectPage> _withSeasonLinks(BangumiSubjectPage page, Future<void>? abort) async {
@@ -1450,6 +1576,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   Future<BangumiSubjectPage> _fetchSubjectPage(
     Map<String, Object?> body, {
+    bool graphHeat = false,
     required int limit,
     required int offset,
     Future<void>? abortTrigger,
@@ -1492,12 +1619,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       return failed(BangumiFetchIssue.invalidPayload);
     }
     final items = <BangumiSubjectCandidate>[];
-    for (final raw in data) {
+    for (final raw in graphHeat ? data.take(20) : data) {
+      if (graphHeat && (raw is! Map || raw['type'] != 2)) continue;
       final candidate = _parseCandidate(raw);
       if (candidate != null) items.add(candidate);
     }
     return BangumiSubjectPage(
       items: List<BangumiSubjectCandidate>.unmodifiable(items),
+      searchRowCount: data.length,
       total: total,
       offset: offset,
       limit: limit,
@@ -1848,24 +1977,29 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         if (tag.length > 2 && tag.endsWith('系列')) series.add(tag);
       }
     }
-    return series.isEmpty ? candidate : _TaggedSubject(candidate, Set.unmodifiable(series));
+    final date = _stillDate(raw['date'] ?? raw['air_date']);
+    return series.isEmpty && date == null ? candidate :
+        _TaggedSubject(candidate, Set.unmodifiable(series), date);
   }
 
-  static const _stillEvidenceVersion = 3;
-  final _episodeStillsCache =
-      <
-        int,
-        ({
-          String evidence,
-          DateTime expires,
-          int? finishedCount,
-          int lastNumber,
-          Map<int, ({String url, DateTime? date})> rows,
-        })
-      >{};
+  static const _stillEvidenceVersion = 4;
+  final BangumiDataFallbackClient? _fallback;
+  final EpisodeStillCache? _stillDisk;
+  final _episodeStillsCache = <int, StillMapping>{};
+  final _stillGenerations = <int, int>{};
 
-  void clearEpisodeStillsCache(int subjectId) =>
-      _episodeStillsCache.remove(subjectId);
+  void _rememberStill(int subjectId, StillMapping mapping) {
+    _episodeStillsCache[subjectId] = mapping;
+    if (_episodeStillsCache.length > 256) {
+      _episodeStillsCache.remove(_episodeStillsCache.keys.first);
+    }
+  }
+
+  void clearEpisodeStillsCache(int subjectId) {
+    _stillGenerations[subjectId] = (_stillGenerations[subjectId] ?? 0) + 1;
+    _episodeStillsCache.remove(subjectId);
+    _stillDisk?.clear(baseUrl, subjectId);
+  }
 
   static DateTime? _stillDate(Object? value) {
     if (value is! String || value.length < 10) return null;
@@ -1887,9 +2021,20 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
   ''';
 
+  static String _seasonTitle(String title) {
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(title)
+        .replaceAll('Ⅱ', 'II').replaceAll('Ⅲ', 'III');
+    final number = seriesSeason(text);
+    if (number == null) return text;
+    return text.replaceFirst(RegExp(
+      r'(?:第\s*[一二三四五六七八九十0-9]+\s*[季期]|\b(?:s|season\s*)\d+|\b\d+(?:st|nd|rd|th)\s+season|[ .-](?:I{1,3}|IV|VI{0,3}|IX|X))$',
+      caseSensitive: false,
+    ), ' S$number');
+  }
+
   static String _normalizeStillTitle(String raw) =>
       DanmakuTextConverter.convert(
-        MediaTitleSanitizer.normalizeTitleSymbols(raw),
+        _seasonTitle(raw),
         DanmakuScriptMode.toSimplified,
       ).toLowerCase().replaceAll(
         RegExp(r'[\s\u3000\-_:：·・!！?？,，。.~～「」『』()（）\[\]]+'),
@@ -1915,6 +2060,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<({int id, int? count, bool finished})?> _resolveAniListId(
     Set<String> candidates,
     Set<String> names,
+    Set<String> primaryNames,
+    int? targetSeason,
     DateTime? premiere,
     int? year,
     int? count,
@@ -1924,8 +2071,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   ) async {
     final scores = <int, ({int score, int? count, bool finished})>{};
     var unavailable = false;
-    final original = candidates.firstOrNull;
-    final season = MediaTitleSanitizer.extractSeasonHint(original ?? '');
+    final season = targetSeason ?? seriesSeason(candidates.first);
     for (final query in candidates.take(8)) {
       if (await watcher.settled()) return null;
       final request =
@@ -1951,7 +2097,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         continue;
       }
       if (body case {'data': {'Page': {'media': final List<Object?> media}}}) {
-        int? nativeMatch;
+        final confident = <int>{};
         for (final item in media) {
           if (item is! Map || item['id'] is! int) continue;
           final id = item['id'] as int;
@@ -1977,7 +2123,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           if (season != null && titles is Map) {
             final conflictingSeason = titles.values
                 .whereType<String>()
-                .map(MediaTitleSanitizer.extractSeasonHint)
+                .map(seriesSeason)
                 .whereType<int>()
                 .any((other) => other != season);
             if (conflictingSeason) continue;
@@ -2022,15 +2168,21 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
               proximity;
           if (score >= 6) {
             scores[id] = (score: score, count: eps, finished: finished);
-            if (query == original &&
-                titles is Map &&
-                titles['native'] == original) {
-              nativeMatch = id;
+            const tv = {'TV', 'ONA', 'TV_SHORT'};
+            final compatible = format == null || type == format ||
+                (tv.contains(format) && tv.contains(type));
+            if (primary && compatible && sameYear && score >= 13 &&
+                (sameCount || proximity == 3) &&
+                titles.values.whereType<String>().map(_normalizeStillTitle).any(primaryNames.contains) &&
+                (season == null || titles.values.whereType<String>().map(seriesSeason).contains(season))) {
+              confident.add(id);
             }
           }
         }
-        // A unique exact original name needs no additional alias requests.
-        if (nativeMatch != null && scores.length == 1) break;
+        if (confident.any((id) => scores.entries.every((e) =>
+            e.key == id || scores[id]!.score - e.value.score >= 2))) {
+          break;
+        }
       } else {
         unavailable = true;
       }
@@ -2045,7 +2197,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (scores.entries.any(
       (e) => e.key != best.key && best.value.score - e.value.score < 2,
     )) {
-      return null;
+      throw const FormatException('Ambiguous AniList identity');
     }
     return (
       id: best.key,
@@ -2060,8 +2212,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Map<int, ({String url, DateTime? date})> rows,
     Map<int, DateTime?> dates,
     int? finishedCount,
-    int lastNumber,
-  ) {
+    int lastNumber, {
+    required bool continuous,
+    required bool sameSeason,
+    required int? expected,
+  }) {
     if (dates.isEmpty) {
       return Map.unmodifiable(rows.map((n, r) => MapEntry(n, r.url)));
     }
@@ -2132,6 +2287,34 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         if (divergence == null || n < divergence) divergence = n;
       }
     }
+    // Apply at most one translation to complete, independently anchored runs.
+    if (continuous && shift == 0 && rows.length >= 2 && rows.length == expected &&
+        dates.length == rows.length && dates.keys.every((n) => n > 0)) {
+      final a = rows.keys.toList()..sort();
+      final b = dates.keys.toList()..sort();
+      final delta = b.first - a.first;
+      if (delta != 0 && a.last - a.first == a.length - 1 &&
+          b.last - b.first == b.length - 1) {
+        var anchors = 0;
+        var conflict = false;
+        for (final n in b) {
+          final targetDate = dates[n];
+          if (targetDate == null) continue;
+          final center = day(targetDate);
+          final key = unique(source, center);
+          if (key != null && unique(target, day(rows[key]!.date!)) == n) {
+            if (key + delta != n) conflict = true;
+            anchors++;
+          }
+          final mapped = rows[n - delta]?.date;
+          if (mapped != null && (day(mapped) - center).abs() > 14) conflict = true;
+        }
+        final structured = sameSeason && (a.first == 1 || b.first == 1);
+        if (!conflict && (structured || anchors >= 2)) {
+          return Map.unmodifiable({for (final n in b) n: rows[n - delta]!.url});
+        }
+      }
+    }
     // A finished shorter sequence may omit an inserted episode anywhere.
     // Without a date anchor, the numeric suffix cannot identify that cut.
     if (finishedCount != null && dates.length == finishedCount &&
@@ -2156,13 +2339,35 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int? episodeCount,
     String? format,
     Map<int, DateTime?> airDates = const {},
+    bool catalogComplete = false,
+    int? seasonNumber,
     Future<void>? abortTrigger,
   }) async {
     if (subjectId <= 0) return const {};
-    final malId = _malIds[(baseUrl, subjectId)];
+    final watcher = _AbortWatcher(abortTrigger);
+    final base = baseUrl;
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    final generation = _stillGenerations[subjectId];
+    final official = _malIds[(base, subjectId)];
+    bool valid() => !watcher._cancelled && generation == _stillGenerations[subjectId] &&
+        revision == VelaNetworkSettingsStore.instance.revision && baseUrl == base &&
+        _malIds[(base, subjectId)] == official;
+    if (await watcher.settled()) return const {};
+    final offline = official == null
+        ? await _fallback?.offlineExternalIds(subjectId)
+        : null;
+    if (!valid()) return const {};
+    final malId = official ?? offline?.malId;
+    final aniDbId = malId == null ? offline?.aniDbId : null;
+    final seasons = {
+      ?seasonNumber,
+      ?seriesSeason(name ?? ''),
+      ?seriesSeason(nameCn ?? ''),
+    };
+    final targetSeason = seasons.singleOrNull;
     final evidence = jsonEncode([
-      _stillEvidenceVersion,
-      malId,
+      _stillEvidenceVersion, base, subjectId,
+      official, offline?.malId, offline?.aniDbId, seasonNumber,
       name,
       nameCn,
       aliases,
@@ -2171,13 +2376,25 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       format,
       airDates[1]?.toIso8601String(),
     ]);
-    final cached = _episodeStillsCache[subjectId];
-    if (cached != null &&
-        cached.evidence == evidence &&
-        _clock().isBefore(cached.expires)) {
+    Map<int, String> project(StillMapping mapping) {
+      final snapshot = mapping.snapshot;
       return _alignStills(
-        cached.rows, airDates, cached.finishedCount, cached.lastNumber,
+        snapshot.rows, airDates, snapshot.finishedCount, snapshot.lastNumber,
+        continuous: catalogComplete && mapping.continuous &&
+            seasons.length <= 1 && (targetSeason ?? 1) > 0 &&
+            (targetSeason == null || mapping.season == null || targetSeason == mapping.season),
+        sameSeason: targetSeason != null && targetSeason == mapping.season,
+        expected: episodeCount ?? snapshot.finishedCount ?? airDates.length,
       );
+    }
+    final cached = _episodeStillsCache[subjectId];
+    if (cached != null && cached.snapshot.evidence == evidence &&
+        _clock().isBefore(cached.snapshot.expires)) { return project(cached); }
+    final disk = await _stillDisk?.read(base, subjectId, evidence, _clock());
+    if (!valid()) return const {};
+    if (disk != null) {
+      _rememberStill(subjectId, disk);
+      return project(disk);
     }
     final original = name?.trim() ?? '';
     final clean = original
@@ -2190,13 +2407,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       nameCn?.trim() ?? '',
       ...aliases.map((a) => a.trim()),
     }..remove('');
-    if (candidates.isEmpty && malId == null) return const {};
-    final watcher = _AbortWatcher(abortTrigger);
+    final direct = malId != null || aniDbId != null;
+    if (candidates.isEmpty && !direct) return const {};
     try {
-      final match = malId != null ? null : await _resolveAniListId(
+      final match = direct ? null : await _resolveAniListId(
         candidates,
         candidates.map(_normalizeStillTitle).toSet()
           ..remove(''),
+        {original, clean, nameCn?.trim() ?? ''}.map(_normalizeStillTitle).toSet()..remove(''),
+        targetSeason,
         airDates[1],
         year,
         episodeCount,
@@ -2204,15 +2423,26 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         watcher,
         abortTrigger,
       );
-      if (await watcher.settled()) return const {};
-      final rows = <int, ({String url, DateTime? date})>{};
+      if (await watcher.settled() || !valid()) return const {};
+      final rows = <int, EpisodeStillRow>{};
       var lastNumber = 0;
-      if (malId != null || match != null) {
+      var continuous = true;
+      final sourceSeasons = <int?>{};
+      final episodeNumbers = <int>{};
+      final absoluteNumbers = <int>{};
+      bool validNumber(Object? raw, Set<int> seen) {
+        if (raw == null) return true;
+        final value = int.tryParse('$raw');
+        return value != null && value > 0 && '$value' == '$raw' && seen.add(value);
+      }
+      if (direct || match != null) {
         final body = await _stillJson(
           http.AbortableRequest(
             'GET',
             Uri.https('api.ani.zip', '/mappings', {
-              if (malId != null) 'mal_id': malId.toString() else 'anilist_id': match!.id.toString(),
+              if (malId != null) 'mal_id': '$malId'
+              else if (aniDbId != null) 'anidb_id': '$aniDbId'
+              else 'anilist_id': match!.id.toString(),
             }),
             abortTrigger: abortTrigger,
           ),
@@ -2221,16 +2451,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           return const {};
         }
         final mappings = body['mappings'];
-        if (mappings is Map) {
-          final linked = mappings['anilist_id'];
-          if (match != null && linked != null && linked.toString() != match.id.toString()) {
-            return const {};
-          }
-          final mal = mappings['mal_id'];
-          if (malId != null && mal != null && mal.toString() != malId.toString()) {
-            return const {};
-          }
+        if (mappings != null && mappings is! Map) return const {};
+        bool agrees(String field, int? expected, {bool required = false}) {
+          if (expected == null) return true;
+          final actual = mappings is Map ? mappings[field] : null;
+          return actual == null ? !required : '$actual' == '$expected';
         }
+        if (!agrees('mal_id', malId, required: official == null) ||
+            !agrees('anidb_id', offline?.aniDbId, required: aniDbId != null) ||
+            !agrees('anilist_id', match?.id)) { return const {}; }
         for (final entry in (body['episodes'] as Map).entries) {
           final key = entry.key;
           final value = entry.value;
@@ -2240,49 +2469,63 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
             continue;
           }
           final number = int.tryParse(key);
-          final season = value['seasonNumber'];
-          if (number == null ||
-              (season != null && (num.tryParse('$season') ?? 0) <= 0)) {
+          final rawSeason = value['seasonNumber'];
+          final season = int.tryParse('$rawSeason');
+          if (number == null || (rawSeason != null &&
+              (season == null || season <= 0 || '$season' != '$rawSeason'))) {
             continue;
           }
+          if (!validNumber(value['episodeNumber'], episodeNumbers) ||
+              !validNumber(value['absoluteEpisodeNumber'], absoluteNumbers)) {
+            continuous = false;
+          }
+          sourceSeasons.add(season);
           if (number > lastNumber) lastNumber = number;
           final image = value['image'];
-          if (image is! String) continue;
-          final uri = Uri.tryParse(image.trim());
-          if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
-            continue;
-          }
+          if (image is! String || !EpisodeStillCache.validUrl(image.trim())) continue;
+          final uri = Uri.parse(image.trim());
+          final rawPath = image.trim().split(RegExp(r'[?#]')).first;
+          final safe = rawPath.endsWith(uri.path) &&
+              !RegExp(r'/(?:[.]|%2e){1,2}/', caseSensitive: false).hasMatch(rawPath);
           rows[number] = (
-            url: image.trim(),
+            url: safe ? StreamCoverCache.normalizeEpisodeStillUri(uri).toString() : image.trim(),
             date: _stillDate(value['airDate']),
           );
         }
+        continuous = continuous && sourceSeasons.length == 1 &&
+            rows.length == (body['episodes'] as Map).length;
+        if (rows.isEmpty && (body['episodes'] as Map).isNotEmpty) return const {};
       }
+      if (!valid()) return const {};
       final expected = episodeCount ?? match?.count;
       final finishedCount = match?.finished == true ? expected : null;
       final complete =
           match?.finished == true &&
           expected != null &&
           expected > 0 &&
-          rows.length == expected &&
+          (match?.count == null || match?.count == expected) &&
+          continuous && rows.length == expected &&
           rows.keys.every((n) => n <= expected);
       final ttl = rows.isEmpty
           ? const Duration(minutes: 15)
           : complete
           ? const Duration(days: 7)
           : const Duration(hours: 1);
-      if (_episodeStillsCache.length >= 256 &&
-          !_episodeStillsCache.containsKey(subjectId)) {
-        _episodeStillsCache.remove(_episodeStillsCache.keys.first);
-      }
-      _episodeStillsCache[subjectId] = (
-        evidence: evidence,
-        expires: _clock().add(ttl),
-        rows: rows,
-        finishedCount: finishedCount,
-        lastNumber: lastNumber,
+      final StillMapping mapping = (
+        snapshot: (
+          evidence: evidence,
+          expires: _clock().add(ttl),
+          rows: Map<int, EpisodeStillRow>.unmodifiable(rows),
+          finishedCount: finishedCount,
+          lastNumber: lastNumber,
+        ),
+        continuous: continuous,
+        season: sourceSeasons.singleOrNull,
       );
-      return _alignStills(rows, airDates, finishedCount, lastNumber);
+      _rememberStill(subjectId, mapping);
+      await _stillDisk?.write(base, subjectId, mapping,
+          () => valid() && identical(_episodeStillsCache[subjectId], mapping));
+      return valid() ? project(mapping) : const {};
     } catch (_) {
       return const {};
     }
@@ -2290,6 +2533,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   /// Releases the client owned by this adapter (no-op for injected clients).
   void close() {
+    for (final flight in _seriesFlights.values) {
+      if (!flight.stop.isCompleted) flight.stop.complete();
+    }
     _proxyProvider?.close();
     if (_ownsClient) _client?.close();
   }
@@ -2576,7 +2822,7 @@ class BangumiDiscoveryStore {
     return _refresh<BangumiSubjectPage>(
       key: _searchKey(keyword, limit, offset),
       fetch: () async {
-        final result = await client.searchAnimePage(
+        final result = await client.searchAnimeBasePage(
           keyword,
           bypassCache: bypassCache,
           limit: limit,

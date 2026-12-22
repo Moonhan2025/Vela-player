@@ -42,6 +42,14 @@ final class StreamCoverCache {
     this.timeout = const Duration(seconds: 8),
   }) : _proxyProvider = clientFactory == null ? proxyProvider : null;
 
+  static Uri normalizeEpisodeStillUri(Uri uri) {
+    if (uri.scheme != 'https' || uri.host != 'image.tmdb.org' ||
+        uri.userInfo.isNotEmpty || uri.port != 443 ||
+        !RegExp(r'^/t/p/original/[A-Za-z0-9_-]+[.](?:jpe?g|png|webp)$',
+            caseSensitive: true).hasMatch(uri.path)) { return uri; }
+    return uri.replace(path: uri.path.replaceFirst('/original/', '/w500/'));
+  }
+
   static Uri _rewriteCover(Uri original) {
     final policy = NetworkAccelerationPolicy(
       VelaNetworkSettingsStore.instance.value,
@@ -78,6 +86,8 @@ final class StreamCoverCache {
   http.Client? _client;
   Future<http.Client>? _clientFuture;
   int _activeDownloads = 0;
+  int _activeStills = 0;
+  final _stillWaiters = <Completer<void>>[];
   int _tempSequence = 0;
   DateTime? _nextPrune;
   bool _pruneScheduled = false;
@@ -230,16 +240,25 @@ final class StreamCoverCache {
     File file,
     StreamRequestCancellation token,
   ) async {
-    if (_activeDownloads >= maxConcurrentDownloads) {
+    final uri = Uri.tryParse(url);
+    final still = uri?.host == 'image.tmdb.org' && uri!.path.startsWith('/t/p/w500/') ||
+        uri?.host == 'artworks.thetvdb.com' && uri!.path.contains('/episodes/');
+    final waiters = still ? _stillWaiters : _waiters;
+    while (still ? _activeStills >= 4 : _activeDownloads >= maxConcurrentDownloads) {
       final waiter = Completer<void>();
-      _waiters.add(waiter);
+      waiters.add(waiter);
       final detach = token.addListener(() {
-        if (_waiters.remove(waiter)) waiter.complete();
+        if (waiters.remove(waiter)) waiter.complete();
       });
       await waiter.future;
       detach();
+      if (token.isCancelled) return null;
     }
-    _activeDownloads++;
+    if (still) {
+      _activeStills++;
+    } else {
+      _activeDownloads++;
+    }
     try {
       if (token.isCancelled) return null;
       final abort = Completer<void>();
@@ -262,9 +281,13 @@ final class StreamCoverCache {
         detach();
       }
     } finally {
-      _activeDownloads--;
-      if (_waiters.isNotEmpty) {
-        _waiters.removeAt(0).complete();
+      if (still) {
+        _activeStills--;
+      } else {
+        _activeDownloads--;
+      }
+      if (waiters.isNotEmpty) {
+        waiters.removeAt(0).complete();
       }
     }
   }

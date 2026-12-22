@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../quality/network_settings.dart';
 import '../../../media/stream_cover_cache.dart';
+import '../../../media/bangumi_search_client.dart' show mergeSearchResults;
 import 'models.dart';
 import 'view.dart';
 
@@ -28,6 +29,15 @@ class SectionState {
   int requestId = 0;
   Completer<void>? abort;
   String query = '';
+  int generation = 0;
+  Completer<void>? graphAbort;
+  Map<int, int> timeline = const {};
+
+  void cancelSeries() {
+    generation++;
+    graphAbort?.complete();
+    graphAbort = null;
+  }
 
   bool get busy => loading || refreshing || loadingMore;
 }
@@ -53,6 +63,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _visible = TickerMode.valuesOf(context).enabled;
+    if (!_visible) sections[StreamDiscoverySection.search]!.cancelSeries();
     if (_visible && _dirty.remove(active)) refresh(active);
   }
 
@@ -114,6 +125,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   void dispose() {
     _network.listenable.removeListener(_networkChanged);
     for (final state in sections.values) {
+      state.cancelSeries();
       final abort = state.abort;
       state.abort = null;
       if (abort != null && !abort.isCompleted) abort.complete();
@@ -134,6 +146,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
 
   void selectSection(StreamDiscoverySection section) {
     if (active == section) return;
+    sections[active]!.cancelSeries();
     setState(() => active = section);
     final state = sections[section]!;
     if (_dirty.remove(section)) {
@@ -146,7 +159,8 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     }
   }
 
-  void _invalidateInFlight(SectionState state) {
+  void _invalidateInFlight(SectionState state, {bool more = false}) {
+    if (!more) state.cancelSeries();
     final abort = state.abort;
     state.abort = null;
     if (abort != null && !abort.isCompleted) abort.complete();
@@ -164,10 +178,11 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   }) {
     final state = sections[section]!;
     final loader = _loaderFor(section);
-    _invalidateInFlight(state);
+    _invalidateInFlight(state, more: more);
     final normalizedQuery = (query ?? state.query).trim();
     if (section == StreamDiscoverySection.search) state.query = normalizedQuery;
     if (reset) {
+      state.timeline = const {};
       state.items = <BangumiSubjectCandidate>[];
       state.calendarDays = <StreamDiscoveryCalendarDay>[];
       state.nextPage = 0;
@@ -261,6 +276,10 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
           result.calendarDays,
         );
       }
+      if (request.section == StreamDiscoverySection.search) {
+        if (!more) state.timeline = const {};
+        state.items = mergeSearchResults(state.items);
+      }
       state.nextPage = request.page + 1;
       state.hasMore = result.hasMore;
       state.stale = result.stale;
@@ -298,11 +317,28 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       state.retryMore = more;
     }
     setState(() {});
+    final load = result.loadSeries;
+    if (load == null || more || !_visible || active != request.section) return;
+    final token = state.graphAbort = Completer<void>();
+    final generation = state.generation;
+    try {
+      final series = await load(token.future);
+      if (!mounted || token.isCompleted || state.generation != generation ||
+          revision != _revision || state.query != request.query || series.length < 2) { return; }
+      setState(() {
+        state.timeline = {for (var i = 0; i < series.length; i++) series[i].id: i};
+        state.items = mergeSearchResults([...state.items, ...series]);
+      });
+    } catch (_) {
+      // The committed base page remains usable when enrichment fails.
+    } finally {
+      if (identical(state.graphAbort, token)) state.graphAbort = null;
+    }
   }
 
   void cancel(StreamDiscoverySection section) {
     final state = sections[section]!;
-    if (!state.busy) return;
+    if (!state.busy) return state.cancelSeries();
     final more = state.loadingMore;
     _invalidateInFlight(state);
     setState(() {

@@ -11,6 +11,10 @@ import '../config/vela_data_dir.dart';
 import '../quality/network_settings.dart';
 import '../quality/vela_http_client_factory.dart';
 
+typedef BangumiExternalIds = ({int? malId, int? aniDbId});
+typedef _Index = (Map<int, BangumiSubjectCandidate>, Map<int, BangumiExternalIds>);
+const _Index _emptyIndex = ({}, {});
+
 typedef BroadcastEntry = ({int weekday, BangumiSubjectCandidate subject});
 
 /// bangumi-data (https://github.com/bangumi-data/bangumi-data).
@@ -28,15 +32,21 @@ final class BangumiDataFallbackClient {
   File get _file =>
       cache ?? File(VelaDataDir.current().child('bangumi_data.json'));
 
-  Future<Map<int, BangumiSubjectCandidate>>? _index;
+  Future<_Index>? _index;
   (String, int, DateTime)? _indexedFile;
 
   /// All seasons and movies. Never invokes the broadcast updater.
-  Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async {
+  Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async =>
+      (await _offlineIndex()).$1;
+
+  Future<BangumiExternalIds?> offlineExternalIds(int subjectId) async =>
+      (await _offlineIndex()).$2[subjectId];
+
+  Future<_Index> _offlineIndex() async {
     try {
       final file = _file;
       final stat = await file.stat();
-      if (stat.size <= 0 || stat.size > _limit) return const {};
+      if (stat.size <= 0 || stat.size > _limit) return _emptyIndex;
       final stamp = (file.path, stat.size, stat.modified);
       if (stamp != _indexedFile) {
         _indexedFile = stamp;
@@ -44,23 +54,36 @@ final class BangumiDataFallbackClient {
       }
       return await _index!;
     } catch (_) {
-      return const {};
+      return _emptyIndex;
     }
   }
 
-  static Future<Map<int, BangumiSubjectCandidate>> _readIndex(File file) async {
+  static Future<_Index> _readIndex(File file) async {
     final bytes = await file.readAsBytes();
-    if (bytes.length > _limit) return const {};
+    if (bytes.length > _limit) return _emptyIndex;
     return Isolate.run(() {
       final data = jsonDecode(utf8.decode(bytes));
       if (data is! Map || data['items'] is! List) {
-        return const <int, BangumiSubjectCandidate>{};
+        return _emptyIndex;
       }
       final result = <int, BangumiSubjectCandidate>{};
+      final external = <int, (Set<int>, Set<int>)>{};
       for (final item
           in (data['items'] as List).whereType<Map<String, Object?>>()) {
         final sites = item['sites'];
         if (sites is! List) continue;
+        Set<int> ids(String key) => {
+          for (final site in sites.whereType<Map<Object?, Object?>>())
+            if (site['site'] == key)
+              if (int.tryParse(site['id'].toString()) case final int id)
+                if (id > 0 && '$id' == site['id'].toString()) id,
+        };
+        final subjects = ids('bangumi');
+        if (subjects.length == 1) {
+          final pair = external.putIfAbsent(subjects.single, () => (<int>{}, <int>{}));
+          pair.$1.addAll(ids('mal'));
+          pair.$2.addAll(ids('anidb'));
+        }
         final translations = item['titleTranslate'];
         final names = <String>[
           if (translations is Map)
@@ -94,7 +117,14 @@ final class BangumiDataFallbackClient {
           );
         }
       }
-      return Map<int, BangumiSubjectCandidate>.unmodifiable(result);
+      return (
+        Map<int, BangumiSubjectCandidate>.unmodifiable(result),
+        <int, BangumiExternalIds>{
+          for (final e in external.entries)
+            if (e.value.$1.length == 1 || e.value.$2.length == 1)
+              e.key: (malId: e.value.$1.singleOrNull, aniDbId: e.value.$2.singleOrNull),
+        },
+      );
     });
   }
 
