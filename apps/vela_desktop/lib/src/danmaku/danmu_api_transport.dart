@@ -332,9 +332,7 @@ class DanmuApiTransport {
           bangumiId: '$rawId',
           animeTitle: title,
           posterHintUrl: _posterHint(raw),
-          typeDescription:
-              (raw['typeDescription'] ?? raw['type'] ?? '').toString()
-                  .trim(),
+          typeDescription: _catalogueType(raw),
           episodeCount: parseBangumiId(raw['episodeCount']) ?? 0,
           source: (raw['source']?.toString() ?? '').trim(),
           aliases: aliases,
@@ -345,6 +343,13 @@ class DanmuApiTransport {
     }
     return results;
   }
+
+  // Both fields may independently qualify the release. Keep a boundary
+  // between them so exact type recognition can inspect each original value.
+  static String _catalogueType(Map<Object?, Object?> data) => {
+    for (final key in ['typeDescription', 'type'])
+      if (data[key]?.toString().trim() case final String value when value.isNotEmpty) value,
+  }.join('\n');
 
   Future<List<DanmuEpisodeInfo>> fetchEpisodesOn(
     DanmuServer server,
@@ -383,7 +388,7 @@ class DanmuApiTransport {
             source: bangumi['source']?.toString() ?? '')) {
       return const [];
     }
-    final type = (bangumi['typeDescription'] ?? bangumi['type'] ?? '').toString().trim();
+    final type = _catalogueType(bangumi);
     if (type.isNotEmpty) onCatalogueType?.call(type);
     final episodes = bangumi['episodes'];
     if (episodes is! List<Object?>) return const <DanmuEpisodeInfo>[];

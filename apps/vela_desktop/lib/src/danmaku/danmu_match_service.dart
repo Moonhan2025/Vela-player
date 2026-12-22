@@ -56,11 +56,20 @@ class DanmuMatchService {
 
   // The sidecar and archive pipeline both forward the same execution object
   // for automatic rebinds. Scope evidence to that request, never the client.
-  static final _automatic = Expando<({bool? feature, int Function()? seconds})>();
+  static final _automatic = Expando<({bool? feature, DanmuSearchContext context, int Function()? seconds})>();
 
   static void guardAutomaticLookup(DanmuMatchRun run, DanmuSearchContext context,
       int? episode, {int Function()? seconds}) {
-    _automatic[run] = (feature: context.requiredFeature(episode), seconds: seconds);
+    _automatic[run] = (feature: context.requiredFeature(episode), context: context, seconds: seconds);
+  }
+
+  // Request-local evidence follows the actual result through preload.
+  // Never infer duration from an episode ID recycled by another session.
+  static final _featureDuration = Expando<int>();
+  static int? featureDuration(DanmuMatchFetchResult result) => _featureDuration[result];
+  static DanmuMatchFetchResult withFeatureDuration(DanmuMatchFetchResult result, int? ms) {
+    if (result.verifiedFeature && ms != null && ms > 0) _featureDuration[result] = ms;
+    return result;
   }
 
   static bool expectsFeature(DanmuMatchRun run) => _automatic[run]?.feature == true;
@@ -376,6 +385,7 @@ class DanmuMatchService {
       final detail = cache[key];
       final raw = c.bangumiTitle ?? '';
       return DanmuSearchTerms.detailEditionAgrees(raw, detail?.title ?? '',
+          episodeTitle: DanmuSearchTerms.episodeLabel(c.label, raw),
           searchType: catalogues[key]?.typeDescription ?? c.typeDescription,
           detailType: detail?.type ?? '', movie: c.verifiedFeature || explicitMovie);
     }
@@ -438,6 +448,8 @@ class DanmuMatchService {
           _safeDuration(q.durationMs, videoDurationSeconds);
     }
     final scoredPool = <_ScoredPool>[];
+    final failedComments = <DanmuEpisodeCandidate>{};
+    final failedCatalogues = <DanmuAnimeSearchResult>{};
     final sparseStarts = <String, DateTime>{};
     final sparseExtras = <String, int>{};
     var discoveredAnyCandidate = false;
@@ -623,7 +635,7 @@ class DanmuMatchService {
             for (final p in scoredPool)
               if (p.candidate.server.url == endpoint) _platform(p.candidate),
         };
-        for (final candidate in group) {
+        for (final (index, candidate) in group.indexed) {
           if (!active() || probes >= 6) return;
           var budget = _policy.remainingBudget(
             startedAt,
@@ -675,6 +687,7 @@ class DanmuMatchService {
             run.rateLimited = true;
           }
           if (!active()) return;
+          if (outcome.errorCode != null) failedComments.add(candidate);
           final comments = outcome.value ?? const <DanmakuComment>[];
           final quality = await _measure(
             comments, videoDurationSeconds,
@@ -693,6 +706,14 @@ class DanmuMatchService {
             break;
           }
           if (quality.effectiveCount == 0) continue;
+          // A partial response needs live comments from a distinct feed.
+          // Stay within the same probe and deadline budgets even on dense hits.
+          if (partial(candidate) && managed(endpoint) && sparse == null &&
+              !_sparse(quality, videoDurationSeconds) && !run.rateLimited &&
+              index == 0 && group.length > 1 && samePool(candidate, group[1]) &&
+              _platform(candidate) != _platform(group[1])) {
+            continue;
+          }
           // External servers and explicit source orders retain lazy fallback.
           if (!managed(endpoint) || !_sparse(quality, videoDurationSeconds) ||
               (requestedEpisode != null && !scores[candidate]!.isHighConfidence)) {
@@ -785,6 +806,7 @@ class DanmuMatchService {
         final partialServers = <String>{};
         final evidence = <String, DanmuPartialEvidence>{};
         final candidates = await _search.resolveViaSearch(
+          onCatalogueFailure: failedCatalogues.add,
           observeCatalogue: (hit) => catalogues[(hit.serverUrl, hit.bangumiId)] = hit,
           onPartialEvidence: (e) {
             if (e.keyword == keyword && e.generation == generation) evidence[e.serverUrl] = e;
@@ -983,14 +1005,23 @@ class DanmuMatchService {
         }
         contenders.add(other);
         if (entry.value.isHighConfidence && year != null &&
-            year == candidateYear(other)) {
+            year == candidateYear(other) && _platform(other).isNotEmpty &&
+            _platform(primary) != _platform(other) &&
+            scoredPool.any((p) => p.candidate == other && p.quality.effectiveCount > 0)) {
           corroborated = true;
         }
       }
-      final partialOnly = partialCandidates.contains(primary) && !corroborated;
+      bool sameYearPeer(DanmuEpisodeCandidate c) => c != primary &&
+          candidateYear(c) == year && siblings(primary, c);
+      final failedPeer = failedComments.any(sameYearPeer) ||
+          failedCatalogues.any((h) => sameTitle(primary, h) &&
+              DanmuSearchTerms.featureYear(h.animeTitle) == year);
+      final emptyPeer = scoredPool.any((p) =>
+          p.quality.effectiveCount == 0 && sameYearPeer(p.candidate));
+      final partialOnly = failedPeer || (partialCandidates.contains(primary) && !corroborated);
       final evidence = failures[primary];
       final feed = _platform(primary);
-      final exempt = partialOnly && requestedEpisode != null && requestedYear != null &&
+      final exempt = partialOnly && !failedPeer && requestedEpisode != null && requestedYear != null &&
           year == requestedYear && yearsOf(primary).length == 1 &&
           managed(primary.server.url) &&
           const {'dandan', 'bilibili', 'bahamut'}.contains(feed) &&
@@ -1074,13 +1105,15 @@ class DanmuMatchService {
           );
         },
       );
+      withFeatureDuration(result, primary.durationMs);
       final ordinal = primary.providerEpisodeNumber;
       if (requestedEpisode != null &&
           ordinal != null &&
           ordinal > 0 &&
           best.score.isHighConfidence &&
           (primary.catalogId?.isNotEmpty == true || primary.bangumiId != null) &&
-          trusted && editionMatches && !run.rateLimited && !partialOnly && !adjacent.containsKey(primary)) {
+          trusted && editionMatches && !run.rateLimited && !partialOnly &&
+          (!emptyPeer || corroborated) && !adjacent.containsKey(primary)) {
         return VerifiedSeriesMatch._(result, ordinal - requestedEpisode);
       }
       return result;
@@ -1382,7 +1415,7 @@ class DanmuMatchService {
           return id != null && !triedShows.contains(id) &&
               _feed(h.animeTitle, h.source) != feed &&
               DanmuSearchTerms.sameFeature(raw, h.animeTitle) &&
-              !DanmuSearchTerms.incompatibleFilmType(h.animeTitle);
+              !DanmuSearchTerms.incompatibleFilmTitle(h.animeTitle);
         }
         return id != null && !triedShows.contains(id) &&
             (movie
@@ -1400,9 +1433,8 @@ class DanmuMatchService {
               onCatalogueTitle: (value) => detailTitle = value,
               expectedTitle: hit.animeTitle, cancelled: execution.cancelled));
       final type = DanmuSearchTerms.filmType(detail) ? detail : hit.typeDescription;
-      if (episodes == null || !DanmuSearchTerms.detailEditionAgrees(hit.animeTitle, detailTitle,
-              searchType: hit.typeDescription, detailType: detail, movie: movie) ||
-          (movie && DanmuSearchTerms.incompatibleFilmType(detailTitle)) || !alternate(hit.animeTitle, hit.source,
+      if (episodes == null ||
+          (movie && DanmuSearchTerms.incompatibleFilmTitle(detailTitle)) || !alternate(hit.animeTitle, hit.source,
           DanmuApiTransport.parseBangumiId(hit.bangumiId), type) ||
           (movie ? DanmuSearchTerms.incompatibleFilmType(detail) ||
               !DanmuSearchTerms.matchesFilm(hit.animeTitle, [raw],
@@ -1414,6 +1446,8 @@ class DanmuMatchService {
               verifiedFilmType: true, videoDurationSeconds: durationSeconds)
           : episodes.where((ep) => ep.matchesOrdinal(episodeNumber)).singleOrNull;
       if (ep == null || triedEpisodes.contains(ep.episodeId) ||
+          !DanmuSearchTerms.detailEditionAgrees(hit.animeTitle, detailTitle, movie: movie,
+              searchType: hit.typeDescription, detailType: detail, episodeTitle: ep.episodeTitle) ||
           (!movie && DanmuSearchTerms.nonTvEpisode(ep.episodeTitle,
               season: DanmuSearchTerms.seasonOf(raw)))) {
         return null;
@@ -1532,7 +1566,7 @@ class DanmuMatchService {
         DanmuSearchTerms.filmType(typeDescription);
 
     if (DanmuSearchTerms.special.hasMatch(title) ||
-        (movie && (episodeNumber != 1 || DanmuSearchTerms.incompatibleFilmType(title)))) {
+        (movie && (episodeNumber != 1 || DanmuSearchTerms.incompatibleFilmTitle(title)))) {
       return null;
     }
     final generation = _policy.generation;
@@ -1594,15 +1628,24 @@ class DanmuMatchService {
     }
     if (!run.active || episodes.isEmpty) return null;
 
-    final requiredFeature = _automatic[run]?.feature;
-    if (requiredFeature != null && requiredFeature != movie) return null;
-    if (!DanmuSearchTerms.detailEditionAgrees(title, detailTitle,
-        searchType: searchType, detailType: typeDescription, movie: movie)) {
+    final context = _automatic[run]?.context;
+    final requestedYear = context?.year;
+    if (context != null) {
+      final names = [context.title, context.originalTitle, ...context.aliases]
+          .where((t) => t.trim().isNotEmpty);
+      if (names.isNotEmpty && !names.any((t) => DanmuSearchTerms.sameQualifiers(t, title))) {
+        return null;
+      }
+    }
+    if (requestedYear != null && [title, detailTitle].map(DanmuSearchTerms.featureYear)
+        .nonNulls.any((year) => year != requestedYear)) {
       return null;
     }
-    if (movie && (DanmuSearchTerms.incompatibleFilmType(detailTitle) ||
+    final requiredFeature = _automatic[run]?.feature;
+    if (requiredFeature != null && requiredFeature != movie) return null;
+    if (movie && (DanmuSearchTerms.incompatibleFilmTitle(detailTitle) ||
         episodeNumber != 1 || (labelOffset ?? 0) != 0 ||
-        DanmuSearchTerms.incompatibleFilmType(title) ||
+        DanmuSearchTerms.incompatibleFilmTitle(title) ||
         DanmuSearchTerms.incompatibleFilmType(typeDescription))) {
       return null;
     }
@@ -1622,7 +1665,12 @@ class DanmuMatchService {
             ep.episodeTitle, season: DanmuSearchTerms.seasonOf(title));
       }).singleOrNull;
     }
-    if (matchedEpisode == null) return null;
+    if (matchedEpisode == null ||
+        !DanmuSearchTerms.detailEditionAgrees(title, detailTitle, movie: movie,
+            searchType: searchType, detailType: typeDescription,
+            episodeTitle: matchedEpisode.episodeTitle)) {
+      return null;
+    }
 
     final commentsBudget = _policy.remainingBudget(
       startedAt,
@@ -1651,7 +1699,7 @@ class DanmuMatchService {
     final label = title.isEmpty
         ? matchedEpisode.episodeTitle
         : '$title · ${matchedEpisode.episodeTitle}';
-    return DanmuMatchFetchResult(
+    return withFeatureDuration(DanmuMatchFetchResult(
       trusted: true,
       label: label,
       episodeId: matchedEpisode.episodeId,
@@ -1665,7 +1713,7 @@ class DanmuMatchService {
       providerEpisodeNumber: episodeNumber,
       bangumiId: int.tryParse(catalog),
       bangumiTitle: title.isEmpty ? null : title,
-    );
+    ), matchedEpisode.durationMs);
   }
 
   DanmuServer _resolveTargetServer(String? serverUrl, {String? fallbackLabel}) {

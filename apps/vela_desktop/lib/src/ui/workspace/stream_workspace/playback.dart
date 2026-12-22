@@ -710,20 +710,16 @@ abstract class StreamPlaybackState extends StreamSessionState {
       for (final c in model.allChapters)
         if (c.kind == WorkChapterKind.main && c.catalogComplete) ?c.episodeNumber,
     };
-    final main = model.allChapters.where(
-      (c) => c.kind == WorkChapterKind.main &&
-          (!c.chapterKey.startsWith('local:') || model.sourceMode == WorkSourceMode.localOnly),
-    );
     final detail = activeSubjectDetail ?? model.subjectDetail;
-    final counts = [subject.episodeCount, detail?.eps].nonNulls.where((n) => n > 0);
-    final authoritative = counts.isEmpty ? null : counts.reduce((a, b) => a > b ? a : b);
+    // Re-read after the async detail load, including a richer concurrent refresh.
+    final resolved = widget.localBinding?.resolveSubject(subject, detail) ??
+        resolveStreamSubject(subject, detail);
+    final authoritative = (resolved.episodeCount ?? 0) > 0 ? resolved.episodeCount : null;
     final movie = model.isMovie ||
         detail?.isMovie == true ||
         MediaTitleSanitizer.hasMovieHint(seriesTitle) ||
         MediaTitleSanitizer.hasMovieHint(subject.name);
-    final singleFeature = main.length == 1 &&
-        (authoritative ?? 1) == 1 &&
-        (movie || (main.single.episodeNumber == 1 && authoritative == 1));
+    final singleFeature = streamSingleFeature(model, authoritative, movie: movie);
     for (final chapter in model.allChapters) {
       if ((chapter.chapterKey.startsWith('local:') && model.sourceMode != WorkSourceMode.localOnly) ||
           !seen.add(chapter.chapterKey)) {

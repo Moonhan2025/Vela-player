@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmu_search_terms.dart';
+import '../danmaku/danmu_search_service.dart';
 import '../danmaku/danmu_match_service.dart';
 import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
@@ -2128,6 +2129,26 @@ class DanmakuSessionCoordinator {
       }
     }
 
+    final measurement = _firstMeasured;
+    bool confirmedSingle(DanmuSearchContext target) => calibratedAt == null &&
+        target.online && target.complete && target.singleFeature &&
+        !target.vetoesFeature(episodeNumber);
+
+    Future<int?> measuredFor(DanmuMatchFetchResult? result, Duration Function() remaining,
+        DanmuMatchRun run, DanmakuVersionFence fence) async {
+      bool active() => current() && identical(measurement, _firstMeasured) &&
+          run.active && pipeline.matchesFence(fence) && remaining() > Duration.zero &&
+          bindingStore.get(bindingKey)?.isManual != true;
+      if (!active()) return null;
+      final seconds = await measurement.future.timeout(remaining(), onTimeout: () => 0);
+      if (!active() || seconds <= 0) return null;
+      if (result != null && result.verifiedFeature &&
+          !DanmuSearchService.featureDurationAgrees(DanmuMatchService.featureDuration(result), seconds)) {
+        return null;
+      }
+      return seconds;
+    }
+
     late final DanmakuAutoLoadHandle handle;
     handle = _danmakuAutoLoad.startLoad(
       bindingKey: bindingKey,
@@ -2275,6 +2296,14 @@ class DanmakuSessionCoordinator {
             _rateLimitedGeneration = handle.generation;
           }
         }
+        // Returning a miss here enters the ordinary measured auto-match
+        // path. A provisional TV binding must never publish before it.
+        if (!binding.isManual && result != null &&
+            (result.verifiedFeature ? DanmuMatchService.featureDuration(result) != null
+                : confirmedSingle(context))) {
+          final seconds = await measuredFor(result, remaining, execution, fence);
+          if (seconds == null || (!result.verifiedFeature && seconds >= 2700)) return null;
+        }
         if (result?.promotion != null && _measuredSeconds > 0) {
           result = await DanmuMatchService.recheckPromotion(result!, _measuredSeconds,
               () => current() && execution.active && pipeline.matchesFence(fence));
@@ -2370,12 +2399,8 @@ class DanmakuSessionCoordinator {
             : _startMatch(() => current() &&
                 handle.generation == _danmakuAutoLoad.currentGeneration &&
                 pipeline.matchesFence(fence));
-        final measurement = _firstMeasured;
-        // Preload always searches at zero seconds, even when the first
-        // measurement has already arrived by the time we adopt its result.
-        final unknownFeature = (usePreload || !measurement.isCompleted) &&
-            resolvedExtra.online && resolvedExtra.complete && resolvedExtra.singleFeature &&
-            !resolvedExtra.vetoesFeature(episodeNumber) && calibratedAt == null;
+        final unknownFeature = confirmedSingle(resolvedExtra);
+        final startedWithoutDuration = usePreload || !measurement.isCompleted;
         var matched = usePreload
             ? prefetched?.result
             : await _runSeriesOrTitleDanmakuMatch(
@@ -2391,14 +2416,14 @@ class DanmakuSessionCoordinator {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
-        if (unknownFeature && matched?.verifiedFeature != true) {
-          bool canRecheck() => current() && identical(measurement, _firstMeasured) &&
-              execution.active && pipeline.matchesFence(fence) && remaining() > Duration.zero &&
-              bindingStore.get(bindingKey)?.isManual != true;
-          if (!canRecheck()) return null;
-          final seconds = await measurement.future.timeout(remaining(), onTimeout: () => 0);
-          if (seconds <= 0 || !canRecheck()) return null;
-          if (seconds >= 2700) {
+        final timedFeature = matched != null && matched.verifiedFeature &&
+            DanmuMatchService.featureDuration(matched) != null;
+        if (calibratedAt == null && (timedFeature ||
+            (unknownFeature && matched?.verifiedFeature != true &&
+                (matched != null || startedWithoutDuration)))) {
+          final seconds = await measuredFor(matched, remaining, execution, fence);
+          if (seconds == null) return null;
+          if (matched?.verifiedFeature != true && seconds >= 2700) {
             // A confirmed TV match at zero seconds is still provisional.
             // Bypass automatic series lookup and never fall back to that TV
             // identity if the measured feature search misses.
@@ -2411,7 +2436,7 @@ class DanmakuSessionCoordinator {
               fileSizeBytes: fileSize, fallbackTitle: effectiveTitle, fallbackEpisodeNumber: episodeNumber,
               context: resolvedExtra.withBudget(retryBudget), deadlineOverride: retryBudget,
             );
-            if (!canRecheck()) return null;
+            if (await measuredFor(matched, remaining, execution, fence) == null) return null;
           }
         }
         if (matched?.promotion != null && _measuredSeconds > 0) {

@@ -48,6 +48,29 @@ BangumiSubjectCandidate resolveStreamSubject(
   );
 }
 
+BangumiSubjectDetail? resolveStreamDetail(
+  BangumiSubjectCandidate subject, BangumiSubjectDetail? detail,
+) {
+  if (detail == null || detail.subjectId != subject.id) return null;
+  final total = subject.episodeCount ?? 0;
+  if (total <= detail.eps) return detail;
+  return BangumiSubjectDetail(
+    subjectId: detail.subjectId, name: detail.name, nameCn: detail.nameCn,
+    platform: detail.platform, aliases: detail.aliases, summary: detail.summary,
+    date: detail.date, eps: total, studio: detail.studio, coverUrl: detail.coverUrl,
+    rating: detail.rating, tags: detail.tags, collection: detail.collection,
+  );
+}
+
+bool streamSingleFeature(WorkDetailViewModel model, int? authoritative, {required bool movie}) {
+  if ((authoritative ?? 1) != 1) return false;
+  final main = model.allChapters.where(
+    (c) => c.kind == WorkChapterKind.main &&
+        (!c.chapterKey.startsWith('local:') || model.sourceMode == WorkSourceMode.localOnly),
+  ).singleOrNull;
+  return main != null && (movie || (main.episodeNumber == 1 && authoritative == 1));
+}
+
 String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
 
 String streamWorkChapterKey(int subjectId, int episodeId) =>
@@ -724,7 +747,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     workId: resolvedWorkId,
     title: _displayTitle(candidate),
     originalTitle: _originalTitle(candidate),
-    subjectDetail: detail,
+    subjectDetail: resolveStreamDetail(candidate, detail),
     subtitle: subtitle ?? '',
     metadata: metadata,
     posterUrl: candidate.coverUrl,

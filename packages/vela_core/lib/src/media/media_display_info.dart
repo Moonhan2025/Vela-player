@@ -477,11 +477,18 @@ abstract final class MediaTitleSanitizer {
     r'(?:part|cour|s|season)[. ]*\d+|剧场版|劇場版|电影版|電影版|movie)$',
     caseSensitive: false,
   );
-  static const _revision = r'(?:\s*v(?:er\.?)?\d+)?';
+  static const _revision = r'(?:\s*v(?:er\.?)?\d+)?(?:\s*(?:end|final|fin|完|全))?';
+  // A release can specify both a season and a revised cour. Neither is
+  // an episode. Keep the outer season for identity and unwrap the title.
+  static final _seasonCour = RegExp(
+    r'(第\s*[\d一二三四五六七八九十]+\s*季)\s*第\s*[\d一二三四五六七八九十]+\s*期'
+    '$_revision' r'$',
+    caseSensitive: false,
+  );
   static final _titleTail = RegExp(
     r'^(?:(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]|'
     r'最终季|最終季|(?:part|cour|season|s)[. ]*\d+)\s*)?'
-    r'(?:第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回期]|'
+    r'(?:第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回]|'
     r'(?:episode|ep?|[-#])?[. ]*\d{1,4})?'
     '$_revision'
     r'(?:\s*(?:part|cour|ep?|[-#])[. ]*\d{1,4})?$',
@@ -499,7 +506,8 @@ abstract final class MediaTitleSanitizer {
         !_corner.allMatches(text).any((m) => _edition.hasMatch(m[1]!.trim()))) {
       return text;
     }
-    final standalone = outside.isEmpty || _titleTail.hasMatch(outside);
+    final standalone = outside.isEmpty ||
+        _titleTail.hasMatch(outside.replaceFirstMapped(_seasonCour, (m) => m[1]!));
     final candidates = <Match>[];
     for (final m in _corner.allMatches(text)) {
       final value = m[1]!.trim();
@@ -653,7 +661,7 @@ abstract final class MediaTitleSanitizer {
         .replaceFirstMapped(_end, (m) => m[1]!);
     if (episode == null && fractionalEpisode == null) {
       final epPattern = RegExp(
-        r'(?:^|\s|[-_])(?:Episode|EP?\.?|第)\s*(\d{1,4})(?:[话集話回期])?'
+        r'(?:^|\s|[-_])(?:Episode|EP?\.?|第)\s*(\d{1,4})(?!\s*[季期部])(?:[话集話回])?'
         '$_revision' r'(?=\s|$)',
         caseSensitive: false,
       ).firstMatch(cleaned);
@@ -662,7 +670,7 @@ abstract final class MediaTitleSanitizer {
         cleaned = cleaned.substring(0, epPattern.start).trim();
       } else {
         final zhEpPattern = RegExp(
-          r'(?:^|\s|[-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回期]' '$_revision' r'(?=\s|$|[:：])',
+          r'(?:^|\s|[-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回]' '$_revision' r'(?=\s|$|[:：])',
           caseSensitive: false,
         ).firstMatch(cleaned);
         if (zhEpPattern != null) {
@@ -708,7 +716,9 @@ abstract final class MediaTitleSanitizer {
       final base = cleaned.replaceFirst(RegExp(r'\s+(?:19|20)\d{2}$'), '').trim();
       if (base.isNotEmpty) cleaned = base;
     }
+    final seasonCour = _seasonCour.firstMatch(cleaned);
     season ??= extractSeasonHint(cleaned);
+    if (seasonCour != null) cleaned = cleaned.substring(0, seasonCour.start).trim();
     final featureToken = fraction?[1] ?? _findFeatureToken(
       toHalfWidth(original).replaceFirst(_releaseTail, ''),
       hasNumberedEpisode: episode != null,
