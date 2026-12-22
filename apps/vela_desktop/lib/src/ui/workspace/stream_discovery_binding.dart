@@ -282,7 +282,21 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
           offset: request.offset,
           abortTrigger: request.abortTrigger,
         );
-        return _mapSubjectRefresh(refresh);
+        final page = _mapSubjectRefresh(refresh);
+        final root = page.items.where((item) => item.type == 2).firstOrNull;
+        if (request.page != 0 || root == null ||
+            page.status != StreamDiscoveryPageStatus.complete) { return page; }
+        return StreamDiscoveryPageResult(
+          items: page.items,
+          status: page.status,
+          hasMore: page.hasMore,
+          loadSeries: (abort) async {
+            final graph = await store.client.fetchSeriesGraph(
+              root, abortTrigger: abort, bypassCache: request.refresh,
+            );
+            return graph?.nodes.map((n) => n.subject).toList() ?? const [];
+          },
+        );
       });
 
   Future<StreamDiscoveryPageResult> _route(

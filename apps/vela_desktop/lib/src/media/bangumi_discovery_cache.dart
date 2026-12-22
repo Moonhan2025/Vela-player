@@ -24,14 +24,14 @@ BangumiSubjectCandidate mergeBangumiAliases(
   if (previous == null || previous.id != latest.id) return latest;
   return BangumiSubjectCandidate(
     id: latest.id,
-    name: latest.name,
-    nameCn: latest.nameCn,
+    name: latest.name.trim().isEmpty ? previous.name : latest.name,
+    nameCn: latest.nameCn.isEmpty ? previous.nameCn : latest.nameCn,
     type: latest.type,
     episodeCount: latest.episodeCount ?? previous.episodeCount,
     aliases: List.unmodifiable({...latest.aliases, ...previous.aliases}),
     coverUrl: bangumiCoverUrl(latest.coverUrl ?? previous.coverUrl),
-    score: latest.score,
-    rank: latest.rank,
+    score: latest.score ?? previous.score,
+    rank: latest.rank ?? previous.rank,
   );
 }
 

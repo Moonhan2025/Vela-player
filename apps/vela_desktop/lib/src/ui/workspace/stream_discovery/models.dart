@@ -56,6 +56,7 @@ class StreamDiscoveryPageResult {
     this.offline = false,
     this.calendarDays = const <StreamDiscoveryCalendarDay>[],
     this.message,
+    this.loadSeries,
   });
 
   final List<BangumiSubjectCandidate> items;
@@ -65,6 +66,7 @@ class StreamDiscoveryPageResult {
   final bool offline;
   final List<StreamDiscoveryCalendarDay> calendarDays;
   final String? message;
+  final Future<List<BangumiSubjectCandidate>> Function(Future<void> abort)? loadSeries;
 }
 
 typedef StreamDiscoveryPageLoader = Future<StreamDiscoveryPageResult> Function(

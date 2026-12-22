@@ -554,11 +554,20 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     VelaVisualTokens tokens,
   ) {
     final ranked = _rankSearchResults(state.items, state.query);
-    if (!_isBroadQuery(state.query)) {
+    final broad = _isBroadQuery(state.query);
+    if (!broad && state.timeline.isEmpty) {
       return <Widget>[buildSubjectGrid(section, ranked, tokens)];
     }
     final queryNorm = _normalizeSearchText(_stripQueryHints(state.query));
-    final labels = _seriesLabels(ranked, queryNorm);
+    final labels = broad ? _seriesLabels(ranked, queryNorm) : <BangumiSubjectCandidate, String>{};
+    final timeline = state.timeline;
+    final root = state.items.where((item) => timeline.containsKey(item.id)).firstOrNull;
+    if (root != null) {
+      final label = labels[root] ?? _seriesStem(root.nameCn.isEmpty ? root.name : root.nameCn);
+      for (final item in ranked) {
+        if (timeline.containsKey(item.id)) labels[item] = label;
+      }
+    }
     final groups = <String, List<BangumiSubjectCandidate>>{};
     for (final item in ranked) {
       final label = labels[item];
@@ -572,6 +581,15 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final grouped = groups.values.expand((items) => items).toSet();
     final standalone = ranked.where((item) => !grouped.contains(item)).toList();
     final children = <Widget>[];
+    // Keep a direct search hit visible even when a large older timeline arrives.
+    final full = _normalizeSearchText(state.query);
+    final top = ranked.first;
+    final exact = timeline.isNotEmpty && [top.name, top.nameCn, ...top.aliases]
+        .any((name) => _normalizeSearchText(name) == full);
+    if (exact && standalone.remove(top)) {
+      children.add(buildSubjectGrid(section, [top], tokens));
+      children.add(const SizedBox(height: 14));
+    }
     for (final group in groups.values) {
       children.add(
         Padding(
@@ -588,7 +606,14 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           ),
         ),
       );
-      children.add(buildSubjectGrid(section, group, tokens));
+      bool participates(BangumiSubjectCandidate item) =>
+          timeline.containsKey(item.id) && !(exact && item.id == top.id);
+      final ordered = group.where(participates).toList()
+        ..sort((a, b) => timeline[a.id]!.compareTo(timeline[b.id]!));
+      var index = 0;
+      children.add(buildSubjectGrid(section, [
+        for (final item in group) participates(item) ? ordered[index++] : item,
+      ], tokens));
       children.add(const SizedBox(height: 14));
     }
     if (standalone.isNotEmpty) {
