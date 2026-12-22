@@ -238,7 +238,7 @@ final class _OpenState {
       if (outcome.match == null) {
         final failure = b.catalogSource?.captureFailure;
         final code = failure?.diagnosticCode ?? b.catalogSource?.accessCode ?? route?.accessCode;
-        if (await _verify(b, control, code)) outcome = await discover();
+        if (await _verify(b, control, code?.split(':').first)) outcome = await discover();
       }
       if (control.cancelled || b.cancel.isCancelled) {
         return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
@@ -354,11 +354,11 @@ final class _OpenState {
             StreamRuleResolutionStatus.siteBlocked => 'site_blocked',
             _ => result.httpStatusCode == 403 ? 'site_blocked' : b.addressPolicy.ruleRoute?.accessCode,
           };
-          if (code != 'challenge_window_closed' && await _verify(b, control, access)) {
+          if (code?.split(':').first != 'challenge_window_closed' && await _verify(b, control, access)) {
             mode = StreamResolutionMode.automatic;
             continue;
           }
-          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected || code == 'challenge_window_closed';
+          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected || code?.split(':').first == 'challenge_window_closed';
           if (challenge) {
             b.resolution!.accessFailure = StreamOpenShardFailure.challengeRequired;
           } else if (result.status == StreamRuleResolutionStatus.siteBlocked) {
@@ -525,23 +525,11 @@ final class _OpenState {
 }
 
 String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnosticCode, int? episodeNumber}) {
-  final iframe = RegExp(r'^webview_iframe_failed(?::iframe:([0-3]))?$').firstMatch(diagnosticCode ?? '');
-  if (iframe != null) {
-    final depth = iframe[1];
-    return depth == null ? '播放器嵌套页连接失败' : '播放器嵌套页连接失败（已跟进 $depth 层嵌套页）';
-  }
-  if (diagnosticCode == 'challenge_window_closed') {
-    return '人机验证未完成，请重试';
-  }
-  if (status == StreamRuleResolutionStatus.timeout &&
-      diagnosticCode != null &&
-      diagnosticCode.startsWith('webview_timeout:iframe:')) {
-    final depth = int.tryParse(diagnosticCode.substring('webview_timeout:iframe:'.length));
-    if (depth != null && depth >= 0 && depth <= 3) {
-      return '嗅探超时（已跟进 $depth 层嵌套页）';
-    }
-  }
-  return switch (status) {
+  final depth = RegExp(r':iframe:([0-3])$').firstMatch(diagnosticCode ?? '')?[1];
+  final code = diagnosticCode?.split(':').first;
+  final reason = switch (status) {
+    _ when code == 'webview_iframe_failed' => '播放器嵌套页连接失败',
+    _ when code == 'challenge_window_closed' => '人机验证未完成，请重试',
     StreamRuleResolutionStatus.timeout => '嗅探超时',
     StreamRuleResolutionStatus.challengeDetected => '人机验证未完成',
     StreamRuleResolutionStatus.siteBlocked => '站点拦截（403/503），请切换节点或换源',
@@ -558,6 +546,7 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
     StreamRuleResolutionStatus.cancelled => '',
     StreamRuleResolutionStatus.ok => '',
   };
+  return depth == null ? reason : '$reason（已跟进 $depth 层嵌套页）';
 }
 
 String _leaseFailureCode(Object error) {

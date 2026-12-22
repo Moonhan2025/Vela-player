@@ -97,37 +97,27 @@ void ReadHeadersArg(const flutter::EncodableMap& args, std::wstring* referer,
   }
 }
 
-BrowserDirectory::~BrowserDirectory() {
-  if (folder.empty()) return;
-  std::thread([folder = std::move(folder), pending = outstanding]() {
-    const std::filesystem::path path(folder);
-    // The process may still be flushing its transient profile after Close.
-    int absent = 0;
-    for (int attempt = 0; attempt < 200; ++attempt) {
-      std::error_code ec;
-      std::filesystem::remove_all(path, ec);
-      std::error_code exists_ec;
-      const bool still_exists = std::filesystem::exists(path, exists_ec);
-      absent = !still_exists && !exists_ec ? absent + 1 : 0;
-      if (absent >= 5) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    if (pending) --*pending;
-  }).detach();
+static std::shared_ptr<BrowserDirectory> ClaimDirectory(
+    const std::filesystem::path& path, DWORD disposition) {
+  auto directory = std::make_shared<BrowserDirectory>(path.wstring());
+  directory->marker = CreateFileW((directory->folder + L".pending").c_str(),
+      DELETE, 0, nullptr, disposition, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  return directory->marker == INVALID_HANDLE_VALUE ? nullptr : directory;
 }
 
 bool PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
                  PostedPayload* payload) {
-  // Completion retains ownership on failure for the STA retry queue.
-  std::unique_ptr<PostedPayload> pending(message == kMsgComplete ? nullptr : payload);
+  std::unique_ptr<PostedPayload> pending(payload);
   if (!ui) return false;
   std::lock_guard<std::mutex> lock(ui->mutex);
-  if (ui->alive && ui->hwnd && IsWindow(ui->hwnd) &&
-      PostMessageW(ui->hwnd, message, 0, reinterpret_cast<LPARAM>(payload))) {
+  if (!ui->alive) return false;
+  if (ui->hwnd && PostMessageW(ui->hwnd, message, 0, reinterpret_cast<LPARAM>(payload))) {
     pending.release();
-    return true;
+  } else {
+    // The periodic STA timer is armed before admission.
+    ui->deferred.emplace_back(message, std::move(pending));
   }
-  return false;
+  return true;
 }
 
 }  // namespace vela_sniffer
@@ -140,9 +130,55 @@ WebViewSnifferHost::Impl::Impl() {
   dispatcher = CreateWindowExW(
       0, kDispatcherClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
       instance, this);
-  if (dispatcher != nullptr) {
+  if (dispatcher && SetTimer(dispatcher, kDrainTimer, 50, nullptr)) {
     ui->hwnd = dispatcher;
     ui->alive = true;
+    std::error_code ec;
+    const auto temp = std::filesystem::temp_directory_path(ec);
+    for (const auto& base : {ResolveVelaDataDir(), temp}) {
+      if (base.empty()) continue;
+      std::filesystem::directory_iterator it(base, ec), end;
+      for (; !ec && it != end; it.increment(ec)) {
+        auto path = it->path();
+        if (path.extension() != L".pending") continue;
+        path.replace_extension();
+        const auto name = path.filename().wstring();
+        constexpr wchar_t prefix[] = L"webview_sniff_";
+        GUID id{};
+        if (name.size() != wcslen(prefix) + 38 || name.rfind(prefix, 0) != 0 ||
+            name[wcslen(prefix)] != L'{' ||
+            FAILED(CLSIDFromString(name.c_str() + wcslen(prefix), &id))) continue;
+        if (auto dir = ClaimDirectory(path, OPEN_EXISTING)) directories.push_back(std::move(dir));
+      }
+    }
+  }
+}
+
+void WebViewSnifferHost::Impl::CollectDirectories() {
+  const auto now = GetTickCount64();
+  if (now < next_collection) return;
+  next_collection = now + (shut_down ? 50 : 250);
+  for (auto it = directories.begin(); it != directories.end();) {
+    auto& dir = *it;
+    // A slot, pending payload or in-flight creation still owns this directory.
+    if (dir.use_count() == 1) {
+      std::error_code ec;
+      const auto flags = GetFileAttributesW(dir->folder.c_str());
+      if (flags != INVALID_FILE_ATTRIBUTES && !(flags & FILE_ATTRIBUTE_REPARSE_POINT))
+        std::filesystem::remove_all(dir->folder, ec);
+      if (ec || std::filesystem::exists(dir->folder, ec) || ec) {
+        dir->absent_since = 0;
+      } else if (!dir->absent_since) {
+        dir->absent_since = now;
+      } else if (now - dir->absent_since >= 200) {
+        FILE_DISPOSITION_INFO info{TRUE};
+        if (SetFileInformationByHandle(dir->marker, FileDispositionInfo, &info, sizeof(info))) {
+          it = directories.erase(it);
+          continue;
+        }
+      }
+    }
+    ++it;
   }
 }
 
@@ -187,9 +223,8 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::DispatcherProc(
     switch (message) {
       case WM_TIMER:
         if (wparam == kDrainTimer) {
-          KillTimer(hwnd, kDrainTimer);
-          auto queue = std::exchange(self->deferred, {});
-          for (auto& item : queue) self->OnComplete(std::move(item));
+          self->DrainDeferred();
+          self->CollectDirectories();
           return 0;
         }
         for (auto& slot : self->slots) {
@@ -309,6 +344,25 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::SessionProc(
   return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+void WebViewSnifferHost::Impl::DrainDeferred() {
+  if (!dispatcher) return;
+  decltype(ui->deferred) batch;
+  {
+    std::lock_guard<std::mutex> lock(ui->mutex);
+    batch.swap(ui->deferred);
+  }
+  for (auto& item : batch) {
+    if (shut_down && item.first != kMsgComplete) {
+      if (item.first == kMsgControllerCreated) {
+        auto* pending = static_cast<ControllerPayload*>(item.second.get());
+        if (pending->controller) pending->controller->Close();
+      }
+      continue;
+    }
+    DispatcherProc(dispatcher, item.first, 0, reinterpret_cast<LPARAM>(item.second.release()));
+  }
+}
+
 void WebViewSnifferHost::Impl::Shutdown() {
   if (shut_down) return;
   shut_down = true;
@@ -316,9 +370,10 @@ void WebViewSnifferHost::Impl::Shutdown() {
   {
     std::lock_guard<std::mutex> lock(ui->mutex);
     ui->alive = false;
-    to_destroy = ui->hwnd;
+    to_destroy = dispatcher;
     ui->hwnd = nullptr;
   }
+  DrainDeferred();
   // Close the posting gate first. Releasing COM payloads can run callbacks.
   std::vector<std::string> ids;
   for (const auto& entry : sessions) ids.push_back(entry.first);
@@ -341,13 +396,13 @@ void WebViewSnifferHost::Impl::Shutdown() {
     DestroyWindow(to_destroy);
   }
   dispatcher = nullptr;
-  deferred.clear();
   // Creation completions are marshalled to this STA. Preserve a pending quit
   // message for the outer loop and bound the wait even under message load.
-  const auto end = GetTickCount64() + 5000;
+  const auto end = GetTickCount64() + 12000;
   std::optional<int> quit;
-  while ((!browser_processes->AllExited() || outstanding->load()) &&
+  while ((!browser_processes->AllExited() || !directories.empty()) &&
          GetTickCount64() < end) {
+    if (browser_processes->AllExited()) CollectDirectories();
     MSG message{};
     for (int i = 0; i < 32 && GetTickCount64() < end &&
          PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
@@ -359,6 +414,12 @@ void WebViewSnifferHost::Impl::Shutdown() {
       DispatchMessageW(&message);
     }
     MsgWaitForMultipleObjectsEx(0, nullptr, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+  }
+  shutdown_clean = browser_processes->AllExited() && directories.empty();
+  if (!shutdown_clean) {
+    PlanBLog(L"webview shutdown pending: creating=%zu directories=%zu exited=%d",
+        browser_processes->creating, directories.size(), browser_processes->AllExited());
+    directories.clear();  // Retain markers for the next launch.
   }
   if (quit) PostQuitMessage(*quit);
 }
@@ -417,6 +478,8 @@ void WebViewSnifferHost::Impl::RetireEnvironment(Slot& slot) {
   slot.browser_pid = 0;
   slot.shared_environment.Reset();
   slot.environment_creating = false;
+  slot.creating_id.clear();
+  slot.visited = false;
   slot.tracking_exit = false;
   ++slot.environment_epoch;
   slot.directory.reset();
@@ -581,14 +644,18 @@ void WebViewSnifferHost::Impl::StartSharedEnvironmentCreation(
     return;
   }
   const auto shared_dir = base / (std::wstring(L"webview_sniff_") + unique);
-  std::filesystem::create_directories(shared_dir, ec);
-  if (ec) {
+  std::filesystem::create_directories(base, ec);
+  auto directory = ec ? nullptr : ClaimDirectory(shared_dir, CREATE_NEW);
+  if (!directory || !std::filesystem::create_directory(shared_dir, ec)) {
+    if (directory) {
+      FILE_DISPOSITION_INFO info{TRUE};
+      SetFileInformationByHandle(directory->marker, FileDispositionInfo, &info, sizeof(info));
+    }
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment(slot);
     return;
   }
-  slot.directory = std::make_shared<BrowserDirectory>(shared_dir.wstring());
-  slot.directory->outstanding = outstanding;
-  ++*outstanding;
+  slot.directory = std::move(directory);
+  directories.push_back(slot.directory);
   auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
   if (!options || FAILED(options->put_AdditionalBrowserArguments(slot.proxy_arguments.c_str()))) {
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment(slot);
@@ -689,7 +756,7 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-      [post, session_id, index = slot.index, generation_id = slot.generation,
+      [post, session_id, index = slot.index, generation_id = slot.generation, epoch = slot.environment_epoch,
        directory = slot.directory, tracker = browser_processes](
           HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
         --tracker->creating;
@@ -700,6 +767,7 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
         auto* next = new ControllerPayload();
         next->slot_index = index;
         next->slot_generation = generation_id;
+        next->environment_epoch = epoch;
         next->session_id = session_id;
         if (!post->alive && controller) {
           controller->Close();
@@ -757,13 +825,16 @@ bool WebViewSnifferHost::Impl::ApplySettings(Session* session) {
 void WebViewSnifferHost::Impl::OnControllerCreated(
     std::unique_ptr<ControllerPayload> payload) {
   auto& slot = GetSlot(payload->slot_index);
+  if (slot.environment_epoch != payload->environment_epoch ||
+      slot.generation != payload->slot_generation || slot.active_id != payload->session_id) {
+    if (payload->controller) payload->controller->Close();
+    return;
+  }
   const bool created = slot.creating_id == payload->session_id;
   if (created) slot.creating_id.clear();
   Session* session = FindPayload(*payload, payload->session_id);
   if (shut_down || !session || session->completing) {
     if (payload->controller) payload->controller->Close();
-    auto* waiting = FindSession(slot.active_id);
-    if (!shut_down && created && waiting && !waiting->waiting_environment) StartController(waiting);
     return;
   }
   slot.state = SlotState::kActive;
@@ -855,6 +926,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
           args->put_Cancel(TRUE);
           return S_OK;
         }
+        if (uri != L"about:blank") GetSlot(s->slot_index).visited = true;
         if (s->follow_pending) {
           if (uri == s->fallback_iframe_url) s->follow_id = s->navigation_id;
           s->follow_pending = false;
@@ -1016,6 +1088,8 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
     auto ready = Microsoft::WRL::Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
         [this, post = ui, session_id](HRESULT, LPCWSTR) -> HRESULT {
           auto* s = post->alive ? FindSession(session_id) : nullptr;
+          if (s && s->webview && !s->completing && !s->epoch && s->target_url != L"about:blank")
+            GetSlot(s->slot_index).visited = true;
           if (s && s->webview && !s->completing && !s->epoch &&
               FAILED(s->webview->Navigate(s->target_url.c_str()))) {
             RequestCompletion(s, ErrorMap("navigation_failed"));
@@ -1025,6 +1099,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
     if (SUCCEEDED(session->webview->AddScriptToExecuteOnDocumentCreated(
             kMediaSourceScript, ready.Get()))) return;
   }
+  if (session->target_url != L"about:blank") slot.visited = true;
   if (FAILED(session->webview->Navigate(session->target_url.c_str()))) {
     RequestCompletion(session, ErrorMap("navigation_failed"));
   }
@@ -1080,6 +1155,8 @@ void WebViewSnifferHost::Impl::MaybeEmitChallenge(Session* session) {
   flutter::EncodableMap event;
   event[flutter::EncodableValue("sessionId")] =
       flutter::EncodableValue(session->caller_id);
+  event[flutter::EncodableValue("iframeDepth")] =
+      flutter::EncodableValue(session->iframe_follow_count);
   PlanBLog(L"webview sniffer challenge session=%s",
            Utf8ToWide(session->id).c_str());
   EmitEvent("challengeRequired", std::move(event));
@@ -1096,11 +1173,16 @@ WebViewSnifferHost::Impl::Slot* WebViewSnifferHost::Impl::AcquireSlot(
   for (auto& slot : slots) {
     if (slot.active_id.empty() && slot.state != SlotState::kClosing &&
         slot.proxy_arguments == arguments && slot.browser_scope == scope &&
-        slot.idle_controller) return &slot;
+        (!scope.empty() || !slot.visited) && slot.idle_controller) return &slot;
   }
   for (auto& slot : slots) {
     if (!slot.active_id.empty() || slot.state == SlotState::kClosing) continue;
-    if (slot.proxy_arguments != arguments || slot.browser_scope != scope) {
+    if (slot.proxy_arguments == arguments && slot.browser_scope.empty() &&
+        !slot.visited && !slot.idle_controller && slot.creating_id.empty()) {
+      slot.browser_scope = scope;
+    }
+    if (slot.proxy_arguments != arguments || slot.browser_scope != scope ||
+        (scope.empty() && slot.visited)) {
       slot.browser_scope = scope;
       DropIdle(slot);
       RetireEnvironment(slot);
@@ -1185,10 +1267,13 @@ void WebViewSnifferHost::Impl::ResumeIdle(Slot& slot, Session* session) {
   payload->slot_index = slot.index;
   payload->slot_generation = slot.generation;
   payload->session_id = session->id;
+  payload->environment_epoch = slot.environment_epoch;
   payload->controller = std::move(slot.idle_controller);
   payload->hr = S_OK;
   slot.idle_hwnd = nullptr;
-  OnControllerCreated(std::move(payload));
+  // Always deliver the controller on a fresh STA turn, including when the
+  // previous blank navigation finished before admission.
+  PostPayload(ui, kMsgControllerCreated, payload.release());
 }
 
 void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
@@ -1504,7 +1589,10 @@ bool WebViewSnifferHost::Impl::HideChallenge(
   const std::string session_id = ReadStringArg(args, "sessionId");
   Session* session = FindCaller(session_id);
   if (session == nullptr) return false;
-  if (session->foreground) CancelAndDrain(session->id);
+  if (session->foreground) {
+    CancelAndDrain(session->id);
+    return true;
+  }
   if (session->hwnd != nullptr) ShowWindow(session->hwnd, SW_HIDE);
   session->challenge_window_visible = false;
   return true;
@@ -1520,10 +1608,13 @@ bool WebViewSnifferHost::Impl::Cancel(const flutter::EncodableMap& args) {
 
 void WebViewSnifferHost::Impl::CancelAndDrain(const std::string& id) {
   auto* s = FindSession(id);
-  if (!s || s->completing) return;
-  RequestCompletion(s, ErrorMap("cancelled"));
-  if (s->webview) s->webview->Stop();
-  DetachListeners(s);
+  if (s && !s->completing) {
+    RequestCompletion(s, ErrorMap("cancelled"));
+    if (s->webview) s->webview->Stop();
+    DetachListeners(s);
+  }
+  // This channel entry is outside WebView callbacks. Draining can destroy s.
+  DrainDeferred();
 }
 
 WebViewSnifferHost::WebViewSnifferHost() : impl_(std::make_unique<Impl>()) {}

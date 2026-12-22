@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -144,6 +147,7 @@ Map<String, String> safeWebViewResponseHeaders(Object? raw) {
 }
 
 bool get _invalidCustomProxy {
+  if ((Zone.current[StreamAddressPolicy] as StreamAddressPolicy?)?.ruleRoute != null) return false;
   final settings = VelaNetworkSettingsStore.instance.value;
   return settings.streamRuleRoute == VelaProxyMode.custom &&
       settings.safeCustomProxyUrl.isEmpty;
@@ -356,7 +360,9 @@ final class WebViewPageResult {
 
 @immutable
 final class WebViewChallengeEvent {
-  const WebViewChallengeEvent({required this.sessionId, this.url});
+  const WebViewChallengeEvent({required this.sessionId, this.url, this.iframeDepth});
+
+  final int? iframeDepth;
 
   final String sessionId;
   final Uri? url;
@@ -416,6 +422,40 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
     : _channel = channel ?? const MethodChannel('vela/webview_sniffer');
 
   final MethodChannel _channel;
+  MethodChannelWebViewSniffer newOwner() => MethodChannelWebViewSniffer(channel: _channel);
+  static int _isolated = 0;
+
+  Future<void> _route(Map<String, Object?> arguments, StreamRuleRoute route,
+      StreamRequestCancellation cancellation) async {
+    final elapsed = Stopwatch()..start();
+    final exit = await Future.any([
+      route.resolve(),
+      cancellation.whenCancelled.then((_) => null),
+    ]);
+    if (exit == null || cancellation.isCancelled || !route.current) {
+      throw PlatformException(code: 'cancelled');
+    }
+    final target = Uri.parse(arguments['url'] as String);
+    final direct = exit.findProxyString(target) == 'DIRECT';
+    final proxy = exit.proxyUri;
+    if (exit.pacUrl != null || direct && route.requiresProxy ||
+        !direct && (proxy == null || proxy.userInfo.isNotEmpty)) {
+      throw PlatformException(code: 'invalid_proxy');
+    }
+    arguments.remove('proxyUrl');
+    arguments['browserScope'] = sha256.convert(utf8.encode(jsonEncode([
+      route.id, route.digest, route.revision, exit.source.name,
+      exit.diagnosticMode.name, proxy?.origin, exit.bypassHosts, direct,
+    ]))).toString();
+    final active = arguments['activeTimeoutMs'] as int?;
+    if (active != null) {
+      final remaining = active - elapsed.elapsedMilliseconds;
+      if (remaining < 10) throw PlatformException(code: 'timeout');
+      arguments['activeTimeoutMs'] = remaining;
+    }
+    arguments['proxyMode'] = direct ? 'direct' : 'custom';
+    if (!direct) arguments['proxyUrl'] = proxy!.origin;
+  }
   final StreamController<WebViewChallengeEvent> _challengeController =
       StreamController<WebViewChallengeEvent>.broadcast();
   final StreamController<String> _challengeClosedController =
@@ -473,8 +513,18 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
     final drained = _drains[id] = Completer<void>();
     Future<Object?> invoke() async {
       try {
-        return await runZoned(() => _channel.invokeMethod<Object?>(method, args),
-            zoneValues: {StreamRequestCancellation: preparation});
+        if (args['mode'] != 'manual_verify') {
+          final policy = Zone.current[StreamAddressPolicy] as StreamAddressPolicy?;
+          final route = policy?.ruleRoute ?? Zone.current[StreamRuleRoute] as StreamRuleRoute?;
+          if (route != null) {
+            await _route(args, route, preparation);
+            if (preparation.isCancelled || !route.current) return const {'errorCode': 'cancelled'};
+          } else {
+            // No rule identity: a single-use scope, never shared by URL.
+            args['browserScope'] = sha256.convert(utf8.encode('isolated:${++_isolated}')).toString();
+          }
+        }
+        return await _channel.invokeMethod<Object?>(method, args);
       } finally {
         if (identical(routes[id], this)) routes.remove(id);
         if (routes.isEmpty && identical(_routes[key], routes)) {
@@ -489,14 +539,23 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
 
     final timeout = Duration(milliseconds: args['timeoutMs']! as int);
     final ms = timeout.inMilliseconds;
+    // The pool already schedules cancellation within its own budget.
+    var drain = Duration.zero;
     if (args['mode'] != 'manual_verify' && args['activeTimeoutMs'] == null && ms > 10) {
       final reserve = (ms ~/ 5).clamp(1, 250).clamp(1, ms - 10);
+      drain = Duration(milliseconds: (reserve ~/ 2).clamp(0, 120));
       args['activeTimeoutMs'] = (args['initialTimeoutMs'] as int? ?? ms).clamp(10, ms - reserve);
       args['verificationTimeoutMs'] = (args['verificationTimeoutMs'] as int? ?? ms).clamp(10, ms - reserve);
     }
-    final result = await invoke().timeout(timeout, onTimeout: () {
+    final operation = invoke();
+    final result = await operation.timeout(timeout - drain, onTimeout: () async {
       unawaited(cancelSession(id));
-      return const {'errorCode': 'timeout'};
+      // A late success cannot win. Only collect the bounded depth diagnostic.
+      Object? late;
+      try {
+        if (drain > Duration.zero) late = await operation.timeout(drain);
+      } catch (_) {}
+      return {'errorCode': 'timeout', if (late is Map) 'iframeDepth': _depth(late['iframeDepth'])};
     });
     return _disposed ? const {'errorCode': 'cancelled'} : result;
   }
@@ -570,7 +629,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
       final safe = parsed == null || !StreamRuleUrlGuard.isSafeUri(parsed)
           ? null : parsed.hasQuery || parsed.hasFragment ? Uri.parse(parsed.origin) : parsed;
       _challengeController.add(
-        WebViewChallengeEvent(sessionId: sessionId, url: safe),
+        WebViewChallengeEvent(sessionId: sessionId, url: safe, iframeDepth: _depth(map['iframeDepth'])),
       );
     } else if (call.method == 'challengeWindowClosed') {
       _challengeClosedController.add(sessionId);

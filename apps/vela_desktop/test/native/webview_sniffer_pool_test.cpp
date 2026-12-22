@@ -157,6 +157,7 @@ void PoolTests() {
   };
   auto start = [&](const char* id) {
     auto request = args(id);
+    request[Value("browserScope")] = Value("pool");
     request[Value("activeTimeoutMs")] = Value(110000);
     request[Value("verificationWindowMs")] = Value(90000);
     if (*id == 'B') request[Value("proxyMode")] = Value("direct");
@@ -166,7 +167,9 @@ void PoolTests() {
     s->target_url = L"about:blank";
     return s->id;
   };
+  auto warm_folder = host.slots[0].directory->folder;
   auto first = start("A");
+  Regression(host.slots[0].directory->folder == warm_folder, "P2-02 fresh prewarm adopted");
   start("B");
   Map busy;
   host.Sniff(args("C"), std::make_unique<CaptureResult>(busy));
@@ -233,6 +236,9 @@ void PoolTests() {
                       <iframe src="https://fixture.test/ad/player"></iframe>)";
           } else if (uri == L"https://fixture.test/block" || uri == L"https://fixture.test/ad/player") {
             headers += L"\r\nCF-Mitigated: Challenge";
+          } else if (uri == L"https://www.example.test/play/frame") {
+            html = R"(<iframe src="https://other.test/Challenge"></iframe>)";
+            headers += L"\r\nSet-Cookie: pref=one; Path=/; Secure";
           } else if (uri == L"https://www.example.test/play/blocked") {
             html = R"(<form id="challenge-form"><input></form>)";
             headers += L"\r\nSet-Cookie: pref=one; Path=/; Secure";
@@ -286,14 +292,14 @@ void PoolTests() {
         "only UA and scoped cookie returned");
   Check(host.slots[0].state == Host::SlotState::kActive &&
         host.slots[1].state == Host::SlotState::kActive, "manual completion leaves both headless slots active");
-  {
+  for (auto target : {L"https://www.example.test/play/blocked", L"https://www.example.test/play/frame"}) {
     Map challenge;
     host.Sniff(manual, std::make_unique<CaptureResult>(challenge));
     auto* pending = host.FindCaller("verify");
     pending->target_url = L"about:blank";
     Check(Pump([&] { return pending->webview != nullptr; }), "challenge controller");
     install(pending);
-    pending->target_url = L"https://www.example.test/play/blocked";
+    pending->target_url = target;
     pending->webview->Navigate(pending->target_url.c_str());
     Check(Pump([&] { return IsWindowEnabled(pending->confirm_button) != FALSE; }), "challenge ready");
     host.ConfirmManual(pending);
@@ -327,6 +333,19 @@ void PoolTests() {
   a->loading_frames.insert(player + 1);
   Check(!host.TryFailPlayerNavigation(a, nav_args, false), "unfinished sibling prevents early exit");
   a->loading_frames.clear();
+  record.failure = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+  Check(Pump([&] {
+    for (auto& item : a->frames)
+      if (item.first != record.frame_id && (!item.second.snapshot.valid || item.second.pending)) return false;
+    return !a->media_script_in_flight;
+  }), "sibling sampled");
+  for (auto& item : a->frames) {
+    if (item.first == record.frame_id) continue;
+    item.second.pending = true;
+    Regression(!host.TryFailPlayerNavigation(a, nav_args, false), "P1-04 unsampled sibling");
+    if (a->completing) return;
+    item.second.pending = false;
+  }
   a->webview->remove_WebResourceRequested(token);
   Map failed;
   a->pending_result = std::make_unique<CaptureResult>(failed);
@@ -386,7 +405,7 @@ void PoolTests() {
   Check(processes->handles.size() >= 3, "owned process handles tracked");
   const auto path = host.slots[0].directory->folder;
   host.Shutdown();
-  Regression(processes->AllExited() && !std::filesystem::exists(path), "P1-05 shutdown barrier");
+  Regression(host.shutdown_clean && processes->AllExited() && !std::filesystem::exists(path), "P1-05 shutdown barrier");
   host.Shutdown();
   Check(host.sessions.empty() && Pump([&] { return processes->AllExited(); }), "shutdown and late creation");
   Check(!std::filesystem::exists(cancelled_dir) && !std::filesystem::exists(verified_dir),
@@ -425,10 +444,14 @@ int main() {
         {Value("url"), Value("https://fixture.test/")}};
     int calls = 0;
     host.Sniff(request, std::make_unique<CaptureResult>(result, &calls));
+    auto dispatcher = host.dispatcher;
+    host.dispatcher = nullptr;
     host.ui->hwnd = nullptr;
     host.Cancel(request);
+    host.dispatcher = dispatcher;
     host.ui->hwnd = host.dispatcher;
     host.Cancel(request);
+    Regression(calls == 1, "P1-03 synchronous cancel fallback");
     Regression(Pump([&] { return !result.empty() && host.sessions.empty(); }, 2000) && calls == 1 && host.AcquireSlot(L"", "") != nullptr,
         "P1-03 completion post failure drained");
     host.Shutdown();
@@ -441,11 +464,55 @@ int main() {
     auto lock = CreateFileW((std::filesystem::path(folder) / L"fixture.lock").c_str(),
         GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     Check(lock != INVALID_HANDLE_VALUE, "temporary profile occupied");
-    std::thread release([lock] { Sleep(250); CloseHandle(lock); });
+    std::thread release([lock] { Sleep(6100); CloseHandle(lock); });
     creating.Shutdown();
     release.join();
-    Regression(tracker->AllExited() && !std::filesystem::exists(folder),
+    Regression(creating.shutdown_clean && tracker->AllExited() && !std::filesystem::exists(folder),
                "P1-05 creating shutdown barrier");
+  }
+  {
+    Host host;
+    host.Prewarm();
+    host.ui->hwnd = nullptr;
+    Check(Pump([&] { return host.slots[0].shared_environment != nullptr; }),
+          "P1-15 lost environment notification");
+    host.ui->hwnd = host.dispatcher;
+    flutter::EncodableMap request{{Value("sessionId"), Value("cold")},
+        {Value("url"), Value("https://fixture.test/")}};
+    host.Sniff(request, nullptr);
+    auto* active = host.FindCaller("cold");
+    active->target_url = L"about:blank";
+    auto stale = std::make_unique<ControllerPayload>();
+    stale->slot_index = active->slot_index;
+    stale->slot_generation = active->slot_generation;
+    stale->session_id = active->id;
+    stale->environment_epoch = host.slots[0].environment_epoch + 1;
+    host.OnControllerCreated(std::move(stale));
+    Check(host.slots[0].creating_id == active->id && !active->completing,
+          "P1-15 stale environment cannot consume creating id");
+    host.ui->hwnd = nullptr;
+    Regression(Pump([&] { return active->controller != nullptr; }, 4000) &&
+               host.slots[0].creating_id.empty(), "P1-15 lost controller notification");
+    host.ui->hwnd = host.dispatcher;
+    host.Cancel(request);
+    Check(Pump([&] { return host.sessions.empty(); }), "cold drained");
+    host.slots[0].visited = true;
+    auto* slot = host.AcquireSlot(L"", "");
+    Regression(slot && !slot->idle_controller && !slot->directory, "P1-01 unscoped visited profile retired");
+  }
+  {
+    Host retained;
+    retained.Prewarm();
+    auto late = retained.slots[0].directory;
+    const auto folder = late->folder;
+    retained.Shutdown();
+    Regression(!retained.shutdown_clean && std::filesystem::exists(folder + L".pending"),
+               "P1-05 late creation retained for recovery");
+    late.reset();
+    Host recovered;
+    recovered.Shutdown();
+    Regression(recovered.shutdown_clean && !std::filesystem::exists(folder) &&
+               !std::filesystem::exists(folder + L".pending"), "P1-05 next launch recovery");
   }
   PoolTests();
   CoUninitialize();

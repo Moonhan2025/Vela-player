@@ -136,9 +136,10 @@ final class HttpHopClient {
     this._addressPolicy,
     this._hostResolver,
     this.resolveProxyForTesting,
-    [this.resolveRuleRoute]
+    [this.resolveRuleRoute, this.requiresProxy = false]
   );
 
+  final bool requiresProxy;
   final StreamAddressPolicy _addressPolicy;
   final Future<List<InternetAddress>> Function(String host)? _hostResolver;
   final Future<ResolvedProxy> Function()? resolveProxyForTesting;
@@ -225,11 +226,11 @@ final class HttpHopClient {
                   VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
                       VelaProxyMode.direct);
     final resolved = resolveRuleRoute != null ? await resolveRuleRoute!() :
-        enabled ? await _resolveProxy() : ResolvedProxy.direct;
+        enabled || requiresProxy ? await _resolveProxy() : ResolvedProxy.direct;
     if (context.cancelled || context.aborted) throw const Cancelled();
     if (resolved.hasError) throw const ProxyUnavailable();
     final endpoint = _proxyForUri(resolved, uri);
-    if (endpoint == null && _addressPolicy.ruleRoute?.requiresProxy == true) {
+    if (endpoint == null && (requiresProxy || _addressPolicy.ruleRoute?.requiresProxy == true)) {
       throw const ProxyUnavailable();
     }
     if (endpoint != null) {
@@ -496,8 +497,65 @@ final class HttpHopClient {
   }
 
   static bool textual(HttpClientResponse response) {
-    final type = response.headers['content-type']?.firstOrNull?.toLowerCase() ?? '';
+    final type = response.headers['content-type']?.firstOrNull?.trim().toLowerCase() ?? '';
     return type.startsWith('text/') || type.contains('json') || type.contains('xml');
+  }
+
+  // Inspect before protocol checks or sequential handoff. Replay complete
+  // chunks, including any tail beyond the classification budget.
+  static Future<({Stream<List<int>> body, String? block})> inspectRange(
+    HttpClientResponse response, RequestContext context, Duration timeout,
+    Map<String, String> evidence,
+    void Function(int, Map<String, String>, String)? observe,
+  ) async {
+    final status = response.statusCode;
+    var block = streamRuleBlockCode(evidence, '', statusCode: status);
+    if (!textual(response) || block != null) return (body: response, block: block);
+    const limit = 65536;
+    final chunks = StreamIterator(response.timeout(timeout));
+    context.addCleanup(() => unawaited(chunks.cancel()));
+    final prefix = BytesBuilder(copy: false);
+    var more = true;
+    var nextScan = 1;
+    var scanned = 0;
+    List<int>? tail;
+    void classify() {
+      final text = utf8.decode(prefix.toBytes(), allowMalformed: true);
+      scanned = prefix.length;
+      block = streamRuleBlockCode(evidence, text, statusCode: status);
+      if (block != null) observe?.call(status, evidence, text);
+    }
+
+    while (prefix.length < limit && (more = await chunks.moveNext())) {
+      if (context.cancelled || context.aborted) throw const Cancelled();
+      final chunk = chunks.current;
+      final remaining = limit - prefix.length;
+      if (chunk.length > remaining) {
+        prefix.add(chunk.sublist(0, remaining));
+        tail = chunk.sublist(remaining);
+      } else {
+        prefix.add(chunk);
+      }
+      // Do not wait for EOF on a page that already shows a challenge.
+      // Geometric checkpoints bound repeated parsing of fragmented text.
+      if (prefix.length >= nextScan) {
+        classify();
+        if (block != null) break;
+        nextScan = prefix.length * 2;
+      }
+    }
+    if (scanned != prefix.length) classify();
+    final bytes = prefix.takeBytes();
+    Stream<List<int>> replay() async* {
+      if (bytes.isNotEmpty) yield bytes;
+      if (tail != null) yield tail;
+      if (more) {
+        while (await chunks.moveNext()) {
+          yield chunks.current;
+        }
+      }
+    }
+    return (body: replay(), block: block);
   }
 
   static Future<String> readEvidence(HttpClientResponse response,
@@ -575,11 +633,20 @@ final class HttpHopClient {
         }
         return HopResult.failure(status, streamRuleBlockCode(evidence, body, statusCode: status));
       }
+      Stream<List<int>> bodyStream = response;
+      if (range != null) {
+        final sample = await inspectRange(response, context, requestTimeout, evidence, observe);
+        bodyStream = sample.body;
+        if (sample.block != null) {
+          await bodyStream.listen(null).cancel();
+          return HopResult.failure(status, sample.block);
+        }
+      }
       ParsedContentRange? parsedRange;
       int? expectedRangeLength;
       if (range != null) {
         if (status != 206) {
-          await response.listen(null).cancel();
+          await bodyStream.listen(null).cancel();
           throw const TransportFailure(StreamFetchStatus.protocolError);
         }
         final encoding = response.headers
@@ -587,7 +654,7 @@ final class HttpHopClient {
             ?.trim()
             .toLowerCase();
         if (encoding != null && encoding.isNotEmpty && encoding != 'identity') {
-          await response.listen(null).cancel();
+          await bodyStream.listen(null).cancel();
           throw const TransportFailure(StreamFetchStatus.protocolError);
         }
         parsedRange = parseContentRange(
@@ -597,23 +664,23 @@ final class HttpHopClient {
             parsedRange.start != range.start ||
             parsedRange.end > range.end ||
             (!allowShorterRange && parsedRange.end != range.end)) {
-          await response.listen(null).cancel();
+          await bodyStream.listen(null).cancel();
           throw const TransportFailure(StreamFetchStatus.protocolError);
         }
         expectedRangeLength = parsedRange.end - parsedRange.start + 1;
         final rangeDeclared = response.contentLength;
         if (rangeDeclared >= 0 && rangeDeclared != expectedRangeLength) {
-          await response.listen(null).cancel();
+          await bodyStream.listen(null).cancel();
           throw const TransportFailure(StreamFetchStatus.protocolError);
         }
       }
       final declared = response.contentLength;
       if (range == null && declared >= 0 && declared > maxBytes) {
-        await response.listen(null).cancel();
+        await bodyStream.listen(null).cancel();
         throw const TransportFailure(StreamFetchStatus.responseTooLarge);
       }
       final bytes = await _collectBytes(
-        response,
+        bodyStream,
         expectedRangeLength ?? maxBytes,
         context,
         requestTimeout,
@@ -626,8 +693,7 @@ final class HttpHopClient {
         responseHeaders[name.toLowerCase()] = values.join(', ');
       });
       // Use the same bounded response and charset decoder as the rule client.
-      if (observe != null && (textual(response) ||
-          (range == null && hostPolicyIsRuleRequest))) {
+      if (observe != null && range == null && (textual(response) || hostPolicyIsRuleRequest)) {
         observe(status, responseHeaders, StreamFetchResponse(statusCode: status,
             headers: responseHeaders, bodyBytes: bytes, uri: uri).text);
       }
@@ -675,7 +741,7 @@ final class HttpHopClient {
   }
 
   Future<Uint8List> _collectBytes(
-    HttpClientResponse response,
+    Stream<List<int>> response,
     int maxBytes,
     RequestContext context,
     Duration requestTimeout,

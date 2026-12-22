@@ -504,7 +504,7 @@ final class StreamSessionBinding {
     }
 
     final host = _webViewSniffer;
-    if (host is MethodChannelWebViewSniffer && _addressPolicy.useSystemProxy) {
+    if (host is MethodChannelWebViewSniffer) {
       _routedBrowser ??= routedStreamBrowser(host);
     }
     StreamPlayRequest requestFor(List<CompiledStreamRule> candidates) => StreamPlayRequest(
@@ -1273,7 +1273,9 @@ final class StreamSessionBinding {
           single: mainCount <= 1 && target.query.singleFeature,
           mainCount: target.catalogComplete || mainCount > 1 ? mainCount : null,
         ),
-        if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year,
+        if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year
+        else if (target.subjectYear case final cached? when cached >= 1000 && cached <= 9999)
+          'year': cached.toString(),
         'originalTitle': ?streamWorkTitle(target.originalTitle),
         if (season != null && season > 0) 'seasonNumber': '$season',
         if (target.seasonEpisodeNumber ?? target.query.seasonEpisodeNumber case final ordinal? when ordinal > 0)
@@ -1331,6 +1333,7 @@ final class StreamSessionBinding {
     final hint = depth == null || raw!.contains('已跟进') ? raw : '播放器位于第$depth层页面';
     final business = result.businessFailures.toSet();
     if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);
+    final page = depth == null ? '' : '（已跟进 $depth 层嵌套页）';
     final shards = result.shardFailures;
     if (shards.contains(StreamOpenShardFailure.outputTimeout)) return '播放器输出超时，请重试';
     if (shards.contains(StreamOpenShardFailure.outputInvalid)) return '播放器输出异常，请重试或换源';
@@ -1339,9 +1342,9 @@ final class StreamSessionBinding {
       return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
     }
     if (shards.contains(StreamOpenShardFailure.challengeRequired)) {
-      return '站点需要人机验证，请手动选源完成验证或切换其他来源';
+      return '站点需要人机验证$page，请手动选源完成验证或切换其他来源';
     }
-    if (shards.contains(StreamOpenShardFailure.siteBlocked)) return '站点拦截访问（403/503），请切换其他来源';
+    if (shards.contains(StreamOpenShardFailure.siteBlocked)) return '站点拦截访问（403/503）$page，请切换其他来源';
     if (shards.contains(StreamOpenShardFailure.totalTimeout)) return depth == null ? '在线播放准备超时，请重试' : '在线播放准备超时（$hint），请重试';
     if (shards.contains(StreamOpenShardFailure.resolveTimeout)) {
       final reason = hint == null || hint.isEmpty ? '嗅探超时' : hint;
@@ -1350,10 +1353,9 @@ final class StreamSessionBinding {
     if (shards.contains(StreamOpenShardFailure.resolveTransport)) {
       return hint == null || hint.isEmpty ? '媒体解析失败，请重试或换源' : '在线播放地址解析失败（$hint），请重试';
     }
-    final page = depth == null ? '' : '（已跟进 $depth 层嵌套页）';
     if (shards.contains(StreamOpenShardFailure.probeTimeout)) return '目录查询超时$page，请重试或换源';
     if (shards.contains(StreamOpenShardFailure.probeTransport)) return '搜索请求失败$page，来源暂时不可用';
-    if (shards.isNotEmpty) return '在线播放失败，请重试或换源';
+    if (shards.isNotEmpty) return '在线播放失败$page，请重试或换源';
     if (!business.contains(StreamOpenBusinessFailure.unavailable) &&
         !business.contains(StreamOpenBusinessFailure.rejected)) {
       if (business.contains(StreamOpenBusinessFailure.wrongSeason) && !business.contains(StreamOpenBusinessFailure.wrongEpisode)) {

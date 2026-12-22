@@ -7,6 +7,24 @@ import 'package:vela_desktop/src/storage/stream_repository/validation.dart';
 
 void main() {
   final secret = throwsA(isA<StreamStorageRejected>().having((e) => e.code, 'code', 'secret_field'));
+  for (final key in ['cf_clearance', '__cf_bm', '__cfduid', 'sessionId', 'PHPSESSID',
+      'jsessionid', 'SID', 'csrfToken', 'Set-Cookie']) {
+    test('P0-01 structured credential $key', () {
+      for (final extra in <Map<String, Object?>>[
+        {key: 'fixture'}, {'extra': {key: null}}, {'items': [{key: 'fixture'}]},
+        {'extra': {'name': key, 'value': 'fixture'}},
+        {'extra': [[key, 'fixture']]},
+        {'extra': '{"name":"$key","value":"fixture"}'},
+        {'extra': '["$key","fixture"]'},
+      ]) {
+        final payload = {...rule(), ...extra};
+        final doc = StreamRuleDocument(id: 'r', version: '1', name: 'r', enabled: true, payload: payload);
+        expect(imported(payload).diagnostics.firstOrNull?.code, 'secret_field');
+        expect(const StreamRuleCompiler().compile(doc).diagnostics.first.code, 'secret_field');
+        expect(() => streamValidatedTemplate({'rule': payload}), secret);
+      }
+    });
+  }
   for (final field in ['name', 'author', 'description']) {
     test('P0-01 reject cookie assignments in $field', () {
       for (final value in ['Set-Cookie: fixture=x; Secure', 'Cookie: fixture=x',

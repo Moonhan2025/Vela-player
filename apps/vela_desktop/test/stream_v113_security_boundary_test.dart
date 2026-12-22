@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
+import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
 import 'stream_k1_v112_test.dart' as k1;
 import 'package:vela_desktop/src/media/stream_source_collection.dart';
@@ -144,6 +146,42 @@ class _Restricted extends Sniffer {
 }
 
 void main() {
+  test('P1-17 forced proxy bypass fails before health or external search DNS', () async {
+    final old = VelaNetworkSettingsStore.instance;
+    final rule = source('forced');
+    final id = rule.document.id;
+    VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false,
+        initial: VelaNetworkSettings(streamSourceRoutes: {id: StreamSourceNetworkRoute.proxy}));
+    addTearDown(() {
+      StreamRuleRoute.clear();
+      VelaNetworkSettingsStore.instance = old;
+    });
+    final uri = Uri.https('search.example.test', '/');
+    final proxy = ResolvedProxy(source: ProxyResolutionSource.environment,
+        proxyUri: Uri.parse('http://proxy.invalid'), bypassHosts: [uri.host],
+        displayLabel: '', diagnosticMode: DiagnosticProxyMode.system);
+    var dns = 0;
+    Future<List<InternetAddress>> lookup(String _) async {
+      dns++;
+      return [];
+    }
+    final pool = StreamSourceProbePool(resolveProxyForTesting: () async => proxy,
+        resolveHostForTesting: lookup);
+    await pool.checkHealth({id: uri}, cancellation: StreamRequestCancellation());
+    final route = StreamRuleRoute(rule);
+    final base = rule.baseUri!;
+    StreamRuleRoute.jar.store(route.scope(proxy), verifiedUri: base, cookies: [
+      StreamSessionCookie(name: 'pass', value: 'fixture', domain: base.host,
+          path: '/', secure: true, httpOnly: true),
+    ], userAgent: 'ua');
+    route.verifiedWith(proxy);
+    final client = StreamTransport(allowedHosts: {uri.host}, ruleRoute: route,
+        resolveHostForTesting: lookup);
+    addTearDown(client.close);
+    final response = await client.get(uri);
+    expect(dns, 0);
+    expect(response.proxyUnavailable, isTrue);
+  });
   test('B-P1-05 authoritative episode count survives a one-row queue', () async {
     final f = streamFixtures;
     final h = await f.start();
@@ -151,9 +189,10 @@ void main() {
     final c = f.chapter(catalogId: 801, episodeNumber: 1, title: '第一集');
     final chapter = StreamPlayChapter(episode: c.episode, query: c.query,
         seriesTitle: c.seriesTitle, displayTitle: c.displayTitle,
-        catalogComplete: true, subjectEpisodeCount: 11);
+        catalogComplete: true, subjectYear: 2019, subjectEpisodeCount: 11);
     final result = await f.open(h, f.intent(rules: [f.rule(name: 'count', host: 'alpha')], chapters: [chapter]));
     expect(result.opened, isTrue);
+    expect(h.controller.localQueueSnapshot().current!.item.metadata['year'], '2019');
     expect(h.controller.localQueueSnapshot().current!.item.metadata['mainEpisodeCount'], '11');
   });
   test('P1-09 SQLite snapshot round trip', () async {
@@ -186,7 +225,8 @@ void main() {
     final result = await openStreamPlayRequest(StreamPlayRequest(lifecycle: StreamOpenLifecycle(),
         rules: [source('toast')], work: fixtureWork(), episode: fixtureEpisode,
         httpClient: FakeRuleHttpClient(respond), open: (_) async => false));
-    for (final failure in [StreamOpenShardFailure.probeTimeout, StreamOpenShardFailure.probeTransport]) {
+    for (final failure in [StreamOpenShardFailure.probeTimeout, StreamOpenShardFailure.probeTransport,
+        StreamOpenShardFailure.siteBlocked, StreamOpenShardFailure.challengeRequired]) {
       final message = StreamSessionBinding.failureMessage(StreamOpenResult(
           outcome: StreamOpenOutcome.failed, stats: result.stats, shardFailures: {failure},
           failureHint: 'private:iframe:2'));
@@ -194,7 +234,7 @@ void main() {
       expect(message, isNot(contains('private')));
     }
   });
-  for (final mode in ['plain', 'mixed', 'range', 'siblings', 'variant']) {
+  for (final mode in ['plain', 'mixed', 'range', 'siblings', 'variant', 'seq', 'getRange', 'cdn', 'fallback', 'iframe', 'audio', 'replay', 'late', 'slow']) {
     test('P0-04 P1-08 scoped HTTP $mode', () async {
       final old = VelaNetworkSettingsStore.instance;
       VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false,
@@ -215,11 +255,38 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       final seen = <String, String?>{};
+      final agents = <String, String?>{};
       server.listen((request) async {
         final path = request.uri.path;
         seen[path] = request.headers.value('cookie');
+        agents[path] = request.headers.value('user-agent');
         final out = request.response;
-        if (path == '/master.m3u8' && mode == 'variant') {
+        if (mode == 'audio' && path == '/master.m3u8') {
+          await out.redirect(Uri.https('other.example.test', '/cross.m3u8'));
+          return;
+        } else if (path == '/cross.m3u8') {
+          await out.redirect(base.resolve('/back.m3u8'));
+          return;
+        } else if (path == '/back.m3u8') {
+          out.headers.set('content-type', 'application/vnd.apple.mpegurl');
+          out.write('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",NAME="Track",URI="/sound.m3u8"\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=128000,AUDIO="main"\n/video.m3u8\n');
+        } else if (mode == 'replay') {
+          out.headers.set('content-type', 'TeXt/PlAiN');
+          out.contentLength = 70000;
+          out.write("abc${'x' * 69997}");
+        } else if (path == '/master.m3u8' && (mode == 'fallback' || mode == 'iframe')) {
+          out.headers.set('content-type', 'application/vnd.apple.mpegurl');
+          out.write('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\nhttps://other.example.test/branch.m3u8\n');
+          if (mode == 'fallback') out.write('#EXT-X-STREAM-INF:BANDWIDTH=100000\n/shared.m3u8\n');
+        } else if (path == '/branch.m3u8') {
+          out.headers.set('content-type', 'application/vnd.apple.mpegurl');
+          out.write(mode == 'iframe'
+              ? '#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=128000,URI="${base.origin}/shared.m3u8"\n'
+              : '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\n${base.origin}/shared.m3u8\n');
+        } else if (path == '/shared.m3u8' && mode == 'fallback' && seen[path] == null) {
+          out.statusCode = 404;
+        } else if (path == '/master.m3u8' && mode == 'variant') {
           out.headers.set('content-type', 'application/vnd.apple.mpegurl');
           out.write('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nhttps://other.example.test/media.m3u8\n');
         } else if (path.endsWith('.m3u8')) {
@@ -230,8 +297,27 @@ void main() {
           out.headers.set('content-type', 'video/mp2t');
           out.add([71,1,2,3]);
         } else {
+          if (mode == 'slow') {
+            out.headers.set('content-type', 'text/plain');
+            out.bufferOutput = false;
+            out.write('verify you are human');
+            await out.flush();
+            await Future<void>.delayed(const Duration(seconds: 2));
+            await out.close();
+            return;
+          }
+          if (mode == 'late') {
+            StreamRuleRoute.jar.store(scope, verifiedUri: base, cookies: [
+              StreamSessionCookie(name: 'pass', value: 'replacement', domain: base.host,
+                  path: '/', secure: true, httpOnly: true),
+            ], userAgent: 'replacement');
+          }
           out.statusCode = mode == 'range' ? 503 : 200;
           out.headers.set('content-type', mode == 'mixed' ? 'TeXt/HtMl' : 'text/plain');
+          if (mode == 'seq' || mode == 'late') {
+            out.contentLength = '<form id="challenge-form">verify you are human</form>'.length;
+            out.headers.set('content-type', 'TeXt/pLaIn');
+          }
           out.write('<form id="challenge-form">verify you are human</form>');
         }
         await out.close();
@@ -244,7 +330,52 @@ void main() {
       addTearDown(transport.close);
       Future<T> local<T>(Future<T> Function() run) =>
           HttpOverrides.runWithHttpOverrides(run, _LocalDial(server.port));
-      if (mode == 'siblings' || mode == 'variant') {
+      if (mode == 'replay' || mode == 'late') {
+        final result = await local(() => transport.openRange(base.resolve('/challenge'),
+            start: 0, end: 3, allowSequential: true));
+        if (mode == 'replay') {
+          expect(utf8.decode(await result.response!.body.expand((c) => c).toList()), "abc${'x' * 69997}");
+          expect(route.verified, isTrue);
+        } else {
+          expect(result.blockCode, 'challenge_detected');
+          expect(StreamRuleRoute.jar.headersFor(scope, base)['Cookie'], 'pass=replacement');
+        }
+      } else if (mode == 'audio') {
+        final lease = await local(() => StreamMediaLease.start(transport: transport,
+            sourceUri: base.resolve('/master.m3u8'), prefetchInitialSegments: false));
+        addTearDown(lease.release);
+        final master = utf8.decode((await getLocal(lease.manifestUri)).body);
+        final audio = Uri.parse(RegExp('URI="([^"]+)"').firstMatch(master)![1]!);
+        final playlist = utf8.decode((await getLocal(audio)).body);
+        final segment = Uri.parse(playlist.split('\n').lastWhere((s) => s.startsWith('http')));
+        expect((await getLocal(segment)).body, [71, 1, 2, 3]);
+        expect(seen['/master.m3u8'], 'pass=fixture');
+        for (final path in ['/cross.m3u8', '/back.m3u8', '/sound.m3u8', '/video.m3u8', '/a.ts']) {
+          expect(seen.containsKey(path), isTrue, reason: path);
+          expect(seen[path], isNull, reason: path);
+          expect(agents[path], isNot('verified-browser'));
+        }
+      } else if (mode == 'cdn' || mode == 'fallback' || mode == 'iframe') {
+        final lease = await local(() => StreamMediaLease.start(transport: transport,
+            headers: mode == 'cdn' ? {'Cookie': 'media=grant'} : {},
+            sourceUri: mode == 'cdn' ? Uri.https('other.example.test', '/master.m3u8')
+                : base.resolve('/master.m3u8'), prefetchInitialSegments: false));
+        addTearDown(lease.release);
+        if (mode == 'cdn') {
+          expect(seen['/master.m3u8'], 'media=grant');
+          expect(agents['/master.m3u8'], isNot('verified-browser'));
+          final media = utf8.decode((await getLocal(lease.manifestUri)).body);
+          for (final segment in media.split('\n').where((s) => s.startsWith('http'))) {
+            expect((await getLocal(Uri.parse(segment))).body, [71, 1, 2, 3]);
+          }
+          expect(seen['/b.ts'], 'media=grant');
+          expect(seen['/a.ts'], isNull);
+          expect(agents['/a.ts'], isNot('verified-browser'));
+        } else {
+          expect(seen.containsKey('/shared.m3u8'), isTrue);
+          expect(seen['/shared.m3u8'], mode == 'iframe' ? null : 'pass=fixture');
+        }
+      } else if (mode == 'siblings' || mode == 'variant') {
         final lease = await local(() => StreamMediaLease.start(transport: transport,
             sourceUri: base.resolve('/master.m3u8'), prefetchInitialSegments: false));
         addTearDown(lease.release);
@@ -260,8 +391,21 @@ void main() {
         expect(seen['/a.ts'], mode == 'variant' ? null : 'pass=fixture');
       } else {
         final uri = base.resolve('/challenge');
-        if (mode == 'range') {
-          expect((await local(() => transport.openRange(uri, start: 0, end: 3))).statusCode, 503);
+        if (mode == 'slow') {
+          final result = await local(() => transport.openRange(uri, start: 0, end: 3,
+              timeout: const Duration(seconds: 1), allowSequential: true));
+          expect(result.blockCode, 'challenge_detected', reason: '${result.status} / ${route.accessCode}');
+        } else if (mode == 'seq') {
+          final result = await local(() => transport.openRange(uri, start: 0, end: 3, allowSequential: true));
+          expect(result.ok, isFalse);
+          expect(route.accessCode, 'challenge_detected');
+        } else if (mode == 'getRange') {
+          final result = await local(() => transport.getRange(uri, start: 0, end: 3));
+          expect(result.blockCode, 'challenge_detected');
+        } else if (mode == 'range') {
+          final response = await local(() => transport.openRange(uri, start: 0, end: 3));
+          expect(response.statusCode, 503);
+          expect(response.blockCode, 'challenge_detected');
         } else {
           expect((await local(() => transport.get(uri))).ok, isTrue);
         }

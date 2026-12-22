@@ -108,6 +108,7 @@ final class ResolutionWebViewBridge {
       interactiveChallengeAllowed: sniffer is! WebViewChallengePolicy || sniffer.allowInteractiveChallenge,
     );
     final completer = Completer<WebViewSniffOutcome>();
+    int? verificationDepth;
     StreamSubscription<WebViewChallengeEvent>? challengeSubscription;
     StreamSubscription<String>? closedSubscription;
     Timer? timeoutTimer;
@@ -135,6 +136,7 @@ final class ResolutionWebViewBridge {
 
     challengeSubscription = sniffer.challengeRequired.listen((event) {
       if (event.sessionId != sessionId || completer.isCompleted) return;
+      verificationDepth = event.iframeDepth;
       if (sniffer is WebViewChallengePolicy && !sniffer.beginVerification(sessionId)) return;
       final callback = onWebViewChallengeRequired;
       if (callback != null) {
@@ -153,12 +155,12 @@ final class ResolutionWebViewBridge {
           resolutionFailure(
             StreamRuleResolutionStatus.cancelled,
             fetchStatus: StreamFetchStatus.cancelled,
-            diagnosticCode: 'challenge_window_closed',
+            diagnosticCode: _withDepth('challenge_window_closed', verificationDepth),
           ),
         ),
       );
     }, onError: (Object _) {});
-    if (sniffer is! BudgetedWebViewSniffer) {
+    if (sniffer is! BudgetedWebViewSniffer && sniffer is! MethodChannelWebViewSniffer) {
       timeoutTimer = Timer(webViewTimeout, () {
         if (completer.isCompleted) return;
         cancelRemote();
@@ -167,7 +169,7 @@ final class ResolutionWebViewBridge {
             resolutionFailure(
               StreamRuleResolutionStatus.timeout,
               fetchStatus: StreamFetchStatus.timeout,
-              diagnosticCode: 'webview_timeout',
+              diagnosticCode: _withDepth('webview_timeout', verificationDepth),
             ),
           ),
         );
@@ -189,7 +191,7 @@ final class ResolutionWebViewBridge {
           completeWith(WebViewSniffOutcome.failure(_cancelledFailure()));
           return;
         }
-        final outcome = _mapSniffResult(result, pageUri);
+        final outcome = _mapSniffResult(result, pageUri, verificationDepth);
         if (!outcome.ok) cancelRemote();
         completeWith(outcome);
       } catch (_) {
@@ -208,7 +210,7 @@ final class ResolutionWebViewBridge {
     return completer.future;
   }
 
-  WebViewSniffOutcome _mapSniffResult(WebViewSniffResult result, Uri pageUri) {
+  WebViewSniffOutcome _mapSniffResult(WebViewSniffResult result, Uri pageUri, int? verificationDepth) {
     if (result.found) {
       final choices = <WebViewSniffResult>[];
       var unsafe = false;
@@ -243,7 +245,7 @@ final class ResolutionWebViewBridge {
             unsafe
                 ? StreamRuleResolutionStatus.unsafeMedia
                 : StreamRuleResolutionStatus.noMedia,
-            diagnosticCode: 'webview_invalid_media_url',
+            diagnosticCode: _withDepth('webview_invalid_media_url', result.iframeDepth ?? verificationDepth),
           ),
         );
       }
@@ -257,14 +259,17 @@ final class ResolutionWebViewBridge {
     final code = result.errorCode ?? 'no_media';
     switch (code) {
       case 'cancelled':
-        return WebViewSniffOutcome.failure(_cancelledFailure());
+        return WebViewSniffOutcome.failure(resolutionFailure(
+          StreamRuleResolutionStatus.cancelled, fetchStatus: StreamFetchStatus.cancelled,
+          diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
+        ));
       case 'webview_iframe_failed':
         return WebViewSniffOutcome.failure(resolutionFailure(
           StreamRuleResolutionStatus.browserFailure,
-          diagnosticCode: _withDepth(code, result.iframeDepth),
+          diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
         ));
       case 'timeout':
-        final timeoutCode = _withDepth('webview_timeout', result.iframeDepth);
+        final timeoutCode = _withDepth('webview_timeout', result.iframeDepth ?? verificationDepth);
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.timeout,
@@ -276,14 +281,14 @@ final class ResolutionWebViewBridge {
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.challengeDetected,
-            diagnosticCode: 'challenge_detected',
+            diagnosticCode: _withDepth('challenge_detected', result.iframeDepth ?? verificationDepth),
           ),
         );
       case 'site_blocked':
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.siteBlocked,
-            diagnosticCode: 'site_blocked',
+            diagnosticCode: _withDepth('site_blocked', result.iframeDepth ?? verificationDepth),
           ),
         );
       case 'challenge_window_closed':
@@ -291,35 +296,35 @@ final class ResolutionWebViewBridge {
           resolutionFailure(
             StreamRuleResolutionStatus.cancelled,
             fetchStatus: StreamFetchStatus.cancelled,
-            diagnosticCode: 'challenge_window_closed',
+            diagnosticCode: _withDepth('challenge_window_closed', result.iframeDepth ?? verificationDepth),
           ),
         );
       case kWebViewRuntimeMissingErrorCode:
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.browserFailure,
-            diagnosticCode: kWebViewRuntimeMissingErrorCode,
+            diagnosticCode: _withDepth(kWebViewRuntimeMissingErrorCode, result.iframeDepth ?? verificationDepth),
           ),
         );
       case 'no_media':
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.noMedia,
-            diagnosticCode: 'webview_no_media',
+            diagnosticCode: _withDepth('webview_no_media', result.iframeDepth ?? verificationDepth),
           ),
         );
       case 'invalid_media_url':
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.unsafeMedia,
-            diagnosticCode: 'webview_invalid_media_url',
+            diagnosticCode: _withDepth('webview_invalid_media_url', result.iframeDepth ?? verificationDepth),
           ),
         );
       default:
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.browserFailure,
-            diagnosticCode: code,
+            diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
           ),
         );
     }
@@ -484,6 +489,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
     interactiveChallengeAllowed: sniffer is! WebViewChallengePolicy || sniffer.allowInteractiveChallenge,
   );
   final completer = Completer<StreamRulePageCaptureResult>();
+  int? verificationDepth;
   StreamSubscription<WebViewChallengeEvent>? challengeSubscription;
   StreamSubscription<String>? closedSubscription;
   Timer? timeoutTimer;
@@ -518,6 +524,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
 
   challengeSubscription = sniffer.challengeRequired.listen((event) {
     if (event.sessionId != sessionId || completer.isCompleted) return;
+    verificationDepth = event.iframeDepth;
     if (sniffer is WebViewChallengePolicy && !sniffer.beginVerification(sessionId)) return;
     final callback = onChallengeRequired;
     if (callback != null) {
@@ -538,22 +545,22 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
     if (closedSessionId != sessionId || completer.isCompleted) return;
     cancelRemote();
     completeWith(
-      const StreamRulePageCaptureResult.failure(
+      StreamRulePageCaptureResult.failure(
         StreamRuleResolutionStatus.cancelled,
         fetchStatus: StreamFetchStatus.cancelled,
-        diagnosticCode: 'challenge_window_closed',
+        diagnosticCode: _withDepth('challenge_window_closed', verificationDepth),
       ),
     );
   }, onError: (Object _) {});
-  if (sniffer is! BudgetedWebViewSniffer) {
+  if (sniffer is! BudgetedWebViewSniffer && sniffer is! MethodChannelWebViewSniffer) {
     timeoutTimer = Timer(timeout, () {
       if (completer.isCompleted) return;
       cancelRemote();
       completeWith(
-        const StreamRulePageCaptureResult.failure(
+        StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.timeout,
           fetchStatus: StreamFetchStatus.timeout,
-          diagnosticCode: 'webview_timeout',
+          diagnosticCode: _withDepth('webview_timeout', verificationDepth),
         ),
       );
     });
@@ -593,9 +600,9 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
         if (body.isEmpty) {
           cancelRemote();
           completeWith(
-            const StreamRulePageCaptureResult.failure(
+            StreamRulePageCaptureResult.failure(
               StreamRuleResolutionStatus.parseFailed,
-              diagnosticCode: 'webview_empty_page',
+              diagnosticCode: _withDepth('webview_empty_page', result.iframeDepth ?? verificationDepth),
             ),
           );
           return;
@@ -603,9 +610,9 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
         if (_captureChallenge(streamRuleLooksLikeChallenge, body, result.statusCode)) {
           cancelRemote();
           completeWith(
-            const StreamRulePageCaptureResult.failure(
+            StreamRulePageCaptureResult.failure(
               StreamRuleResolutionStatus.challengeDetected,
-              diagnosticCode: 'challenge_detected',
+              diagnosticCode: _withDepth('challenge_detected', result.iframeDepth ?? verificationDepth),
             ),
           );
           return;
@@ -623,10 +630,10 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
         }
         if (rawFinal != null && finalUri == null) {
           completeWith(
-            const StreamRulePageCaptureResult.failure(
+            StreamRulePageCaptureResult.failure(
               StreamRuleResolutionStatus.transportFailure,
               fetchStatus: StreamFetchStatus.invalidRequest,
-              diagnosticCode: 'invalid_page_url',
+              diagnosticCode: _withDepth('invalid_page_url', result.iframeDepth ?? verificationDepth),
             ),
           );
           return;
@@ -645,40 +652,41 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
       }
       final code = result.errorCode ?? 'no_media';
       final mapped = switch (code) {
-        'cancelled' => const StreamRulePageCaptureResult.failure(
+        'cancelled' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.cancelled,
+          diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
           fetchStatus: StreamFetchStatus.cancelled,
         ),
         'webview_iframe_failed' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.browserFailure,
-          diagnosticCode: _withDepth(code, result.iframeDepth),
+          diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
         ),
         'timeout' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.timeout,
           fetchStatus: StreamFetchStatus.timeout,
-          diagnosticCode: _withDepth('webview_timeout', result.iframeDepth),
+          diagnosticCode: _withDepth('webview_timeout', result.iframeDepth ?? verificationDepth),
         ),
-        'challenge_detected' => const StreamRulePageCaptureResult.failure(
+        'challenge_detected' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.challengeDetected,
-          diagnosticCode: 'challenge_detected',
+          diagnosticCode: _withDepth('challenge_detected', result.iframeDepth ?? verificationDepth),
         ),
-        'site_blocked' => const StreamRulePageCaptureResult.failure(
+        'site_blocked' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.siteBlocked,
-          diagnosticCode: 'site_blocked',
+          diagnosticCode: _withDepth('site_blocked', result.iframeDepth ?? verificationDepth),
         ),
-        'challenge_window_closed' => const StreamRulePageCaptureResult.failure(
+        'challenge_window_closed' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.cancelled,
           fetchStatus: StreamFetchStatus.cancelled,
-          diagnosticCode: 'challenge_window_closed',
+          diagnosticCode: _withDepth('challenge_window_closed', result.iframeDepth ?? verificationDepth),
         ),
         kWebViewRuntimeMissingErrorCode =>
-          const StreamRulePageCaptureResult.failure(
+          StreamRulePageCaptureResult.failure(
             StreamRuleResolutionStatus.browserFailure,
-            diagnosticCode: kWebViewRuntimeMissingErrorCode,
+            diagnosticCode: _withDepth(kWebViewRuntimeMissingErrorCode, result.iframeDepth ?? verificationDepth),
           ),
         _ => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.browserFailure,
-          diagnosticCode: code,
+          diagnosticCode: _withDepth(code, result.iframeDepth ?? verificationDepth),
         ),
       };
       if (!mapped.ok) cancelRemote();

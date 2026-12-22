@@ -288,39 +288,15 @@ final class StreamMediaLease {
       publicCdn ? _safeMediaHeaders(headers) : _sanitizeCookieHeaders(headers),
     );
     HlsVodLoadResult loaded;
-    final sessionOrigin = transport.ruleRoute?.rule.baseUri?.origin;
-    final restricted = <Uri>{};
-    bool crossOrigin(Uri uri) => sessionOrigin != null && uri.origin != sessionOrigin;
-    bool strip(Uri uri) => crossOrigin(uri) || restricted.contains(uri);
+    bool crossOrigin(Uri uri) => uri.origin != sourceUri.origin;
     var headerCacheHit = StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
     // Playback accepts two nested masters. Respect stricter caller limits.
     final hlsLoader =
         loader ??
         HlsVodLoader(transport, limits: const HlsPlaylistLimits(maxDepth: 3));
-    // Record only edges from a crossed master, including A-B-A redirects.
-    // The loader may try a sibling variant after a failed branch.
-    void inherit(Uri uri, Uint8List bytes) {
-      restricted.add(uri);
-      if (!latin1.decode(bytes).contains('#EXT-X-STREAM-INF')) return;
-      try {
-        final parent = HlsPlaylistParser.parse(utf8.decode(bytes), baseUri: uri,
-            allowedHosts: transport.allowedHosts, allowPublicHttps: publicCdn,
-            limits: hlsLoader.limits);
-        restricted.addAll(parent.variants.map((v) => v.uri));
-        restricted.addAll(parent.renditions.map((r) => r.uri).whereType<Uri>());
-      } on FormatException {
-        // The loader reports invalid manifests.
-      }
-    }
-
-    Future<HlsVodLoadResult> load(Uri uri, Map<String, String> headers, [int? index]) =>
-        StreamTransport.withMediaScope(
-          () => hlsLoader.load(uri, headers: headers, variantIndex: index, cancellation: cancellation),
-          stripped: strip, onStrippedManifest: inherit,
-        );
     try {
       Future<HlsVodLoadResult> loadWith(Map<String, String> loadHeaders) =>
-          load(sourceUri, loadHeaders, variantIndex);
+          hlsLoader.load(sourceUri, headers: loadHeaders, variantIndex: variantIndex, cancellation: cancellation);
       final result = await StreamCdnHeaderPolicyCache.shared.negotiate(
         sourceUri, effectiveHeaders, loadWith,
         (e) {
@@ -463,11 +439,13 @@ final class StreamMediaLease {
       validateReference(init.uri);
     }
 
-    Future<HlsPlaylist> loadRenditionPlaylist(Uri uri) async {
+    Future<HlsVodLoadResult> loadRenditionPlaylist(Uri uri) async {
       try {
-        final result = await load(
+        final result = await hlsLoader.load(
           uri,
-          headersForResource(
+          cancellation: cancellation,
+          stripped: loaded.masterStripped || crossOrigin(uri),
+          headers: headersForResource(
             effectiveHeaders,
             mediaOrigin: sourceUri.origin,
             resourceUri: uri,
@@ -482,7 +460,7 @@ final class StreamMediaLease {
             StreamMediaLeaseError.sourceRejected,
           );
         }
-        return renditionPlaylist;
+        return result;
       } on StreamMediaLeaseException {
         rethrow;
       } on HlsFetchException catch (error) {
@@ -530,7 +508,7 @@ final class StreamMediaLease {
       }
     }
 
-    final renditionPlaylists = <String, HlsPlaylist>{};
+    final renditionPlaylists = <String, HlsVodLoadResult>{};
     if (master != null) {
       for (final rendition in master.renditions) {
         final uri = rendition.uri;
@@ -545,7 +523,8 @@ final class StreamMediaLease {
           validateReference(uri);
           final key = uri.toString();
           if (renditionPlaylists.containsKey(key)) continue;
-          final renditionPlaylist = await loadRenditionPlaylist(uri);
+          final rendition = await loadRenditionPlaylist(uri);
+          final renditionPlaylist = rendition.playlist;
           if (renditionPlaylist.keys.any((key) => !isSupportedKey(key))) {
             throw const StreamMediaLeaseException(
               StreamMediaLeaseError.unsupportedEncryption,
@@ -572,7 +551,7 @@ final class StreamMediaLease {
           for (final init in renditionPlaylist.initSections) {
             validateReference(init.uri);
           }
-          renditionPlaylists[key] = renditionPlaylist;
+          renditionPlaylists[key] = rendition;
         } on StreamMediaLeaseException catch (error) {
           if (rendition.type != HlsRenditionType.subtitles ||
               error.error == StreamMediaLeaseError.cancelled) {
@@ -605,7 +584,7 @@ final class StreamMediaLease {
       String pathOf(String token) => '/$sessionToken/$token';
       final resources = <String, _LeaseResource>{};
       final tokens = <(Uri, int?, int?, bool), String>{};
-      final mediaStripped = strip(loaded.playlistUri);
+      final mediaStripped = loaded.stripped;
       String localUrlForUpstream(
         Uri uri, [
         HlsByteRange? range,
@@ -657,9 +636,9 @@ final class StreamMediaLease {
             .pathSegments
             .last;
         final renditionBytes = _buildMediaPlaylist(
-          entry.value,
+          entry.value.playlist,
           (uri, [range, pinned = false]) =>
-              localUrlForUpstream(uri, range, pinned, strip(entry.value.baseUri)),
+              localUrlForUpstream(uri, range, pinned, entry.value.stripped),
           maxPlaylistBytes,
         );
         resources[pathOf(token)] = _LeaseResource.manifest(

@@ -237,9 +237,7 @@ final class StreamRuleImporter {
       return;
     }
     final map = record;
-    final refusal = map.containsKey('rule')
-        ? StreamRuleSafety.rejectionCode(map, envelope: true)
-        : null;
+    final refusal = StreamRuleSafety.rejectionCode(map, envelope: map.containsKey('rule'));
     if (refusal != null) {
       entries.add(
         _failedEntry(

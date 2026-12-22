@@ -210,6 +210,8 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
   final StreamProbeCoordinator owner;
   final RuleCandidate source;
   final StreamWebViewSniffer inner;
+  late final StreamWebViewSniffer host =
+      Zone.current[MethodChannelWebViewSniffer] as MethodChannelWebViewSniffer? ?? inner;
   final _calls = <String, _BrowserCall>{};
 
   @override
@@ -234,7 +236,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
   }
 
   Future<void> _cancelNative(String id, _BrowserCall call) async {
-    final channel = inner;
+    final channel = host;
     if (channel is MethodChannelWebViewSniffer) {
       // The command acknowledgement is advisory. Only the original method
       // result proves native cleanup, even if the command reply is lost.
@@ -268,7 +270,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
     if (control == null || control.cancelled) return;
     source.sniffCode = _safeCode(failure.diagnosticCode);
     if (failure.status == StreamRuleResolutionStatus.challengeDetected ||
-        failure.diagnosticCode == 'challenge_window_closed') {
+        failure.diagnosticCode?.split(':').first == 'challenge_window_closed') {
       control.accessFailure = StreamOpenShardFailure.challengeRequired;
     } else if (failure.status == StreamRuleResolutionStatus.siteBlocked) {
       control.accessFailure ??= StreamOpenShardFailure.siteBlocked;
@@ -281,7 +283,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
     if (_calls.containsKey(id)) return timeout;
     final call = _calls[id] = _BrowserCall();
     final stopped = call.stopped;
-    final pool = _BrowserPool.forHost(inner);
+    final pool = _BrowserPool.forHost(host);
     final ticket = pool.acquire(media);
     final detach = source.cancel.addListener(() => unawaited(cancelSession(id)));
     final control = source.resolution;
@@ -304,7 +306,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
         owner.request.webViewTimeout,
         competing: owner.order.any((other) => other != source && !other.cancel.isCancelled && other.watch.isRunning),
       );
-      if (remaining <= Duration.zero || inner is MethodChannelWebViewSniffer && remaining.inMilliseconds < 15) return timeout;
+      if (remaining <= Duration.zero || host is MethodChannelWebViewSniffer && remaining.inMilliseconds < 15) return timeout;
       source.nativeTime.start();
       owner.announce(source, media ? '嗅探' : '目录抓页');
       if (stopped.isCompleted) return timeout;
@@ -314,7 +316,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       final verificationMs = allowInteractiveChallenge ? verification.inMilliseconds.clamp(1, 600000) : activeMs;
       // MethodChannel fixes its ceiling at admission and the host clamps
       // verification to it. Include the native timer's 1500 ms headroom.
-      final channel = allowInteractiveChallenge && inner is MethodChannelWebViewSniffer;
+      final channel = allowInteractiveChallenge && host is MethodChannelWebViewSniffer;
       final timeoutMs = channel ? (activeMs + verificationMs + 1500).clamp(1, 600000) : activeMs;
       var expired = false;
       void expire() {
@@ -323,7 +325,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       }
       // Cancel inside the stage budget. If both timers fire together the
       // channel synthesizes a depthless timeout before the STA can reply.
-      final drainMs = inner is MethodChannelWebViewSniffer ? (activeMs ~/ 10).clamp(1, 120) : 0;
+      final drainMs = host is MethodChannelWebViewSniffer ? (activeMs ~/ 10).clamp(1, 120) : 0;
       timer = Timer(remaining - Duration(milliseconds: drainMs), expire);
       call.verify = () {
         if (verifying || budget.cancelled) return false;
@@ -348,26 +350,24 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       final result = await Future.any<T>([
         operation,
         stopped.future.then<T>((_) {
-          if (expired && !verifying && inner is MethodChannelWebViewSniffer) {
+          if (expired && host is MethodChannelWebViewSniffer) {
             // Prefer the draining MethodResult, never a late media success.
             return operation.timeout(Duration(milliseconds: drainMs), onTimeout: () => timeout);
           }
           return verifying ? challenge : timeout;
         }),
       ]);
-      if (expired && !verifying) {
+      final timedOut = result is WebViewPageResult && result.errorCode == 'timeout' ||
+          result is WebViewSniffResult && result.errorCode == 'timeout';
+      if (expired || verifying && !budget.cancelled && timedOut) {
+        final code = verifying ? 'challenge_detected' : 'timeout';
         return switch (result) {
           WebViewPageResult(:final iframeDepth) =>
-              WebViewPageResult.error(errorCode: 'timeout', iframeDepth: iframeDepth) as T,
+              WebViewPageResult.error(errorCode: code, iframeDepth: iframeDepth) as T,
           WebViewSniffResult(:final iframeDepth) =>
-              WebViewSniffResult.error(errorCode: 'timeout', iframeDepth: iframeDepth) as T,
-          _ => timeout,
+              WebViewSniffResult.error(errorCode: code, iframeDepth: iframeDepth) as T,
+          _ => verifying ? challenge : timeout,
         };
-      }
-      if (verifying && !budget.cancelled) {
-        if (result case WebViewPageResult(errorCode: 'timeout') || WebViewSniffResult(errorCode: 'timeout')) {
-          return challenge;
-        }
       }
       return result;
     } finally {
@@ -376,7 +376,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       source.nativeTime.stop();
       detach();
       if (verifying && allowInteractiveChallenge) budget.pauseForVerification(false);
-      final channel = inner;
+      final channel = host;
       final drain = call.closing ??
           (channel is MethodChannelWebViewSniffer ? channel.pendingDrain(id) : null);
       void retire() {

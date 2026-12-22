@@ -94,14 +94,17 @@ final class StreamSessionCookieJar {
       return false;
     }
     if (host != domain) {
-      // A parent must be one registrant label above a known suffix.
+      if (host != 'www.$domain') return false;
+      // Exactly one registrant label above an explicitly supported suffix.
       final suffix = labels.skip(1).join('.');
-      if (!const {'com', 'net', 'org', 'edu', 'co.uk', 'org.uk', 'com.cn',
+      if (!const {'com', 'net', 'org', 'tv', 'cc', 'me', 'io', 'xyz', 'top',
+          'vip', 'fun', 'site', 'app', 'dev', 'icu', 'cn', 'jp', 'tw', 'hk', 'uk',
+          'co.uk', 'org.uk', 'com.cn',
           'com.hk', 'com.tw', 'ne.jp', 'co.jp', 'org.cn', 'net.cn'}.contains(suffix)) {
         return false;
       }
     }
-    return !const {'k12.ca.us', 'github.io', 'appspot.com', 'pages.dev', 'workers.dev', 'vercel.app',
+    return !const {'uk.com', 'us.com', 'eu.com', 'gb.com', 'uk.net', 'gb.net', 'jp.net', 'k12.ca.us', 'github.io', 'appspot.com', 'pages.dev', 'workers.dev', 'vercel.app',
       'netlify.app', 'cloudfront.net', 'azurewebsites.net', 'blogspot.com', 'herokuapp.com',
       's3.amazonaws.com'}.contains(domain);
   }

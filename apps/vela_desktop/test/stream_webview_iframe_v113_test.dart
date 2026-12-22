@@ -12,7 +12,7 @@ void main() {
   const channel = MethodChannel('test/iframe');
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final url = Uri.parse('https://one.example.invalid/play');
-  for (final code in ['webview_iframe_failed', 'timeout']) {
+  for (final code in ['webview_iframe_failed', 'timeout', 'site_blocked', 'challenge_detected', 'navigation_failed', 'challenge_window_closed']) {
     for (final depth in [0, 2, 3, 99]) {
       test('$code depth $depth on sniff and capture', () async {
         messenger.setMockMethodCallHandler(channel, (_) async => {

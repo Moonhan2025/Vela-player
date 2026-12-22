@@ -180,12 +180,7 @@ void WebViewSnifferHost::Impl::RequestCompletion(
   payload->slot_generation = session->slot_generation;
   payload->session_id = session->id;
   payload->result = std::move(result);
-  if (!PostPayload(ui, kMsgComplete, payload)) {
-    deferred.emplace_back(payload);
-    if (dispatcher && !SetTimer(dispatcher, kDrainTimer, USER_TIMER_MINIMUM, nullptr)) {
-      PostMessageW(dispatcher, WM_TIMER, kDrainTimer, 0);
-    }
-  }
+  PostPayload(ui, kMsgComplete, payload);
 }
 
 namespace {
@@ -675,8 +670,18 @@ bool WebViewSnifferHost::Impl::FinishNavigationFailure(
       (main_document && id == s->follow_id && s->follow_protected)) return false;
   if (main_document) {
     if (s->navigation_id != id || !ValidateWebViewUrl(s->document_uri)) return false;
-  } else if (!IsSelectedPlayer(s, id)) {
-    return false;
+  } else {
+    if (!IsSelectedPlayer(s, id) || !s->loading_frames.empty() ||
+        s->media_script_in_flight || s->frame_failures || !s->main.valid) return false;
+    // A failed frame may itself be unscriptable. Every live sibling must
+    // have finished sampling its current navigation before we can fail.
+    for (const auto& item : s->frames) {
+      const auto& frame = item.second;
+      if (frame.navigation_id == id || !frame.IsAlive()) continue;
+      if (frame.pending || !frame.snapshot.valid || !frame.watching || !frame.listening ||
+          frame.snapshot.videos || frame.snapshot.mse || frame.snapshot.streams ||
+          frame.snapshot.blobs || frame.snapshot.ready) return false;
+    }
   }
   auto result = ErrorMap(!main_document || (id && s->follow_id == id)
       ? "webview_iframe_failed" : "navigation_failed");
@@ -721,10 +726,7 @@ bool WebViewSnifferHost::Impl::TryFailPlayerNavigation(
       start = end;
     }
     if (!explicit_player) return false;
-    if (!nav->second.selected_player || !s->loading_frames.empty()) {
-      nav->second.failure = error;
-      return false;
-    }
+    nav->second.failure = error;
   }
   return FinishNavigationFailure(s, id, main_document, error);
 }
@@ -849,7 +851,7 @@ void WebViewSnifferHost::Impl::RunPlayPromptScript(Session* session) {
         return S_OK;
       });
   const HRESULT hr =
-      session->webview->ExecuteScript(kPlayPromptScript, handler.Get());
+      session->webview->ExecuteScript(kPlayPromptScript.c_str(), handler.Get());
   if (FAILED(hr)) session->play_prompt_in_flight = false;
 }
 
@@ -875,7 +877,7 @@ void WebViewSnifferHost::Impl::RunPageCaptureScript(Session* session) {
         return S_OK;
       });
   const HRESULT hr =
-      session->webview->ExecuteScript(kPageCaptureScript, handler.Get());
+      session->webview->ExecuteScript(kPageCaptureScript.c_str(), handler.Get());
   if (FAILED(hr)) session->page_script_in_flight = false;
 }
 
@@ -1038,7 +1040,7 @@ void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
         return S_OK;
       });
   const HRESULT hr =
-      session->webview->ExecuteScript(kChallengeScript, handler.Get());
+      session->webview->ExecuteScript(kChallengeScript.c_str(), handler.Get());
   if (FAILED(hr)) session->challenge_script_in_flight = false;
 }
 
@@ -1258,8 +1260,7 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   for (auto& pair : session->frame_navigations) {
     auto& nav = pair.second;
     if (session->loading_frames.empty() && nav.selected_player && nav.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
-      const auto failure = std::exchange(nav.failure, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
-      if (FinishNavigationFailure(session, pair.first, false, failure)) return;
+      if (FinishNavigationFailure(session, pair.first, false, nav.failure)) return;
     }
   }
   session->playback = states[best];

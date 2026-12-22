@@ -18,6 +18,7 @@ import 'transport_types.dart';
 
 final class StreamRangeOpenResult {
   const StreamRangeOpenResult._({
+    this.blockCode,
     required this.status,
     this.response,
     this.redirects = 0,
@@ -26,6 +27,7 @@ final class StreamRangeOpenResult {
   });
 
   final StreamFetchStatus status;
+  final String? blockCode;
   final StreamRangeOpenResponse? response;
   final int redirects;
   final int? statusCode;
@@ -38,6 +40,7 @@ final class StreamRangeOpenResult {
 
 final class StreamFetchResult {
   const StreamFetchResult._({
+    this.crossedOrigin = false,
     this.blockCode,
     required this.status,
     this.response,
@@ -45,6 +48,8 @@ final class StreamFetchResult {
     this.statusCode,
     this.proxyUnavailable = false,
   });
+
+  final bool crossedOrigin;
 
   const StreamFetchResult.failure(
     StreamFetchStatus status, {
@@ -186,6 +191,7 @@ final class StreamTransport {
     Future<List<InternetAddress>> Function(String host)? resolveHostForTesting,
     this.resolveProxyForTesting,
     StreamRuleRoute? ruleRoute,
+    bool requiresProxy = false,
   }) : ruleRoute = ruleRoute ?? addressPolicy.ruleRoute,
        _addressPolicy = addressPolicy,
        _policy = RequestPolicy(allowedHosts, addressPolicy, hostPolicy),
@@ -194,6 +200,7 @@ final class StreamTransport {
          resolveHostForTesting,
          resolveProxyForTesting,
          (ruleRoute ?? addressPolicy.ruleRoute)?.resolve,
+         requiresProxy || (ruleRoute ?? addressPolicy.ruleRoute)?.requiresProxy == true,
        ),
        _rateLimiter = RequestRateLimiter(
          _validateConcurrency(maxConcurrentRequests),
@@ -235,14 +242,10 @@ final class StreamTransport {
 
   static Future<T> withMediaScope<T>(
     Future<T> Function() run, {
-    required bool Function(Uri) stripped,
-    void Function(Uri, Uint8List)? onStrippedManifest,
-  }) => runZoned(run, zoneValues: {
-    _mediaScope: (stripped, onStrippedManifest),
-  });
+    required bool stripped,
+  }) => runZoned(run, zoneValues: {_mediaScope: stripped});
 
-  static (bool Function(Uri), void Function(Uri, Uint8List)?)? get _scope =>
-      Zone.current[_mediaScope] as (bool Function(Uri), void Function(Uri, Uint8List)?)?;
+  static bool get _stripped => Zone.current[_mediaScope] == true;
 
   StreamAddressPolicy get addressPolicy => _addressPolicy;
 
@@ -443,7 +446,7 @@ final class StreamTransport {
       final execution = () async {
         var currentUri = uri;
         var redirects = 0;
-        var crossed = _scope?.$1(currentUri) ?? false;
+        var crossed = _stripped;
         if (!_policy.headersValid(headers)) {
           throw const TransportFailure(StreamFetchStatus.blockedHeader);
         }
@@ -539,8 +542,10 @@ final class StreamTransport {
               continue;
             }
             if (status < 200 || status >= 300) {
-              if (observe != null && HttpHopClient.textual(response)) {
-                observe(status, evidence, await HttpHopClient.readEvidence(response, context, effectiveTimeout));
+              var text = '';
+              if (HttpHopClient.textual(response)) {
+                text = await HttpHopClient.readEvidence(response, context, effectiveTimeout);
+                observe?.call(status, evidence, text);
               } else {
                 await response.listen(null).cancel();
               }
@@ -550,9 +555,17 @@ final class StreamTransport {
               releaseRate();
               return StreamRangeOpenResult._(
                 status: StreamFetchStatus.httpError,
+                blockCode: streamRuleBlockCode(evidence, text, statusCode: status),
                 statusCode: status,
                 redirects: redirects,
               );
+            }
+            final sample = await HttpHopClient.inspectRange(
+                response, context, effectiveTimeout, evidence, observe);
+            if (sample.block != null) {
+              await sample.body.listen(null).cancel();
+              return StreamRangeOpenResult._(status: StreamFetchStatus.httpError,
+                  statusCode: status, redirects: redirects, blockCode: sample.block);
             }
             final sequential =
                 allowSequential &&
@@ -562,7 +575,7 @@ final class StreamTransport {
                 response.contentLength <= 8 * 1024 * 1024 * 1024 &&
                 response.headers.value('content-range') == null;
             if (!sequential && status != 206) {
-              await response.listen(null).cancel();
+              await sample.body.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
             final encoding = response.headers
@@ -572,7 +585,7 @@ final class StreamTransport {
             if (encoding != null &&
                 encoding.isNotEmpty &&
                 encoding != 'identity') {
-              await response.listen(null).cancel();
+              await sample.body.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
             final requested = sequential
@@ -586,13 +599,13 @@ final class StreamTransport {
                 parsedRange.end >= range.start + requested ||
                 (!allowShorterRange &&
                     parsedRange.end != range.start + requested - 1)) {
-              await response.listen(null).cancel();
+              await sample.body.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
             final expected = parsedRange.end - parsedRange.start + 1;
             final declared = response.contentLength;
             if (declared >= 0 && declared != expected) {
-              await response.listen(null).cancel();
+              await sample.body.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
             final responseHeaders = <String, String>{};
@@ -615,7 +628,7 @@ final class StreamTransport {
               teardown(reusable: error == null);
             }
 
-            final sub = response
+            final sub = sample.body
                 .timeout(effectiveTimeout)
                 .listen(
                   (chunk) {
@@ -893,7 +906,7 @@ final class StreamTransport {
   }) async {
     var currentUri = initialUri;
     var redirects = 0;
-    var crossed = _scope?.$1(currentUri) ?? false;
+    var crossed = _stripped;
     if (!_policy.headersValid(headers)) {
       throw const TransportFailure(StreamFetchStatus.blockedHeader);
     }
@@ -984,9 +997,9 @@ final class StreamTransport {
           continue;
         }
         final statusCode = hop.statusCode;
-        if (statusCode >= 200 && statusCode < 300) {
-          if (crossed && hop.bodyBytes != null) _scope?.$2?.call(currentUri, hop.bodyBytes!);
+        if (statusCode >= 200 && statusCode < 300 && hop.blockCode == null) {
           return StreamFetchResult._(
+            crossedOrigin: crossed,
             status: StreamFetchStatus.ok,
             response: StreamFetchResponse(
               statusCode: statusCode,

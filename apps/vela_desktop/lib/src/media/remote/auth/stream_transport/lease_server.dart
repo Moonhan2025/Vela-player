@@ -236,10 +236,8 @@ extension _LeaseServer on StreamMediaLease {
   ) async {
     StreamFetchResult result;
     try {
-      final resourceHeaders = StreamMediaLease.headersForResource(
-        _headers,
-        mediaOrigin: _mediaOrigin,
-        resourceUri: upstream,
+      final resourceHeaders = scopedHlsHeaders(
+        _headers, _mediaOrigin, upstream, stripped: resource.stripped,
       );
       final range = resource.range;
       final resultFuture = StreamTransport.withMediaScope(() => range != null
@@ -265,7 +263,7 @@ extension _LeaseServer on StreamMediaLease {
               headers: resourceHeaders,
               maxBytes: _maxResourceBytes,
               cancellation: sharedToken,
-            ), stripped: (_) => resource.stripped);
+            ), stripped: resource.stripped);
       result = await resultFuture.timeout(
         _timeout,
         onTimeout: () {

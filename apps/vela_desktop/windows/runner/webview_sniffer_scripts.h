@@ -55,7 +55,7 @@ constexpr wchar_t kMediaScript[] =
     L"var nested=doc.querySelectorAll('iframe');"
     L"for(var i=0;i<nested.length&&i<8;i++){try{scan(nested[i].contentDocument,depth+1);}catch(e){}}}"
     L"scan(document,0);"
-    L"var frames=document.querySelectorAll('iframe');var scored=[];"
+    L"var frames=document.querySelectorAll('iframe');var scored=[],otherArea=0;"
     L"for(var f=0;f<frames.length;f++){try{var el=frames[f];var src=el.src||'';"
     L"var resolved='';if(src){try{resolved=new URL(src,location.href).href;}catch(e){resolved=src;}}"
     L"if(src){try{var parsed=new URL(src,location.href);"
@@ -66,10 +66,12 @@ constexpr wchar_t kMediaScript[] =
     L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
     L"var rect=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};"
     L"var w=rect&&rect.width?rect.width:0;var h=rect&&rect.height?rect.height:0;"
-    L"if(!hasKey||w<80||h<80||/(^|[ /?#&_.-])(ads?|advert|tracking|analytics|stats)([ /?#&_.-]|$)/.test(meta))continue;"
+    L"if(w<80||h<80||!el.checkVisibility()||/(^|[ /?#&_.-])(ads?|advert|tracking|analytics|stats)([ /?#&_.-]|$)/.test(meta))continue;"
+    L"if(!hasKey){otherArea=Math.max(otherArea,w*h);continue;}"
     L"scored.push({u:resolved,s:Math.min(w*h,900000)});"
     L"}catch(e){}}"
     L"scored.sort(function(a,b){return b.s-a.s;});"
+    L"if(scored.length&&otherArea>=scored[0].s)scored=[];"
     L"for(var si=0;si<scored.length&&si<16;si++){iframeUrls.push(scored[si].u);add(scored[si].u);}"
     L"try{var media=document.querySelectorAll('[data-src]:not(iframe),div[data-url]');"
     L"for(var d=0;d<media.length;d++){add(media[d].getAttribute('data-src'));"
@@ -105,7 +107,20 @@ constexpr wchar_t kMediaScript[] =
         video:[list.length,blobs,streams,ready,mse].map(String)};
     })())";
 
-constexpr wchar_t kPageCaptureScript[] =
+// Read only visible blocking controls. Passive script URLs are irrelevant.
+inline const std::wstring kVisibleChallenge = LR"JS(
+  Array.from(document.querySelectorAll(
+    'iframe,form,#challenge-form,.cf-turnstile,.g-recaptcha,.h-captcha,[class*="captcha" i],[id*="captcha" i]'
+  )).some(e => {
+    if (!e.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    const mark = ['src','action','id','name','class','title','aria-label','data-sitekey']
+        .map(k => e.getAttribute(k)||'').join(' ');
+    return /captcha|challenge|turnstile|cloudflare|verif(y|ication)|验证|驗證/i.test(mark) ||
+        e.hasAttribute('data-sitekey');
+  })
+)JS";
+
+inline const std::wstring kPageCaptureScript =
     L"(function(){try{"
     L"var h=document.documentElement&&document.documentElement.outerHTML?"
     L"String(document.documentElement.outerHTML):'';"
@@ -114,7 +129,7 @@ constexpr wchar_t kPageCaptureScript[] =
     L"document.body.innerText:((document.documentElement&&document.documentElement.textContent)||''));}"
     L"catch(e){t=(document.title||'');}"
     L"var r=String(document.readyState||'');"
-    L"return [h.slice(0,1048576),t.slice(0,1048576),r,location.href,String(h.length),String(t.length>1048576),String(Array.from(document.querySelectorAll('#challenge-form,form[action*=challenge],.cf-turnstile,.g-recaptcha,.h-captcha,iframe[src*=captcha]')).some(e=>e.checkVisibility()))];"
+    L"return [h.slice(0,1048576),t.slice(0,1048576),r,location.href,String(h.length),String(t.length>1048576),String(" + kVisibleChallenge + L")];"
     L"}catch(e){return ['','',''];}})()";
 
 constexpr wchar_t kFramePlayScript[] =
@@ -132,9 +147,9 @@ constexpr wchar_t kFramePlayScript[] =
       }
     })())";
 
-constexpr wchar_t kPlayPromptScript[] =
+inline const std::wstring kPlayPromptScript =
     L"(function(){"
-    L"if(document.querySelector('#challenge-form,[class*=captcha],[id*=captcha],.cf-turnstile,iframe[src*=challenge],iframe[src*=captcha]')||"
+    L"if(" + kVisibleChallenge + L"||"
     L"/checking your browser|verify you are human|just a moment|验证/i.test(document.title+' '+document.body.innerText))return 0;"
     L"var clicked=0;"
     L"try{var nodes=document.querySelectorAll('button,[role=button],a,div,span');"
@@ -151,12 +166,12 @@ constexpr wchar_t kPlayPromptScript[] =
     L"try{el.click();clicked++;count++;}catch(e){}}}}catch(e){}"
     L"return clicked;})()";
 
-constexpr wchar_t kChallengeScript[] =
+inline const std::wstring kChallengeScript =
     L"(function(){var t=(document.title||'');"
     L"var b=(document.body&&document.body.innerText)?"
     L"document.body.innerText.slice(0,4096):'';"
     L"var v=(document.querySelector('video')!=null)?'1':'0';"
-    L"var blocked=Array.from(document.querySelectorAll('#challenge-form,form[action*=challenge],.cf-turnstile,.g-recaptcha,.h-captcha,iframe[src*=captcha]')).some(e=>e.checkVisibility());"
+    L"var blocked=" + kVisibleChallenge + L";"
     L"return (blocked?'B':v)+'\\n'+t+'\\n'+b;})()";
 
 bool IsAdOrTrackerUrl(const std::wstring& uri);

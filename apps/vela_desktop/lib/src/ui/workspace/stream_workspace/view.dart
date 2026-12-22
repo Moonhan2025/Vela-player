@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
 import '../../../media/stream_repository_index.dart';
+import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../media/stream_source_probe_pool.dart';
 import '../../../media/webview_media_sniffer.dart';
 import '../../../storage/sqlite_library_repository.dart';
@@ -361,12 +362,17 @@ class _StreamWorkspaceState extends StreamNavigationState {
     StreamRuleDiagnosticInput input,
     StreamRuleDiagnosticProgress onProgress,
   ) async {
-    await runStreamRuleDiagnostic(
+    // The diagnostic counter decorates the sniffer. Preserve its actual
+    // channel owner for the shared two-slot pool and native drain.
+    await runZoned(() => runStreamRuleDiagnostic(
       rule: stored.compiled,
       input: input,
       onProgress: onProgress,
       webViewSniffer: _diagnosticSniffer,
-    );
+    ), zoneValues: {
+      MethodChannelWebViewSniffer: _diagnosticSniffer,
+      StreamRuleRoute: StreamRuleRoute(stored.compiled),
+    });
   }
 
   Widget _buildRulesPane() {

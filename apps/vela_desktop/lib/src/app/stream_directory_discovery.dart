@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/remote/auth/stream_transport.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../quality/network_settings.dart';
 import '../media/stream_episode_match.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
@@ -26,6 +27,7 @@ final class StreamPlayChapter {
     required this.displayTitle,
     required this.seriesTitle,
     this.subjectId,
+    this.subjectYear,
     this.subjectEpisodeCount,
     this.resolveLocalEpisode,
     this.catalogComplete = false,
@@ -45,6 +47,7 @@ final class StreamPlayChapter {
   final String displayTitle;
   final String seriesTitle;
   final int? subjectId;
+  final int? subjectYear;
   final int? subjectEpisodeCount;
   final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
   final bool catalogComplete;
@@ -138,8 +141,12 @@ base class StreamEpisodeProbeInput {
     this.httpRequestTimeout,
     this.next,
   }) : addressPolicy = addressPolicy.forRace([
-         if (addressPolicy.useSystemProxy && resolveProxyForTesting == null)
-           for (final rule in rules) addressPolicy.routeFor(rule) ?? StreamRuleRoute(rule),
+         for (final rule in rules)
+           if (addressPolicy.routeFor(rule) != null ||
+               addressPolicy.useSystemProxy && resolveProxyForTesting == null ||
+               VelaNetworkSettingsStore.instance.value.routeForRule(rule.document.id) ==
+                   StreamSourceNetworkRoute.proxy)
+             addressPolicy.routeFor(rule) ?? StreamRuleRoute(rule),
        ], interactive: (manualRuleId?.trim().isNotEmpty ?? false) || rules.length == 1),
        rememberedQueries = List.unmodifiable(rememberedQueries),
        rules = List<CompiledStreamRule>.unmodifiable(rules);
@@ -241,7 +248,8 @@ final class StreamEpisodeProbe {
       final staticResult = await run(null, false);
       if (staticResult.ok || cancellation.isCancelled) return staticResult;
     }
-    return run(sniffer, force || rule.requiresWebview);
+    return runZoned(() => run(sniffer, force || rule.requiresWebview),
+        zoneValues: {StreamAddressPolicy: b.addressPolicy});
   }
 
   Future<StreamEpisodeProbeOutcome> runProbe(StreamProbeSource binding, StreamRequestCancellation cancellation) =>
@@ -392,7 +400,7 @@ final class StreamEpisodeProbe {
     if (sniffer == null || cancellation.isCancelled) {
       return const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError);
     }
-    final capture = await captureStreamRulePage(
+    final capture = await runZoned(() => captureStreamRulePage(
       sniffer: sniffer,
       url: request.uri,
       approvedHosts: binding.approvedHosts,
@@ -402,7 +410,7 @@ final class StreamEpisodeProbe {
       cancel: cancellation,
       sessionId: nextPageCaptureSessionId(binding.rule),
       onChallengeRequired: this.request.onWebViewChallengeRequired,
-    );
+    ), zoneValues: {StreamAddressPolicy: binding.addressPolicy});
     if (capture.ok) return StreamRuleHttpResult.success(capture.response!);
     // The bridge already notifies WebViewChallengePolicy once. Preserve the
     // same failure on this directory before reducing it to an HTTP status.

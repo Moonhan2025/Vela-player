@@ -33,6 +33,10 @@ abstract final class StreamRuleSafety {
     r'''\b(?:(?:set-)?cookie["']?\s*:|(?:cf_clearance|__cf_bm|__cfduid|phpsessid|jsessionid|session_?id|sid|csrftoken)["']?\s*[:=])\s*\S''',
     caseSensitive: false,
   );
+  // Some extension fields contain JSON-encoded header records or tuples.
+  static final RegExp _quotedCookie = RegExp(
+    r'''(?:^|[\[{:,])\s*["']([a-zA-Z0-9_.% -]{1,128})["'](?=\s*[,}\]:])''',
+  );
   static final RegExp _credentialAssignment = RegExp(
     r'''["'](?:authorization|cookie|password|passwd|secret|client[_-]?secret|access[_-]?token|token|api[_-]?key)["']\s*:\s*["']?[^"'\s,}]''',
     caseSensitive: false,
@@ -253,7 +257,21 @@ abstract final class StreamRuleSafety {
     return result;
   }
 
+  // Header arrays, name/value records and extension maps share this check.
+  // Match whole names only so descriptive lists remain harmless.
+  static bool isCookieName(String value) {
+    if (value.length > 512) return false;
+    final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),
+        (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
+    return const {
+      'cookie', 'cookies', 'setcookie', 'setcookie2', 'cfclearance', 'cfbm',
+      'cfduid', 'phpsessid', 'jsessionid', 'sessionid', 'session', 'sid',
+      'csrftoken', 'xsrftoken', 'aspnetsessionid',
+    }.contains(_keyTokens(decoded).join());
+  }
+
   static bool isSensitiveKey(String key) {
+    if (isCookieName(key)) return true;
     final tokens = _keyTokens(key);
     if (const {
       'accesstoken', 'refreshtoken', 'privatekey', 'clientsecret', 'secretkey',
@@ -433,7 +451,7 @@ abstract final class StreamRuleSafety {
   );
 
   static bool containsSecretValue(String value, {bool headerContext = false, bool displayField = false}) {
-    if (_cookieAssignment.hasMatch(value)) return true;
+    if (isCookieName(value) || _cookieAssignment.hasMatch(value)) return true;
     if (displayField && !headerContext && _authTerms.hasMatch(value)) return false;
     if (value.contains('%')) {
       // Match escaped ASCII keys even when the rest contains a literal percent.
@@ -445,6 +463,7 @@ abstract final class StreamRuleSafety {
   }
 
   static bool _matchesSecret(String value) {
+    if (_quotedCookie.allMatches(value).any((m) => isCookieName(m[1]!))) return true;
     if (_cookieAssignment.hasMatch(value) || _privateKey.hasMatch(value) ||
         _credentialAssignment.hasMatch(value) ||
         _jwt.hasMatch(value) ||

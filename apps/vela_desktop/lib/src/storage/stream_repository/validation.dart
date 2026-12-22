@@ -292,6 +292,9 @@ void _streamRejectUnsafeKey(
 }) {
   final tokens = _streamKeyTokens(key);
   final joined = tokens.join();
+  if (StreamRuleSafety.isCookieName(key)) {
+    throw const StreamStorageRejected('secret_field', '不保存会话凭据');
+  }
   if (_streamHeaderKeys.contains(joined) && !allowSafeHeaders) {
     throw const StreamStorageRejected('header_not_allowed', '不保存请求头');
   }

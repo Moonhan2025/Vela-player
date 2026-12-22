@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:vela_desktop/src/app/stream_session_binding.dart';
+import 'package:vela_desktop/src/media/stream_rule_resolution.dart' show StreamRuleHttpResult;
 import 'package:vela_desktop/src/media/stream_rule_resolution.dart' show routedStreamBrowser;
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 
@@ -52,6 +54,21 @@ const _found = WebViewSniffResult.found(
 );
 
 void main() {
+  testWidgets('P1-01 raw channel calls have opaque isolated scopes', (tester) async {
+    const channel = MethodChannel('test/raw-scopes');
+    final browser = MethodChannelWebViewSniffer(channel: channel);
+    addTearDown(browser.dispose);
+    final scopes = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      scopes.add(call.arguments['browserScope']);
+      return {'errorCode': 'no_media'};
+    });
+    final url = Uri.https('fixture.example.test', '/');
+    await browser.capturePage(WebViewPageRequest(sessionId: 'one', url: url));
+    await browser.sniff(WebViewSniffRequest(sessionId: 'two', url: url));
+    expect(scopes, everyElement(matches(RegExp(r'^[a-f0-9]{64}$'))));
+    expect(scopes.toSet(), hasLength(2));
+  });
   testWidgets('P1-01 opaque scopes separate rules and preserve same-rule reuse', (tester) async {
     const channel = MethodChannel('test/scopes');
     final browser = routedStreamBrowser(MethodChannelWebViewSniffer(channel: channel));
@@ -95,6 +112,48 @@ void main() {
   }
 
 
+  for (final directory in [true, false]) {
+    for (final error in ['timeout', 'site_blocked', 'watchdog', 'closed']) {
+      testWidgets('verification depth $directory $error', (tester) async {
+        const channel = MethodChannel('test/verification-depth');
+        final host = MethodChannelWebViewSniffer(channel: channel);
+        addTearDown(host.dispose);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final pending = Completer<Object?>();
+        late String id;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'showChallengeWindow') return true;
+          if (call.method == 'cancelSession') {
+            if (!pending.isCompleted) pending.complete({'errorCode': 'cancelled', 'iframeDepth': 2});
+            return true;
+          }
+          id = call.arguments['sessionId'] as String;
+          return pending.future;
+        });
+        final future = openStreamPlayRequest(StreamPlayRequest(
+          lifecycle: StreamOpenLifecycle(), rules: [source('depth', web: !directory)],
+          work: fixtureWork(), episode: fixtureEpisode,
+          httpClient: FakeRuleHttpClient((r) => directory && r.stage == StreamRuleStageKind.search
+              ? const StreamRuleHttpResult.failure(StreamFetchStatus.httpError, statusCode: 403) : respond(r)),
+          webViewSniffer: host, webViewTimeout: const Duration(seconds: 1), open: (_) async => false,
+        ));
+        await tester.pump();
+        await messenger.handlePlatformMessage(channel.name, const StandardMethodCodec()
+            .encodeMethodCall(MethodCall('challengeRequired', {'sessionId': id, if (error == 'closed') 'iframeDepth': 2})), (_) {});
+        await tester.pump();
+        if (error == 'closed') {
+          await messenger.handlePlatformMessage(channel.name, const StandardMethodCodec()
+              .encodeMethodCall(MethodCall('challengeWindowClosed', {'sessionId': id})), (_) {});
+        } else if (error != 'watchdog') {
+          pending.complete({'errorCode': error, 'iframeDepth': 2});
+        }
+        await tester.pump(const Duration(seconds: 3));
+        final message = StreamSessionBinding.failureMessage(await future);
+        expect(message, contains('2'));
+        expect(message, contains(error == 'site_blocked' ? '拦截' : '验证'));
+      });
+    }
+  }
   testWidgets('P1-14 watchdog drains native depth before returning a timeout', (tester) async {
     const channel = MethodChannel('test/depth');
     final host = MethodChannelWebViewSniffer(channel: channel);

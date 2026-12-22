@@ -74,16 +74,17 @@ inline constexpr int kMaxIframeFollowDepth = 3;
 inline constexpr size_t kMaxCookieHeaderLength = 4096;
 inline constexpr int64_t kLargeMediaStreamMinBytes = 5LL * 1024 * 1024;
 
-struct UiPost {
-  std::mutex mutex;
-  HWND hwnd = nullptr;
-  bool alive = false;
-};
-
 struct PostedPayload {
   uint32_t slot_index = 0;
   uint64_t slot_generation = 0;
   virtual ~PostedPayload() = default;
+};
+
+struct UiPost {
+  std::mutex mutex;
+  HWND hwnd = nullptr;
+  bool alive = false;
+  std::vector<std::pair<UINT, std::unique_ptr<PostedPayload>>> deferred;
 };
 
 struct BlankPayload : PostedPayload {
@@ -91,12 +92,13 @@ struct BlankPayload : PostedPayload {
 };
 
 // Keep a fresh user-data directory alive across cancelled creation callbacks.
-// Destruction schedules only filesystem work, never COM, off the STA.
+// An exclusive marker permits recovery even after a process exit.
 struct BrowserDirectory {
   explicit BrowserDirectory(std::wstring path) : folder(std::move(path)) {}
-  ~BrowserDirectory();
+  ~BrowserDirectory() { if (marker != INVALID_HANDLE_VALUE) CloseHandle(marker); }
   std::wstring folder;
-  std::shared_ptr<std::atomic<int>> outstanding;
+  HANDLE marker = INVALID_HANDLE_VALUE;
+  ULONGLONG absent_since = 0;
 };
 
 struct EnvPayload : PostedPayload {
@@ -108,6 +110,7 @@ struct EnvPayload : PostedPayload {
 };
 
 struct ControllerPayload : PostedPayload {
+  uint64_t environment_epoch = 0;
   std::string session_id;
   HRESULT hr = E_FAIL;
   ComPtr<ICoreWebView2Controller> controller;
@@ -337,9 +340,12 @@ struct WebViewSnifferHost::Impl {
 
   std::shared_ptr<UiPost> ui = std::make_shared<UiPost>();
   HWND dispatcher = nullptr;
-  std::vector<std::unique_ptr<CompletePayload>> deferred;
+  void DrainDeferred();
   static constexpr UINT_PTR kDrainTimer = static_cast<UINT_PTR>(-1);
-  std::shared_ptr<std::atomic<int>> outstanding = std::make_shared<std::atomic<int>>(0);
+  void CollectDirectories();
+  std::vector<std::shared_ptr<vela_sniffer::BrowserDirectory>> directories;
+  ULONGLONG next_collection = 0;
+  bool shutdown_clean = false;
   std::map<std::string, std::unique_ptr<Session>> sessions;
   struct BrowserProcesses {
     std::map<DWORD, HANDLE> handles;
@@ -368,6 +374,7 @@ struct WebViewSnifferHost::Impl {
     std::shared_ptr<vela_sniffer::BrowserDirectory> directory;
     std::wstring proxy_arguments;
     std::string browser_scope;
+    bool visited = false;
     uint64_t environment_epoch = 0;
     bool environment_creating = false;
     uint64_t generation = 0;

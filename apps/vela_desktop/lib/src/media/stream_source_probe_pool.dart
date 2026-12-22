@@ -142,6 +142,8 @@ final class StreamSourceProbePool {
           return addresses;
         },
         allowedHosts: {uri.host},
+        requiresProxy: VelaNetworkSettingsStore.instance.value.routeForRule(id) ==
+            StreamSourceNetworkRoute.proxy,
         timeout: requestTimeout,
         addressPolicy: StreamAddressPolicy.desktop(
           allowTunFakeIp: false,
@@ -556,17 +558,21 @@ final class StreamSourceProbePool {
     Set<String> approvedHosts,
     StreamRequestCancellation token,
   ) async {
-    final ownsTransport = httpClient == null && transport == null;
-    final localTransport =
-        transport ??
-        (httpClient == null
-            ? StreamTransport(
-                allowedHosts: approvedHosts,
-                ruleRoute: resolveProxyForTesting == null && addressPolicy.useSystemProxy ? StreamRuleRoute(rule) : null,
-                addressPolicy: addressPolicy,
-                resolveProxyForTesting: resolveProxyForTesting,
-              )
-            : null);
+    final route = addressPolicy.routeFor(rule) ?? StreamRuleRoute(rule);
+    final supplied = transport;
+    final reuse = supplied != null && (!route.requiresProxy || identical(supplied.ruleRoute, route));
+    final ownsTransport = httpClient == null && !reuse;
+    final localTransport = ownsTransport
+        ? StreamTransport(
+            allowedHosts: approvedHosts,
+            ruleRoute: resolveProxyForTesting == null && (addressPolicy.useSystemProxy || route.requiresProxy)
+                ? route : null,
+            requiresProxy: route.requiresProxy,
+            resolveHostForTesting: resolveHostForTesting,
+            addressPolicy: addressPolicy,
+            resolveProxyForTesting: resolveProxyForTesting,
+          )
+        : supplied;
     final client = httpClient ?? StreamTransportRuleHttpClient(localTransport!);
     try {
       return await _sendWithTimeout(
@@ -789,7 +795,7 @@ int? _candidateYear(StreamRuleSearchItem item) =>
 /// parsing, challenge handling and chapter selection.
 abstract final class StreamSearchFlights {
   static final _pending =
-      <(Object, String, String, Uri?, String, int), _Flight>{};
+      <(Object, int, String, String, Uri?, String, int), _Flight>{};
 
   static Future<StreamRuleHttpResult> send({
     required Object scope,
@@ -804,6 +810,7 @@ abstract final class StreamSearchFlights {
     if (cancellation?.isCancelled ?? false) return cancelled;
     final key = (
       scope,
+      VelaNetworkSettingsStore.instance.revision,
       rule.document.id,
       rule.document.version,
       rule.baseUri,

@@ -775,12 +775,16 @@ final class HlsVodLoadResult {
   const HlsVodLoadResult({
     required this.playlist,
     required this.playlistUri,
+    this.stripped = false,
+    this.masterStripped = false,
     this.master,
     this.variant,
   });
 
   final HlsPlaylist playlist;
   final Uri playlistUri;
+  final bool stripped;
+  final bool masterStripped;
   final HlsPlaylist? master;
   final HlsVariant? variant;
 }
@@ -789,9 +793,10 @@ final class HlsVodLoadResult {
 Map<String, String> scopedHlsHeaders(
   Map<String, String> headers,
   String origin,
-  Uri target,
-) {
-  if (target.origin == origin) return headers;
+  Uri target, {
+  bool stripped = false,
+}) {
+  if (!stripped && target.origin == origin) return headers;
   return Map.unmodifiable({
     for (final entry in headers.entries)
       if (const {'origin', 'user-agent'}.contains(entry.key.toLowerCase()))
@@ -809,24 +814,28 @@ final class HlsVodLoader {
     Uri uri, {
     Map<String, String> headers = const <String, String>{},
     int? variantIndex,
+    bool stripped = false,
     StreamRequestCancellation? cancellation,
   }) async {
     var remaining = 10;
-    Future<({HlsPlaylist playlist, Uri uri})> fetch(
+    Future<({HlsPlaylist playlist, Uri uri, bool stripped})> fetch(
       Uri target,
       int depth,
       Set<String> visited,
+      bool inherited,
     ) async {
       if (depth > limits.maxDepth || --remaining < 0) {
         _hlsFail(HlsPlaylistError.depthExceeded);
       }
       final key = _hlsUriKey(target);
       if (!visited.add(key)) _hlsFail(HlsPlaylistError.playlistLoop);
-      final result = await transport.get(
-        target,
-        headers: scopedHlsHeaders(headers, uri.origin, target),
-        allowSensitiveQuery: true,
-        cancellation: cancellation,
+      // The media grant starts at the media URL, even on a different CDN
+      // from the rule. Jar injection separately requires exact rule origin.
+      final crossed = inherited || target.origin != uri.origin;
+      final result = await StreamTransport.withMediaScope(
+        () => transport.get(target, headers: scopedHlsHeaders(headers, uri.origin, target),
+            allowSensitiveQuery: true, cancellation: cancellation),
+        stripped: crossed,
       );
       if (!result.ok || result.response == null) {
         throw HlsFetchException(result.status, statusCode: result.statusCode);
@@ -868,18 +877,19 @@ final class HlsVodLoader {
             StreamTransportHostPolicy.publicHttpsMediaOnly,
         limits: limits,
       );
-      return (playlist: playlist, uri: response.uri);
+      return (playlist: playlist, uri: response.uri, stripped: crossed || result.crossedOrigin);
     }
 
     Future<HlsVodLoadResult> descend(
       Uri target,
       int depth,
       Set<String> ancestors,
+      bool inherited,
     ) async {
       final branch = {...ancestors};
-      final page = await fetch(target, depth, branch);
+      final page = await fetch(target, depth, branch, inherited);
       if (page.playlist.kind == HlsPlaylistKind.media) {
-        return HlsVodLoadResult(playlist: page.playlist, playlistUri: page.uri);
+        return HlsVodLoadResult(playlist: page.playlist, playlistUri: page.uri, stripped: page.stripped);
       }
       final variants = [...page.playlist.variants];
       if (depth == 1 && variantIndex != null) {
@@ -901,8 +911,10 @@ final class HlsVodLoader {
       }
       for (final variant in variants.take(3)) {
         try {
-          final child = await descend(variant.uri, depth + 1, branch);
+          final child = await descend(variant.uri, depth + 1, branch, page.stripped);
           return HlsVodLoadResult(
+            stripped: child.stripped,
+            masterStripped: child.master == null ? page.stripped : child.masterStripped,
             playlist: child.playlist,
             playlistUri: child.playlistUri,
             master: child.master ?? page.playlist,
@@ -927,6 +939,6 @@ final class HlsVodLoader {
       _hlsFail(HlsPlaylistError.emptyPlaylist);
     }
 
-    return descend(uri, 1, {});
+    return descend(uri, 1, {}, stripped);
   }
 }
