@@ -27,12 +27,13 @@ abstract final class StreamRuleSafety {
   static final _queryJwt = RegExp(r'^[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}$');
   static final _hex = RegExp(r'^[0-9a-fA-F]{32,}$');
   static final _base64 = RegExp(r'^[A-Za-z0-9+/=_-]{24,}$');
-  static final _words = RegExp(
-    r'^(?:[A-Z]?[a-z]+|[0-9]+)(?:[-_+](?:[A-Z]?[a-z]+|[0-9]+))+$',
-  );
+  static final _slug = RegExp(r'^[A-Za-z0-9]{1,16}(?:[-_][A-Za-z0-9]{1,16})+$');
+  static final _slugSeparator = RegExp('[-_]');
+  static final _longPart = RegExp(r'^[A-Za-z0-9]{16,}$');
+  static final _base64Marker = RegExp(r'[+/=]');
+  static final _mixedRun = RegExp(r'[a-z0-9][A-Z]|[a-zA-Z][0-9]+[a-zA-Z]');
 
-  static bool _isRandomToken(String value) {
-    if (!_base64.hasMatch(value) || _words.hasMatch(value)) return false;
+  static bool _highEntropy(String value) {
     var upper = false, lower = false, digit = false, standard = false;
     final counts = <int, int>{};
     for (final unit in value.codeUnits) {
@@ -50,7 +51,41 @@ abstract final class StreamRuleSafety {
       final p = count / value.length;
       entropy -= p * math.log(p) / math.ln2;
     }
-    return entropy >= 4.2;
+    // A 16-character key fragment can have at most 4 bits per character.
+    return entropy >= (value.length < 24 ? 3.5 : 4.2);
+  }
+
+  static bool _isRandomToken(String value, {bool inPhrase = false}) {
+    if (value.length < 16) return false;
+    if (_queryJwt.hasMatch(value) || _hex.hasMatch(value)) return true;
+    if (value.contains(_slugSeparator)) {
+      // Check individual key fragments before allowing readable title parts.
+      for (final part in value.split(_slugSeparator)) {
+        if (_hex.hasMatch(part) || _longPart.hasMatch(part) && _highEntropy(part)) {
+          return true;
+        }
+      }
+      if (_slug.hasMatch(value)) return false;
+    } else if (inPhrase && _longPart.hasMatch(value)) {
+      return _highEntropy(value);
+    }
+    return _base64.hasMatch(value) && _highEntropy(value);
+  }
+
+  static bool _sensitiveQueryValue(String raw, String value) {
+    if (_headerBearer.hasMatch(value)) return true;
+    if (!value.contains(' ')) return _isRandomToken(value);
+    var possibleBase64 = _base64Marker.hasMatch(value);
+    for (final word in value.split(' ')) {
+      if (_isRandomToken(word, inPhrase: true)) return true;
+      if (word.length >= 8 && _mixedRun.allMatches(word).length >= 2) {
+        possibleBase64 = true;
+      }
+    }
+    // Form '+' means space. Reconsider it only with independent Base64
+    // evidence (literal %2B, slash, padding or mixed runs within a word).
+    if (!raw.contains('+') || !possibleBase64) return false;
+    return _isRandomToken(_decodeQuery(raw.replaceAll('+', '%2B')));
   }
 
   static String _decodeQuery(String raw) {
@@ -76,13 +111,7 @@ abstract final class StreamRuleSafety {
       }
       if (_sensitiveQuery.hasMatch(key) ||
           value.isNotEmpty && isCookieName(key) ||
-          _queryJwt.hasMatch(value) || _headerBearer.hasMatch(value) ||
-          _hex.hasMatch(value) || _isRandomToken(value)) {
-        return true;
-      }
-      // Form decoding turns '+' into a space. Also check literal Base64 '+'.
-      if (raw.contains('+') &&
-          _isRandomToken(_decodeQuery(raw.replaceAll('+', '%2B')))) {
+          _sensitiveQueryValue(raw, value)) {
         return true;
       }
     }
