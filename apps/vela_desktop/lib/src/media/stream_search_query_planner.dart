@@ -14,7 +14,15 @@ final class StreamSearchQueryPlan extends UnmodifiableListView<String> {
   final List<StreamSearchQueryStep> steps;
 }
 
+/// Keep the official name attached to expanded aliases through the existing
+/// list-based directory discovery contract.
+final class StreamWorkAliases extends UnmodifiableListView<String> {
+  StreamWorkAliases(super.names, {required this.originalTitle});
+  final String? originalTitle;
+}
+
 abstract final class StreamSearchQueryPlanner {
+  static const keywordLimit = 16;
   static final _punctuation = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
   static final _letter = RegExp(r'\p{L}', unicode: true);
 
@@ -46,6 +54,7 @@ abstract final class StreamSearchQueryPlanner {
       if (steps.length == 2) break;
     }
     add(primary, 0);
+    if (aliases is StreamWorkAliases) originalTitle ??= aliases.originalTitle;
     if (rememberedQueries.isNotEmpty) add(originalTitle, 0);
     // An explicit list is a caller's keyword budget (including manual
     // searches). Always try marker-free movie titles before script variants.
@@ -99,6 +108,16 @@ abstract final class StreamSearchQueryPlanner {
         add(name, 3);
       }
     }
+    // Preserve the legacy tier order for short plans. A paged probe may
+    // spend an extra attempt on page two of its primary keyword.
+    if (originalTitle != null && steps.length >= keywordLimit) {
+      final key = sanitize(originalTitle).toLowerCase();
+      final index = steps.indexWhere((step) => step.query.toLowerCase() == key);
+      if (index >= keywordLimit - 1) {
+        final original = steps.removeAt(index);
+        steps.insert(1, (query: original.query, tier: 0));
+      }
+    }
     return StreamSearchQueryPlan._(List.unmodifiable(steps));
   }
 
@@ -113,6 +132,8 @@ abstract final class StreamSearchQueryPlanner {
             (s) => stripStreamSeasonBaseAlias(s) == names.first,
             orElse: () => names.first,
           );
-    return plan(title: primary, aliases: names.length == 1 ? null : names, rememberedQueries: rememberedQueries);
+    return plan(title: primary, aliases: names.length == 1 ? null : names,
+        originalTitle: aliases is StreamWorkAliases ? aliases.originalTitle : null,
+        rememberedQueries: rememberedQueries);
   }
 }

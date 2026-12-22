@@ -140,6 +140,7 @@ class DanmuMatchFetchResult {
     this.verifiedFeature = false,
     this.trusted = false,
     this.fetchSupplement,
+    this.promotion,
     this.quality,
     this.posterHintUrl,
   });
@@ -164,6 +165,9 @@ class DanmuMatchFetchResult {
   /// Optional one-shot lookup. The caller decides whether the first pool is sparse.
   final Future<DanmuMatchFetchResult?> Function()? fetchSupplement;
   final DanmuPoolQuality? quality;
+
+  /// Unknown-duration preload only. Both pools retain their raw timelines.
+  final ({DanmuMatchFetchResult original, int? durationMs})? promotion;
 
   /// Optional display fallback from the verified primary, never a subject ID.
   final String? posterHintUrl;

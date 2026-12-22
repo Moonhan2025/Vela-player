@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/playback.dart';
 import 'dart:convert';
 
 // ignore: deprecated_member_use
@@ -32,6 +33,48 @@ class _Transport extends http.BaseClient {
 }
 
 void main() {
+  test('B09 prequel edge survives shorter main story path', () async {
+    final client = HttpBangumiSearchClient(client: MockClient((r) async {
+      if (r.method == 'POST') return reply({'total': 0, 'data': <Object>[]});
+      return reply(switch (parent(r)) {
+        1 => [edge(2, '前传'), edge(3, '主线故事')],
+        2 => [edge(3, '前传')],
+        _ => <Object>[],
+      });
+    }));
+    final graph = (await client.fetchSeriesGraph(root))!;
+    expect(graph.complete, isTrue);
+    expect(subtitleSequelQueries(graph, 'TV', {}), isEmpty);
+  });
+  testWidgets('B08 cameo stays visible outside graph group', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = HttpBangumiSearchClient(client: MockClient((r) async {
+      if (r.method == 'GET') {
+        return reply([if (parent(r) == 1) ...[
+          {...edge(2), 'name': '星海 第二季'}, edge(9, '角色出演'),
+        ]]);
+      }
+      return reply({'total': 2, 'data': [
+        {...edge(1), 'name': '星海'}, {...edge(9), 'name': '星海：联动篇'},
+      ]});
+    }));
+    await tester.pumpWidget(MaterialApp(home: VelaAppearanceScope(
+      tokens: VelaVisualTokens.fromPreferences(const AppearancePreferences(reduceMotion: true)),
+      child: Scaffold(body: StreamDiscoveryView(
+        initialSection: StreamDiscoverySection.search,
+        loadSearch: BangumiDiscoveryStore(client: client).searchLoader(),
+        onOpenSubject: (_) {}, onManageSources: () {},
+      )),
+    )));
+    final state = tester.state<DiscoveryRequestState>(find.byType(StreamDiscoveryView));
+    state.searchController.text = '星海';
+    state.submitSearch();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('系列入口'), findsOneWidget);
+    expect(find.text('星海：联动篇'), findsOneWidget);
+    expect(find.text('独立作品'), findsOneWidget);
+  });
   testWidgets('production search commits clickable base, preserves page two and fences late graphs', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1400, 1500));
     addTearDown(() => tester.binding.setSurfaceSize(null));

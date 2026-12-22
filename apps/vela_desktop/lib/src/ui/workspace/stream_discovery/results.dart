@@ -571,8 +571,10 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final groups = <String, List<BangumiSubjectCandidate>>{};
     for (final item in ranked) {
       final label = labels[item];
-      if (label == null) continue;
-      groups.putIfAbsent(_normalizeSearchText(label), () => []).add(item);
+      if (label == null || state.rejectedIds.contains(item.id)) continue;
+      final key = timeline.containsKey(item.id)
+          ? 'graph:${root!.id}' : 'label:${_normalizeSearchText(label)}';
+      groups.putIfAbsent(key, () => []).add(item);
     }
     groups.removeWhere((_, items) => items.map((item) => item.id).toSet().length < 2);
     if (groups.isEmpty) {

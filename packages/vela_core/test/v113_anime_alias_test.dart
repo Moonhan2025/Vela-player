@@ -2,6 +2,10 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  test('B207 ordinal needs a numbered unit', () {
+    expect(AnimeAliasCatalog.aliasesFor('日常第一天'), isEmpty);
+    expect(AnimeAliasCatalog.aliasesFor('日常第二季'), contains('Nichijou第二季'));
+  });
   final aliases = AnimeAliasCatalog.aliasesFor;
   for (final (a, b) in const [
     ('【我推的孩子】', '我推的孩子'),

@@ -478,7 +478,8 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
   static final _titleTail = RegExp(
-    r'^(?:第[\d一二三四五六七八九十]+[季期部话話集]|最终季|最終季|'
+    r'^(?:第\s*[\d一二三四五六七八九十]+\s*[季期部]\s*第\s*\d+\s*[话話集]|'
+    r'第[\d一二三四五六七八九十]+[季期部话話集]|最终季|最終季|'
     r'(?:part|cour|season|s|ep?|[-#])?[. ]*\d{1,4})'
     r'(?:\s*(?:part|cour|ep?|[-#])[. ]*\d{1,4})?$',
     caseSensitive: false,

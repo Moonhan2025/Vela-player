@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/navigation.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/session.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart' show StreamFavorite;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -60,6 +62,24 @@ class _RuleStore extends Fake implements StreamWorkspaceStore {
 }
 
 void main() {
+  testWidgets('B204 rules return cancels loading and allows retry', (tester) async {
+    final client = _Interleaved();
+    await tester.pumpWidget(MaterialApp(home: VelaAppearanceScope(
+      tokens: VelaVisualTokens.fromPreferences(const AppearancePreferences(reduceMotion: true)),
+      child: Scaffold(body: StreamWorkspace(controller: StreamWorkspaceController()..openSubject(root),
+        storeFactory: () => BangumiDiscoveryStore(client: client))))));
+    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 50)); }
+    final state = tester.state<StreamNavigationState>(find.byType(StreamWorkspace));
+    state.showRelations();
+    expect(state.workModel!.relatedLoading, isTrue);
+    state.openRules(returnTo: StreamPane.work);
+    state.backFromRules();
+    expect(state.workModel!.relatedLoading, isFalse);
+    client.graphStarted = false;
+    state.showRelations();
+    expect(client.graphStarted, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('all failed offers a user-triggered chooser for restricted sources only', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280,1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -122,7 +142,7 @@ void main() {
       const still = 'https://image.tmdb.org/t/p/w500/fixture.jpg';
       void complete(bool graph) {
         if (graph) {
-          client.graph.complete((rootId:1,nodes:[(
+          client.graph.complete((rootId:1,rejectedIds:const <int>{},prequels:const <int, Set<int>>{},nodes:[(
             subject:const BangumiSubjectCandidate(id:2,name:'Beta',nameCn:''),
             depth:1,parentId:1,relation:BangumiSeriesRelation.sequel,airDate:null,season:null,part:null,
           )],complete:true,truncated:false,fetchedAt:DateTime.utc(2026)));

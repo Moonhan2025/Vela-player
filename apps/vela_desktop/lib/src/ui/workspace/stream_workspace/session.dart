@@ -61,6 +61,13 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   BangumiSubjectCandidate? activeSubject;
   BangumiSubjectDetail? activeSubjectDetail;
   WorkDetailViewModel? workModel;
+
+  void clearRelatedLoading(int generation) {
+    final model = workModel;
+    if (model != null && model.generation == generation && model.relatedLoading) {
+      workModel = copyWorkModel(model, relatedLoading: false);
+    }
+  }
   Completer<void>? workAbort;
   int workGeneration = 0;
 

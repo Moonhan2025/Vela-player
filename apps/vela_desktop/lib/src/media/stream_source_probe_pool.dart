@@ -101,7 +101,7 @@ final class StreamSourceProbePool {
 
   static const int defaultMaxConcurrency = 4;
   static const Duration defaultRequestTimeout = Duration(seconds: 6);
-  static const int defaultMaxKeywords = 16;
+  static const int defaultMaxKeywords = StreamSearchQueryPlanner.keywordLimit;
 
   final int maxConcurrency;
   final Duration requestTimeout;
@@ -297,7 +297,9 @@ final class StreamSourceProbePool {
     }
     controller.onCancel = effectiveCancel.cancel;
 
-    final normalizedKeywords = normalizeKeywords(keywords);
+    final normalized = normalizeKeywords(keywords);
+    final normalizedKeywords = keywords is StreamWorkAliases
+        ? StreamWorkAliases(normalized, originalTitle: keywords.originalTitle) : normalized;
     final concurrency = (maxConcurrency ?? this.maxConcurrency).clamp(1, 32);
 
     void safeAdd(StreamSourceProbeUpdate update) {
@@ -410,8 +412,11 @@ final class StreamSourceProbePool {
 
     const adapter = StreamRuleAdapter();
 
+    final aliases = target?.aliases;
     final plan = StreamSearchQueryPlanner.plan(
       title: names.first,
+      originalTitle: keywords is StreamWorkAliases ? keywords.originalTitle :
+          aliases is StreamWorkAliases ? aliases.originalTitle : null,
       aliases: names.skip(1).toList(),
     );
     final search = rule.stages[StreamRuleStageKind.search]!;

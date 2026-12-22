@@ -13,6 +13,7 @@ import '../../../media/stream_episode_match.dart';
 import '../../../media/bangumi_series_graph.dart';
 import '../../../media/stream_rule_adapter.dart';
 import '../../../media/stream_source_probe_pool.dart';
+import '../../../media/stream_search_query_planner.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
@@ -23,19 +24,17 @@ import 'session.dart';
 
 List<String> subtitleSequelQueries(BangumiSeriesGraph graph, String platform,
     Map<int, BangumiSubjectCandidate> offline) {
-  if (!graph.complete || platform.toUpperCase() != 'TV') return const [];
+  if (!graph.complete || graph.truncated || platform.toUpperCase() != 'TV') return const [];
   final root = graph.nodes.where((n) => n.subject.id == graph.rootId).singleOrNull;
   if (root == null || seriesSeason(root.subject.name) != null ||
       seriesSeason(root.subject.nameCn) != null) {
     return const [];
   }
-  final prior = graph.nodes.where((n) => n.parentId == graph.rootId &&
-      n.relation == BangumiSeriesRelation.prequel).singleOrNull;
-  if (prior == null || (prior.season ?? 1) != 1 ||
-      graph.nodes.any((n) => n.parentId == prior.subject.id &&
-          n.relation == BangumiSeriesRelation.prequel)) {
-    return const [];
-  }
+  final id = graph.prequels[graph.rootId]?.singleOrNull;
+  if (id == null || graph.rejectedIds.contains(id) ||
+      graph.prequels[id]?.isNotEmpty == true) { return const []; }
+  final prior = graph.nodes.where((n) => n.subject.id == id).singleOrNull;
+  if (prior == null || (prior.season ?? 1) != 1 || prior.part != null) return const [];
   final subject = prior.subject;
   final translated = offline[subject.id];
   return {
@@ -233,14 +232,20 @@ abstract class StreamPlaybackState extends StreamSessionState {
           chapter.query,
           choice?.ruleId == source.ruleId ? choice : null,
         );
+    return roadRoutes(list, _lastRoad[(model.workId, source.ruleId)]);
+  }
+
+  static List<WorkPlayRouteViewData> roadRoutes(
+    List<StreamRuleChapterRoad> list, int? lastIndex,
+  ) {
     return [
-      for (final (i, road) in list.indexed)
+      for (final road in list)
         if (road.episodes.isNotEmpty) WorkPlayRouteViewData(
-          routeId: 'stream-index:$i',
-          label: '线路 ${i + 1}',
+          routeId: 'stream-index:${road.index}',
+          label: '线路 ${road.number}',
           available: road.episodes.isNotEmpty,
           detailLabel:
-              '${road.episodes.length} 集${_lastRoad[(model.workId, source.ruleId)] == i ? " · 上次成功" : ""}',
+              '${road.episodes.length} 集${lastIndex == road.index ? " · 上次成功" : ""}',
         ),
     ];
   }
@@ -557,7 +562,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
     WorkDetailViewModel model,
   ) {
     final primary = streamWorkTitle(model.title) ?? subjectLabel(subject);
-    return {primary, ..._workAliases(subject, model)}.toList();
+    final aliases = _workAliases(subject, model);
+    return StreamWorkAliases({primary, ?aliases.originalTitle, ...aliases},
+        originalTitle: aliases.originalTitle);
   }
 
   Future<void> openWorkSourceProbeSheet() async {
@@ -705,15 +712,15 @@ abstract class StreamPlaybackState extends StreamSessionState {
           (!c.chapterKey.startsWith('local:') || model.sourceMode == WorkSourceMode.localOnly),
     );
     final detail = activeSubjectDetail ?? model.subjectDetail;
+    final counts = [subject.episodeCount, detail?.eps].nonNulls.where((n) => n > 0);
+    final authoritative = counts.isEmpty ? null : counts.reduce((a, b) => a > b ? a : b);
     final movie = model.isMovie ||
         detail?.isMovie == true ||
         MediaTitleSanitizer.hasMovieHint(seriesTitle) ||
         MediaTitleSanitizer.hasMovieHint(subject.name);
     final singleFeature = main.length == 1 &&
-        (subject.episodeCount ?? 0) <= 1 &&
-        (detail?.eps ?? 0) <= 1 &&
-        (movie || (main.single.episodeNumber == 1 &&
-            (subject.episodeCount == 1 || main.single.catalogComplete)));
+        (authoritative ?? 1) == 1 &&
+        (movie || (main.single.episodeNumber == 1 && authoritative == 1));
     for (final chapter in model.allChapters) {
       if ((chapter.chapterKey.startsWith('local:') && model.sourceMode != WorkSourceMode.localOnly) ||
           !seen.add(chapter.chapterKey)) {
@@ -745,6 +752,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         StreamPlayChapter(
           episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
           subjectId: subject.id,
+          subjectEpisodeCount: authoritative,
           catalogComplete: chapter.catalogComplete,
           year: chapter.year,
           originalTitle: chapter.originalTitle,
@@ -793,7 +801,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     return chapters;
   }
 
-  List<String> _workAliases(
+  StreamWorkAliases _workAliases(
     BangumiSubjectCandidate subject,
     WorkDetailViewModel model,
   ) {
@@ -810,7 +818,12 @@ abstract class StreamPlaybackState extends StreamSessionState {
       final fallback = subjectLabel(subject).trim();
       if (fallback.isNotEmpty) aliases.add(fallback);
     }
-    return expandStreamWorkAliases(aliases, seasonNumber: streamSubjectSeason(subject, activeSubjectDetail));
+    final original = streamWorkTitle(model.originalTitle) ??
+        streamWorkTitle(activeSubjectDetail?.name) ?? streamWorkTitle(subject.name);
+    return StreamWorkAliases(
+      expandStreamWorkAliases(aliases, seasonNumber: streamSubjectSeason(subject, activeSubjectDetail)),
+      originalTitle: original,
+    );
   }
 
   StreamEpisodeKind _streamEpisodeKind(

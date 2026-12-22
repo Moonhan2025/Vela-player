@@ -1982,7 +1982,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         _TaggedSubject(candidate, Set.unmodifiable(series), date);
   }
 
-  static const _stillEvidenceVersion = 4;
+  static const _stillEvidenceVersion = 5;
   final BangumiDataFallbackClient? _fallback;
   final EpisodeStillCache? _stillDisk;
   final _episodeStillsCache = <int, StillMapping>{};
@@ -2214,16 +2214,23 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   // Re-project cached rows on every catalogue change. A date can move a
   // picture across numbers only when it identifies both episodes uniquely.
   static Map<int, String> _alignStills(
-    Map<int, ({String url, DateTime? date})> rows,
+    Map<int, EpisodeStillRow> rows,
     Map<int, DateTime?> dates,
     int? finishedCount,
     int lastNumber, {
     required bool continuous,
     required bool sameSeason,
     required int? expected,
+    required int? targetSeason,
   }) {
+    bool compatible(int key, int n) {
+      final row = rows[key]!;
+      return (targetSeason == null || row.seasonNumber == null ||
+          row.seasonNumber == targetSeason) &&
+          (row.episodeNumber == null || row.episodeNumber == n);
+    }
     if (dates.isEmpty) {
-      return Map.unmodifiable(rows.map((n, r) => MapEntry(n, r.url)));
+      return Map.unmodifiable({for (final n in rows.keys) if (compatible(n, n)) n: rows[n]!.url});
     }
     final result = <int, String>{};
     final used = <int>{};
@@ -2283,7 +2290,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final center = day(date) + shift;
       final direct = rows[n]?.date;
       final key = unique(source, center);
-      if (key != null && unique(target, day(rows[key]!.date!) - shift) == n) {
+      if (key != null && compatible(key, n) && unique(target, day(rows[key]!.date!) - shift) == n) {
         used.add(key);
         result[n] = rows[key]!.url;
       }
@@ -2301,7 +2308,20 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (delta != 0 && a.last - a.first == a.length - 1 &&
           b.last - b.first == b.length - 1) {
         var anchors = 0;
-        var conflict = false;
+        // Both structured sequences must advance by one with the API keys.
+        // For a cumulative target, the source may carry local episode numbers.
+        final offsets = <int>{};
+        final absoluteOffsets = <int>{};
+        for (final key in a) {
+          final row = rows[key]!;
+          if (row.episodeNumber case final number?) offsets.add(number - key);
+          if (row.absoluteEpisodeNumber case final number?) absoluteOffsets.add(number - key);
+        }
+        var conflict = offsets.length > 1 || absoluteOffsets.length > 1 ||
+            (offsets.isNotEmpty && offsets.single != delta &&
+                !(a.first == 1 && offsets.single == 0)) ||
+            a.any((key) => targetSeason != null && rows[key]!.seasonNumber != null &&
+                rows[key]!.seasonNumber != targetSeason);
         for (final n in b) {
           final targetDate = dates[n];
           if (targetDate == null) continue;
@@ -2328,7 +2348,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
     for (final n in dates.keys) {
       final row = rows[n];
-      if (row == null || used.contains(n) || result.containsKey(n)) continue;
+      if (row == null || !compatible(n, n) || used.contains(n) || result.containsKey(n)) continue;
       if (divergence != null && n >= divergence) continue;
       result[n] = row.url;
     }
@@ -2370,9 +2390,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       ?seriesSeason(nameCn ?? ''),
     };
     final targetSeason = seasons.singleOrNull;
+    if (seasons.length > 1 || (targetSeason ?? 1) <= 0) return const {};
+    final direct = malId != null || aniDbId != null;
     final evidence = jsonEncode([
       _stillEvidenceVersion, base, subjectId,
-      official, offline?.malId, offline?.aniDbId, seasonNumber,
+      official, offline?.malId, offline?.aniDbId,
+      // Direct IDs identify raw rows. Only AniList needs projection evidence.
+      if (!direct) ...[
+      seasonNumber,
       name,
       nameCn,
       aliases,
@@ -2380,6 +2405,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       episodeCount,
       format,
       airDates[1]?.toIso8601String(),
+      ],
     ]);
     Map<int, String> project(StillMapping mapping) {
       final snapshot = mapping.snapshot;
@@ -2388,6 +2414,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         continuous: catalogComplete && mapping.continuous &&
             seasons.length <= 1 && (targetSeason ?? 1) > 0 &&
             (targetSeason == null || mapping.season == null || targetSeason == mapping.season),
+        targetSeason: targetSeason,
         sameSeason: targetSeason != null && targetSeason == mapping.season,
         expected: episodeCount ?? snapshot.finishedCount ?? airDates.length,
       );
@@ -2412,7 +2439,6 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       nameCn?.trim() ?? '',
       ...aliases.map((a) => a.trim()),
     }..remove('');
-    final direct = malId != null || aniDbId != null;
     if (candidates.isEmpty && !direct) return const {};
     try {
       final match = direct ? null : await _resolveAniListId(
@@ -2484,6 +2510,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           if (!validNumber(value['episodeNumber'], episodeNumbers) ||
               !validNumber(value['absoluteEpisodeNumber'], absoluteNumbers)) {
             continuous = false;
+            continue;
           }
           sourceSeasons.add(season);
           if (number > lastNumber) lastNumber = number;
@@ -2496,6 +2523,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           rows[number] = (
             url: safe ? StreamCoverCache.normalizeEpisodeStillUri(uri).toString() : image.trim(),
             date: _stillDate(value['airDate']),
+            seasonNumber: season,
+            episodeNumber: int.tryParse('${value['episodeNumber']}'),
+            absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
           );
         }
         continuous = continuous && sourceSeasons.length == 1 &&

@@ -18,6 +18,10 @@ Future<DanmuMatchFetchResult?> probe(
   List<String>? timeouts,
   bool custom = false,
   bool external = false,
+  bool secondaryOnly = false,
+  bool? secondaryFirst,
+  Map<int, String> details = const {},
+  Map<int, String Function(int)> headings = const {},
   int seconds = 1440,
   DanmuSearchContext? context,
   Map<int, int> counts = const {},
@@ -39,16 +43,25 @@ Future<DanmuMatchFetchResult?> probe(
       http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
   final client = DanmuApiSidecarClient(
     baseEndpoint: external ? 'https://example.invalid' : 'http://localhost',
+    serverEndpoints: secondaryOnly || secondaryFirst != null
+        ? [(url: 'http://localhost:8101', label: 'other')] : null,
     launcherPath: 'managed',
     parentEnvironmentOverride: {if (custom) 'SOURCE_ORDER': 'renren,dandan'},
     httpClient: MockClient((r) async {
       final path = r.url.path;
+      final secondary = r.url.port == 8101;
+      if (secondaryOnly && !secondary) return json({'animes': <Object>[]});
+      if (secondaryFirst != null && secondary != secondaryFirst &&
+          path.contains('/comment/')) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
       if (path.endsWith('/search/anime')) {
         return json({
           if (timeouts != null) 'partial': true,
           'timedOutSources': ?timeouts,
           'animes': [
             for (final (i, show) in shows.indexed)
+              if (secondaryFirst == null || i == (secondary ? 1 : 0))
               {
                 'animeId': i + 1,
                 'animeTitle': show,
@@ -64,7 +77,7 @@ Future<DanmuMatchFetchResult?> probe(
         if (id == failedCatalogue) return http.Response('', 500);
         return json({
           'bangumi': {
-            'typeDescription': type,
+            'typeDescription': details[id] ?? type,
             'episodes': [
               for (var n = 1; n <= (film?.length ?? lengths[id] ?? 3); n++)
                 {
@@ -72,7 +85,7 @@ Future<DanmuMatchFetchResult?> probe(
                   'episodeNumber': film == null ? n : 1,
                   'episodeTitle': film?[n - 1] ??
                       (n == 3 ? labels[id] : null) ??
-                      (generic ? '第$n集' : '第$n集 星海篇章$n'),
+                      headings[id]?.call(n) ?? (generic ? '第$n集' : '第$n集 星海篇章$n'),
                   if (id == 2 && duration != null) 'durationMs': duration,
                 },
             ],
@@ -112,6 +125,19 @@ Future<DanmuMatchFetchResult?> probe(
 }
 
 void main() {
+  test('B01 second loopback cannot inherit managed partial trust', () async {
+    final hit = await probe(['$cyber(2022)【TV动画】from dandan'],
+        secondaryOnly: true, timeouts: ['youku']);
+    expect(hit?.serverUrl, contains('8101'));
+    expect(hit?.trusted, isFalse);
+  });
+  for (final edition in ['国语版', '粤语版', '无修版', 'BD版', '导演剪辑版']) {
+    test('B02 $edition cannot prove unmarked edition', () async {
+      final hit = await probe(['至高之力 $edition(2022)【TV动画】from dandan'],
+          title: '至高之力', timeouts: ['youku']);
+      expect(hit?.trusted, isNot(true));
+    });
+  }
   test('pending observers share normalized immutable evidence per generation', () async {
     var calls = 0;
     final client = MockClient((r) async {
