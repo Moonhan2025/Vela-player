@@ -32,6 +32,20 @@ void RouteTests() {
   host.Shutdown();
 }
 
+bool FixtureBool(Host::Session* s, const std::wstring& script) {
+  bool done = false, value = false;
+  auto callback = Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+      [&](HRESULT hr, LPCWSTR json) -> HRESULT {
+        done = SUCCEEDED(hr) && json &&
+            (std::wstring(json) == L"true" || std::wstring(json) == L"false");
+        value = done && std::wstring(json) == L"true";
+        return S_OK;
+      });
+  Check(SUCCEEDED(s->webview->ExecuteScript(script.c_str(), callback.Get())) &&
+        Pump([&] { return done; }), "RT4 offline DOM script");
+  return value;
+}
+
 template<class Install>
 void NestedConfirmation(Host& host, const flutter::EncodableMap& manual, Install install) {
   flutter::EncodableMap result;
@@ -43,6 +57,14 @@ void NestedConfirmation(Host& host, const flutter::EncodableMap& manual, Install
   s->target_url = L"https://www.example.test/play/nested";
   s->webview->Navigate(s->target_url.c_str());
   Check(Pump([&] { return IsWindowEnabled(s->confirm_button) != FALSE; }), "nested ready");
+  for (const auto* text : {L"请完成验证", L"访问验证", L"Human Verification", L"ordinary"}) {
+    const auto script = std::wstring(L"frames[0].document.body.innerText='") + text +
+        L"';(" + kManualChallengeScript + L")[0]==='B'";
+    Regression(FixtureBool(s, script) == (std::wstring(text) != L"ordinary"),
+               ("RT4 P1-06 panel " + Utf8FromUtf16(text)).c_str());
+  }
+  Check(FixtureBool(s, LR"JS(frames[0].document.body.innerHTML='<form id="challenge-form"><input></form>';true)JS"),
+        "RT4 restore challenge form");
   host.ConfirmManual(s);
   Check(Pump([&] { return !result.empty() || !s->confirming; }), "nested confirmation returned");
   Regression(result.empty() && IsWindowEnabled(s->confirm_button),
@@ -82,6 +104,40 @@ void FailureOrder(Host& host, Start start, Ready ready, Install install) {
     flutter::EncodableMap result;
     s->pending_result = std::make_unique<CaptureResult>(result);
     s->document_status = 200;
+    Check(s->challenge_sample_clear, "RT4 P1-04 prior clear");
+    KillTimer(s->hwnd, s->TimerId(kPollTimerId));
+    Check(FixtureBool(s, blocked
+        ? LR"JS(document.body.insertAdjacentHTML('beforeend','<form id="challenge-form"><input></form>');true)JS"
+        : L"true"), "RT4 update before failure");
+    host.TryFailPlayerNavigation(s,
+        static_cast<ICoreWebView2NavigationCompletedEventArgs2*>(event.Get()), false);
+    Regression(!s->completing && !s->challenge_sample_clear && s->challenge_script_in_flight,
+               "RT4 P1-04 failure starts fresh sample");
+    Check(Pump([&] { return !result.empty(); }, 3000), "RT4 P1-04 bounded completion");
+    Regression(std::get<std::string>(result.at(Value("errorCode"))) ==
+            (blocked ? "challenge_detected" : "webview_iframe_failed"),
+        blocked ? "RT4 P1-04 dynamic form wins" : "RT4 P1-04 fresh clear fails player");
+    start("A");
+    Check(Pump(ready), "RT4 race replacement");
+  }
+  for (bool blocked : {true, false}) {
+    auto* s = host.FindCaller("A");
+    install(s);
+    s->interactive_challenge_allowed = false;
+    s->webview->Navigate(L"https://fixture.test/");
+    Check(Pump([&] {
+      if (!s->main.valid || s->main.player_count != 1 || s->frame_navigations.size() != 2 ||
+          !s->loading_frames.empty() || s->media_script_in_flight || s->challenge_script_in_flight) return false;
+      for (auto& frame : s->frames)
+        if (!frame.second.snapshot.valid || frame.second.pending) return false;
+      return true;
+    }), "race fixture sampled");
+    auto event = Microsoft::WRL::Make<Navigation>();
+    for (auto& pair : s->frame_navigations)
+      if (pair.second.selected_player) event->id = pair.first;
+    flutter::EncodableMap result;
+    s->pending_result = std::make_unique<CaptureResult>(result);
+    s->document_status = 200;
     s->media_script_in_flight = s->challenge_script_in_flight = true;
     Check(!host.TryFailPlayerNavigation(s,
         static_cast<ICoreWebView2NavigationCompletedEventArgs2*>(event.Get()), false), "fatal deferred");
@@ -96,6 +152,9 @@ void FailureOrder(Host& host, Start start, Ready ready, Install install) {
       p->json = json;
       host.OnScriptResult(std::move(p));
     };
+    deliver(true, LR"("0\npre-failure")");
+    Regression(!s->completing && !s->challenge_sample_clear && s->challenge_script_in_flight,
+               "RT4 P1-04 stale callback schedules replacement");
     deliver(false, LR"({"mediaUrls":[],"iframeUrls":["https://fixture.test/player"],"video":["0","0","0","0","0"],"playback":"no_video","playing":"","short":[]})");
     Regression(!s->completing, "RT3 P1-04 media waits for pending challenge");
     deliver(true, blocked ? LR"("B\nchallenge-form")" : LR"("0\nordinary")");

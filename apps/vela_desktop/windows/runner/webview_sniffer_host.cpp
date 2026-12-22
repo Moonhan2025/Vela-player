@@ -963,6 +963,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         s->play_prompt_attempted = s->play_prompt_in_flight = false;
         s->page_script_in_flight = s->media_script_in_flight = false;
         s->challenge_script_in_flight = s->challenge_sample_clear = false;
+        s->challenge_resample_pending = false;
         s->loading_frames.clear();
         s->challenge_header = s->multiple_players = false;
         s->frame_navigations.clear();

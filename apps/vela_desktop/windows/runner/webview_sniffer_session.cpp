@@ -660,8 +660,7 @@ void WebViewSnifferHost::Impl::BindPlayers(Session* s) {
   }
 }
 
-bool WebViewSnifferHost::Impl::FinishNavigationFailure(
-    Session* s, UINT64 id, bool main_document, COREWEBVIEW2_WEB_ERROR_STATUS error) {
+bool WebViewSnifferHost::Impl::CanFailNavigation(Session* s, UINT64 id, bool main_document) {
   if (s->completing || s->media_found || s->pending_media_active || s->cookie_fetch_pending ||
       !s->candidates.empty() || !s->active_media.empty() || s->ready >= 2 || s->mse ||
       s->streams || s->blobs || s->manual || s->challenge_header || s->challenge_was_required ||
@@ -671,8 +670,7 @@ bool WebViewSnifferHost::Impl::FinishNavigationFailure(
   if (main_document) {
     if (s->navigation_id != id || !ValidateWebViewUrl(s->document_uri)) return false;
   } else {
-    if (s->challenge_script_in_flight || !s->challenge_sample_clear ||
-        !IsSelectedPlayer(s, id) || !s->loading_frames.empty() ||
+    if (!IsSelectedPlayer(s, id) || !s->loading_frames.empty() ||
         s->media_script_in_flight || s->frame_failures || !s->main.valid) return false;
     // A failed frame may itself be unscriptable. Every live sibling must
     // have finished sampling its current navigation before we can fail.
@@ -684,6 +682,13 @@ bool WebViewSnifferHost::Impl::FinishNavigationFailure(
           frame.snapshot.blobs || frame.snapshot.ready) return false;
     }
   }
+  return true;
+}
+
+bool WebViewSnifferHost::Impl::FinishNavigationFailure(
+    Session* s, UINT64 id, bool main_document, COREWEBVIEW2_WEB_ERROR_STATUS error) {
+  if (!main_document && (s->challenge_script_in_flight || !s->challenge_sample_clear)) return false;
+  if (!CanFailNavigation(s, id, main_document)) return false;
   auto result = ErrorMap(!main_document || (id && s->follow_id == id)
       ? "webview_iframe_failed" : "navigation_failed");
   result[flutter::EncodableValue("web_error")] = flutter::EncodableValue(static_cast<int>(error));
@@ -737,7 +742,16 @@ bool WebViewSnifferHost::Impl::TryFailPlayerNavigation(
       start = end;
     }
     if (!explicit_player) return false;
+    if (s->manual || !s->webview || s->media_found ||
+        !ValidateFollowIframeUrl(nav->second.uri, s->document_uri)) return false;
     nav->second.failure = error;
+    // Only a sample started after this event may release the pending failure.
+    // One outstanding script per document, coalescing repeated invalidations.
+    s->challenge_sample_clear = false;
+    s->challenge_resample_pending = s->challenge_script_in_flight;
+    if (!s->challenge_resample_pending) RunChallengeScript(s);
+    // Skip redundant media polling only if all other guards already pass.
+    return s->challenge_script_in_flight && CanFailNavigation(s, id, false);
   }
   return FinishNavigationFailure(s, id, main_document, error);
 }
@@ -1067,13 +1081,11 @@ void WebViewSnifferHost::Impl::OnScriptResult(
         !SameOrigin(values[0], session->target_url) || values[1].empty() ||
         WideToUtf8(values[1]).size() > 1024 || values[1].find_first_of(L"\r\n") != std::wstring::npos ||
         values[1].find(L'\0') != std::wstring::npos ||
-        ContainsHardBlockMarker(values[2]) ||
-        values[2].size() < 2) {
+        (values[2] != L"B\n" && values[2] != L"0\n")) {
       RequestCompletion(session, ErrorMap("challenge_detected"));
       return;
     }
-    if (ContainsChallengeMarker(values[2], session->document_status, session->challenge_header,
-                                values[2].rfind(L"B\n", 0) == 0)) {
+    if (session->challenge_header || values[2] == L"B\n") {
       session->confirming = false;
       EnableWindow(session->confirm_button, TRUE);
       return;
@@ -1155,6 +1167,11 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   }
   if (payload->challenge) {
     session->challenge_script_in_flight = false;
+    if (session->challenge_resample_pending && !session->media_found) {
+      session->challenge_resample_pending = false;
+      RunChallengeScript(session);
+      return;
+    }
     if (session->completing || session->media_found || FAILED(payload->hr)) {
       return;
     }

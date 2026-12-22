@@ -87,6 +87,8 @@ final class StreamSessionCookieJar {
       'uk.com', 'us.com', 'eu.com', 'gb.com', 'uk.net', 'gb.net', 'jp.net',
     });
 
+  static final _knownTlds = _suffixes.map((rule) => rule.substring(rule.lastIndexOf('.') + 1)).toSet();
+
   static String? _registrable(String host) {
     final labels = host.split('.');
     if (labels.length < 2 || !labels.every(_label.hasMatch)) return null;
@@ -94,19 +96,16 @@ final class StreamSessionCookieJar {
     // label from the suffix, making the exception itself registrable.
     var suffix = labels.last;
     var first = labels.length - 2;
+    String? exception;
     for (var i = first; i >= 0; i--) {
       final wildcard = _suffixes.contains('*.$suffix');
       suffix = '${labels[i]}.$suffix';
-      if (_suffixes.contains('!$suffix')) return suffix;
-      if (wildcard || _suffixes.contains(suffix) ||
-          (i == labels.length - 2 && labels.last.length == 2 &&
-              const {'ac', 'co', 'com', 'edu', 'go', 'gov', 'mil', 'net', 'ne', 'org', 'or',
-                'id', 'asn', 'gen', 'gr', 'lg', 'nom', 'sch', 'school', 'biz', 'info',
-                'firm', 'ind', 'ad', 'ed', 'geo', 'res', 'web', 'gob'}.contains(labels[i]))) {
+      if (_suffixes.contains('!$suffix')) exception = suffix;
+      if (wildcard || _suffixes.contains(suffix)) {
         first = i - 1;
       }
     }
-    return first < 0 ? null : labels.skip(first).join('.');
+    return exception ?? (first < 0 ? null : labels.skip(first).join('.'));
   }
 
   static bool _matchesDomain(String host, String raw) {
@@ -119,7 +118,7 @@ final class StreamSessionCookieJar {
     // Only an immediate parent is eligible, never a more distant ancestor.
     // Unknown namespaces remain host-only.
     if (host != domain && (host.substring(host.indexOf('.') + 1) != domain ||
-        !_suffixes.contains(host.split('.').last))) {
+        !_knownTlds.contains(host.split('.').last))) {
       return false;
     }
     final site = _registrable(host);

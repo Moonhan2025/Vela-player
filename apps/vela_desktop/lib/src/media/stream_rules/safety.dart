@@ -12,7 +12,7 @@ enum RuleFieldDisposition { allow, authRequired, secret, dangerous }
 
 abstract final class StreamRuleSafety {
   static final RegExp _sensitiveQuery = RegExp(
-    r'[?&](?:token|access_token|refresh_token|api_?key|password|passwd|secret|expires|signature|sig|auth|cookie)=[^&#\s]+',
+    r'[?&](?:token|access_token|refresh_token|api_?key|password|passwd|secret|expires|signature|sig|auth)=[^&#\s]+',
     caseSensitive: false,
   );
   static final RegExp _userInfoUrl = RegExp(r'://[^/\s@]+@');
@@ -26,20 +26,60 @@ abstract final class StreamRuleSafety {
     r'\b(?:bearer|basic)\s+\S+',
     caseSensitive: false,
   );
-  static final RegExp _cookieLikeHeader = RegExp(
-    r'(?:^|[?&;\s])(?:session(?:id)?|token|auth|password|secret|sid|csrftoken|api[_-]?key|cookie|authorization)\s*[:=]\s*\S',
+  static final RegExp _credentialHeader = RegExp(
+    r'(?:^|[?&;\s])(?:token|auth|password|secret|api[_-]?key|authorization)\s*[:=]\s*\S',
     caseSensitive: false,
   );
-  static final RegExp _cookieAssignment = RegExp(
-    r'''\b(?:(?:set-)?cookie["']?\s*:|(?:__(?:host|secure|http)-[^\s:=;"']+|cf_clearance|__cf_bm|__cfduid|phpsessid|jsessionid|session_?id|sid|csrftoken)["']?\s*[:=])\s*\S''',
+  // Scan each left-hand token independently, including inside quoted JSON.
+  static final _assignment = RegExp(
+    r'''(?<![a-zA-Z0-9_.!#$%*+^`|~-])([a-zA-Z0-9_.!#$%*+^`|~-]+)["']?\s*([=:])\s*''',
+  );
+  // Stop at the next assignment delimiter rather than rescanning the
+  // entire remainder for each token in a long chain of assignments.
+  static final _assignedValue = RegExp(r'''["']?([^;"'\s&,:=]+|[:=])''');
+  static final _placeholder = RegExp(r'^\$?\{[^{}]*\}$');
+  static final _escapedAscii = RegExp(r'%([0-7][a-fA-F0-9])');
+  static String _decodeAscii(String text) => !text.contains('%') ? text :
+      text.replaceAllMapped(_escapedAscii, (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
+
+  static final _attribute = RegExp(
+    r''';\s*(?:(path|domain|samesite|max-age|expires)\s*=|(secure|httponly)(?=\s*(?:;|$|["',])))''',
     caseSensitive: false,
   );
+
+  static bool _hasCookieAssignment(String text) {
+    var custom = false;
+    for (final match in _assignment.allMatches(text)) {
+      final assigned = _assignedValue.matchAsPrefix(text, match.end);
+      final value = assigned?[1];
+      if (value == null) continue;
+      if (_placeholder.hasMatch(_decodeAscii(value))) {
+        final end = assigned!.end;
+        if (end == text.length || text[end] != '=' && text[end] != ':') continue;
+      }
+      final key = match[1]!;
+      if (isCookieName(key)) return true;
+      if (match[2] == '=' && !const {
+        'path', 'domain', 'samesite', 'max-age', 'expires',
+      }.contains(key.toLowerCase())) {
+        custom = true;
+      }
+    }
+    if (!custom) return false;
+    final attributes = <String>{};
+    for (final match in _attribute.allMatches(text)) {
+      attributes.add((match[1] ?? match[2]!).toLowerCase());
+      if (attributes.length >= 2) return true;
+    }
+    return false;
+  }
+
   // Some extension fields contain JSON-encoded header records or tuples.
   static final RegExp _quotedCookie = RegExp(
     r'''(?:^|[\[{:,])\s*["']([a-zA-Z0-9_.% -]{1,128})["'](?=\s*[,}\]:])''',
   );
   static final RegExp _credentialAssignment = RegExp(
-    r'''["'](?:authorization|cookie|password|passwd|secret|client[_-]?secret|access[_-]?token|token|api[_-]?key)["']\s*:\s*["']?[^"'\s,}]''',
+    r'''["'](?:authorization|password|passwd|secret|client[_-]?secret|access[_-]?token|token|api[_-]?key)["']\s*:\s*["']?[^"'\s,}]''',
     caseSensitive: false,
   );
   static final RegExp _dangerousValue = RegExp(
@@ -301,8 +341,7 @@ abstract final class StreamRuleSafety {
 
   static bool isCookieName(String value) {
     if (value.length > 512) return _cookiePrefix.hasMatch(value.trimLeft());
-    final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),
-        (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
+    final decoded = _decodeAscii(value);
     // Reserved prefixes identify cookies even with an unknown suffix.
     final name = decoded.trim();
     final bare = name.replaceFirst(_cookiePrefix, '');
@@ -494,12 +533,10 @@ abstract final class StreamRuleSafety {
   );
 
   static bool containsSecretValue(String value, {bool headerContext = false, bool displayField = false}) {
-    if (isCookieName(value) || _cookieAssignment.hasMatch(value)) return true;
     if (displayField && !headerContext && _authTerms.hasMatch(value)) return false;
     if (value.contains('%')) {
       // Match escaped ASCII keys even when the rest contains a literal percent.
-      final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),
-          (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
+      final decoded = _decodeAscii(value);
       if (_matchesSecret(decoded)) return true;
     }
     return _matchesSecret(value);
@@ -507,14 +544,15 @@ abstract final class StreamRuleSafety {
 
   static bool _matchesSecret(String value) {
     if (_quotedCookie.allMatches(value).any((m) => isCookieName(m[1]!))) return true;
-    if (_cookieAssignment.hasMatch(value) || _privateKey.hasMatch(value) ||
+    if ((!value.contains('=') && !value.contains(':') && isCookieName(value)) ||
+        _hasCookieAssignment(value) || _privateKey.hasMatch(value) ||
         _credentialAssignment.hasMatch(value) ||
         _jwt.hasMatch(value) ||
         _userInfoUrl.hasMatch(value) ||
         _sensitiveQuery.hasMatch(value)) {
       return true;
     }
-    if (_headerBearer.hasMatch(value) || _cookieLikeHeader.hasMatch(value)) {
+    if (_headerBearer.hasMatch(value) || _credentialHeader.hasMatch(value)) {
       return true;
     }
     return false;

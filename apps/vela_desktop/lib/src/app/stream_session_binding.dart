@@ -1334,28 +1334,28 @@ final class StreamSessionBinding {
     final business = result.businessFailures.toSet();
     if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);
     final page = depth == null ? '' : '（已跟进 $depth 层嵌套页）';
-    final shards = result.shardFailures;
-    if (shards.contains(StreamOpenShardFailure.outputTimeout)) return '播放器输出超时，请重试';
-    if (shards.contains(StreamOpenShardFailure.outputInvalid)) return '播放器输出异常，请重试或换源';
-    if (shards.contains(StreamOpenShardFailure.unloadBarrierFailed)) return '播放器卸载失败，请重试';
-    if (shards.contains(StreamOpenShardFailure.leaseTransport)) {
+    final failure = result.primaryFailure;
+    if (failure == StreamOpenShardFailure.outputTimeout) return '播放器输出超时，请重试';
+    if (failure == StreamOpenShardFailure.outputInvalid) return '播放器输出异常，请重试或换源';
+    if (failure == StreamOpenShardFailure.unloadBarrierFailed) return '播放器卸载失败，请重试';
+    if (failure == StreamOpenShardFailure.leaseTransport) {
       return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
     }
-    if (shards.contains(StreamOpenShardFailure.challengeRequired)) {
+    if (failure == StreamOpenShardFailure.challengeRequired) {
       return '站点需要人机验证$page，请手动选源完成验证或切换其他来源';
     }
-    if (shards.contains(StreamOpenShardFailure.siteBlocked)) return '站点拦截访问（403/503）$page，请切换其他来源';
-    if (shards.contains(StreamOpenShardFailure.totalTimeout)) return depth == null ? '在线播放准备超时，请重试' : '在线播放准备超时（$hint），请重试';
-    if (shards.contains(StreamOpenShardFailure.resolveTimeout)) {
+    if (failure == StreamOpenShardFailure.siteBlocked) return '站点拦截访问（403/503）$page，请切换其他来源';
+    if (failure == StreamOpenShardFailure.totalTimeout) return depth == null ? '在线播放准备超时，请重试' : '在线播放准备超时（$hint），请重试';
+    if (failure == StreamOpenShardFailure.resolveTimeout) {
       final reason = hint == null || hint.isEmpty ? '嗅探超时' : hint;
       return '在线播放准备超时（$reason），请重试';
     }
-    if (shards.contains(StreamOpenShardFailure.resolveTransport)) {
+    if (failure == StreamOpenShardFailure.resolveTransport) {
       return hint == null || hint.isEmpty ? '媒体解析失败，请重试或换源' : '在线播放地址解析失败（$hint），请重试';
     }
-    if (shards.contains(StreamOpenShardFailure.probeTimeout)) return '目录查询超时$page，请重试或换源';
-    if (shards.contains(StreamOpenShardFailure.probeTransport)) return '搜索请求失败$page，来源暂时不可用';
-    if (shards.isNotEmpty) return '在线播放失败$page，请重试或换源';
+    if (failure == StreamOpenShardFailure.probeTimeout) return '目录查询超时$page，请重试或换源';
+    if (failure == StreamOpenShardFailure.probeTransport) return '搜索请求失败$page，来源暂时不可用';
+    if (failure != null) return '在线播放失败$page，请重试或换源';
     if (!business.contains(StreamOpenBusinessFailure.unavailable) &&
         !business.contains(StreamOpenBusinessFailure.rejected)) {
       if (business.contains(StreamOpenBusinessFailure.wrongSeason) && !business.contains(StreamOpenBusinessFailure.wrongEpisode)) {

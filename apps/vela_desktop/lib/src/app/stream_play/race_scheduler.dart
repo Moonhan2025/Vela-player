@@ -290,7 +290,9 @@ final class _OpenState {
       final diagnostic = capture?.diagnosticCode;
       if (capture != null && diagnostic != null) {
         b.sniffCode = diagnostic;
-        control.recordFailureHint(_resolutionFailureHint(capture.status!, diagnosticCode: diagnostic));
+        control.recordProbeFailure(result.shardFailure ?? StreamOpenShardFailure.probeTransport,
+            diagnostic, _resolutionFailureHint(capture.status!, diagnosticCode: diagnostic),
+            _iframeDepth(diagnostic));
       }
       probes.report(b, false, diagnostic ?? result.businessFailure?.name ?? result.shardFailure?.name);
     }
@@ -501,7 +503,11 @@ final class _OpenState {
     b.retry = false;
     b.resolution = control;
     control.registerClose(() async {
-      if (control.timedOut) probes.report(b, false, 'resolveTimeout');
+      if (control.timedOut) {
+        final code = control.timeoutRoad?.code ?? control.accessFailure?.name ?? 'resolveTimeout';
+        b.sniffCode = code;
+        probes.report(b, false, code);
+      }
       probes.cancel(b);
       final lease = b.ownership;
       if (lease != null && !lease.transferred) await lease.release();

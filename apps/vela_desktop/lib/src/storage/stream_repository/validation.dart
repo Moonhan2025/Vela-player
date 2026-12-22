@@ -336,7 +336,7 @@ bool _streamIsDangerousKey(List<String> tokens, String joined) {
 final RegExp _streamSensitiveQuery = RegExp(
   r'[?&](?:token|access_token|refresh_token|id_token|api_?key|apikey|'
   r'password|passwd|secret|client_secret|signature|sig|auth|authorization|'
-  r'cookie|session|sessionid|expires|expire|exp|x-amz-signature|'
+  r'expires|expire|exp|x-amz-signature|'
   r'x-amz-credential|x-amz-security-token|x-oss-signature|'
   r'x-oss-credential|x-oss-security-token|ossaccesskeyid|awsaccesskeyid|'
   r'key-pair-id|policy)(?:=[^&#\s]*)?(?=[&#]|$)',
@@ -354,9 +354,9 @@ final RegExp _streamBearer = RegExp(
   r'^\s*(?:bearer|basic)\s+\S{4,}',
   caseSensitive: false,
 );
-final RegExp _streamCookieLike = RegExp(
-  r'(?:^|;\s*)(?:cookie|session(?:id)?|token|auth|authorization|password|'
-  r'passwd|secret|sid|csrftoken)\s*=',
+final RegExp _streamCredentialLike = RegExp(
+  r'(?:^|;\s*)(?:token|auth|authorization|password|'
+  r'passwd|secret)\s*=',
   caseSensitive: false,
 );
 final RegExp _streamDangerousValue = RegExp(
@@ -370,7 +370,7 @@ void _streamRejectUnsafeString(String value, {required bool template}) {
       _streamJwt.hasMatch(value) ||
       _streamUserInfoUrl.hasMatch(value) ||
       _streamBearer.hasMatch(value) ||
-      _streamCookieLike.hasMatch(value)) {
+      _streamCredentialLike.hasMatch(value)) {
     throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
   }
   if (_streamSensitiveQuery.hasMatch(value) ||

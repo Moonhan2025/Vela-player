@@ -250,6 +250,33 @@ final class StreamFetchResponse {
   );
   String get text => decodeText(bodyBytes, headers['content-type'] ?? headers['Content-Type']);
 
+  // Drop only a valid prefix of one incomplete final scalar. A malformed
+  // continuation, overlong sequence or surrogate must still fail strict UTF-8.
+  static Uint8List _completeUtf8Prefix(Uint8List bytes) {
+    final n = bytes.length;
+    if (n == 0 || bytes.last < 0x80) return bytes;
+    var i = n - 1;
+    while (i > 0 && n - i < 4 && (bytes[i] & 0xc0) == 0x80) {
+      i--;
+    }
+    final lead = bytes[i];
+    final width = switch (lead) {
+      >= 0xc2 && <= 0xdf => 2,
+      >= 0xe0 && <= 0xef => 3,
+      >= 0xf0 && <= 0xf4 => 4,
+      _ => 0,
+    };
+    if (n - i >= width) return bytes;
+    if (n - i >= 2) {
+      final second = bytes[i + 1];
+      if (lead == 0xe0 && second < 0xa0 || lead == 0xed && second >= 0xa0 ||
+          lead == 0xf0 && second < 0x90 || lead == 0xf4 && second >= 0x90) {
+        return bytes;
+      }
+    }
+    return Uint8List.sublistView(bytes, 0, i);
+  }
+
   static String decodeText(Uint8List bodyBytes, String? contentType, {bool partial = false}) {
     final prefix = String.fromCharCodes(
       bodyBytes,
@@ -264,6 +291,9 @@ final class StreamFetchResponse {
         (_charset.firstMatch(contentType ?? '') ?? _charset.firstMatch(meta ?? ''))
             ?.group(1)
             ?.toLowerCase();
+    if (charset == 'utf-8' || charset == 'utf8') {
+      return utf8.decode(bodyBytes, allowMalformed: true);
+    }
     final big5 = const {'big5', 'big-5', 'big5-hkscs', 'cp950'}.contains(charset);
     if (big5 || const {
       'gb2312',
@@ -276,7 +306,7 @@ final class StreamFetchResponse {
       if (decoded != null) return decoded;
     }
     try {
-      return utf8.decode(bodyBytes);
+      return utf8.decode(partial && charset == null ? _completeUtf8Prefix(bodyBytes) : bodyBytes);
     } on FormatException {
       return tryDecodeGbk(bodyBytes, partial: partial) ??
           utf8.decode(bodyBytes, allowMalformed: true);

@@ -296,6 +296,7 @@ struct WebViewSnifferHost::Impl {
     bool media_script_in_flight = false;
     bool challenge_script_in_flight = false;
     bool challenge_sample_clear = false;
+    bool challenge_resample_pending = false;
     bool page_script_in_flight = false;
     bool play_prompt_in_flight = false;
     bool play_prompt_attempted = false;
@@ -408,6 +409,7 @@ struct WebViewSnifferHost::Impl {
       ICoreWebView2NavigationCompletedEventArgs* args, bool main_document);
   bool IsSelectedPlayer(Session* session, UINT64 id);
   void BindPlayers(Session* session);
+  bool CanFailNavigation(Session* s, UINT64 id, bool main_document);
   bool FinishNavigationFailure(Session* s, UINT64 id, bool main_document,
                                COREWEBVIEW2_WEB_ERROR_STATUS error);
   Session* FindPayload(const vela_sniffer::PostedPayload& payload, const std::string& id) const;

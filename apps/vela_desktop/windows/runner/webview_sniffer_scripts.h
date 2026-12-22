@@ -179,12 +179,16 @@ inline const std::wstring kChallengeScript =
 inline const std::wstring kManualChallengeScript = LR"JS(
 (function() {
   let remaining = 16384;
-  function blocked(doc, depth) {
+  function hasChallengeInDoc(doc, depth = 0) {
+    const text = ((doc.title||'').slice(0,4096) + ' ' + (doc.body?.innerText || '').slice(0,4096))
+        .replace(/\/cdn-cgi\/challenge-platform\/scripts\/jsd\//gi, ' ');
+    if (/checking your browser|verify you are human|human verification|attention required|just a moment|captcha|cf-chl|challenge-platform|h-captcha|请完成验证|請完成驗證|人机验证|人機驗證|安全验证|安全驗證|访问验证|訪問驗證/i.test(text) ||
+        /sorry, you have been blocked|you are unable to access|error 1020/i.test(text)) return true;
     const walker = doc.createTreeWalker(doc, NodeFilter.SHOW_ELEMENT);
     for (let e; (e = walker.nextNode());) {
       if (--remaining < 0) return true;
       const frame = e.localName === 'iframe' || e.localName === 'frame';
-      if (!frame && !e.matches('form,[id],[class],[data-sitekey],[name],[aria-label]')) continue;
+      if (!frame && !e.matches('form,[id],[class],[data-sitekey],[name],[aria-label],[title],[action]')) continue;
       if (!e.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
       const rect = e.getBoundingClientRect();
       if (!rect.width || !rect.height || (frame && (!e.clientWidth || !e.clientHeight))) continue;
@@ -195,14 +199,11 @@ inline const std::wstring kManualChallengeScript = LR"JS(
       if (!frame) continue;
       let child;
       try { child = e.contentDocument; } catch (_) { continue; }
-      if (child && (depth >= 4 || child.readyState === 'loading' || blocked(child, depth+1))) return true;
+      if (child && (depth >= 4 || child.readyState === 'loading' || hasChallengeInDoc(child, depth+1))) return true;
     }
-    const text = (doc.title||'') + ' ' + (doc.body?.innerText || '').slice(0,4096);
-    return /checking your browser|verify you are human|just a moment|captcha|请完成验证|請完成驗證|人机验证|人機驗證|安全验证|安全驗證/i.test(text);
+    return false;
   }
-  const title = (document.title||'').slice(0,4096);
-  return (blocked(document,0) ? 'B' : '0') + '\n' + title + '\n' +
-      (document.body?.innerText || '').slice(0,4096);
+  return hasChallengeInDoc(document) ? 'B\n' : '0\n';
 })()
 )JS";
 
