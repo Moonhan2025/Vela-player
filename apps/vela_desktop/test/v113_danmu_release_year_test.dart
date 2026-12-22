@@ -5,6 +5,30 @@ void main() {
   const name = '别当欧尼酱了！';
   const old = '$name(2022)【TV动画】from dandan';
   const exact = '$name(2023)【TV动画】from renren';
+  for (final style in ['EP ', 'Episode ', '第#回', '第#话', '第#集', '0']) {
+    test('B03 generic $style cannot prove release', () async {
+      String label(int n) => style.contains('#') ? style.replaceFirst('#', '$n') : '$style$n';
+      final hit = await probe([exact, old], title: name, year: 2023,
+          headings: {1: label, 2: label});
+      expect(hit?.bangumiTitle, exact);
+    });
+  }
+  test('B03 punctuation distinguishes named seasons', () async {
+    const current = '轻音少女!!(2023)【TV动画】from renren';
+    final hit = await probe([current, '轻音少女!(2022)【TV动画】from dandan'],
+        title: '轻音少女!!', year: 2023);
+    expect(hit?.bangumiTitle, current);
+  });
+  test('B202 independent winter proof tolerates only missing information', () async {
+    final shows = [exact, old, exact.replaceFirst('renren', 'animeko')];
+    for (final mode in ['generic', 'conflict', 'length', 'secondary']) {
+      final hit = await probe(shows, title: name, year: 2023,
+          secondaryOnly: mode == 'secondary',
+          lengths: {if (mode == 'length') 1: 4},
+          headings: {1: (n) => mode == 'conflict' && n == 1 ? '第1集 异篇' : '第$n集'});
+      expect(hit?.bangumiTitle, mode == 'generic' ? old : isNot(old), reason: mode);
+    }
+  });
   test('complete winter release keeps original year and first probe', () async {
     final calls = <int>[];
     final result = await probe([exact, old], title: name, year: 2023, calls: calls);

@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../quality/network_settings.dart';
 import '../../../media/stream_cover_cache.dart';
 import '../../../media/bangumi_search_client.dart' show mergeSearchResults;
+import '../stream_discovery_binding.dart' show DiscoverySeriesMembers;
 import 'models.dart';
 import 'view.dart';
 
@@ -32,6 +33,11 @@ class SectionState {
   int generation = 0;
   Completer<void>? graphAbort;
   Map<int, int> timeline = const {};
+  Set<int> rejectedIds = const {};
+  void clearSeries() {
+    timeline = const {};
+    rejectedIds = const {};
+  }
 
   void cancelSeries() {
     generation++;
@@ -182,7 +188,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     final normalizedQuery = (query ?? state.query).trim();
     if (section == StreamDiscoverySection.search) state.query = normalizedQuery;
     if (reset) {
-      state.timeline = const {};
+      state.clearSeries();
       state.items = <BangumiSubjectCandidate>[];
       state.calendarDays = <StreamDiscoveryCalendarDay>[];
       state.nextPage = 0;
@@ -277,7 +283,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
         );
       }
       if (request.section == StreamDiscoverySection.search) {
-        if (!more) state.timeline = const {};
+        if (!more) state.clearSeries();
         state.items = mergeSearchResults(state.items);
       }
       state.nextPage = request.page + 1;
@@ -324,8 +330,9 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     try {
       final series = await load(token.future);
       if (!mounted || token.isCompleted || state.generation != generation ||
-          revision != _revision || state.query != request.query || series.length < 2) { return; }
+          revision != _revision || state.query != request.query || series.isEmpty) { return; }
       setState(() {
+        state.rejectedIds = series is DiscoverySeriesMembers ? series.rejectedIds : const {};
         state.timeline = {for (var i = 0; i < series.length; i++) series[i].id: i};
         state.items = mergeSearchResults([...state.items, ...series]);
       });

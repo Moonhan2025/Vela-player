@@ -34,6 +34,8 @@ typedef BangumiSeriesNode = ({
 typedef BangumiSeriesGraph = ({
   int rootId,
   List<BangumiSeriesNode> nodes,
+  Set<int> rejectedIds,
+  Map<int, Set<int>> prequels,
   bool complete,
   bool truncated,
   DateTime fetchedAt,
@@ -115,6 +117,8 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
   final nodes = <int, BangumiSeriesNode>{};
   // Bound rejection evidence too. Overflow disables new heat-only admissions.
   final rejected = <int>{};
+  // Keep directed evidence independently of the shortest display path.
+  final prequels = <int, Set<int>>{};
   var rejectOverflow = false;
   var complete = true;
   var truncated = false;
@@ -178,6 +182,14 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
             }
             continue;
           }
+          if (via == BangumiSeriesRelation.prequel) {
+            final ids = prequels.putIfAbsent(layer[i + j].subject.id, () => <int>{});
+            if (ids.length >= maxNodes) {
+              truncated = true;
+              break;
+            }
+            ids.add(id);
+          }
           final item = parse(row);
           if (item != null) admit(item, depth + 1, layer[i + j].subject.id, via);
           if (truncated) break;
@@ -200,6 +212,9 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
   if (cancelled()) return null;
   return (
     rootId: root.id,
+    rejectedIds: Set<int>.unmodifiable(rejected),
+    prequels: Map<int, Set<int>>.unmodifiable(prequels.map((id, ids) =>
+        MapEntry(id, Set<int>.unmodifiable(ids)))),
     nodes: List<BangumiSeriesNode>.unmodifiable(nodes.values.toList()..sort(_timeline)),
     complete: complete && !truncated,
     truncated: truncated,

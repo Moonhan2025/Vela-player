@@ -7,8 +7,9 @@ import '../work_detail_view.dart';
 /// Only the catalogue alignment may translate cumulative episode numbers.
 List<WorkSeasonViewData> applyStreamEpisodeStills(
   List<WorkSeasonViewData> seasons,
-  Map<int, String>? stills,
-) {
+  Map<int, String>? stills, {
+  int? targetSeason,
+}) {
   if (stills == null || stills.isEmpty) return seasons;
   var changed = false;
   final mappedSeasons = <WorkSeasonViewData>[];
@@ -18,6 +19,8 @@ List<WorkSeasonViewData> applyStreamEpisodeStills(
     for (final chapter in season.chapters) {
       String? stillUrl;
       if (chapter.kind == WorkChapterKind.main &&
+          (targetSeason == null || chapter.seasonNumber == null ||
+              chapter.seasonNumber == targetSeason) &&
           !chapter.chapterKey.startsWith('local:')) {
         final number = chapter.seasonEpisodeNumber ?? chapter.episodeNumber;
         if (number != null && number > 0) stillUrl = stills[number];

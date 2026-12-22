@@ -98,7 +98,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     unawaited(_loadGraph(subject, workGeneration, false));
   }
 
+  (int, int)? _graphOwner;
+
   void cancelGraph() {
+    if (_graphOwner == (activeSubject?.id, workGeneration)) {
+      clearRelatedLoading(workGeneration);
+    }
+    _graphOwner = null;
     _graphAbort?.complete();
     _graphAbort = null;
     seriesQueries = const [];
@@ -107,6 +113,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   Future<void> _loadGraph(BangumiSubjectCandidate subject, int generation, bool refresh) async {
     cancelGraph();
     if (subject.id <= 0) return;
+    _graphOwner = (subject.id, generation);
     final token = _graphAbort = Completer<void>();
     final groups = <String, List<BangumiSubjectCandidate>>{};
     if (workModel != null) {
@@ -123,7 +130,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       } else {
         for (final label in ['主线','番外与衍生','其他演绎','同一世界观']) {
           for (final node in graph.nodes) {
-            if (node.subject.id == subject.id) continue;
+            if (node.subject.id == subject.id || graph.rejectedIds.contains(node.subject.id)) continue;
             final group = switch (node.relation) {
               BangumiSeriesRelation.sideStory || BangumiSeriesRelation.spinOff => '番外与衍生',
               BangumiSeriesRelation.sharedWorld => '同一世界观',
@@ -147,7 +154,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     if (result == null || token.isCompleted) return;
     try {
       final offline = await BangumiDataFallbackClient.shared.offlineSubjects();
-      if (!mounted || token.isCompleted || generation != workGeneration) return;
+      if (!mounted || token.isCompleted || generation != workGeneration ||
+          activeSubject?.id != subject.id) { return; }
       final current = offline[subject.id];
       seriesQueries = [
         ?current?.name, ?current?.nameCn, ...?current?.aliases,
@@ -300,7 +308,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     WorkDetailViewModel model,
     Map<int, String> stills,
   ) {
-    final mapped = applyStreamEpisodeStills(model.seasons, stills);
+    final mapped = applyStreamEpisodeStills(model.seasons, stills,
+        targetSeason: activeSubject == null ? null : streamSubjectSeason(activeSubject!, activeSubjectDetail));
     if (identical(mapped, model.seasons)) return model;
     return model.withSeasons(mapped);
   }

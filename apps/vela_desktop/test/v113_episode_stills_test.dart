@@ -27,6 +27,38 @@ void main() {
     data = BangumiDataFallbackClient(cache: file);
   });
   tearDown(() => dir.deleteSync(recursive:true));
+  for (final mode in ['reverse', 'mixed', 'wrongEpisode', 'reuse']) {
+    test('B10 B205 still projection $mode', () async {
+      var calls = 0;
+      final client = HttpBangumiSearchClient(fallback: data, client: MockClient((r) async {
+        calls++;
+        return reply({'mappings': {'mal_id':290}, 'episodes': {
+          for (var n = 1; n <= 3; n++)
+            (mode == 'reverse' ? 12 + n : n).toString(): {
+              'image': 'https://images.example/$n',
+              'seasonNumber': mode == 'mixed' && n == 2 ? 3 : 2,
+              'episodeNumber': mode == 'reverse' ? 4 - n :
+                  mode == 'wrongEpisode' && n == 2 ? 9 : n,
+              if (mode != 'reverse') 'airDate': '2026-01-0$n',
+            },
+        }});
+      }));
+      if (mode == 'reuse') await client.fetchEpisodeStills(2, episodeCount: 3);
+      for (final dates in [true, false]) {
+        final rows = await client.fetchEpisodeStills(2, seasonNumber: 2,
+            episodeCount: 3, catalogComplete: true, airDates: {
+              for (var n = 1; n <= 3; n++) n: dates ? DateTime.utc(2026, 1, n) : null,
+            });
+        if (mode == 'reverse') {
+          expect(rows, isEmpty);
+        } else {
+          expect(rows[1], isNotNull);
+          expect(rows[2], mode == 'reuse' ? isNotNull : isNull);
+        }
+      }
+      if (mode == 'reuse') expect(calls, 1);
+    });
+  }
 
   test('strict resize only, query and fragment survive', () {
     final uri = Uri.parse('$image?v=1#x');

@@ -5,6 +5,8 @@ import 'danmu_api_transport.dart';
 import 'danmu_request_policy.dart';
 import 'danmu_search_terms.dart';
 
+typedef DanmuCatalogue = ({List<DanmuEpisodeInfo> rows, String type});
+
 class DanmuSearchService {
   DanmuSearchService(this._servers, this._transport, this._policy);
 
@@ -183,7 +185,7 @@ class DanmuSearchService {
     required Duration episodeDeadline,
     List<DanmuServer>? targets,
     bool Function()? isActive,
-    Map<(String, String), List<DanmuEpisodeInfo>>? episodeCache,
+    Map<(String, String), DanmuCatalogue>? episodeCache,
   }) async {
     bool active() => _policy.isCurrent(generation) && (isActive?.call() ?? true);
     if (!active()) {
@@ -363,7 +365,9 @@ class DanmuSearchService {
           if (!DanmuSearchTerms.matchesFilm(
             anime.animeTitle, identities, year: movieYear, aliases: anime.aliases,
             typeDescription: anime.typeDescription,
-            requireTag: requireMovieTag || anime.episodeCount > 1,
+            // An untyped exact search hit may acquire proof in the detail.
+            requireTag: anime.typeDescription.isNotEmpty &&
+                (requireMovieTag || anime.episodeCount > 1),
           )) {
             continue;
           }
@@ -449,7 +453,7 @@ class DanmuSearchService {
           }).toList(growable: false);
     // A catalogue flood must not start unlimited requests. Never infer an
     // absolute episode offset using only a truncated set of predecessors.
-    final cache = episodeCache ?? <(String, String), List<DanmuEpisodeInfo>>{};
+    final cache = episodeCache ?? <(String, String), DanmuCatalogue>{};
     final pool = <({DanmuServer server, DanmuAnimeSearchResult anime})>[];
     var available = 12 - cache.length;
     // A flooded local catalogue can lose its preferred feed before scoring.
@@ -514,6 +518,22 @@ class DanmuSearchService {
 
     final episodeTimeouts = <String>{};
     final episodesPerAnime = List.generate(pool.length, (_) => const <DanmuEpisodeInfo>[]);
+    final types = List.filled(pool.length, '');
+    void accept(int i, DanmuCatalogue catalogue) {
+      final hit = pool[i].anime;
+      final detail = catalogue.type;
+      if (singleMovie) {
+        if (DanmuSearchTerms.incompatibleFilmType(detail)) return;
+        final type = DanmuSearchTerms.filmType(detail) ? detail : hit.typeDescription;
+        if (!DanmuSearchTerms.matchesFilm(hit.animeTitle, identities,
+            year: movieYear, aliases: hit.aliases, typeDescription: type,
+            requireTag: requireMovieTag || hit.episodeCount > 1)) { return; }
+        types[i] = type;
+      } else if (DanmuSearchTerms.nonTv(hit.animeTitle, detail)) {
+        return;
+      }
+      episodesPerAnime[i] = catalogue.rows;
+    }
     var nextIndex = 0;
     Future<void> loadEpisodes() async {
       while (active() && nextIndex < pool.length) {
@@ -522,9 +542,10 @@ class DanmuSearchService {
         final key = (entry.server.url, entry.anime.bangumiId);
         final cached = cache[key];
         if (cached != null) {
-          episodesPerAnime[i] = cached;
+          accept(i, cached);
           continue;
         }
+        var type = '';
         final budget =
             _policy.remainingBudget(startedAt, episodeDeadline, _policy.episodeRequestTimeout);
         if (budget <= Duration.zero) return;
@@ -536,6 +557,7 @@ class DanmuSearchService {
             entry.server,
             entry.anime.bangumiId,
             expectedTitle: entry.anime.animeTitle,
+            onCatalogueType: (value) => type = value,
             cancelled: run?.cancelled,
             timeout: timeout,
           ),
@@ -543,7 +565,7 @@ class DanmuSearchService {
           run: run,
         );
         if (outcome.value case final episodes?) {
-          episodesPerAnime[i] = cache[key] = episodes;
+          accept(i, cache[key] = (rows: episodes, type: type));
         }
       }
     }
@@ -713,7 +735,7 @@ class DanmuSearchService {
       if (singleMovie) {
         final hit = pool[i].anime;
         final tagged = DanmuSearchTerms.movieTag.hasMatch(hit.animeTitle) ||
-            DanmuSearchTerms.filmType(hit.typeDescription);
+            DanmuSearchTerms.filmType(types[i]);
         final ep = selectFeatureEpisode(episodes,
           catalogueTitle: hit.animeTitle,
           matchTitles: identities,
@@ -728,7 +750,7 @@ class DanmuSearchService {
           episodeId: ep.episodeId,
           providerEpisodeNumber: ep.parsedEpisodeNumber,
           provider: hit.source,
-          typeDescription: hit.typeDescription,
+          typeDescription: types[i],
           verifiedFeature: tagged,
           posterHintUrl: hit.posterHintUrl,
           label: '${hit.animeTitle} · ${ep.episodeTitle}',

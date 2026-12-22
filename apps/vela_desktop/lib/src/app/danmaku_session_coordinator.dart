@@ -1714,6 +1714,11 @@ class DanmakuSessionCoordinator {
     MediaDisplayInfo? info,
   ) {
     final online = isOnline(item);
+    final counts = [
+      int.tryParse(item.metadata['subjectEpisodeCount'] ?? ''),
+      int.tryParse(item.metadata['mainEpisodeCount'] ?? ''),
+    ].nonNulls.where((n) => n > 0);
+    final count = !online || counts.isEmpty ? null : counts.reduce((a, b) => a > b ? a : b);
     final verified = _extraTitlesFromDisplayInfo(info);
     final names = <String>{
       if (online && identity != null) identity.series.title.trim(),
@@ -1766,8 +1771,8 @@ class DanmakuSessionCoordinator {
       online: online,
       isMovie: online && item.metadata['isMovie'] == 'true',
       isSpecial: online && item.metadata['isSpecial'] == 'true',
-      singleFeature: online && item.metadata['singleFeature'] == 'true',
-      mainEpisodeCount: online ? int.tryParse(item.metadata['mainEpisodeCount'] ?? '') : null,
+      singleFeature: count == 1 && item.metadata['singleFeature'] == 'true',
+      mainEpisodeCount: count,
       nonMain:
           item.metadata['nonMain'] == 'true' ||
           RegExp(r'^sp[_-]', caseSensitive: false).hasMatch(identity?.episodeKey ?? '') ||
@@ -2319,6 +2324,11 @@ class DanmakuSessionCoordinator {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
+        if (usePreload && matched?.promotion != null && measurement.isCompleted) {
+          final seconds = await measurement.future;
+          matched = await DanmuMatchService.recheckPromotion(matched!, seconds,
+              () => current() && execution.active && pipeline.matchesFence(fence));
+        }
         if (unknownFeature && (matched == null || matched.comments.isEmpty) &&
             !execution.rateLimited && current() && pipeline.matchesFence(fence) &&
             remaining() > Duration.zero && bindingStore.get(bindingKey)?.isManual != true) {

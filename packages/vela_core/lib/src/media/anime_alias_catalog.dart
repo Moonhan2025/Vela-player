@@ -76,7 +76,7 @@ abstract final class AnimeAliasCatalog {
 
   static final _movie = RegExp(r'剧场版|劇場版|电影版|電影版|(?<![a-z])(?:the\s+)?movie(?![a-z])', caseSensitive: false);
   static final _boundary = RegExp(
-    r'^(?:[^a-zA-Z\u3400-\u9fff]|第|不会梦到|最终季|最終季|season\s*\d|s\d)',
+    r'^(?:[^a-zA-Z\u3400-\u9fff]|第\s*[\d零〇一二三四五六七八九十百]+\s*[季期部话話集]|不会梦到|最终季|最終季|season\s*\d|s\d)',
     caseSensitive: false,
   );
   static final _second = RegExp(

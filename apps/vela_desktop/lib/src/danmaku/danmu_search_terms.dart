@@ -240,6 +240,29 @@ abstract final class DanmuSearchTerms {
   static bool dubbed(String raw) => _dub.hasMatch(
       DanmakuTextConverter.convert(raw, DanmakuScriptMode.toSimplified));
 
+  // Capture version identity before presentation tags and punctuation disappear.
+  static final _version = RegExp(
+    r'(?:国语|国配|中配|中文配音|普通话|粤语|粤配|日语|英语|台配|无修|导演剪辑|'
+    r'加长|未删减|重制|修复|(?<![a-z])(?:bd|dvd|blu-ray)(?![a-z]))(?:版)?',
+    caseSensitive: false,
+  );
+
+  static String versionIdentity(String raw) {
+    final text = DanmakuTextConverter.convert(normalizeWidth(raw),
+        DanmakuScriptMode.toSimplified).toLowerCase();
+    final tags = _version.allMatches(text).map((m) => m[0]!).toList()..sort();
+    final season = AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(text));
+    return '$season|$tags';
+  }
+
+  static String episodeBody(String label) {
+    final text = normalizeWidth(label).trim()
+        .replaceFirst(RegExp(r'^【[^】]+】\s*'), '')
+        .replaceFirst(RegExp(r'^(?:第\s*\d+\s*[集话話回]|(?:episode|ep?)?\s*\d+)\s*',
+            caseSensitive: false), '').trim();
+    return RegExp(r'[\p{L}]', unicode: true).hasMatch(text) ? text : '';
+  }
+
   static final _namedEdition = RegExp(
     r'最终季|完结篇|[前后上下]篇|\[\s*re\s*\]|续篇|続編',
     caseSensitive: false,
@@ -281,7 +304,7 @@ abstract final class DanmuSearchTerms {
 
   static final _featureExtra = RegExp(
     r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
-    r'音频解说|音頻解說|副音轨|副音軌|评论音轨|評論音軌|'
+    r'番外|音频解说|音頻解說|音轨|音軌|纯音频|純音頻|'
     r'(?<![a-z0-9])(?:pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
     r'opening|ending|mv|sp|ova|oad|recap)\d*(?![a-z0-9])',
     caseSensitive: false,

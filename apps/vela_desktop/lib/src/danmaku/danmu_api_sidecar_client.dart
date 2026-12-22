@@ -170,6 +170,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   late final _match = DanmuMatchService(
     _servers, _transport, _policy, _search,
     preferDandan: _canPreferDandan,
+    managedEndpoint: () => _servers.first.url,
     sessionId: () => sidecarSessionId,
   );
 

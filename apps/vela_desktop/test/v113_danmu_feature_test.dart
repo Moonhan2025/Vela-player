@@ -16,6 +16,26 @@ void main() {
       isMovie: verified, online: true, singleFeature: true, nonMain: true,
       mainEpisodeCount: count, complete: true, isSpecial: special,
     ).withBudget(const Duration(seconds: 5)));
+  for (final tag in ['番外', '原声音轨', '音轨', '纯音频']) {
+    test('B06 raw exclusion $tag wins over positive markers', () async {
+      expect(await movie(['PV', 'CM', '特典', '正片 · $tag']), isNull);
+      expect((await movie(['正片', tag]))?.episodeId, 101);
+    });
+  }
+  for (final type in ['TV动画', 'OVA', 'SP', '真人', '电影']) {
+    test('B07 catalogue type $type survives matching and supplement cache', () async {
+      final hit = await probe([raw, '$name(2018) from animeko'], title: name,
+          type: type == '电影' ? '' : '剧场版', details: {1: type, 2: 'TV动画'},
+          seconds: 5406, episode: 1, film: ['第1话'],
+          context: DanmuSearchContext([name], year: 2018, isMovie: true));
+      if (type == '电影') {
+        expect(hit?.episodeId, 101);
+        expect(await hit?.fetchSupplement?.call(), isNull);
+      } else {
+        expect(hit, isNull);
+      }
+    });
+  }
 
   for (var i = 0; i < 4; i++) {
     test('structured movie feature at row $i', () async {

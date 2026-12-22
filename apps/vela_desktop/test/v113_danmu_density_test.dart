@@ -8,6 +8,17 @@ void main() {
   const raw = '星之旅(2022)【TV动画】from ';
   const shows = ['${raw}renren', '${raw}animeko'];
   const counts = {1: 60, 2: 178};
+  test('B203 cross-endpoint competition uses score in either order', () async {
+    for (final first in [true, false]) {
+      final hit = await probe(['${raw}dandan', shows.first], title: '星之旅',
+          counts: {1: 360, 2: 60}, duration: 720000, secondaryFirst: first);
+      expect(hit?.episodeId, 103, reason: 'secondary first $first');
+    }
+  });
+  test('B01 second endpoint cannot promote a sparse peer', () async {
+    final hit = await probe(shows, title: '星之旅', counts: counts, secondaryOnly: true);
+    expect(hit?.episodeId, 103);
+  });
   for (final feed in ['animeko', 'dandan']) {
     test('sparse primary upgrades to $feed before publication', () async {
       final result = await probe([shows.first, '$raw$feed'], title: '星之旅', counts: counts);

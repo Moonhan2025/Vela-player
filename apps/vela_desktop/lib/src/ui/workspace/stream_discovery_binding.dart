@@ -11,6 +11,13 @@ import 'stream_discovery_view.dart';
 import '../../media/stream_episode_match.dart';
 import 'work_detail_view.dart';
 
+/// Retain graph exclusions across the list-based page loader.
+final class DiscoverySeriesMembers extends UnmodifiableListView<BangumiSubjectCandidate> {
+  DiscoverySeriesMembers(super.items, this.rejectedIds);
+
+  final Set<int> rejectedIds;
+}
+
 /// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
 /// (`StreamDiscoveryView`) and U1 (`WorkDetailView`). Keys embed the Bangumi
 /// subject ID so same-name works and movies never collide by title.
@@ -294,7 +301,12 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
             final graph = await store.client.fetchSeriesGraph(
               root, abortTrigger: abort, bypassCache: request.refresh,
             );
-            return graph?.nodes.map((n) => n.subject).toList() ?? const [];
+            if (graph == null) return const [];
+            return DiscoverySeriesMembers(
+              graph.nodes.map((n) => n.subject)
+                  .where((item) => !graph.rejectedIds.contains(item.id)),
+              graph.rejectedIds,
+            );
           },
         );
       });

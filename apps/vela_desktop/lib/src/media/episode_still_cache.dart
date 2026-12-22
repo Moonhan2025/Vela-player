@@ -7,7 +7,10 @@ import 'package:path/path.dart' as p;
 
 import '../config/vela_data_dir.dart';
 
-typedef EpisodeStillRow = ({String url, DateTime? date});
+typedef EpisodeStillRow = ({
+  String url, DateTime? date,
+  int? seasonNumber, int? episodeNumber, int? absoluteEpisodeNumber,
+});
 typedef EpisodeStillSnapshot = ({
   String evidence,
   DateTime expires,
@@ -69,7 +72,13 @@ class EpisodeStillCache {
         final date = row['date'] == null ? null : DateTime.parse(row['date'] as String);
         if (number <= 0 || number > last || '$number' != entry.key ||
             !validUrl(url) || date?.toIso8601String() != row['date']) { return null; }
-        rows[number] = (url: url, date: date);
+        final seasonNumber = row['seasonNumber'] as int?;
+        final episode = row['episodeNumber'] as int?;
+        final absolute = row['absoluteEpisodeNumber'] as int?;
+        if ((seasonNumber ?? 1) <= 0 || (episode ?? 1) <= 0 ||
+            (absolute ?? 1) <= 0) { return null; }
+        rows[number] = (url: url, date: date, seasonNumber: seasonNumber,
+            episodeNumber: episode, absoluteEpisodeNumber: absolute);
       }
       return (
         snapshot: (evidence: evidence, expires: expires, finishedCount: finished,
@@ -95,7 +104,9 @@ class EpisodeStillCache {
         'continuous': mapping.continuous,
         'rows': {
           for (final e in value.rows.entries)
-            e.key.toString(): {'url': e.value.url, 'date': e.value.date?.toIso8601String()},
+            e.key.toString(): {'url': e.value.url, 'date': e.value.date?.toIso8601String(),
+              'seasonNumber': e.value.seasonNumber, 'episodeNumber': e.value.episodeNumber,
+              'absoluteEpisodeNumber': e.value.absoluteEpisodeNumber},
         },
       }));
       if (bytes.length > _limit || !valid()) return;

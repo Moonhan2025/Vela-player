@@ -2,6 +2,16 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  for (final prefix in ['', '【字幕组】']) {
+    test('B11 wrapped Chinese season and episode $prefix', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '$prefix【我推的孩子】 第三季 第1集.mkv',
+      );
+      expect(claims.cleanSeriesTitle, '我推的孩子');
+      expect(claims.seasonNumber, 3);
+      expect(claims.episodeNumber, 1);
+    });
+  }
   final strip = MediaTitleSanitizer.stripSearchDecorations;
   final parse = MediaTitleSanitizer.parseFilename;
   for (final (raw, title, episode) in const [

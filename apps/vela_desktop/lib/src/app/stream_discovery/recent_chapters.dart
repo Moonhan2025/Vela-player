@@ -11,6 +11,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   ({List<String> aliases, String? title, int? season})? metadata,
   BangumiEpisodeCatalog? catalog,
   BangumiSubjectDetail? subjectDetail,
+  int? subjectEpisodeCount,
   String? resumePreferredRuleId,
 }) {
   final candidates = <RecentWatchEntry>[];
@@ -33,6 +34,8 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   final detail = subjectDetail?.subjectId == subjectId ? subjectDetail : null;
   final subject = detail == null ? null : BangumiSubjectCandidate(
       id: detail.subjectId, name: detail.name, nameCn: detail.nameCn, aliases: detail.aliases);
+  final counts = [subjectEpisodeCount, detail?.eps].nonNulls.where((n) => n > 0);
+  final authoritative = counts.isEmpty ? null : counts.reduce((a, b) => a > b ? a : b);
   final storedTitles = candidates.map((item) => item.seriesTitle).whereType<String>();
   final official = [detail?.nameCn, detail?.name].whereType<String>()
       .map(streamWorkTitle).whereType<String>();
@@ -68,7 +71,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     final title = streamWorkTitle(row?.title) ?? candidate?.episodeTitle ??
         row?.displayNumber ?? key;
     final kind = row != null && row.type != 0 ? StreamEpisodeKind.special :
-        detail?.isMovie == true ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
+        detail?.isMovie == true && (authoritative ?? 1) == 1 ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
     final absolute = alignment.absoluteEpisodeNumbers[row?.externalId];
     final ordinal = alignment.seasonEpisodeNumbers[row?.externalId];
     final episodeNumber = kind == StreamEpisodeKind.movie ? null : absolute ?? candidate?.episodeNumber;
@@ -76,6 +79,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
       StreamPlayChapter(
         episode: episode,
         subjectId: subjectId,
+        subjectEpisodeCount: authoritative,
         catalogComplete: row != null && alignment.catalogComplete,
         year: year,
         originalTitle: streamWorkTitle(detail?.name),
@@ -87,7 +91,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
           seasonNumber: season,
           kind: kind,
           singleFeature: trusted && row?.type == 0 &&
-              rows.where((e) => e.type == 0).length == 1 && (detail?.eps ?? 1) <= 1,
+              rows.where((e) => e.type == 0).length == 1 && authoritative == 1,
           episodeNumber: episodeNumber,
           seasonEpisodeNumber: ordinal == episodeNumber ? null : ordinal,
           year: int.tryParse(year ?? ''),
@@ -177,14 +181,18 @@ extension _RecentPlayback on PlaybackSession {
         preferredRule = endpoint.substring('stream-rule:'.length);
       }
     } catch (_) {}
+    final subject = cached?.subject;
+    final metadata = subject != null && subject.id == subjectId
+        ? (aliases: subject.aliases, title: streamSubjectTitle(subject),
+            season: cached!.alignment.targetSeasonNumber, count: subject.episodeCount)
+        : fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode);
     final chapters = buildStreamRecentChapters(
       playbackQueueCoordinator.historyStore.entries,
       entry,
       episode,
-      metadata: cached?.subject != null && cached!.subject!.id == subjectId
-          ? (aliases: cached.subject!.aliases, title: streamSubjectTitle(cached.subject!),
-              season: cached.alignment.targetSeasonNumber)
-          : fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode),
+      metadata: metadata == null ? null :
+          (aliases: metadata.aliases, title: metadata.title, season: metadata.season),
+      subjectEpisodeCount: metadata?.count,
       subjectDetail: detail,
       catalog: catalog,
       resumePreferredRuleId: preferredRule,
@@ -242,7 +250,7 @@ extension _RecentPlayback on PlaybackSession {
     }
   }
 
-  Future<({List<String> aliases, String? title, int? season})?> _resolveStreamRecentSubjectMetadata(
+  Future<({List<String> aliases, String? title, int? season, int? count})?> _resolveStreamRecentSubjectMetadata(
     RecentWatchEntry entry,
     LogicalEpisodeKey episode,
   ) async {
@@ -289,6 +297,7 @@ extension _RecentPlayback on PlaybackSession {
       return (
         aliases: names,
         title: subjectTitle,
+        count: subject.episodeCount,
         season: MediaTitleSanitizer.extractSeasonHint(rawNames.whereType<String>().join(' ')),
       );
     } catch (_) {
