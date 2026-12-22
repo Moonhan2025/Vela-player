@@ -66,7 +66,7 @@ constexpr wchar_t kMediaScript[] =
     L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
     L"var rect=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};"
     L"var w=rect&&rect.width?rect.width:0;var h=rect&&rect.height?rect.height:0;"
-    L"if(!hasKey||w<80||h<80)continue;"
+    L"if(!hasKey||w<80||h<80||/(^|[ _.-])(ads?|advert|tracking|analytics|stats)([ _.-]|$)/.test(meta))continue;"
     L"scored.push({u:resolved,s:Math.min(w*h,900000)});"
     L"}catch(e){}}"
     L"scored.sort(function(a,b){return b.s-a.s;});"
@@ -114,7 +114,7 @@ constexpr wchar_t kPageCaptureScript[] =
     L"document.body.innerText:((document.documentElement&&document.documentElement.textContent)||''));}"
     L"catch(e){t=(document.title||'');}"
     L"var r=String(document.readyState||'');"
-    L"return [h.slice(0,1048576),t.slice(0,1048576),r,location.href,String(h.length),String(t.length>1048576)];"
+    L"return [h.slice(0,1048576),t.slice(0,1048576),r,location.href,String(h.length),String(t.length>1048576),String(Array.from(document.querySelectorAll('#challenge-form,form[action*=challenge],.cf-turnstile,.g-recaptcha,.h-captcha,iframe[src*=captcha]')).some(e=>e.checkVisibility()))];"
     L"}catch(e){return ['','',''];}})()";
 
 constexpr wchar_t kFramePlayScript[] =
@@ -134,11 +134,13 @@ constexpr wchar_t kFramePlayScript[] =
 
 constexpr wchar_t kPlayPromptScript[] =
     L"(function(){"
+    L"if(document.querySelector('#challenge-form,[class*=captcha],[id*=captcha],.cf-turnstile,iframe[src*=challenge],iframe[src*=captcha]')||"
+    L"/checking your browser|verify you are human|just a moment|验证/i.test(document.title+' '+document.body.innerText))return 0;"
     L"var clicked=0;"
     L"try{var nodes=document.querySelectorAll('button,[role=button],a,div,span');"
     L"var count=0;"
     L"for(var i=0;i<nodes.length&&count<4;i++){var el=nodes[i];"
-    L"if(!el||el.offsetParent===null)continue;"
+    L"if(!el||el.offsetParent===null||el.closest('form'))continue;"
     L"var cls=(typeof el.className==='string')?el.className:'';"
     L"var id=el.id||'';var aria=(el.getAttribute&&el.getAttribute('aria-label'))||'';"
     L"var text=String(el.innerText||el.textContent||'').trim();"
@@ -154,7 +156,8 @@ constexpr wchar_t kChallengeScript[] =
     L"var b=(document.body&&document.body.innerText)?"
     L"document.body.innerText.slice(0,4096):'';"
     L"var v=(document.querySelector('video')!=null)?'1':'0';"
-    L"return v+'\\n'+t+'\\n'+b;})()";
+    L"var blocked=Array.from(document.querySelectorAll('#challenge-form,form[action*=challenge],.cf-turnstile,.g-recaptcha,.h-captcha,iframe[src*=captcha]')).some(e=>e.checkVisibility());"
+    L"return (blocked?'B':v)+'\\n'+t+'\\n'+b;})()";
 
 bool IsAdOrTrackerUrl(const std::wstring& uri);
 
@@ -197,7 +200,9 @@ inline bool ValidateFollowIframeUrl(const std::wstring& url,
   return true;
 }
 
-inline bool ContainsChallengeMarker(const std::wstring& text) {
+inline bool ContainsChallengeMarker(const std::wstring& text, int http_status,
+                                    bool challenge_header, bool blocking_dom) {
+  if (challenge_header || blocking_dom) return true;
   static const wchar_t* const kMarkers[] = {
       L"just a moment",
       L"checking your browser",
@@ -213,7 +218,15 @@ inline bool ContainsChallengeMarker(const std::wstring& text) {
       L"\u8BBF\u95EE\u9A8C\u8BC1",
       L"\u8BF7\u5B8C\u6210\u9A8C\u8BC1",
   };
-  const std::wstring lower = AsciiLower(text);
+  std::wstring lower = AsciiLower(text);
+  if (http_status == 200) {
+    constexpr wchar_t passive[] = L"/cdn-cgi/challenge-platform/scripts/jsd/";
+    size_t at = 0;
+    while ((at = lower.find(passive, at)) != std::wstring::npos) {
+      lower.replace(at, std::size(passive) - 1, L" ");
+      ++at;
+    }
+  }
   for (const wchar_t* marker : kMarkers) {
     if (lower.find(marker) != std::wstring::npos) return true;
   }

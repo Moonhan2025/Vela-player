@@ -87,13 +87,13 @@ int main() {
     args[Value("verificationTimeoutMs")] = Value(600000);
     const auto initial_id = initial->id;
     host.CleanupSession(initial_id);
-    const auto epoch = host.environment_epoch;
+    const auto epoch = host.slots[0].environment_epoch;
     auto switch_route = [&](const char* mode, const wchar_t* expected) {
-      auto parked = host.idle_controller;
+      auto parked = host.slots[0].idle_controller;
       Check(parked.Get() != nullptr, "controller parked before proxy switch");
       args[Value("proxyMode")] = Value(std::string(mode));
       auto* next = start();
-      Check(host.proxy_arguments == expected &&
+      Check(host.slots[0].proxy_arguments == expected &&
             next->controller.Get() != parked.Get(),
             "proxy switch replaces warm controller and browser arguments");
       return next;
@@ -118,6 +118,8 @@ int main() {
     Check(direct->pending_media_timer_active, "verified response arms grace timer");
     auto sample = [&](const std::wstring& playing, const std::wstring& short_list) {
       auto payload = std::make_unique<ScriptPayload>();
+      payload->slot_index = direct->slot_index;
+      payload->slot_generation = direct->slot_generation;
       payload->session_id = direct->id;
       payload->epoch = direct->epoch;
       payload->hr = S_OK;
@@ -188,19 +190,19 @@ int main() {
     auto* first = switch_route("system", L"");
     Check(!first->use_legacy_parser && first->ad_blocker && !first->fast_start,
           "non-boolean flags default");
-    Check(host.environment_epoch == epoch + 2, "distinct proxy environments");
+    Check(host.slots[0].environment_epoch == epoch + 2, "distinct proxy environments");
     const auto old_id = first->id;
     const auto old_timeout = first->TimerId(kTimeoutTimerId);
     const auto hwnd = first->hwnd;
     const auto controller = first->controller.Get();
     host.CleanupSession(old_id);
     Check(IsWindow(hwnd) != 0, "idle host retained");
-    const auto old_timer = host.idle_timer;
+    const auto old_timer = host.slots[0].idle_timer;
     Check(old_timer != 0, "idle timer armed");
     auto* second = start();
     SendMessage(host.dispatcher, WM_TIMER, old_timer, 0);
     SendMessage(hwnd, WM_TIMER, old_timeout, 0);
-    Check(!second->completing && host.idle_timer == 0, "stale timer ignored on reentry");
+    Check(!second->completing && host.slots[0].idle_timer == 0, "stale timer ignored on reentry");
     Check(second->controller.Get() == controller, "same controller");
     Check(second->id != old_id, "new generation with same caller id");
     auto late = std::make_unique<CompletePayload>();
@@ -254,7 +256,7 @@ int main() {
         Microsoft::WRL::ComPtr<IStream> stream;
         stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.data()), static_cast<UINT>(html.size())));
         Microsoft::WRL::ComPtr<ICoreWebView2WebResourceResponse> response;
-        host.shared_environment->CreateWebResourceResponse(stream.Get(), 203,
+        host.slots[0].shared_environment->CreateWebResourceResponse(stream.Get(), 203,
             L"Non-Authoritative Information", L"Content-Type: text/html", &response);
         return event->put_Response(response.Get());
     });
@@ -309,6 +311,8 @@ int main() {
     host.CancelPendingMedia(second);
     second->candidates.clear();
     auto stale = std::make_unique<ScriptPayload>();
+    stale->slot_index = second->slot_index;
+    stale->slot_generation = second->slot_generation;
     stale->session_id = second->id;
     stale->epoch = second->epoch - 1;
     second->page_script_in_flight = true;
@@ -346,10 +350,13 @@ int main() {
     const auto now = GetTickCount64();
     host.CleanupSession(id);
     SendMessage(host.dispatcher, WM_TIMER, old_timer, 0);
-    Check(host.idle_timer != old_timer && IsWindow(hwnd), "new idle epoch survives previous timer");
+    Check(host.slots[0].idle_timer != old_timer && IsWindow(hwnd), "new idle epoch survives previous timer");
     Check(Pump([&]() { return !IsWindow(hwnd); }, 65000) &&
               GetTickCount64() - now >= 59900, "60 second idle retirement");
     auto* last = start();
+    // Idle retirement now also releases the environment. Wait for the new
+    // controller's document-start registration before the fixture navigates.
+    Check(Pump([&] { return last->document_loaded; }), "fresh capture controller loaded");
     const auto last_hwnd = last->hwnd;
     flutter::EncodableMap captured;
     last->capture_html = true;
@@ -362,7 +369,7 @@ int main() {
           std::get<int>(captured.at(Value("httpStatusCode"))) == 203 &&
           std::get<std::string>(captured.at(Value("html"))).find("rendered-late") != std::string::npos,
           "capture waits for dynamic DOM and keeps real status");
-    if (host.blank_view) host.blank_view->remove_WebResourceRequested(fixture);
+    if (host.slots[0].blank_view) host.slots[0].blank_view->remove_WebResourceRequested(fixture);
     host.Shutdown();
     Check(!IsWindow(last_hwnd), "shutdown retires warm host");
   }

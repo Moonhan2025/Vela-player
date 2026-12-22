@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../quality/network_settings.dart';
+import '../quality/windows_proxy_resolver.dart';
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
+import 'stream_session_cookie_jar.dart';
 
 const String kWebViewRuntimeMissingErrorCode = 'webview_runtime_missing';
 
@@ -168,6 +170,7 @@ final class WebViewSniffRequest {
     this.excludedUrls = const {},
     this.timeoutMs = 30000,
     this.verificationTimeoutMs,
+    this.activeTimeoutMs,
     this.useLegacyParser = false,
     this.adBlocker = true,
     this.fastStart = false,
@@ -180,6 +183,7 @@ final class WebViewSniffRequest {
   final Set<String> excludedUrls;
   final int timeoutMs;
   final int? verificationTimeoutMs;
+  final int? activeTimeoutMs;
   final bool useLegacyParser;
   final bool adBlocker;
   final bool fastStart;
@@ -199,6 +203,7 @@ final class WebViewSniffRequest {
     'headers': sanitizeWebViewSniffHeaders(headers),
     'excludedUrls': excludedUrls.take(32).toList(),
     'initialTimeoutMs': _initialTimeoutMs,
+    if (activeTimeoutMs != null) 'activeTimeoutMs': activeTimeoutMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,
@@ -268,6 +273,7 @@ final class WebViewPageRequest {
     this.timeoutMs = 30000,
     this.adBlocker = true,
     this.verificationTimeoutMs,
+    this.activeTimeoutMs,
     this.interactiveChallengeAllowed = true,
   });
 
@@ -277,6 +283,7 @@ final class WebViewPageRequest {
   final int timeoutMs;
   final bool adBlocker;
   final int? verificationTimeoutMs;
+  final int? activeTimeoutMs;
   final bool interactiveChallengeAllowed;
 
   Map<String, Object?> toChannelArguments() => <String, Object?>{
@@ -287,6 +294,7 @@ final class WebViewPageRequest {
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
     'initialTimeoutMs': verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs,
+    if (activeTimeoutMs != null) 'activeTimeoutMs': activeTimeoutMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'captureHtml': true,
@@ -303,6 +311,7 @@ final class WebViewPageResult {
     this.statusCode = 0,
     this.truncated = false,
     this.htmlLength,
+    this.iframeDepth,
   }) : status = 'page',
        errorCode = null,
        errorMessage = null;
@@ -313,6 +322,7 @@ final class WebViewPageResult {
     this.statusCode = 0,
     this.truncated = false,
     this.htmlLength,
+    this.iframeDepth,
   }) : status = 'error',
        html = null,
        text = null,
@@ -327,6 +337,7 @@ final class WebViewPageResult {
   int? get httpStatusCode => statusCode == 0 ? null : statusCode;
   final bool truncated;
   final int? htmlLength;
+  final int? iframeDepth;
   final String? errorCode;
   final String? errorMessage;
 
@@ -379,7 +390,20 @@ abstract class StreamWebViewSniffer {
   Future<void> cancelSession(String sessionId);
 }
 
-final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
+abstract interface class ConcurrentWebViewSniffer implements StreamWebViewSniffer {
+  int get maxConcurrentSessions;
+}
+
+final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements ConcurrentWebViewSniffer {
+  @override
+  int get maxConcurrentSessions => 2;
+
+  (BinaryMessenger, String) get hostKey => (_channel.binaryMessenger, _channel.name);
+  final _drains = <String, Completer<void>>{};
+  final _manual = <String, void Function()>{};
+
+  Future<void>? pendingDrain(String id) => _drains[id]?.future;
+
   MethodChannelWebViewSniffer({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('vela/webview_sniffer');
 
@@ -402,11 +426,16 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
   Future<void> _dispose() async {
     _disposed = true;
     final routes = _routes[_key];
-    routes?.removeWhere((_, owner) => identical(owner, this));
-    if (routes != null && routes.isEmpty) {
-      _routes.remove(_key);
-      _channel.setMethodCallHandler(null);
-    }
+    final owned = routes?.keys.where((id) => identical(routes[id], this)).toList() ?? <String>[];
+    await Future.wait(owned.map((id) async {
+      try {
+        await cancelSession(id).timeout(const Duration(milliseconds: 400));
+      } catch (_) {
+        // The route and drain stay reserved until the native result.
+      }
+    }));
+    // The native reply retires the route. A late result cannot be delivered
+    // to a new owner that happens to use the same public id.
     await Future.wait<void>(<Future<void>>[
       _windowShown.close(),
       _challengeController.close(),
@@ -432,18 +461,83 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     });
     if (routes.containsKey(id)) return const {'errorCode': 'busy'};
     routes[id] = this;
-    try {
-      final timeout = Duration(milliseconds: args['timeoutMs']! as int);
-      return await _channel.invokeMethod<Object?>(method, args).timeout(timeout, onTimeout: () {
-        unawaited(cancelSession(id));
-        return const {'errorCode': 'timeout'};
-      });
-    } finally {
-      if (identical(routes[id], this)) routes.remove(id);
-      if (routes.isEmpty && identical(_routes[key], routes)) {
-        _routes.remove(key);
-        _channel.setMethodCallHandler(null);
+    final drained = _drains[id] = Completer<void>();
+    Future<Object?> invoke() async {
+      try {
+        return await _channel.invokeMethod<Object?>(method, args);
+      } finally {
+        if (identical(routes[id], this)) routes.remove(id);
+        if (routes.isEmpty && identical(_routes[key], routes)) {
+          _routes.remove(key);
+          _channel.setMethodCallHandler(null);
+        }
+        _drains.remove(id);
+        drained.complete();
       }
+    }
+
+    final timeout = Duration(milliseconds: args['timeoutMs']! as int);
+    final result = await invoke().timeout(timeout, onTimeout: () {
+      unawaited(cancelSession(id));
+      return const {'errorCode': 'timeout'};
+    });
+    return _disposed ? const {'errorCode': 'cancelled'} : result;
+  }
+
+  /// Explicit foreground action only. The caller supplies the resolved route
+  /// snapshot (including any system proxy bypass) used to construct scope.
+  Future<bool> manualVerify({
+    required String sessionId,
+    required Uri baseUrl,
+    required StreamSessionScope scope,
+    required StreamSessionCookieJar jar,
+    required ResolvedProxy route,
+    Duration timeout = const Duration(minutes: 3),
+  }) async {
+    final proxy = route.proxyUri;
+    if (_disposed || !_validSessionId(sessionId) || _manual.containsKey(sessionId) ||
+        route.hasError || route.pacUrl != null || route.routeKey != scope.routeKey ||
+        baseUrl.scheme != 'https' || !StreamRuleUrlGuard.isSafeUri(baseUrl) ||
+        baseUrl.host.endsWith('.') || baseUrl.hasFragment || baseUrl.origin != scope.origin ||
+        (proxy != null && VelaNetworkSettings.validateCustomProxyUrl(proxy.toString()) != null)) {
+      return false;
+    }
+    final direct = route.findProxyString(baseUrl) == 'DIRECT';
+    final token = jar.beginVerification(scope);
+    if (token == null) return false;
+    _manual[sessionId] = () => jar.endVerification(scope, token);
+    try {
+      final raw = await _invoke(sessionId, 'capturePage', {
+        'mode': 'manual_verify',
+        'sessionId': sessionId,
+        'url': baseUrl.toString(),
+        'proxyMode': direct ? 'direct' : 'custom',
+        if (!direct) 'proxyUrl': proxy!.origin,
+        'interactiveChallengeAllowed': true,
+        'timeoutMs': timeout.inMilliseconds.clamp(10, 600000),
+      });
+      if (_disposed || !jar.endVerification(scope, token) || route.routeKey != scope.routeKey || raw is! Map ||
+          raw['status'] != 'verified' || raw['userAgent'] is! String) {
+        return false;
+      }
+      final rows = raw['cookies'];
+      if (rows is! List || rows.length > 32) return false;
+      final cookies = <StreamSessionCookie>[];
+      for (final row in rows) {
+        if (row is! Map) return false;
+        final expires = row['expiresMs'];
+        cookies.add(StreamSessionCookie(
+          name: row['name'] as String, value: row['value'] as String,
+          domain: row['domain'] as String, path: row['path'] as String,
+          secure: row['secure'] as bool, httpOnly: row['httpOnly'] as bool,
+          expiresAt: expires == null ? null : DateTime.fromMillisecondsSinceEpoch(expires as int, isUtc: true),
+        ));
+      }
+      return jar.store(scope, verifiedUri: baseUrl, cookies: cookies, userAgent: raw['userAgent'] as String);
+    } catch (_) {
+      return false;
+    } finally {
+      _manual.remove(sessionId)?.call();
     }
   }
 
@@ -456,8 +550,10 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     if (call.method == 'challengeRequired') {
       final rawUrl = map['url']?.toString().trim() ?? '';
       final parsed = rawUrl.isEmpty ? null : Uri.tryParse(rawUrl);
+      final safe = parsed == null || !StreamRuleUrlGuard.isSafeUri(parsed)
+          ? null : parsed.hasQuery || parsed.hasFragment ? Uri.parse(parsed.origin) : parsed;
       _challengeController.add(
-        WebViewChallengeEvent(sessionId: sessionId, url: parsed),
+        WebViewChallengeEvent(sessionId: sessionId, url: safe),
       );
     } else if (call.method == 'challengeWindowClosed') {
       _challengeClosedController.add(sessionId);
@@ -533,6 +629,11 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     }
   }
 
+  static int? _depth(Object? raw) {
+    final depth = raw is int ? raw : raw is String ? int.tryParse(raw) : null;
+    return depth != null && depth >= 0 && depth <= 3 ? depth : null;
+  }
+
   static WebViewSniffResult _parsePlatformResult(
     Object? raw,
     Set<String> excluded,
@@ -599,6 +700,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         if (kind == null) continue;
         valid.add(
           WebViewSniffResult.found(
+            iframeDepth: _depth(raw['iframeDepth']),
             mediaUrl: url,
             mediaKind: kind,
             headers: safeWebViewResponseHeaders(item['headers']),
@@ -606,7 +708,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         );
       }
       if (valid.isEmpty) {
-        return const WebViewSniffResult.error(errorCode: 'invalid_media_url');
+        return WebViewSniffResult.error(errorCode: 'invalid_media_url', iframeDepth: _depth(raw['iframeDepth']));
       }
       final first = valid.first;
       return WebViewSniffResult.found(
@@ -615,16 +717,13 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         headers: first.headers,
         alternatives: List.unmodifiable(valid.skip(1)),
         diagnostics: diagnostics,
-        iframeDepth: raw['iframeDepth'] as int?,
+        iframeDepth: _depth(raw['iframeDepth']),
       );
     }
     final code = raw['errorCode']?.toString().trim();
     final webError = raw['web_error'];
     final httpStatus = raw['http_status'];
-    final iframeDepthRaw = raw['iframeDepth'];
-    final iframeDepth = iframeDepthRaw is int
-        ? iframeDepthRaw
-        : int.tryParse(iframeDepthRaw?.toString() ?? '');
+    final iframeDepth = _depth(raw['iframeDepth']);
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
     return WebViewSniffResult.error(
       errorCode: resolvedCode,
@@ -677,12 +776,13 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     if (raw is! Map) {
       return const WebViewPageResult.error(errorCode: 'invalid_response');
     }
+    final depth = _depth(raw['iframeDepth']);
     final status = raw['status']?.toString();
     if (status == 'page') {
       final html = raw['html']?.toString() ?? '';
       final text = raw['bodyText']?.toString() ?? '';
       if (html.isEmpty && text.isEmpty) {
-        return const WebViewPageResult.error(errorCode: 'empty_page');
+        return WebViewPageResult.error(errorCode: 'empty_page', iframeDepth: depth);
       }
       final finalRaw = raw['finalUrl']?.toString().trim() ?? '';
       final parsedFinal = finalRaw.isEmpty ? null : Uri.tryParse(finalRaw);
@@ -696,17 +796,18 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
           : null;
       if (finalRaw.isNotEmpty &&
           (safeFinal == null || _isBlockedWebViewHost(safeFinal.host))) {
-        return const WebViewPageResult.error(errorCode: 'invalid_page_url');
+        return WebViewPageResult.error(errorCode: 'invalid_page_url', iframeDepth: depth);
       }
       final codeRaw = raw['httpStatusCode'] ?? raw['statusCode'];
       final statusCode = codeRaw is int
           ? codeRaw
           : int.tryParse(codeRaw?.toString() ?? '') ?? 0;
       if (raw['truncated'] == true) {
-        return WebViewPageResult.error(errorCode: 'page_truncated', truncated: true,
+        return WebViewPageResult.error(errorCode: 'page_truncated', iframeDepth: depth, truncated: true,
             statusCode: statusCode, htmlLength: raw['htmlLength'] as int?);
       }
       return WebViewPageResult.page(
+        iframeDepth: depth,
         html: html,
         text: text,
         finalUrl: safeFinal,
@@ -720,6 +821,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     final httpStatus = raw['http_status'];
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
     return WebViewPageResult.error(
+      iframeDepth: depth,
       errorCode: resolvedCode,
       statusCode: (raw['httpStatusCode'] ?? httpStatus) as int? ?? 0,
       truncated: raw['truncated'] == true,
@@ -749,7 +851,10 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
 
   @override
   Future<bool> showChallengeWindow(String sessionId) async {
-    if (!_validSessionId(sessionId)) return false;
+    if (!_validSessionId(sessionId) || _disposed ||
+        !identical(_routes[hostKey]?[sessionId], this)) {
+      return false;
+    }
     try {
       final shown = await _channel.invokeMethod<Object?>(
         'showChallengeWindow',
@@ -766,7 +871,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
 
   @override
   Future<void> hideChallengeWindow(String sessionId) async {
-    if (!_validSessionId(sessionId)) return;
+    if (!_validSessionId(sessionId) || !identical(_routes[hostKey]?[sessionId], this)) return;
     try {
       await _channel.invokeMethod<Object?>(
         'hideChallengeWindow',
@@ -782,6 +887,9 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
   @override
   Future<void> cancelSession(String sessionId) async {
     if (!_validSessionId(sessionId)) return;
+    final owner = _routes[hostKey]?[sessionId];
+    if (!identical(owner, this)) return;
+    _manual[sessionId]?.call();
     try {
       await _channel.invokeMethod<Object?>('cancelSession', <String, Object?>{
         'sessionId': sessionId,

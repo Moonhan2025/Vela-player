@@ -131,6 +131,8 @@ final _codes = <String>{
   'site_blocked',
   'webview_sniff_failed',
   'webview_timeout',
+  'webview_iframe_failed',
+  'navigation_failed',
   'webview_invalid_media_url',
   'invalid_page_url',
   'webview_page_failed',
@@ -142,32 +144,73 @@ final _codes = <String>{
 
 String? _safeCode(String? code) {
   if (code == null || _codes.contains(code)) return code;
-  if (RegExp(r'^(hls:http:[1-5][0-9]{2}|webview_timeout:iframe:[0-9]{1,2})$').hasMatch(code)) return code;
+  if (RegExp(r'^navigation_failed\((?:web_error=[0-9]{1,2}(?:,http=[0-9]{1,3})?|http=[0-9]{1,3})\)$').hasMatch(code)) {
+    return code;
+  }
+  if (RegExp(r'^(hls:http:[1-5][0-9]{2}|(?:webview_timeout|webview_iframe_failed):iframe:[0-3])$').hasMatch(code)) return code;
   return 'unknown';
 }
 
-// A second rule can still succeed statically while a page is being sniffed.
-// Neither a probe capture nor a resolver may open a second native session.
-final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewChallengePolicy {
-  _ExclusiveSniffer(this.inner, this.owner, this.source);
-  // One host across generations. Never interrupt its current owner. Hand
-  // the next slot to a matched episode, FIFO within each priority.
-  static bool _busy = false;
-  static final _media = <Completer<void>>[], _pages = <Completer<void>>[];
+// Dispatch by underlying browser, including separate Dart owners of a channel.
+final class _BrowserPool {
+  _BrowserPool(this.capacity);
 
-  static void _release() {
-    final queue = _media.isNotEmpty ? _media : _pages;
+  static final _hosts = Expando<_BrowserPool>();
+  static final _channels = Expando<Map<String, _BrowserPool>>();
+
+  static _BrowserPool forHost(StreamWebViewSniffer host) {
+    final limit = host is ConcurrentWebViewSniffer ? host.maxConcurrentSessions.clamp(1, 2) : 1;
+    if (host is MethodChannelWebViewSniffer) {
+      final (messenger, name) = host.hostKey;
+      return (_channels[messenger] ??= {})[name] ??= _BrowserPool(limit);
+    }
+    return _hosts[host] ??= _BrowserPool(limit);
+  }
+
+  final int capacity;
+  int used = 0;
+  final media = <Completer<void>>[], pages = <Completer<void>>[];
+
+  Completer<void> acquire(bool sniff) {
+    final ticket = Completer<void>();
+    if (used < capacity) {
+      used++;
+      ticket.complete();
+    } else {
+      (sniff ? media : pages).add(ticket);
+    }
+    return ticket;
+  }
+
+  void release(Completer<void> ticket) {
+    if (!ticket.isCompleted) {
+      media.remove(ticket);
+      pages.remove(ticket);
+      return;
+    }
+    final queue = media.isNotEmpty ? media : pages;
     if (queue.isEmpty) {
-      _busy = false;
+      used--;
     } else {
       queue.removeAt(0).complete();
     }
   }
+}
+
+final class _BrowserCall {
+  final stopped = Completer<void>();
+  bool started = false;
+  bool Function()? verify;
+  Future<void>? closing;
+  Future<void>? finished;
+}
+
+final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewChallengePolicy {
+  _ExclusiveSniffer(this.inner, this.owner, this.source);
   final StreamProbeCoordinator owner;
   final RuleCandidate source;
-  Completer<void>? _stopped;
   final StreamWebViewSniffer inner;
-  String? active;
+  final _calls = <String, _BrowserCall>{};
 
   @override
   bool get fastStart => owner.order.length > 1;
@@ -182,31 +225,40 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
   Future<void> hideChallengeWindow(String id) => inner.hideChallengeWindow(id);
   @override
   Future<void> cancelSession(String id) async {
-    final stopped = _stopped;
-    if (stopped == null || stopped.isCompleted || active != id) return;
-    stopped.complete();
-    if (_started) await (_closing = _cancelNative(id));
+    final call = _calls[id];
+    if (call == null || call.stopped.isCompleted) return;
+    call.stopped.complete();
+    if (!call.started) return;
+    final closing = call.closing = _cancelNative(id, call);
+    await closing.timeout(const Duration(milliseconds: 400), onTimeout: () {});
   }
 
-  Future<void>? _closing;
-  Future<void> _cancelNative(String id) async {
+  Future<void> _cancelNative(String id, _BrowserCall call) async {
+    final channel = inner;
+    if (channel is MethodChannelWebViewSniffer) {
+      // The command acknowledgement is advisory. Only the original method
+      // result proves native cleanup, even if the command reply is lost.
+      final drain = channel.pendingDrain(id);
+      unawaited(channel.cancelSession(id).catchError((Object _) {}));
+      await drain;
+      return;
+    }
     try {
-      await inner.cancelSession(id).timeout(const Duration(milliseconds: 400));
-    } catch (_) {}
+      await inner.cancelSession(id);
+    } catch (_) {
+      // A failed cancel is not an acknowledgement.
+      await call.finished;
+    }
   }
 
-  bool _started = false;
-
-  // The scheduler filters manual selections before constructing this pool.
-  // Never expose a challenge that another candidate can cancel on handoff.
   @override
-  bool get allowInteractiveChallenge => owner.order.length == 1;
+  late final bool allowInteractiveChallenge = owner.order.length == 1;
 
-  bool Function()? _verify;
   @override
   bool beginVerification(String sessionId) {
-    if (active != sessionId || !_started || _stopped?.isCompleted != false) return false;
-    return _verify?.call() ?? false;
+    final call = _calls[sessionId];
+    if (call == null || !call.started || call.stopped.isCompleted) return false;
+    return call.verify?.call() ?? false;
   }
 
   @override
@@ -214,6 +266,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
     // Directory discovery reduces these to HTTP/cancelled before returning.
     final control = source.resolution ?? source.directory;
     if (control == null || control.cancelled) return;
+    source.sniffCode = _safeCode(failure.diagnosticCode);
     if (failure.status == StreamRuleResolutionStatus.challengeDetected ||
         failure.diagnosticCode == 'challenge_window_closed') {
       control.accessFailure = StreamOpenShardFailure.challengeRequired;
@@ -224,17 +277,12 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
 
   // Queue only native operations. HTTP probes and static extraction remain
   // concurrent, and time spent waiting does not consume the native deadline.
-  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout, T challenge, {required bool media}) async {
-    final stopped = _stopped = Completer<void>();
-    active = id;
-    final queue = media ? _media : _pages;
-    final ticket = Completer<void>();
-    if (_busy) {
-      queue.add(ticket);
-    } else {
-      _busy = true;
-      ticket.complete();
-    }
+  Future<T> _run<T>(String id, Future<T> Function(int, int, int) start, T timeout, T challenge, {required bool media}) async {
+    if (_calls.containsKey(id)) return timeout;
+    final call = _calls[id] = _BrowserCall();
+    final stopped = call.stopped;
+    final pool = _BrowserPool.forHost(inner);
+    final ticket = pool.acquire(media);
     final detach = source.cancel.addListener(() => unawaited(cancelSession(id)));
     final control = source.resolution;
     final budget = (control ?? source.directory)!;
@@ -257,7 +305,6 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
         competing: owner.order.any((other) => other != source && !other.cancel.isCancelled && other.watch.isRunning),
       );
       if (remaining <= Duration.zero) return timeout;
-      _started = true;
       source.nativeTime.start();
       owner.announce(source, media ? '嗅探' : '目录抓页');
       if (stopped.isCompleted) return timeout;
@@ -271,7 +318,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       final timeoutMs = channel ? (activeMs + verificationMs + 1500).clamp(1, 600000) : activeMs;
       void expire() => unawaited(cancelSession(id));
       timer = Timer(remaining, expire);
-      _verify = () {
+      call.verify = () {
         if (verifying || budget.cancelled) return false;
         verifying = true;
         timer?.cancel();
@@ -283,8 +330,14 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
         timer = Timer(verification, expire);
         return true;
       };
+      call.started = true;
+      // Allow the STA result (including iframeDepth) to reach Dart before
+      // the outer watchdog cancels admission. Verification keeps its ceiling.
+      final nativeMs = activeMs - (activeMs ~/ 5).clamp(0, 250);
+      final operation = start(timeoutMs, channel ? timeoutMs : verificationMs, nativeMs);
+      call.finished = operation.then<void>((_) {}, onError: (Object _) {});
       final result = await Future.any([
-        start(timeoutMs, channel ? timeoutMs : verificationMs),
+        operation,
         stopped.future.then((_) => verifying ? challenge : timeout),
       ]);
       if (verifying && !budget.cancelled) {
@@ -295,32 +348,33 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
       return result;
     } finally {
       timer?.cancel();
-      _verify = null;
+      call.verify = null;
       source.nativeTime.stop();
-      _started = false;
-      active = null;
       detach();
-      // A cancelled native call may still own the browser until the channel
-      // acknowledges it. Never hold a queued ticket for that acknowledgement.
-      final closing = _closing;
-      if (closing != null) {
-        await closing;
-        _closing = null;
-      }
       if (verifying && allowInteractiveChallenge) budget.pauseForVerification(false);
-      if (ticket.isCompleted) {
-        _release();
-      } else {
-        queue.remove(ticket);
+      final channel = inner;
+      final drain = call.closing ??
+          (channel is MethodChannelWebViewSniffer ? channel.pendingDrain(id) : null);
+      void retire() {
+        _calls.remove(id);
+        pool.release(ticket);
+        owner.request.onWebViewSessionEnded?.call(id);
       }
-      owner.request.onWebViewSessionEnded?.call(id);
+
+      // A timeout only ends the caller's wait. The ticket stays charged until
+      // the real acknowledgement (native MethodResult for a channel) arrives.
+      if (drain == null) {
+        retire();
+      } else {
+        unawaited(drain.then((_) => retire()));
+      }
     }
   }
 
   @override
   Future<WebViewSniffResult> sniff(WebViewSniffRequest r) => _run(
     r.sessionId,
-    (timeoutMs, verificationMs) {
+    (timeoutMs, verificationMs, nativeMs) {
       final fast = r.fastStart;
       if (fast) source.fastPath = 'webViewFast';
       return inner.sniff(
@@ -332,7 +386,8 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
           useLegacyParser: r.useLegacyParser,
           adBlocker: r.adBlocker,
           fastStart: fast,
-          interactiveChallengeAllowed: r.interactiveChallengeAllowed,
+          interactiveChallengeAllowed: allowInteractiveChallenge && r.interactiveChallengeAllowed,
+          activeTimeoutMs: nativeMs,
           timeoutMs: timeoutMs,
           verificationTimeoutMs: verificationMs,
         ),
@@ -346,13 +401,14 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
   @override
   Future<WebViewPageResult> capturePage(WebViewPageRequest r) => _run(
     r.sessionId,
-    (timeoutMs, verificationMs) => inner.capturePage(
+    (timeoutMs, verificationMs, nativeMs) => inner.capturePage(
       WebViewPageRequest(
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
         adBlocker: source.rule.adBlocker && r.adBlocker,
-        interactiveChallengeAllowed: r.interactiveChallengeAllowed,
+        interactiveChallengeAllowed: allowInteractiveChallenge && r.interactiveChallengeAllowed,
+        activeTimeoutMs: nativeMs,
         timeoutMs: timeoutMs,
         verificationTimeoutMs: verificationMs,
       ),

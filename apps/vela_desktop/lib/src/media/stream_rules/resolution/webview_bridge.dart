@@ -16,6 +16,22 @@ abstract interface class WebViewChallengePolicy implements BudgetedWebViewSniffe
   void recordCaptureFailure(StreamRulePageCaptureResult failure);
 }
 
+// The classifier gains statusCode in W2B. Keep this worktree buildable with
+// the two-argument contract while forwarding status on the integrated branch.
+bool _captureChallenge(
+  bool Function(Map<String, String>, String) classify,
+  String body,
+  int status,
+) {
+  if (classify is bool Function(Map<String, String>, String, {int? statusCode})) {
+    return classify(const {}, body, statusCode: status);
+  }
+  return classify(const {}, body);
+}
+
+String _withDepth(String code, int? depth) =>
+    depth != null && depth >= 0 && depth <= 3 ? '$code:iframe:$depth' : code;
+
 final class WebViewSniffOutcome {
   const WebViewSniffOutcome._({this.candidate, this.headers, this.failure});
 
@@ -242,11 +258,13 @@ final class ResolutionWebViewBridge {
     switch (code) {
       case 'cancelled':
         return WebViewSniffOutcome.failure(_cancelledFailure());
+      case 'webview_iframe_failed':
+        return WebViewSniffOutcome.failure(resolutionFailure(
+          StreamRuleResolutionStatus.browserFailure,
+          diagnosticCode: _withDepth(code, result.iframeDepth),
+        ));
       case 'timeout':
-        final depth = result.iframeDepth;
-        final timeoutCode = depth != null && depth > 0
-            ? 'webview_timeout:iframe:$depth'
-            : 'webview_timeout';
+        final timeoutCode = _withDepth('webview_timeout', result.iframeDepth);
         return WebViewSniffOutcome.failure(
           resolutionFailure(
             StreamRuleResolutionStatus.timeout,
@@ -582,7 +600,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
           );
           return;
         }
-        if (streamRuleLooksLikeChallenge(const <String, String>{}, body)) {
+        if (_captureChallenge(streamRuleLooksLikeChallenge, body, result.statusCode)) {
           cancelRemote();
           completeWith(
             const StreamRulePageCaptureResult.failure(
@@ -631,10 +649,14 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
           StreamRuleResolutionStatus.cancelled,
           fetchStatus: StreamFetchStatus.cancelled,
         ),
-        'timeout' => const StreamRulePageCaptureResult.failure(
+        'webview_iframe_failed' => StreamRulePageCaptureResult.failure(
+          StreamRuleResolutionStatus.browserFailure,
+          diagnosticCode: _withDepth(code, result.iframeDepth),
+        ),
+        'timeout' => StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.timeout,
           fetchStatus: StreamFetchStatus.timeout,
-          diagnosticCode: 'webview_timeout',
+          diagnosticCode: _withDepth('webview_timeout', result.iframeDepth),
         ),
         'challenge_detected' => const StreamRulePageCaptureResult.failure(
           StreamRuleResolutionStatus.challengeDetected,

@@ -8,6 +8,7 @@
 #include <wrl.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cwchar>
 #include <atomic>
@@ -65,7 +66,6 @@ inline constexpr UINT kVerifiedMediaGraceMs = 500;
 inline constexpr UINT kShortMediaFallbackMs = 3000;
 static_assert(kVerifiedMediaGraceMs < kPendingMediaFallbackMs);
 inline constexpr UINT kCookieFetchTimeoutMs = 450;
-inline constexpr UINT kChallengeResumeTimeoutMs = 8000;
 inline constexpr int kDefaultSniffTimeoutMs = 30000;
 inline constexpr int kMaxSniffTimeoutMs = 600000;
 inline constexpr int kHttpBlockPollTicksThreshold = 10;
@@ -81,6 +81,8 @@ struct UiPost {
 };
 
 struct PostedPayload {
+  uint32_t slot_index = 0;
+  uint64_t slot_generation = 0;
   virtual ~PostedPayload() = default;
 };
 
@@ -88,7 +90,16 @@ struct BlankPayload : PostedPayload {
   uint64_t generation = 0;
 };
 
+// Keep a fresh user-data directory alive across cancelled creation callbacks.
+// Destruction schedules only filesystem work, never COM, off the STA.
+struct BrowserDirectory {
+  explicit BrowserDirectory(std::wstring path) : folder(std::move(path)) {}
+  ~BrowserDirectory();
+  std::wstring folder;
+};
+
 struct EnvPayload : PostedPayload {
+  std::shared_ptr<BrowserDirectory> directory;
   uint64_t epoch = 0;
   std::string session_id;
   HRESULT hr = E_FAIL;
@@ -111,6 +122,7 @@ struct ScriptPayload : PostedPayload {
   UINT64 epoch = 0;
   int frame_id = 0;
   int revision = 0;
+  bool manual_ua = false;
   bool challenge = false;
   bool page_capture = false;
   bool play_prompt = false;
@@ -123,6 +135,7 @@ struct CookiesPayload : PostedPayload {
   std::string session_id;
   HRESULT hr = E_FAIL;
   std::wstring cookie_header;
+  flutter::EncodableList verified_cookies;
 };
 
 void PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
@@ -147,6 +160,24 @@ struct WebViewSnifferHost::Impl {
 
   struct Session {
     Impl* host = nullptr;
+    uint32_t slot_index = 0;
+    uint64_t slot_generation = 0;
+    bool manual = false, confirming = false, detached = false;
+    EventRegistrationToken popup_token{};
+    bool has_popup = false;
+    bool foreground = false;
+    HWND confirm_button = nullptr;
+    bool challenge_header = false;
+    bool multiple_players = false;
+    struct FrameNavigation {
+      UINT64 epoch, navigation_id;
+      int frame_id, revision;
+      std::wstring uri;
+      bool selected_player;
+      bool challenge = false;
+      COREWEBVIEW2_WEB_ERROR_STATUS failure = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+    };
+    std::map<UINT64, FrameNavigation> frame_navigations;
     // Internal, strictly increasing. The public channel id may be reused.
     std::string id;
     std::string caller_id;
@@ -167,7 +198,7 @@ struct WebViewSnifferHost::Impl {
     bool has_starting = false, has_frame_created = false;
     bool has_frame_start = false, has_frame_end = false;
     UINT64 navigation_id = 0, epoch = 0, follow_id = 0;
-    bool follow_pending = false;
+    bool follow_pending = false, follow_protected = false;
     int follow_attempts = 0, frames_created = 0;
     struct Snapshot {
       bool valid = false;
@@ -175,6 +206,7 @@ struct WebViewSnifferHost::Impl {
       std::string state = "no_video";
       std::wstring player;
       std::wstring playing_url;
+      int player_count = 0;
     };
     struct Frame {
       ComPtr<ICoreWebView2Frame2> view;
@@ -182,6 +214,8 @@ struct WebViewSnifferHost::Impl {
       EventRegistrationToken created{}, starting{}, destroyed_token{};
       bool listening = false, watching = false, pending = false;
       bool has_destroyed = false;
+      int parent = 0;
+      UINT64 navigation_id = 0;
       int revision = 0;
       Snapshot snapshot;
       bool IsAlive() const {
@@ -218,6 +252,7 @@ struct WebViewSnifferHost::Impl {
     struct ResourceRequest {
       UINT64 epoch;
       size_t outstanding;
+      UINT64 document_id = 0;
     };
     std::map<std::pair<size_t, size_t>, ResourceRequest> resource_requests;
     std::set<std::wstring> short_media;
@@ -248,7 +283,6 @@ struct WebViewSnifferHost::Impl {
     bool challenge_required_emitted = false;
     bool challenge_was_required = false;
     bool challenge_window_visible = false;
-    bool challenge_resume_attempted = false;
     bool page_has_video = false;
     std::wstring capture_stable_url;
     int capture_stable_ticks = 0;
@@ -301,25 +335,66 @@ struct WebViewSnifferHost::Impl {
   std::shared_ptr<UiPost> ui = std::make_shared<UiPost>();
   HWND dispatcher = nullptr;
   std::map<std::string, std::unique_ptr<Session>> sessions;
-  ComPtr<ICoreWebView2Environment> shared_environment;
-  std::wstring shared_user_data_dir;
-  std::wstring proxy_arguments;
-  uint64_t environment_epoch = 0;
-  bool environment_creating = false;
+  struct BrowserProcesses {
+    std::map<DWORD, HANDLE> handles;
+    size_t exited = 0, creating = 0;
+    // Keep event sources alive between Close and BrowserProcessExited.
+    std::map<DWORD, ComPtr<ICoreWebView2Environment>> retiring;
+    void Track(DWORD pid);
+    void Snapshot(ICoreWebView2Environment* environment);
+    bool AllExited() const;
+    ~BrowserProcesses();
+  };
+  std::shared_ptr<BrowserProcesses> browser_processes = std::make_shared<BrowserProcesses>();
+  std::map<std::string, std::string> callers;
   uint64_t generation = 0;
   UINT_PTR document_sequence = 0;
-  uint64_t parked_generation = 0;
-  std::string creating_id;
-  HWND idle_hwnd = nullptr;
-  UINT_PTR idle_timer = 0;
-  ComPtr<ICoreWebView2Controller> idle_controller;
-  ComPtr<ICoreWebView2> blank_view;
-  EventRegistrationToken blank_token{};
-  bool blank_pending = false;
-  void DetachBlankHandler();
-  void DropIdle();
-  bool Park(Session* session);
-  void ResumeIdle(Session* session);
+  enum class SlotState { kEmpty, kCreating, kActive, kDraining, kBlanking, kIdle, kClosing };
+  struct Slot {
+    explicit Slot(uint32_t number) : index(number) {}
+    uint32_t index;
+    SlotState state = SlotState::kEmpty;
+    std::string active_id;
+    EventRegistrationToken exit_token{};
+    bool tracking_exit = false;
+    DWORD browser_pid = 0;
+    ComPtr<ICoreWebView2Environment> shared_environment;
+    std::shared_ptr<vela_sniffer::BrowserDirectory> directory;
+    std::wstring proxy_arguments;
+    uint64_t environment_epoch = 0;
+    bool environment_creating = false;
+    uint64_t generation = 0;
+    uint64_t parked_generation = 0;
+    std::string creating_id;
+    HWND idle_hwnd = nullptr;
+    UINT_PTR idle_timer = 0;
+    ComPtr<ICoreWebView2Controller> idle_controller;
+    ComPtr<ICoreWebView2> blank_view;
+    EventRegistrationToken blank_token{};
+    bool blank_pending = false;
+  };
+  std::array<Slot, 2> slots{Slot(0), Slot(1)};
+  Slot verification{2};
+  Slot& GetSlot(uint32_t index) { return index == 2 ? verification : slots.at(index); }
+  Slot* AcquireSlot(const std::wstring& proxy_arguments);
+  void RetireEnvironment(Slot& slot);
+  void DetachBlankHandler(Slot& slot);
+  void DropIdle(Slot& slot);
+  bool Park(Slot& slot, Session* session);
+  void ResumeIdle(Slot& slot, Session* session);
+  void DetachListeners(Session* session);
+  void CancelAndDrain(const std::string& id);
+  void ShowForeground(Session* session);
+  void ConfirmManual(Session* session);
+  void ReadManualCookies(Session* session);
+  static bool IsFatalNavigationError(COREWEBVIEW2_WEB_ERROR_STATUS status) noexcept;
+  bool TryFailPlayerNavigation(Session* session,
+      ICoreWebView2NavigationCompletedEventArgs* args, bool main_document);
+  bool IsSelectedPlayer(Session* session, UINT64 id);
+  void BindPlayers(Session* session);
+  bool FinishNavigationFailure(Session* s, UINT64 id, bool main_document,
+                               COREWEBVIEW2_WEB_ERROR_STATUS error);
+  Session* FindPayload(const vela_sniffer::PostedPayload& payload, const std::string& id) const;
   Session* FindCaller(const std::string& caller_id) const;
   WebViewSnifferHost::EventCallback event_callback;
   bool shut_down = false;
@@ -350,8 +425,8 @@ struct WebViewSnifferHost::Impl {
       std::wstring* user_agent,
       std::wstring* cookie = nullptr);
   bool CreateSessionWindow(Session* session);
-  void FailWaitingSessionsForEnvironment();
-  void StartSharedEnvironmentCreation(bool fail_waiting_on_error);
+  void FailWaitingSessionsForEnvironment(Slot& slot);
+  void StartSharedEnvironmentCreation(Slot& slot, bool fail_waiting_on_error);
   void Prewarm();
   void CreateEnvironment(Session* session);
   void OnEnvCreated(std::unique_ptr<EnvPayload> payload);
@@ -374,7 +449,7 @@ struct WebViewSnifferHost::Impl {
   void RunPageScripts(Session* session);
   void RunPlayPromptScript(Session* session);
   void RunPageCaptureScript(Session* session);
-  void ObserveFrame(Session* session, ICoreWebView2FrameCreatedEventArgs* args);
+  void ObserveFrame(Session* session, ICoreWebView2FrameCreatedEventArgs* args, int parent = 0);
   void RunMediaScript(Session* session);
   void RunChallengeScript(Session* session);
   void OnScriptResult(std::unique_ptr<ScriptPayload> payload);
