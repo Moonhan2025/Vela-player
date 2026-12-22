@@ -78,7 +78,8 @@ final class StreamRuleCallbackWorkMatchIndex
 }
 
 final class StreamRuleHttpResult {
-  const StreamRuleHttpResult._(this.status, this.response, this.statusCode);
+  const StreamRuleHttpResult._(this.status, this.response, this.statusCode, [this.blockCode]);
+  final String? blockCode;
 
   const StreamRuleHttpResult.success(StreamRuleTransportResponse response)
     : this._(StreamFetchStatus.ok, response, null);
@@ -86,7 +87,8 @@ final class StreamRuleHttpResult {
   const StreamRuleHttpResult.failure(
     StreamFetchStatus status, {
     int? statusCode,
-  }) : this._(status, null, statusCode);
+    String? blockCode,
+  }) : this._(status, null, statusCode, blockCode);
 
   final StreamFetchStatus status;
   final StreamRuleTransportResponse? response;
@@ -108,6 +110,7 @@ final class StreamTransportRuleHttpClient implements StreamRuleHttpClient {
   const StreamTransportRuleHttpClient(this._transport);
 
   final StreamTransport _transport;
+  static final sessionResponses = Expando<bool>();
 
   @override
   Future<StreamRuleHttpResult> send(
@@ -123,11 +126,11 @@ final class StreamTransportRuleHttpClient implements StreamRuleHttpClient {
           cancellation: cancellation,
         );
       } else if (request.method == 'POST') {
-        final body = request.bodyText ?? '';
+        final body = request.bodyText;
         result = await _transport.postBody(
           uri: request.uri,
           body: body,
-          contentType: _contentTypeFor(request.headers, body),
+          contentType: body == null ? '' : _contentTypeFor(request.headers, body),
           headers: request.headers,
           cancellation: cancellation,
         );
@@ -145,17 +148,21 @@ final class StreamTransportRuleHttpClient implements StreamRuleHttpClient {
       return StreamRuleHttpResult.failure(
         result.status,
         statusCode: result.statusCode,
+        blockCode: result.blockCode,
       );
     }
     final response = result.response!;
-    return StreamRuleHttpResult.success(
-      StreamRuleTransportResponse(
+    final page = StreamRuleTransportResponse(
         statusCode: response.statusCode,
         bodyText: response.text,
-        headers: response.headers,
+        headers: {
+          for (final header in response.headers.entries)
+            if (header.key.toLowerCase() != 'set-cookie') header.key: header.value,
+        },
         finalUri: response.uri,
-      ),
     );
+    if (_transport.ruleRoute?.usedSession == true) sessionResponses[page] = true;
+    return StreamRuleHttpResult.success(page);
   }
 
   static String _contentTypeFor(Map<String, String> headers, String bodyText) {

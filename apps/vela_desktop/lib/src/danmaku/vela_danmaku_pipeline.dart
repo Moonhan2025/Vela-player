@@ -182,6 +182,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   int? _lastMatchedBangumiId;
   String? _lastMatchedBangumiTitle;
   Duration _mediaDuration = Duration.zero;
+  Duration _sessionDuration = Duration.zero;
+  void recordSessionDuration(Duration value) => _sessionDuration = value;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
   final _timelineChanges = ValueNotifier<int>(0);
@@ -1499,7 +1501,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       fileName: fileName,
       fileHash16Mb: fileHash16Mb,
       fileSizeBytes: fileSizeBytes,
-      videoDurationSeconds: _mediaDuration.inSeconds,
+      videoDurationSeconds: context?.online == true ? _sessionDuration.inSeconds : _mediaDuration.inSeconds,
       fallbackTitle: fallbackTitle,
       fallbackEpisodeNumber: fallbackEpisodeNumber,
       fallbackSeasonNumber: _seasonForEpisode(_activeEpisodeKey),
@@ -1970,7 +1972,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fileName: fileName ?? mediaTitle ?? episodeKey,
             fileHash16Mb: fileHash16Mb,
             fileSizeBytes: fileSizeBytes,
-            videoDurationSeconds: _mediaDuration.inSeconds,
+            videoDurationSeconds: 0,
             fallbackTitle: mediaTitle,
             fallbackEpisodeNumber: episodeNumber,
             fallbackSeasonNumber: _seasonForEpisode(episodeKey),

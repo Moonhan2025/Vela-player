@@ -125,7 +125,8 @@ abstract final class StreamRuleSafety {
       return RuleFieldDisposition.dangerous;
     }
     if (containsSecretValue(key) ||
-        value is String && containsSecretValue(value, headerContext: headerContext)) {
+        value is String && containsSecretValue(value, headerContext: headerContext,
+            displayField: !credentialContext && _displayFields.contains(key))) {
       return RuleFieldDisposition.secret;
     }
     if (!headerContext && !credentialContext) {
@@ -183,7 +184,10 @@ abstract final class StreamRuleSafety {
       if (value is String) {
         if (value.length > 65536) throw const StreamRuleFormatException('invalid_field');
         if (containsDangerousValue(value)) record('dangerous_value');
-        if (containsSecretValue(value, headerContext: header)) record('secret_field');
+        if (containsSecretValue(value, headerContext: header,
+            displayField: !credentials && _displayFields.contains(parent))) {
+          record('secret_field');
+        }
       } else if (value is List) {
         for (final item in value) {
           visit(item, depth + 1, '', header: header, credentials: credentials);
@@ -410,7 +414,16 @@ abstract final class StreamRuleSafety {
             containsDangerousValue(value));
   }
 
-  static bool containsSecretValue(String value, {bool headerContext = false}) {
+  static const _displayFields = {'name', 'description', 'author'};
+  // A list of authentication terms can describe a rule. Keep standalone
+  // schemes, arbitrary token words and every assignment strictly rejected.
+  static final _authTerms = RegExp(
+    r'^(?:cookie|authentication) +(?:bearer|basic) +(?:password|cookie|authentication)$',
+    caseSensitive: false,
+  );
+
+  static bool containsSecretValue(String value, {bool headerContext = false, bool displayField = false}) {
+    if (displayField && !headerContext && _authTerms.hasMatch(value)) return false;
     if (value.contains('%')) {
       // Match escaped ASCII keys even when the rest contains a literal percent.
       final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),

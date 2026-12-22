@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../../media/stream_repository_index.dart';
 import '../../../media/stream_source_collection.dart';
+import '../../../media/stream_source_collection/validation.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
@@ -144,6 +145,11 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
   ) {
     final aggregate = repoAggregate;
     final collection = aggregate.collection;
+    final compiled = {for (final r in topSnapshot.rules) r.ruleId: r.compiled};
+    final duplicates = duplicateStreamSourceHosts({
+      for (final r in compiled.entries)
+        r.key: ?r.value.baseUri,
+    }).values.expand((ids) => ids).toSet();
     final topVersionById = <String, String>{
       for (final rule in topSnapshot.rules)
         rule.document.id: rule.document.version,
@@ -195,6 +201,12 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
               collectionId: col.collectionId,
               collectionName: col.name,
               itemId: item.itemId,
+              rule: compiled[projectedId],
+              duplicateHost: duplicates.contains(projectedId),
+              deprecated: isStreamSourceDeprecated(compiled[projectedId]?.document.payload ?? const {}) ||
+                  repoSessions.values.any((s) => s.repositoryId == repo.repositoryId &&
+                    s.index.entries.any((e) => e.name == item.upstreamId &&
+                      s.collectionIds[e.collection] == col.collectionId && isStreamSourceDeprecated(e.extra))),
               healthLabel: healthLabel(projectedId),
               maintainerDeclaration: '作者自述，未获 Vela 审核',
               compatible: !item.isBlocked,
@@ -259,6 +271,9 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
           collectionId: 'direct',
           collectionName: '直导播放来源',
           itemId: rule.document.id,
+          rule: rule.compiled,
+          duplicateHost: duplicates.contains(rule.ruleId),
+          deprecated: isStreamSourceDeprecated(rule.document.payload),
           healthLabel: healthLabel(rule.ruleId),
           maintainerDeclaration: '作者自述，未获 Vela 审核',
           compatible:
@@ -434,7 +449,17 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       onEditSubscription: (id) => unawaited(editSubscription(id)),
       onTabChanged: widget.onTabChanged,
       healthPanel: healthPanel(topSnapshot),
-      installedHealthPanel: healthPanel(topSnapshot, showResults: false),
+      installedHealthPanel: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        healthPanel(topSnapshot, showResults: false),
+        if (viewModel.installed.any((i) => i.deprecated && !i.paused && i.rule != null))
+          TextButton(
+            onPressed: repoBusy ? null : () => disableDead(deprecated: {
+              for (final item in viewModel.installed)
+                if (item.deprecated && !item.paused) ?item.rule?.document.id,
+            }),
+            child: const Text('一键停用已下架来源'),
+          ),
+      ]),
       onReviewHttpsRepository: (value) => unawaited(reviewHttps(value)),
       onPickDirectRuleFiles: () => unawaited(repoPickDirectRuleFiles()),
       onPasteDirectRuleText: () => unawaited(repoPasteDirectRuleText()),

@@ -206,10 +206,17 @@ class DanmakuSessionCoordinator {
     _onChanged();
   }
 
+  Completer<int> _firstMeasured = Completer<int>();
+  bool _retriedFeature = false;
+
   void onMediaOpening() {
+    if (!_firstMeasured.isCompleted) _firstMeasured.complete(0);
+    _firstMeasured = Completer<int>();
+    _retriedFeature = false;
     StartupTimingRecorder.instance.beginPlaybackTrace();
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
+      pipeline.recordSessionDuration(Duration.zero);
       unawaited(pipeline.updatePlaybackActivity(
         mediaActive: true,
         danmakuEnabled: _danmakuVisible,
@@ -222,6 +229,11 @@ class DanmakuSessionCoordinator {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
       pipeline.setPlaybackRate(state.rate);
+      if (state.duration.inSeconds > 0 && !_firstMeasured.isCompleted &&
+          _playingGeneration != null && _isCurrentMediaSession(_playingGeneration!)) {
+        pipeline.recordSessionDuration(state.duration);
+        _firstMeasured.complete(state.duration.inSeconds);
+      }
       pipeline.updateMediaDuration(state.duration);
       _densityBuckets = pipeline.currentDensityBuckets;
       final recheck = _recheckSupplement;
@@ -1582,7 +1594,7 @@ class DanmakuSessionCoordinator {
             execution: execution,
             sourceId: 'danmu_api',
             fileName: fileName,
-            videoDurationSeconds: preloadItem?.duration?.inSeconds ?? 0,
+            videoDurationSeconds: 0,
             fallbackTitle: mediaTitle,
             fallbackEpisodeNumber: episodeNumber,
             fallbackSeasonNumber: int.tryParse(
@@ -1693,6 +1705,9 @@ class DanmakuSessionCoordinator {
     return '$title S${_digits(season)}E${_digits(number)}';
   }
 
+  @visibleForTesting
+  static DanmuSearchContext streamTitles(MediaItem item) => _titles(item, null, null);
+
   static DanmuSearchContext _titles(
     MediaItem item,
     MediaEpisodeIdentity? identity,
@@ -1748,6 +1763,11 @@ class DanmakuSessionCoordinator {
           int.tryParse(keySeason ?? ''),
       part: part,
       complete: item.metadata['catalogComplete'] == 'true',
+      online: online,
+      isMovie: online && item.metadata['isMovie'] == 'true',
+      isSpecial: online && item.metadata['isSpecial'] == 'true',
+      singleFeature: online && item.metadata['singleFeature'] == 'true',
+      mainEpisodeCount: online ? int.tryParse(item.metadata['mainEpisodeCount'] ?? '') : null,
       nonMain:
           item.metadata['nonMain'] == 'true' ||
           RegExp(r'^sp[_-]', caseSensitive: false).hasMatch(identity?.episodeKey ?? '') ||
@@ -2280,7 +2300,11 @@ class DanmakuSessionCoordinator {
             : _startMatch(() => current() &&
                 handle.generation == _danmakuAutoLoad.currentGeneration &&
                 pipeline.matchesFence(fence));
-        final matched = usePreload
+        final unknownFeature = !usePreload && !_firstMeasured.isCompleted && !_retriedFeature &&
+            resolvedExtra.online && resolvedExtra.singleFeature && !resolvedExtra.isSpecial &&
+            (resolvedExtra.mainEpisodeCount ?? 1) == 1 && (episodeNumber ?? 1) == 1;
+        final measurement = _firstMeasured;
+        var matched = usePreload
             ? prefetched?.result
             : await _runSeriesOrTitleDanmakuMatch(
                 execution: execution,
@@ -2295,6 +2319,22 @@ class DanmakuSessionCoordinator {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
+        if (unknownFeature && (matched == null || matched.comments.isEmpty) &&
+            !execution.rateLimited && current() && pipeline.matchesFence(fence) &&
+            remaining() > Duration.zero && bindingStore.get(bindingKey)?.isManual != true) {
+          final seconds = await measurement.future.timeout(remaining(), onTimeout: () => 0);
+          if (seconds >= 2700 && current() && identical(measurement, _firstMeasured) &&
+              !_retriedFeature && execution.active && pipeline.matchesFence(fence) &&
+              remaining() > Duration.zero && bindingStore.get(bindingKey)?.isManual != true) {
+            _retriedFeature = true;
+            matched = await _runSeriesOrTitleDanmakuMatch(
+              execution: execution, current: current, pipeline: pipeline, seriesKey: seriesKey,
+              fileName: fileName, fileHash16Mb: activeIdentity?.partialFileHash16Mb,
+              fileSizeBytes: fileSize, mediaTitle: effectiveTitle, episodeNumber: episodeNumber,
+              context: resolvedExtra, budget: remaining(),
+            );
+          }
+        }
         if (current() && pipeline.matchesFence(fence) && execution.rateLimited) {
           _rateLimitedGeneration = handle.generation;
         }

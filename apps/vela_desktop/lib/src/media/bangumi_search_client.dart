@@ -2058,6 +2058,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   Future<({int id, int? count, bool finished})?> _resolveAniListId(
+    String original,
     Set<String> candidates,
     Set<String> names,
     Set<String> primaryNames,
@@ -2097,6 +2098,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         continue;
       }
       if (body case {'data': {'Page': {'media': final List<Object?> media}}}) {
+        var exactNative = false;
         final confident = <int>{};
         for (final item in media) {
           if (item is! Map || item['id'] is! int) continue;
@@ -2168,6 +2170,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
               proximity;
           if (score >= 6) {
             scores[id] = (score: score, count: eps, finished: finished);
+            if (query == original && titles is Map && titles['native'] == original) {
+              exactNative = true;
+            }
             const tv = {'TV', 'ONA', 'TV_SHORT'};
             final compatible = format == null || type == format ||
                 (tv.contains(format) && tv.contains(type));
@@ -2179,10 +2184,10 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
             }
           }
         }
-        if (confident.any((id) => scores.entries.every((e) =>
-            e.key == id || scores[id]!.score - e.value.score >= 2))) {
-          break;
-        }
+        final originalEarlyStop = exactNative && scores.length == 1;
+        final highConfidenceEarlyStop = confident.any((id) => scores.entries.every((e) =>
+            e.key == id || scores[id]!.score - e.value.score >= 2));
+        if (originalEarlyStop || highConfidenceEarlyStop) break;
       } else {
         unavailable = true;
       }
@@ -2411,6 +2416,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (candidates.isEmpty && !direct) return const {};
     try {
       final match = direct ? null : await _resolveAniListId(
+        original,
         candidates,
         candidates.map(_normalizeStillTitle).toSet()
           ..remove(''),

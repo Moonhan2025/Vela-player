@@ -231,6 +231,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     final model = workModel;
     if (subject == null || model == null) return;
     final generation = workGeneration;
+    cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();
     workAbort = abort;
@@ -286,6 +287,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     );
     widget.playPhaseListenable?.removeListener(_onPlayPhaseChanged);
     widget.returnRefreshListenable?.removeListener(_onPlaybackReturnRefresh);
+    cancelGraph();
     workAbort?.complete();
     workAbort = null;
     pendingWorkImportRequest = null;
@@ -299,6 +301,8 @@ class _StreamWorkspaceState extends StreamNavigationState {
     final model = workModel;
     if (model == null) return const SizedBox.shrink();
     return WorkDetailView(
+      onOpenRelatedSubject: openSubject,
+      onShowRelations: showRelations,
       key: ValueKey<String>('stream-work-${model.workId}-${model.generation}'),
       model: model,
       onBack: backFromWork,
@@ -544,6 +548,17 @@ class _StreamWorkspaceState extends StreamNavigationState {
                     child: _buildRulesPane(),
                   ),
                 ),
+              ),
+            ),
+          if (pane == StreamPane.work && failedVerification?.generation == workGeneration)
+            Positioned(
+              right: 24,
+              bottom: 24,
+              child: FilledButton.icon(
+                key: const ValueKey('stream-verify-failed-source'),
+                onPressed: failedVerification!.open,
+                icon: const Icon(Icons.verified_user_outlined),
+                label: const Text('手动验证受限来源'),
               ),
             ),
           if (notice != null)

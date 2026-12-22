@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import '../../../../quality/network_settings.dart';
 import '../../../../quality/vela_http_client_factory.dart';
 import '../../../../quality/windows_proxy_resolver.dart';
+import '../../../stream_rules/challenge_classifier.dart';
 import 'request_context.dart';
 import 'tls_socket.dart';
 import 'transport_types.dart';
@@ -86,6 +87,7 @@ final class HopResult {
     required this.redirect,
     required this.statusCode,
     this.location,
+    this.blockCode,
     this.headers,
     this.bodyBytes,
     this.rangeStart,
@@ -96,8 +98,8 @@ final class HopResult {
   factory HopResult.redirect(int statusCode, String? location) =>
       HopResult._(redirect: true, statusCode: statusCode, location: location);
 
-  factory HopResult.failure(int statusCode) =>
-      HopResult._(redirect: false, statusCode: statusCode);
+  factory HopResult.failure(int statusCode, String? code) =>
+      HopResult._(redirect: false, statusCode: statusCode, blockCode: code);
 
   factory HopResult.success(
     int statusCode,
@@ -119,6 +121,7 @@ final class HopResult {
   final bool redirect;
   final int statusCode;
   final String? location;
+  final String? blockCode;
   final Map<String, String>? headers;
   final Uint8List? bodyBytes;
   final int? rangeStart;
@@ -133,11 +136,13 @@ final class HttpHopClient {
     this._addressPolicy,
     this._hostResolver,
     this.resolveProxyForTesting,
+    [this.resolveRuleRoute]
   );
 
   final StreamAddressPolicy _addressPolicy;
   final Future<List<InternetAddress>> Function(String host)? _hostResolver;
   final Future<ResolvedProxy> Function()? resolveProxyForTesting;
+  final Future<ResolvedProxy> Function()? resolveRuleRoute;
   static const Duration _proxyCacheTtl = Duration(seconds: 4);
   Future<ResolvedProxy>? _proxyFuture;
   DateTime? _proxyResolvedAt;
@@ -219,10 +224,14 @@ final class HttpHopClient {
               (_addressPolicy.useGlobalRoute ||
                   VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
                       VelaProxyMode.direct);
-    final resolved = enabled ? await _resolveProxy() : ResolvedProxy.direct;
+    final resolved = resolveRuleRoute != null ? await resolveRuleRoute!() :
+        enabled ? await _resolveProxy() : ResolvedProxy.direct;
     if (context.cancelled || context.aborted) throw const Cancelled();
     if (resolved.hasError) throw const ProxyUnavailable();
     final endpoint = _proxyForUri(resolved, uri);
+    if (endpoint == null && _addressPolicy.ruleRoute?.requiresProxy == true) {
+      throw const ProxyUnavailable();
+    }
     if (endpoint != null) {
       if (ProxyHealthGuard.unavailable(resolved.proxyUri!)) {
         throw const ProxyUnavailable();
@@ -487,6 +496,7 @@ final class HttpHopClient {
   }
 
   Future<HopResult> sendHop({
+    Future<void Function(int, Map<String,String>, String)> Function(HttpClientRequest)? inject,
     required String method,
     required Uri uri,
     required Map<String, String> headers,
@@ -518,20 +528,42 @@ final class HttpHopClient {
         request.headers.set(HttpHeaders.rangeHeader, range.headerValue);
         request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       }
+      final observe = await inject?.call(request);
       if (body != null) {
         request.contentLength = body.length;
         request.add(body);
       }
       final response = await request.close();
       final status = response.statusCode;
+      final evidence = {
+        for (final key in ['cf-mitigated','x-challenge'])
+          if (response.headers[key] case final values?) key: values.join(','),
+      };
+      observe?.call(status, evidence, '');
       if (redirectStatuses.contains(status)) {
         final location = response.headers.value(HttpHeaders.locationHeader);
         await response.listen(null).cancel();
         return HopResult.redirect(status, location);
       }
       if (status < 200 || status >= 300) {
-        await response.listen(null).cancel();
-        return HopResult.failure(status);
+        // Only the classification leaves the hop. Bound decompressed error
+        // evidence independently of the normal page/playlist allowance.
+        var body = '';
+        if (range == null && (response.headers['content-type']?.firstOrNull ?? '')
+            .toLowerCase().contains('text/')) {
+          final limit = maxBytes.clamp(0, 65536);
+          final bytes = BytesBuilder(copy: false);
+          await for (final chunk in response.timeout(requestTimeout)) {
+            if (context.cancelled || context.aborted) throw const Cancelled();
+            bytes.add(chunk.take(limit - bytes.length).toList());
+            if (bytes.length >= limit) break;
+          }
+          body = utf8.decode(bytes.takeBytes(), allowMalformed: true);
+          observe?.call(status, evidence, body);
+        } else {
+          await response.listen(null).cancel();
+        }
+        return HopResult.failure(status, streamRuleBlockCode(evidence, body, statusCode: status));
       }
       ParsedContentRange? parsedRange;
       int? expectedRangeLength;
@@ -583,6 +615,10 @@ final class HttpHopClient {
       response.headers.forEach((name, values) {
         responseHeaders[name.toLowerCase()] = values.join(', ');
       });
+      if (observe != null && range == null && bytes.length <= 1024 * 1024 &&
+          (responseHeaders['content-type'] ?? '').contains('html')) {
+        observe(status, responseHeaders, utf8.decode(bytes, allowMalformed: true));
+      }
       reusable = true;
       return HopResult.success(
         status,

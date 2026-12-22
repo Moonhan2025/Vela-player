@@ -258,7 +258,14 @@ class WorkSeasonViewData {
 
 @immutable
 class WorkDetailViewModel {
+  final Map<String, List<BangumiSubjectCandidate>> relatedGroups;
+  final bool relatedLoading;
+  final bool relatedFailed;
+
   WorkDetailViewModel({
+    this.relatedGroups = const {},
+    this.relatedLoading = false,
+    this.relatedFailed = false,
     required this.workId,
     required this.title,
     this.originalTitle,
@@ -343,6 +350,9 @@ class WorkDetailViewModel {
 
   WorkDetailViewModel withSeasons(List<WorkSeasonViewData> seasons) =>
       WorkDetailViewModel(
+        relatedGroups: relatedGroups,
+        relatedLoading: relatedLoading,
+        relatedFailed: relatedFailed,
         workId: workId,
         title: title,
         originalTitle: originalTitle,

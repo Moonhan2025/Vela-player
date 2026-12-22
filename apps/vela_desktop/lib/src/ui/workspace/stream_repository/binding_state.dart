@@ -217,7 +217,10 @@ abstract class RepositoryBindingState
     final updated = await repoSnapshotBinding.read();
     if (repoDisposed) return false;
     setState(() {
-      if (!orderOnly) health = {};
+      if (!orderOnly) {
+        health = {};
+        StreamRuleRoute.clear();
+      }
       repoDocument = updated ?? repoDocument;
       if (!preservePendingInstall) {
         repoPendingInstall = null;
@@ -805,6 +808,17 @@ abstract class RepositoryBindingState
         requestForTesting: widget.healthRequestForTesting,
       );
       if (mounted && !cancel.isCancelled && base == repoDocument) {
+        for (final entry in result.entries) {
+          final id = entry.key;
+          final state = entry.value.status;
+          if (state == SourceHealth.dead) {
+            StreamRuleRoute.recordUnreachable(id);
+          } else if (state == SourceHealth.restricted && entry.value.reason.contains('验证')) {
+            StreamRuleRoute.restricted[id] = 'manual_verification_required';
+          } else if (state == SourceHealth.available || state == SourceHealth.slow) {
+            StreamRuleRoute.reachable(id);
+          }
+        }
         setState(() => health = result);
       }
     } finally {
@@ -813,9 +827,9 @@ abstract class RepositoryBindingState
     }
   }
 
-  Future<void> disableDead() async {
+  Future<void> disableDead({Set<String>? deprecated}) async {
     if (repoBusy) return;
-    final dead = health.keys
+    final dead = deprecated ?? health.keys
         .where((k) => health[k]?.status == SourceHealth.dead)
         .toSet();
     var next = repoCollection;
@@ -860,7 +874,7 @@ abstract class RepositoryBindingState
             dead.contains(rule.ruleId) ? rule.copyWith(enabled: false) : rule,
         ],
       ),
-      notice: '已停用 ${dead.length} 个失效来源。',
+      notice: deprecated == null ? '已停用 ${dead.length} 个失效来源。' : '已停用 ${dead.length} 个下架来源。',
     );
   }
 

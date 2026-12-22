@@ -134,7 +134,8 @@ Future<void> runStreamRuleDiagnostic({
     's${input.season}e${input.episode}',
   );
   final source = StreamProbeSource(
-    StreamEpisodeProbeInput(rules: [rule], work: work, episode: episode),
+    StreamEpisodeProbeInput(rules: [rule], work: work, episode: episode,
+        addressPolicy: const StreamAddressPolicy.desktop().forRule(StreamRuleRoute(rule))),
     rule,
   );
   final search = <String>[], chapters = <String>[], phases = <String>[];
@@ -250,7 +251,9 @@ Future<void> runStreamRuleDiagnostic({
         },
       ),
     );
-    final failure = result.failureHint ?? reason ?? '未匹配';
+    final raw = result.failureHint ?? reason ?? '未匹配';
+    final depth = RegExp(r':iframe:([0-9]+)$').firstMatch(raw)?[1];
+    final failure = depth == null ? raw : '播放器位于第$depth层页面';
     if (!matched) directory(null, failure);
     if (browser != null) {
       phases.add('WebView 抓页 ${browser.captureCalls}，嗅探 ${browser.sniffCalls}');

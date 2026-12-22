@@ -441,6 +441,9 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     WorkChallengeViewData? challenge,
     bool clearChallenge = false,
     BangumiSubjectDetail? subjectDetail,
+    Map<String, List<BangumiSubjectCandidate>>? relatedGroups,
+    bool? relatedLoading,
+    bool? relatedFailed,
     Map<int, String>? episodeStills,
   }) {
     final subject = activeSubject;
@@ -450,6 +453,9 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     final title = resolved == null ? model.title : subjectLabel(resolved);
     return WorkDetailViewModel(
       workId: model.workId,
+      relatedGroups: relatedGroups ?? model.relatedGroups,
+      relatedLoading: relatedLoading ?? model.relatedLoading,
+      relatedFailed: relatedFailed ?? model.relatedFailed,
       title: title,
       originalTitle: resolved == null
           ? model.originalTitle

@@ -7,9 +7,12 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/remote/auth/stream_transport.dart';
 import '../media/stream_episode_match.dart';
+import '../media/stream_catalog_cache.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
 import '../media/webview_media_sniffer.dart';
+import '../media/stream_source_collection/validation.dart';
+import '../quality/network_settings.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_open_budget.dart';
 import 'stream_play_request.dart';
@@ -66,13 +69,45 @@ final class StreamSessionBinding {
        _webViewSniffer = webViewSniffer ?? MethodChannelWebViewSniffer(),
        _webViewTimeout = webViewTimeout,
        _onWebViewChallengeChanged = onWebViewChallengeChanged,
-       _onPlayPhaseChanged = onPlayPhaseChanged;
+       _onPlayPhaseChanged = onPlayPhaseChanged {
+    _network.listenable.addListener(_networkChanged);
+  }
+
+  final _network = VelaNetworkSettingsStore.instance;
+  void _networkChanged() {
+    prefetcher?.cancel();
+    StreamCatalogCache.shared.invalidate();
+    StreamRuleRoute.clear();
+  }
+
+  static Future<bool> verifyRule(CompiledStreamRule rule) =>
+      _verifySnapshot(StreamRuleRoute(rule), MethodChannelWebViewSniffer());
+
+  static Future<bool> _verifySnapshot(StreamRuleRoute snapshot, MethodChannelWebViewSniffer browser) async {
+    final uri = snapshot.rule.baseUri;
+    try {
+      if (uri == null || uri.scheme != 'https') return false;
+      final route = await snapshot.resolve();
+      final ok = await browser.manualVerify(
+        sessionId: 'manual-${DateTime.now().microsecondsSinceEpoch}',
+        baseUrl: uri, scope: snapshot.scope(route), jar: StreamRuleRoute.jar, route: route);
+      if (!ok || !snapshot.current) return false;
+      snapshot.verifiedWith(route);
+      StreamCatalogCache.shared.invalidate();
+      return snapshot.verified;
+    } catch (_) {
+      return false;
+    } finally {
+      await browser.dispose();
+    }
+  }
 
   final StreamNextEpisodePrefetcher? prefetcher;
   final Future<String?> Function(String)? preferredRuleForWork;
   Future<List<CompiledStreamRule>?> Function()? readEnabledRules;
   // Hold only the confirmed directory entry. Never persist a URL or a lease.
   ({String work, String rule, String version, int? season, String keyword, int index, StreamRuleSearchItem item})? _confirmed;
+  final _keywords = <String, List<String>>{};
   final _roads = <String, List<StreamRuleChapterRoad>>{};
   Map<String, List<StreamRuleChapterRoad>> get roads => Map.unmodifiable(_roads);
   final bool Function()? skipNonMainFeatureOnAutoNext;
@@ -89,6 +124,8 @@ final class StreamSessionBinding {
   final DateTime Function()? _clock;
   final Future<void> Function(int generation, Duration timeout)? _abortUnconfirmedPlayback;
   final StreamWebViewSniffer _webViewSniffer;
+  MethodChannelWebViewSniffer? _routedBrowser;
+  StreamWebViewSniffer get _browser => _routedBrowser ?? _webViewSniffer;
   final Duration _webViewTimeout;
   final void Function(WebViewChallengeEvent? event)? _onWebViewChallengeChanged;
   final void Function(StreamPlayPhaseState? state)? _onPlayPhaseChanged;
@@ -178,13 +215,40 @@ final class StreamSessionBinding {
     }
   }
 
+  ({StreamRuleRoute route, Completer<bool> done, MethodChannelWebViewSniffer browser})? _pendingVerification;
+
+  Future<bool> _offerVerification(int attempt, StreamRuleRoute route) async {
+    if (_disposed || !_opening || attempt != _attemptSeq || _pendingVerification != null) return false;
+    final pending = (route: route, done: Completer<bool>(), browser: MethodChannelWebViewSniffer());
+    _pendingVerification = pending;
+    final id = 'verify-$attempt';
+    try {
+      _handleWebViewChallenge(attempt, WebViewChallengeEvent(sessionId: id, url: route.rule.baseUri));
+      return await pending.done.future.timeout(_webViewTimeout, onTimeout: () => false);
+    } finally {
+      if (identical(_pendingVerification?.done, pending.done)) {
+        _pendingVerification = null;
+        _handleWebViewSessionEnded(id);
+      }
+      await pending.browser.dispose();
+    }
+  }
+
   Future<void> openWebViewChallengeWindow() async {
     final challenge = _activeWebViewChallenge;
     if (challenge == null) return;
+    final pending = _pendingVerification;
+    if (pending != null) {
+      if (_webViewChallengeWindowShown || pending.done.isCompleted) return;
+      _webViewChallengeWindowShown = true;
+      final ok = await _verifySnapshot(pending.route, pending.browser);
+      if (!pending.done.isCompleted) pending.done.complete(ok);
+      return;
+    }
     _webViewChallengeWindowShown = true;
     var shown = false;
     try {
-      shown = await _webViewSniffer.showChallengeWindow(challenge.sessionId);
+      shown = await _browser.showChallengeWindow(challenge.sessionId);
     } catch (_) {
       shown = false;
     }
@@ -200,9 +264,13 @@ final class StreamSessionBinding {
   Future<void> hideWebViewChallengeWindow() async {
     final challenge = _activeWebViewChallenge;
     if (challenge == null) return;
+    if (_pendingVerification != null) {
+      _cancelActiveWebViewSession();
+      return;
+    }
     _webViewChallengeWindowShown = false;
     try {
-      await _webViewSniffer.hideChallengeWindow(challenge.sessionId);
+      await _browser.hideChallengeWindow(challenge.sessionId);
     } catch (_) {}
   }
 
@@ -225,14 +293,18 @@ final class StreamSessionBinding {
   }
 
   void _cancelActiveWebViewSession() {
+    final pending = _pendingVerification;
+    _pendingVerification = null;
+    if (pending != null && !pending.done.isCompleted) pending.done.complete(false);
     final challenge = _activeWebViewChallenge;
-    final sniffer = _webViewSniffer;
+    final sniffer = _browser;
     final shown = _webViewChallengeWindowShown;
     _activeWebViewChallenge = null;
     _webViewChallengeAttempt = null;
     _webViewChallengeWindowShown = false;
     if (challenge != null) {
       _notifyChallenge(null);
+      if (pending != null) return;
       if (shown) {
         unawaited(_ignoreAsync(sniffer.hideChallengeWindow(challenge.sessionId)));
       }
@@ -326,6 +398,7 @@ final class StreamSessionBinding {
     }
 
     final projection = projectLocal();
+    final chapterCount = _mainCount(intent);
     if (intent.sourceMode == StreamSourceMode.localOnly ||
         (intent.initialLocalTarget != null && intent.sourceMode == StreamSourceMode.localFirst) ||
         (navigating && intent.sourceMode == StreamSourceMode.localFirst && intent.manualRuleId == null)) {
@@ -340,7 +413,7 @@ final class StreamSessionBinding {
             automatic: intent.automatic,
             showToast: false,
             localCatalogue: PlaybackQueue(
-              entries: [for (final c in intent.chapters) _queueEntry(c, intent.workId)],
+              entries: [for (final c in intent.chapters) _queueEntry(c, intent.workId, mainCount: chapterCount)],
               currentIndex: intent.chapters.indexOf(chapter),
             ),
           );
@@ -392,7 +465,7 @@ final class StreamSessionBinding {
     final lifecycle = StreamOpenLifecycle();
     _lifecycle = lifecycle;
     unawaited(projection.then((local) {
-      if (current()) _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
+      if (current()) _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, mainCount: chapterCount, local: local).item, current);
     }));
     final skipExtras = skipNonMainFeatureOnAutoNext?.call() ?? true;
     final following = intent.chapters
@@ -430,11 +503,18 @@ final class StreamSessionBinding {
       return confirmedQuery(query, choice ? relative : query.episodeNumber);
     }
 
+    final host = _webViewSniffer;
+    if (host is MethodChannelWebViewSniffer && _addressPolicy.useSystemProxy &&
+        rules.any((r) => _network.value.routeForRule(r.document.id) != StreamSourceNetworkRoute.followGlobal ||
+            StreamRuleRoute(r).verified)) {
+      _routedBrowser ??= routedStreamBrowser(host);
+    }
     StreamPlayRequest requestFor(List<CompiledStreamRule> candidates) => StreamPlayRequest(
+      rememberedQueries: reuse || intent.manualWorkItem != null ? const [] : _keywords[intent.workId] ?? const [],
       confirmedRuleId: reuse && manualRuleId == null ? saved.rule : null,
       onWinner: (winner) {
         if (!current()) return;
-        _roads[winner.rule.document.id] = winner.chapterRoads;
+        _roads[winner.rule.document.id] = winner.chapterRoads.where((r) => r.episodes.isNotEmpty).toList();
         if (manualRuleId != null && intent.manualWorkIndex != null) {
           _confirmed = (
             work: intent.workId,
@@ -450,7 +530,7 @@ final class StreamSessionBinding {
       preferredRuleId: preferred,
       deferPlayerAttempt: true,
       onRoads: (id, roads) {
-        if (current()) _roads[id] = roads;
+        if (current()) _roads[id] = roads.where((r) => r.episodes.isNotEmpty).toList();
       },
       prefetcher: prefetcher,
       next: following == null ? null : (episode: following.episode, work: queryFor(following)),
@@ -476,7 +556,11 @@ final class StreamSessionBinding {
       isPlaying: intent.isPlaying,
       httpClient: _httpClient,
       transport: _transport,
-      addressPolicy: _addressPolicy,
+      addressPolicy: _addressPolicy.forRace(const [],
+        interactive: manualRuleId != null || intent.rules.length == 1,
+        verify: manualRuleId != null && !intent.automatic
+            ? (route) => _offerVerification(attempt, route) : null,
+      ),
       leaseFactory: _leaseFactory,
       onSourceAttempt: (name, index, total) {
         final phase = _activePlayPhase;
@@ -496,7 +580,7 @@ final class StreamSessionBinding {
       elapsedBeforeOpen: _lastConfigDuration,
       ruleSetRevision: catalogRulesRevision(intent.rules),
       clock: _clock,
-      webViewSniffer: _webViewSniffer,
+      webViewSniffer: _browser,
       onWebViewSessionEnded: _handleWebViewSessionEnded,
       webViewTimeout: _webViewTimeout,
       httpRequestTimeout: _budgetConfig.resolveTimeout,
@@ -515,6 +599,11 @@ final class StreamSessionBinding {
     StreamOpenResult result;
     try {
       result = await openStreamPlayRequest(requestFor(rules));
+      final word = intent.manualWorkKeyword?.trim();
+      if (current() && result.opened && word != null && word.isNotEmpty &&
+          manualRuleId != null && intent.manualWorkItem != null) {
+        _keywords[intent.workId] = {word, ...?_keywords[intent.workId]}.take(2).toList();
+      }
     } catch (_) {
       if (attempt == _attemptSeq) {
         _discardDanmakuPreload?.call();
@@ -580,6 +669,10 @@ final class StreamSessionBinding {
   StreamPlayIntent _withLatestRules(StreamPlayIntent previous, List<CompiledStreamRule> latest) {
     // Preserve object identity for a still-valid single-use prefetch.
     final old = {for (final rule in previous.rules) catalogRuleRevision(rule): rule};
+    final current = latest.map(catalogRuleRevision).toSet();
+    for (final entry in old.entries) {
+      if (!current.contains(entry.key)) StreamRuleRoute.invalidate(entry.value.document.id);
+    }
     final rules = [for (final rule in latest) old[catalogRuleRevision(rule)] ?? rule];
     final unchanged = rules.any((r) => r.document.id == previous.manualRuleId && previous.rules.contains(r));
     return StreamPlayIntent(
@@ -867,8 +960,11 @@ final class StreamSessionBinding {
     readEnabledRules = null;
     _confirmed = null;
     _roads.clear();
+    _network.listenable.removeListener(_networkChanged);
+    StreamRuleRoute.clear();
     prefetcher?.dispose();
     _cancelActiveWebViewSession();
+    unawaited(_routedBrowser?.dispose());
     _advanceAttempt();
     final pending = _pendingHandoff;
     _pendingHandoff = null;
@@ -1085,7 +1181,15 @@ final class StreamSessionBinding {
     }
     // Only definition errors known before any network request count as
     // incompatible. A runtime rejection can also mean an empty HTML shell.
-    final participating = intent.rules.where((rule) => !locked || rule.document.id == manual);
+    final participating = intent.rules.where((rule) {
+      if (locked) return rule.document.id == manual;
+      final route = StreamRuleRoute(rule);
+      return !StreamSourceAvailability.classify(
+        upstreamDeprecated: isStreamSourceDeprecated(rule.document.payload),
+        diagnosticCode: route.verified && StreamRuleRoute.restricted[route.id] != 'unreachable'
+            ? null : StreamRuleRoute.restricted[route.id],
+      ).skipAutomaticRace;
+    });
     final available = [
       for (final rule in participating)
         if (rule.compatible &&
@@ -1121,20 +1225,27 @@ final class StreamSessionBinding {
     return identity;
   }
 
+  int _mainCount(StreamPlayIntent intent) => intent.chapters.where((c) =>
+      c.query.kind == StreamEpisodeKind.movie ||
+      (!c.isNonMainFeature && c.query.kind == StreamEpisodeKind.episode)).length;
+
   List<PlaybackQueueEntry> _buildQueue(
     StreamPlayIntent intent,
     StreamPlayChapter selected,
     SourceItemRef source,
     LogicalEpisodeKey? local,
-  ) => List<PlaybackQueueEntry>.unmodifiable([
+  ) {
+    final count = _mainCount(intent);
+    return List<PlaybackQueueEntry>.unmodifiable([
     for (final chapter in intent.chapters)
       if (chapter.episode == selected.episode)
-        _queueEntry(chapter, intent.workId, source: source, local: local)
+        _queueEntry(chapter, intent.workId, mainCount: count, source: source, local: local)
       else
-        _queueEntry(chapter, intent.workId),
-  ]);
+        _queueEntry(chapter, intent.workId, mainCount: count),
+    ]);
+  }
 
-  PlaybackQueueEntry _queueEntry(StreamPlayChapter target, String workId, {SourceItemRef? source, LogicalEpisodeKey? local}) {
+  PlaybackQueueEntry _queueEntry(StreamPlayChapter target, String workId, {required int mainCount, SourceItemRef? source, LogicalEpisodeKey? local}) {
     final seriesId = target.episode.resolvedSeriesId;
     final subjectId = _subjectId(target, workId);
     final structured = RegExp(r'^s([0-9]+)e([0-9]+)$', caseSensitive: false).firstMatch(target.episode.episodeKey);
@@ -1156,6 +1267,12 @@ final class StreamSessionBinding {
       metadata: Map.unmodifiable({
         'aliases': jsonEncode(target.query.aliases.map(streamWorkTitle).whereType<String>().toList()),
         'catalogComplete': target.catalogComplete.toString(),
+        ...streamFeatureMetadata(
+          movie: target.query.kind == StreamEpisodeKind.movie,
+          special: target.query.kind == StreamEpisodeKind.special,
+          single: target.query.singleFeature,
+          mainCount: target.catalogComplete || mainCount > 1 ? mainCount : null,
+        ),
         if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year,
         'originalTitle': ?streamWorkTitle(target.originalTitle),
         if (season != null && season > 0) 'seasonNumber': '$season',
@@ -1208,7 +1325,10 @@ final class StreamSessionBinding {
       );
 
   static String failureMessage(StreamOpenResult result, {int? episodeNumber}) {
-    final hint = result.failureHint?.trim();
+    final raw = result.failureHint?.trim();
+    final depth = RegExp(r':iframe:([0-3])$').firstMatch(raw ?? '')?[1] ??
+        RegExp(r'已跟进 ([0-3]) 层嵌套页').firstMatch(raw ?? '')?[1];
+    final hint = depth == null || raw!.contains('已跟进') ? raw : '播放器位于第$depth层页面';
     final business = result.businessFailures.toSet();
     if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);
     final shards = result.shardFailures;
@@ -1222,7 +1342,7 @@ final class StreamSessionBinding {
       return '站点需要人机验证，请手动选源完成验证或切换其他来源';
     }
     if (shards.contains(StreamOpenShardFailure.siteBlocked)) return '站点拦截访问（403/503），请切换其他来源';
-    if (shards.contains(StreamOpenShardFailure.totalTimeout)) return '在线播放准备超时，请重试';
+    if (shards.contains(StreamOpenShardFailure.totalTimeout)) return depth == null ? '在线播放准备超时，请重试' : '在线播放准备超时（$hint），请重试';
     if (shards.contains(StreamOpenShardFailure.resolveTimeout)) {
       final reason = hint == null || hint.isEmpty ? '嗅探超时' : hint;
       return '在线播放准备超时（$reason），请重试';
@@ -1264,6 +1384,15 @@ final class StreamSessionBinding {
     return '没有可用的在线播放来源，请检查规则与线路';
   }
 }
+
+Map<String, String> streamFeatureMetadata({
+  required bool movie, required bool single, required int? mainCount, required bool special,
+}) => {
+  'isMovie': movie.toString(),
+  'singleFeature': single.toString(),
+  if (mainCount != null) 'mainEpisodeCount': mainCount.toString(),
+  'isSpecial': special.toString(),
+};
 
 final class _PendingStreamHandoff {
   _PendingStreamHandoff({required this.attempt, required this.handoff, required this.rule, required this.onVerifiedPlayback});

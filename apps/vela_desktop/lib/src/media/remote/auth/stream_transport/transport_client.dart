@@ -3,6 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
+import '../../../stream_rule_adapter.dart';
+import '../../../stream_session_cookie_jar.dart';
+import '../../../stream_rules/challenge_classifier.dart';
+import '../../../../quality/network_settings.dart';
 import '../../../../quality/windows_proxy_resolver.dart';
 import '../../../../quality/vela_http_client_factory.dart';
 import 'http_hop_client.dart';
@@ -32,6 +38,7 @@ final class StreamRangeOpenResult {
 
 final class StreamFetchResult {
   const StreamFetchResult._({
+    this.blockCode,
     required this.status,
     this.response,
     this.redirects = 0,
@@ -43,7 +50,10 @@ final class StreamFetchResult {
     StreamFetchStatus status, {
     int? statusCode,
     int redirects = 0,
-  }) : this._(status: status, statusCode: statusCode, redirects: redirects);
+    String? blockCode,
+  }) : this._(status: status, statusCode: statusCode, redirects: redirects, blockCode: blockCode);
+
+  final String? blockCode;
 
   final StreamFetchStatus status;
   final StreamFetchResponse? response;
@@ -60,6 +70,107 @@ final class StreamFetchResult {
       'StreamFetchResult(status: ${status.name}, redirects: $redirects)';
 }
 
+/// Rule-bound snapshot. No session headers enter the transport's public maps.
+final class StreamRuleRoute {
+  StreamRuleRoute(this.rule) : revision = VelaNetworkSettingsStore.instance.revision,
+      settings = VelaNetworkSettingsStore.instance.value;
+
+  final CompiledStreamRule rule;
+  final int revision;
+  final VelaNetworkSettings settings;
+  static final jar = StreamSessionCookieJar();
+  static final _verified = <String, StreamSessionScope>{};
+  static final _snapshots = <String, ResolvedProxy>{};
+  bool usedSession = false;
+  String? accessCode;
+  bool verificationAttempted = false;
+  static final restricted = <String, String>{};
+  static final _failures = <String,int>{};
+  static void recordUnreachable(String id) {
+    if ((_failures[id] = (_failures[id] ?? 0) + 1) >= 2) restricted[id] = 'unreachable';
+  }
+
+  static void reachable(String id) {
+    _failures.remove(id);
+    if (restricted[id] == 'unreachable') restricted.remove(id);
+  }
+
+  static void clear() {
+    _failures.clear();
+    jar.clear();
+    _verified.clear();
+    _snapshots.clear();
+    restricted.clear();
+  }
+
+  static void invalidate(String id) {
+    _failures.remove(id);
+    jar.invalidateRule(id);
+    _verified.remove(id);
+    _snapshots.remove(id);
+    restricted.remove(id);
+  }
+
+  String get id => rule.document.id;
+  bool get requiresProxy => settings.routeForRule(id) == StreamSourceNetworkRoute.proxy;
+  late final digest = sha256.convert(utf8.encode(jsonEncode(rule.document.toJson()))).toString();
+  late final Future<ResolvedProxy> route = verified && _snapshots.containsKey(id)
+      ? Future.value(_snapshots[id]!)
+      : WindowsProxyResolver().resolveForRule(id, settings);
+  bool get current => revision == VelaNetworkSettingsStore.instance.revision;
+  StreamSessionScope scope(ResolvedProxy proxy) => (
+    ruleId: id, ruleRevision: digest, origin: rule.baseUri!.origin,
+    routeKey: proxy.routeKey, networkRevision: revision,
+  );
+
+  bool get verified {
+    final key = _verified[id];
+    return current && key != null && key.networkRevision == revision &&
+        key.ruleRevision == digest && rule.baseUri != null && key.origin == rule.baseUri!.origin &&
+        jar.headersFor(key, rule.baseUri!).isNotEmpty;
+  }
+
+  void verifiedWith(ResolvedProxy proxy) {
+    if (!current) return;
+    _verified[id] = scope(proxy);
+    _snapshots[id] = proxy;
+    while (_verified.length > 16) {
+      invalidate(_verified.keys.first);
+    }
+  }
+
+  Future<ResolvedProxy> resolve() async {
+    final proxy = await route;
+    if (!current || proxy.hasError || requiresProxy && (proxy.isDirect ||
+        rule.baseUri == null || proxy.findProxyString(rule.baseUri!) == 'DIRECT')) {
+      throw const ProxyUnavailable();
+    }
+    return proxy;
+  }
+
+  Future<void Function(int, Map<String,String>, String)> inject(
+      HttpClientRequest request, Uri uri, bool crossed) async {
+    final proxy = await resolve();
+    if (crossed || rule.baseUri?.origin != uri.origin) return (_, _, _) {};
+    final key = scope(proxy);
+    final headers = jar.headersFor(key, uri);
+    final version = headers.isEmpty ? null : jar.versionFor(key);
+    if (version != null) usedSession = true;
+    for (final entry in headers.entries) {
+      request.headers.set(entry.key, entry.value);
+    }
+    return (int status, Map<String,String> evidence, String text) {
+      if (!current || jar.versionFor(key) != version) return;
+      final code = streamRuleBlockCode(evidence, text, statusCode: status);
+      if (status == 403 || code != null) {
+        accessCode = code ?? 'site_blocked';
+        restricted[id] = accessCode!;
+        if (version != null) jar.invalidate(key, version: version);
+      }
+    };
+  }
+}
+
 /// Restricted HTTPS transport for explicit user domain allowlists. It is not
 /// a generic proxy and does not alter private-server playback or mpv.
 final class StreamTransport {
@@ -73,12 +184,15 @@ final class StreamTransport {
     Duration minimumRequestInterval = const Duration(milliseconds: 100),
     Future<List<InternetAddress>> Function(String host)? resolveHostForTesting,
     this.resolveProxyForTesting,
-  }) : _addressPolicy = addressPolicy,
+    StreamRuleRoute? ruleRoute,
+  }) : ruleRoute = ruleRoute ?? addressPolicy.ruleRoute,
+       _addressPolicy = addressPolicy,
        _policy = RequestPolicy(allowedHosts, addressPolicy, hostPolicy),
        _hops = HttpHopClient(
          addressPolicy,
          resolveHostForTesting,
          resolveProxyForTesting,
+         (ruleRoute ?? addressPolicy.ruleRoute)?.resolve,
        ),
        _rateLimiter = RequestRateLimiter(
          _validateConcurrency(maxConcurrentRequests),
@@ -92,6 +206,7 @@ final class StreamTransport {
     }
   }
 
+  final StreamRuleRoute? ruleRoute;
   final StreamAddressPolicy _addressPolicy;
   final StreamTransportHostPolicy hostPolicy;
   final RequestPolicy _policy;
@@ -103,6 +218,15 @@ final class StreamTransport {
   final Duration timeout;
   final int maxResponseBytes;
   bool _closed = false;
+  bool _crossOriginMedia = false;
+
+  bool _stripSession(Uri uri, bool crossed) {
+    if (hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly &&
+        (crossed || uri.origin != ruleRoute?.rule.baseUri?.origin)) {
+      _crossOriginMedia = true;
+    }
+    return crossed || _crossOriginMedia;
+  }
 
   StreamAddressPolicy get addressPolicy => _addressPolicy;
 
@@ -367,7 +491,12 @@ final class StreamTransport {
             }
             request.headers.set(HttpHeaders.rangeHeader, range.headerValue);
             request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+            final observe = await ruleRoute?.inject(request, currentUri, _stripSession(currentUri, crossed));
             final response = await request.close();
+            observe?.call(response.statusCode, {
+              for (final key in ['cf-mitigated','x-challenge'])
+                if (response.headers[key] case final values?) key: values.join(','),
+            }, '');
             final status = response.statusCode;
             if (redirectStatuses.contains(status)) {
               final location = response.headers.value(
@@ -625,18 +754,21 @@ final class StreamTransport {
   /// Serialized by the rule adapter. Braces here are data.
   Future<StreamFetchResult> postBody({
     required Uri uri,
-    required String body,
+    required String? body,
     required String contentType,
     Map<String, String> headers = const {},
     int? maxBytes,
     StreamRequestCancellation? cancellation,
   }) async {
-    final bytes = utf8.encode(body);
-    if (bytes.length > 256 * 1024 ||
-        !const {
+    final bytes = body == null ? null : utf8.encode(body);
+    final multipart = RegExp(r'^multipart/form-data; *boundary=[a-zA-Z0-9_-]{1,70}$',
+        caseSensitive: false).hasMatch(contentType);
+    if (bytes != null && (bytes.length > 256 * 1024 ||
+        !multipart && !const {
+          'text/plain',
           'application/json',
           'application/x-www-form-urlencoded',
-        }.contains(contentType.split(';').first.trim().toLowerCase())) {
+        }.contains(contentType.split(';').first.trim().toLowerCase()))) {
       return const StreamFetchResult.failure(
         StreamFetchStatus.blockedPostTemplate,
       );
@@ -646,7 +778,7 @@ final class StreamTransport {
       if (entry.key.toLowerCase() == 'content-type') continue;
       postHeaders[entry.key] = entry.value;
     }
-    postHeaders['Content-Type'] = contentType;
+    if (bytes != null) postHeaders['Content-Type'] = contentType;
     return _dispatch(
       method: 'POST',
       initialUri: uri,
@@ -789,6 +921,7 @@ final class StreamTransport {
       }
       try {
         final hop = await _hops.sendHop(
+          inject: ruleRoute == null ? null : (request) => ruleRoute!.inject(request, currentUri, _stripSession(currentUri, crossed)),
           method: method,
           uri: currentUri,
           headers: activeHeaders,
@@ -847,6 +980,7 @@ final class StreamTransport {
         }
         return StreamFetchResult.failure(
           StreamFetchStatus.httpError,
+          blockCode: hop.blockCode,
           statusCode: statusCode,
           redirects: redirects,
         );

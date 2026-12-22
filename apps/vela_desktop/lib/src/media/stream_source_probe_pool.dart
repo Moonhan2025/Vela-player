@@ -127,7 +127,7 @@ final class StreamSourceProbePool {
         }
       }),
     );
-    Future<int> request(Uri uri, StreamRequestCancellation token) async {
+    Future<int> request(String id, Uri uri, StreamRequestCancellation token) async {
       if (requestForTesting != null) return requestForTesting(uri, token);
       final literal = InternetAddress.tryParse(uri.host);
       if (literal != null) throw RestrictedAddressReason.classify([literal]);
@@ -149,10 +149,10 @@ final class StreamSourceProbePool {
           // the global proxy. Each probe owns a fresh transport.
           useSystemProxy:
               addressPolicy.useRepositoryProxy &&
-              VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
+              VelaNetworkSettingsStore.instance.value.effectiveRouteForRule(id) !=
                   VelaProxyMode.direct,
         ),
-        resolveProxyForTesting: resolveProxyForTesting,
+        resolveProxyForTesting: resolveProxyForTesting ?? () => WindowsProxyResolver().resolveForRule(id),
       );
       try {
         final response = await client.getNoRedirect(
@@ -162,7 +162,7 @@ final class StreamSourceProbePool {
         );
         if (response.ok) {
           final page = response.response!;
-          if (streamRuleLooksLikeChallenge(page.headers, page.text)) return 403;
+          if (streamRuleLooksLikeChallenge(page.headers, page.text, statusCode: page.statusCode)) return 403;
           return page.statusCode;
         }
         if (response.status == StreamFetchStatus.httpError &&
@@ -197,7 +197,7 @@ final class StreamSourceProbePool {
             reason = '缺少可安全访问的 HTTPS 站点地址';
           } else {
             final code = await Future.any([
-              request(uri, token),
+              request(entry.key, uri, token),
               token.whenCancelled.then<int>(
                 (_) => throw StreamFetchStatus.cancelled,
               ),
@@ -467,7 +467,7 @@ final class StreamSourceProbePool {
         query: keyword,
         page: page,
         cancellation: cancellation,
-        fetch: (token) => _fetch(request, approvedHosts, token),
+        fetch: (token) => _fetch(rule, request, approvedHosts, token),
       );
 
       if (!fetchResult.ok || fetchResult.response == null) {
@@ -493,7 +493,7 @@ final class StreamSourceProbePool {
           failureReason: '网络异常',
         );
       }
-      if (streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+      if (streamRuleBlockCode(response.headers, response.bodyText, statusCode: response.statusCode) != null) {
         return finish(
           status: StreamSourceProbeStatus.failed,
           failureReason: '需要验证/被拦截',
@@ -546,6 +546,7 @@ final class StreamSourceProbePool {
   }
 
   Future<StreamRuleHttpResult> _fetch(
+    CompiledStreamRule rule,
     StreamRuleTransportRequest request,
     Set<String> approvedHosts,
     StreamRequestCancellation token,
@@ -556,6 +557,7 @@ final class StreamSourceProbePool {
         (httpClient == null
             ? StreamTransport(
                 allowedHosts: approvedHosts,
+                ruleRoute: resolveProxyForTesting == null && addressPolicy.useSystemProxy ? StreamRuleRoute(rule) : null,
                 addressPolicy: addressPolicy,
                 resolveProxyForTesting: resolveProxyForTesting,
               )

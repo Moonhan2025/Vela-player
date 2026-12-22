@@ -10,6 +10,7 @@ import '../quality/windows_proxy_resolver.dart';
 import '../media/stream_episode_match.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
+import '../media/stream_rules/resolution/webview_bridge.dart' show WebViewChallengePolicy;
 import '../media/stream_search_query_planner.dart';
 import '../media/stream_source_probe_pool.dart';
 import '../media/webview_media_sniffer.dart';
@@ -126,7 +127,7 @@ base class StreamEpisodeProbeInput {
     this.onRoads,
     this.httpClient,
     this.transport,
-    this.addressPolicy = const StreamAddressPolicy.desktop(),
+    StreamAddressPolicy addressPolicy = const StreamAddressPolicy.desktop(),
     this.resolveProxyForTesting,
     this.budgetConfig = const StreamOpenBudgetConfig(),
     this.clock,
@@ -134,7 +135,11 @@ base class StreamEpisodeProbeInput {
     this.onWebViewChallengeRequired,
     this.httpRequestTimeout,
     this.next,
-  }) : rememberedQueries = List.unmodifiable(rememberedQueries),
+  }) : addressPolicy = addressPolicy.forRace([
+         if (addressPolicy.useSystemProxy && resolveProxyForTesting == null)
+           for (final rule in rules) addressPolicy.routeFor(rule) ?? StreamRuleRoute(rule),
+       ], interactive: (manualRuleId?.trim().isNotEmpty ?? false) || rules.length == 1),
+       rememberedQueries = List.unmodifiable(rememberedQueries),
        rules = List<CompiledStreamRule>.unmodifiable(rules);
   final List<String> rememberedQueries;
   final List<CompiledStreamRule> rules;
@@ -160,9 +165,37 @@ base class StreamEpisodeProbeInput {
   final ({LogicalEpisodeKey episode, StreamEpisodeQuery work})? next;
 }
 
+// The native scheduler also checks its live candidate count. A filtered
+// automatic race must keep the stricter admission decision on both bridges.
+final class _SilentProbe extends StreamWebViewSniffer implements WebViewChallengePolicy {
+  _SilentProbe(this.inner);
+  final WebViewChallengePolicy inner;
+  @override
+  bool get fastStart => inner.fastStart;
+  @override
+  bool get allowInteractiveChallenge => false;
+  @override
+  bool beginVerification(String id) => false;
+  @override
+  void recordCaptureFailure(StreamRulePageCaptureResult failure) => inner.recordCaptureFailure(failure);
+  @override
+  Future<WebViewPageResult> capturePage(WebViewPageRequest request) => inner.capturePage(request);
+  @override
+  Future<WebViewSniffResult> sniff(WebViewSniffRequest request) => inner.sniff(request);
+  @override
+  Future<void> cancelSession(String id) => inner.cancelSession(id);
+  @override
+  Future<bool> showChallengeWindow(String id) async => false;
+  @override
+  Future<void> hideChallengeWindow(String id) => inner.hideChallengeWindow(id);
+}
+
 /// Shared static pipeline. Foreground calls can additionally supply a sniffer.
 final class StreamEpisodeProbe {
-  StreamEpisodeProbe(this.request, this.sniffer);
+  StreamEpisodeProbe(this.request, StreamWebViewSniffer? browser)
+      : sniffer = !request.addressPolicy.allowInteractiveChallenge &&
+            browser is WebViewChallengePolicy && browser.allowInteractiveChallenge
+          ? _SilentProbe(browser) : browser;
   final StreamEpisodeProbeInput request;
   final StreamWebViewSniffer? sniffer;
 
@@ -327,6 +360,18 @@ final class StreamEpisodeProbe {
             cancellation: cancellation,
             fetch: fetch,
           );
+    final response = initial.response;
+    final block = response == null ? initial.blockCode : streamRuleBlockCode(
+        response.headers, response.bodyText, statusCode: response.statusCode);
+    final status = response?.statusCode ?? initial.statusCode;
+    if (block != null || status == 403) {
+      final code = block ?? 'site_blocked';
+      binding.accessCode = code;
+      if (this.request.addressPolicy.manualVerification != null) {
+        return _ProbeStageFetchResult(StreamRuleHttpResult.failure(
+            StreamFetchStatus.httpError, statusCode: status, blockCode: code));
+      }
+    }
     final canUseWebView = binding.rule.requiresWebview || sniffer != null;
     if (!canUseWebView || !allowWebViewCapture || !_probeBlocked(initial, request)) {
       return _ProbeStageFetchResult(initial);
@@ -375,12 +420,13 @@ final class StreamEpisodeProbe {
 
   bool _probeBlocked(StreamRuleHttpResult result, StreamRuleTransportRequest request) {
     if (request.method.toUpperCase() != 'GET') return false;
+    if (result.blockCode == 'challenge_detected') return true;
     if (result.ok && result.response != null) {
       final response = result.response!;
       if (_isWebViewFallbackHttpStatus(response.statusCode)) {
         return true;
       }
-      return streamRuleLooksLikeChallenge(response.headers, response.bodyText);
+      return streamRuleLooksLikeChallenge(response.headers, response.bodyText, statusCode: response.statusCode);
     }
     final statusCode = result.statusCode;
     if (statusCode != null && _isWebViewFallbackHttpStatus(statusCode)) {
@@ -403,24 +449,28 @@ final class StreamEpisodeProbe {
 
 base class StreamProbeSource {
   StreamProbeSource(StreamEpisodeProbeInput request, this.rule) {
-    final transport =
-        request.transport ??
-        StreamTransport(
+    final route = request.addressPolicy.routeFor(rule);
+    addressPolicy = route == null ? request.addressPolicy : request.addressPolicy.forRule(route);
+    final supplied = request.transport;
+    final reuse = supplied != null && identical(supplied.ruleRoute, route);
+    final transport = reuse ? supplied : StreamTransport(
           allowedHosts: approvedHosts,
-          addressPolicy: request.addressPolicy,
+          addressPolicy: addressPolicy,
           resolveProxyForTesting: request.resolveProxyForTesting,
         );
     final client = request.httpClient ?? StreamTransportRuleHttpClient(transport);
     session = StreamRuleHttpSession._(
       approvedHosts: approvedHosts,
       transport: transport,
-      ownsTransport: request.transport == null,
+      ownsTransport: !reuse,
       client: _RuleScopedHttpClient(client, approvedHosts, rule.stages[StreamRuleStageKind.play]),
     );
   }
   final CompiledStreamRule rule;
+  late final StreamAddressPolicy addressPolicy;
   late final Set<String> approvedHosts = _ruleApprovedHosts(rule);
   late final StreamRuleHttpSession session;
+  String? accessCode;
   StreamRulePageCaptureResult? captureFailure;
   void recordCaptureFailure(StreamRulePageCaptureResult failure) {
     if (captureFailure?.status != StreamRuleResolutionStatus.challengeDetected) {
@@ -527,7 +577,7 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
           response != null &&
           play?.listPlan == null &&
           (play?.fieldPlans.isEmpty ?? true) &&
-          !streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+          streamRuleBlockCode(response.headers, response.bodyText, statusCode: response.statusCode) == null) {
         final direct = const StreamRuleAdapter().directMediaUri(response, baseUri: request.uri);
         if (direct != null) {
           final url = const HtmlEscape(HtmlEscapeMode.attribute).convert(direct.toString());

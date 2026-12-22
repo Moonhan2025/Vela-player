@@ -6,6 +6,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
+import '../../../media/bangumi_series_graph.dart';
+import '../../../media/bangumi_data_fallback_client.dart';
 import '../../../media/local_file_media_source_provider.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../../vela_shell_page.dart';
@@ -84,6 +86,78 @@ StreamWorkResumeOverlay withStreamRecent(
 }
 
 abstract class StreamNavigationState extends StreamPlaybackState {
+  Completer<void>? _graphAbort;
+  bool _relationsVisible = false;
+  void showRelations() {
+    _relationsVisible = true;
+    final subject = activeSubject;
+    if (subject == null || workModel?.relatedLoading == true ||
+        workModel?.relatedGroups.isNotEmpty == true) {
+      return;
+    }
+    unawaited(_loadGraph(subject, workGeneration, false));
+  }
+
+  void cancelGraph() {
+    _graphAbort?.complete();
+    _graphAbort = null;
+    seriesQueries = const [];
+  }
+
+  Future<void> _loadGraph(BangumiSubjectCandidate subject, int generation, bool refresh) async {
+    cancelGraph();
+    if (subject.id <= 0) return;
+    final token = _graphAbort = Completer<void>();
+    final groups = <String, List<BangumiSubjectCandidate>>{};
+    if (workModel != null) {
+      setState(() => workModel = copyWorkModel(workModel!, relatedLoading: true, relatedFailed: false));
+    }
+    var failed = false;
+    BangumiSeriesGraph? result;
+    try {
+      final graph = (refresh ? null : store.client.cachedSeriesGraph(subject.id)) ??
+          await store.client.fetchSeriesGraph(subject, bypassCache: refresh, abortTrigger: token.future);
+      result = graph;
+      if (graph == null) {
+        failed = true;
+      } else {
+        for (final label in ['主线','番外与衍生','其他演绎','同一世界观']) {
+          for (final node in graph.nodes) {
+            if (node.subject.id == subject.id) continue;
+            final group = switch (node.relation) {
+              BangumiSeriesRelation.sideStory || BangumiSeriesRelation.spinOff => '番外与衍生',
+              BangumiSeriesRelation.sharedWorld => '同一世界观',
+              BangumiSeriesRelation.alternative || BangumiSeriesRelation.summary => '其他演绎',
+              _ => '主线',
+            };
+            if (group == label) (groups[label] ??= []).add(node.subject);
+          }
+        }
+        failed = !graph.complete && groups.isEmpty;
+      }
+    } catch (_) {
+      failed = true;
+    }
+    if (!mounted || token.isCompleted || generation != workGeneration ||
+        activeSubject?.id != subject.id || workModel == null) {
+      return;
+    }
+    setState(() => workModel = copyWorkModel(workModel!, relatedGroups: groups,
+        relatedLoading: false, relatedFailed: failed));
+    if (result == null || token.isCompleted) return;
+    try {
+      final offline = await BangumiDataFallbackClient.shared.offlineSubjects();
+      if (!mounted || token.isCompleted || generation != workGeneration) return;
+      final current = offline[subject.id];
+      seriesQueries = [
+        ?current?.name, ?current?.nameCn, ...?current?.aliases,
+        ...subtitleSequelQueries(result, activeSubjectDetail?.platform ?? '', offline),
+      ];
+    } catch (_) {
+      // Offline aliases are optional.
+    }
+  }
+
   Future<int> fallbackSourceCount() async => playableRulesFromSnapshot(
     StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
   ).length;
@@ -130,6 +204,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   void backFromRules() {
+    cancelGraph();
     workAbort?.complete();
     workAbort = null;
     pendingWorkImportRequest = null;
@@ -156,9 +231,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
     final generation = ++workGeneration;
+    cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();
     workAbort = abort;
+    _relationsVisible = false;
     if (subject.id > 0) fallbackSelection = null;
     final favorite = favoriteIds.contains(subject.id);
     void apply() {
@@ -228,16 +305,16 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     return model.withSeasons(mapped);
   }
 
-  Future<void> _loadEpisodeStills(
+  Future<Map<int, String>> _fetchStills(
     BangumiSubjectCandidate subject,
-    int generation,
     Completer<void> abort,
-    Map<int, DateTime?> dates,
-  ) async {
+    Map<int, DateTime?> dates, {
+    EpisodeAlignment? alignment,
+  }) async {
     try {
-      if (subject.id <= 0 || abort.isCompleted) return;
+      if (subject.id <= 0 || abort.isCompleted) return const {};
       final detail = activeSubjectDetail;
-      final stills = await store.client.fetchEpisodeStills(
+      return await store.client.fetchEpisodeStills(
         subject.id,
         name: (detail?.name.isNotEmpty ?? false) ? detail!.name : subject.name,
         nameCn: (detail?.nameCn.isNotEmpty ?? false)
@@ -254,8 +331,19 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             ? detail!.eps
             : subject.episodeCount,
         airDates: dates,
+        catalogComplete: alignment?.catalogComplete ?? false,
+        seasonNumber: alignment?.targetSeasonNumber,
         abortTrigger: abort.future,
       );
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _loadEpisodeStills(BangumiSubjectCandidate subject, int generation,
+      Completer<void> abort, Future<Map<int, String>> pending) async {
+    try {
+      final stills = await pending;
       if (!mounted ||
           abort.isCompleted ||
           stills.isEmpty ||
@@ -286,6 +374,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }) async {
     try {
       clearFrameTargets();
+      if (_relationsVisible || store.client.cachedSeriesGraph(subject.id) != null) {
+        unawaited(_loadGraph(subject, generation, bypassCache));
+      }
       final detailReady = _loadSubjectDetail(
         subject.id,
         generation,
@@ -328,11 +419,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       );
       final ruleSources = _buildRuleSources(ruleSnapshot);
       final dates = <int, DateTime?>{};
+      EpisodeAlignment? alignment;
       Future<List<WorkChapterViewData>> loadLocalChapters(
         BangumiSubjectCandidate s,
         List<BangumiEpisodeEntry> catalog,
         Future<void>? abortTrigger,
       ) async {
+        if (catalog is StreamEpisodeCatalog) alignment = catalog.alignment;
         final numbers = catalog is StreamEpisodeCatalog
             ? catalog.alignment.seasonEpisodeNumbers
             : const <int, int>{};
@@ -350,6 +443,10 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       final fallback = subject.id <= 0 ? fallbackSelection : null;
       await detailReady;
       final relations = await relationsReady;
+      if (mounted && generation == workGeneration && !abort.isCompleted && _graphAbort == null &&
+          subject.id > 0 && ruleSources.isNotEmpty && activeSubjectDetail?.platform.toUpperCase() == 'TV') {
+        unawaited(_loadGraph(subject, generation, bypassCache));
+      }
       if (!mounted || abort.isCompleted || generation != workGeneration) return null;
       final fallbackChapters = fallback == null
           ? null
@@ -359,6 +456,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
               playableRulesFromSnapshot(ruleSnapshot),
               ruleSources,
             );
+      final early = _fetchStills(subject, abort, const {}, alignment: previous?.alignment);
       final model = await loadStreamWorkDetail(
         subjectDetail: activeSubjectDetail,
         relations: relations,
@@ -384,6 +482,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       }
       final loadedModel = copyWorkModel(
         model,
+        relatedGroups: workModel?.relatedGroups,
+        relatedLoading: workModel?.relatedLoading,
+        relatedFailed: workModel?.relatedFailed,
         isFavorite: favoriteIds.contains(subject.id),
         subjectDetail: activeSubjectDetail,
       );
@@ -396,7 +497,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             loadedModel.allChapters.firstOrNull?.chapterKey;
         workModel = loadedModel;
       });
-      unawaited(_loadEpisodeStills(activeSubject!, generation, abort, dates));
+      final pending = early.then<Map<int, String>>((stills) {
+        if (abort.isCompleted || generation != workGeneration || alignment == null) return stills;
+        return _fetchStills(subject, abort, dates, alignment: alignment);
+      });
+      unawaited(_loadEpisodeStills(activeSubject!, generation, abort, pending));
       return loadedModel;
     } catch (_) {
       if (!mounted ||
@@ -510,6 +615,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   void backFromWork() {
+    cancelGraph();
     workAbort?.complete();
     workAbort = null;
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
@@ -532,6 +638,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   void cancelWorkLoading() {
+    cancelGraph();
     workAbort?.complete();
     workAbort = null;
     final model = workModel;
@@ -554,6 +661,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
     final generation = ++workGeneration;
+    cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();
     workAbort = abort;
@@ -616,6 +724,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     }
     final subject = activeSubject!;
     final generation = request.generation;
+    cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();
     workAbort = abort;

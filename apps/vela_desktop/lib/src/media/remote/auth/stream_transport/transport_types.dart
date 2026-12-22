@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'gbk_decoder.dart';
+import 'transport_client.dart' show StreamRuleRoute;
 
 /// Production policy rejects loopback, private, link-local, multicast,
 /// documentation and otherwise reserved addresses. The isolated loopback
@@ -16,7 +17,39 @@ final class StreamAddressPolicy {
     this._useSystemProxy = false,
     this.useRepositoryProxy = false,
     this.useGlobalRoute = false,
+    this.ruleRoute,
+    this.allowInteractiveChallenge = true,
+    this._routes = const {},
+    this.manualVerification,
   });
+
+  final StreamRuleRoute? ruleRoute;
+  final bool allowInteractiveChallenge;
+  final Map<Object, StreamRuleRoute> _routes;
+  final Future<bool> Function(StreamRuleRoute)? manualVerification;
+
+  // Directory discovery builds a second probe input. Carry the same immutable
+  // snapshot through that boundary and through any retry of this candidate.
+  StreamAddressPolicy forRace(Iterable<StreamRuleRoute> routes, {
+    required bool interactive,
+    Future<bool> Function(StreamRuleRoute)? verify,
+  }) => StreamAddressPolicy._(
+    _loopbackTest, _allowInsecureHttp, allowTunFakeIp: _allowTunFakeIp,
+    useSystemProxy: _useSystemProxy, useRepositoryProxy: useRepositoryProxy,
+    useGlobalRoute: useGlobalRoute, allowInteractiveChallenge: interactive && allowInteractiveChallenge,
+    routes: Map.unmodifiable({for (final route in routes) route.rule: route}),
+    manualVerification: verify ?? manualVerification,
+  );
+
+  StreamRuleRoute? routeFor(Object rule) =>
+      identical(ruleRoute?.rule, rule) ? ruleRoute : _routes[rule];
+
+  StreamAddressPolicy forRule(StreamRuleRoute snapshot) => StreamAddressPolicy._(
+    _loopbackTest, _allowInsecureHttp, allowTunFakeIp: _allowTunFakeIp,
+    useSystemProxy: _useSystemProxy, useRepositoryProxy: useRepositoryProxy,
+    useGlobalRoute: useGlobalRoute, ruleRoute: snapshot,
+    allowInteractiveChallenge: allowInteractiveChallenge, manualVerification: manualVerification,
+  );
 
   const StreamAddressPolicy.production()
     : this._(false, false, useRepositoryProxy: true);

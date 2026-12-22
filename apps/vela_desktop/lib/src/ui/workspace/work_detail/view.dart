@@ -9,6 +9,8 @@ import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_directory_discovery.dart';
 import '../../../app/stream_play/probe_coordinator.dart';
 import '../../../media/stream_episode_match.dart';
+import '../../../media/stream_source_health_store.dart';
+import '../../../quality/network_settings.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../../media/stream_rule_adapter.dart';
 import '../../vela_shell_page.dart';
@@ -24,6 +26,7 @@ import '../workspace_transition.dart';
 import 'chapters.dart';
 import 'models.dart';
 import 'selection.dart';
+import 'relations.dart';
 
 class WorkDetailView extends StatefulWidget {
   const WorkDetailView({
@@ -37,6 +40,8 @@ class WorkDetailView extends StatefulWidget {
     this.onSourceModeChanged,
     this.onFavoriteChanged,
     this.onOpenSeriesGuide,
+    this.onOpenRelatedSubject,
+    this.onShowRelations,
     this.onIntentChanged,
     this.onSourceSelected,
     this.onAddPlaySource,
@@ -52,6 +57,8 @@ class WorkDetailView extends StatefulWidget {
   });
 
   final WorkDetailViewModel model;
+  final ValueChanged<BangumiSubjectCandidate>? onOpenRelatedSubject;
+  final VoidCallback? onShowRelations;
   final Future<File?> Function(
     WorkChapterViewData,
     WorkPlaySourceViewData,
@@ -85,6 +92,20 @@ class WorkDetailView extends StatefulWidget {
 
 class WorkDetailViewState extends WorkChaptersState {
   final _preheat = StreamCatalogPreheat();
+  StreamRequestCancellation? _warmToken;
+  VoidCallback? _cancelWarm;
+  void _stopWarm() {
+    _warmToken?.cancel();
+    _warmToken = null;
+    _cancelWarm?.call();
+    _cancelWarm = null;
+  }
+  final _network = VelaNetworkSettingsStore.instance;
+  @override
+  void initState() {
+    super.initState();
+    _network.listenable.addListener(_stopWarm);
+  }
   Object? _scheduledWork;
   Object? _target;
   int _revision = 0;
@@ -127,7 +148,7 @@ class WorkDetailViewState extends WorkChaptersState {
     return StreamEpisodeProbeInput(
       rules: rules,
       episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
-      work: StreamEpisodeQuery(
+      work: workspace.queryForDetail(model, chapter.chapterKey) ?? StreamEpisodeQuery(
         aliases: aliases,
         year: int.tryParse(chapter.year ?? ''),
         seasonNumber: chapter.seasonNumber ?? streamSubjectSeason(subject, detail),
@@ -141,7 +162,8 @@ class WorkDetailViewState extends WorkChaptersState {
       ),
       httpClient: pool.httpClient,
       transport: pool.transport,
-      addressPolicy: pool.addressPolicy,
+      addressPolicy: rules.length == 1 && pool.addressPolicy.useSystemProxy && pool.resolveProxyForTesting == null
+          ? pool.addressPolicy.forRule(StreamRuleRoute(rules.single)) : pool.addressPolicy,
       resolveProxyForTesting: pool.resolveProxyForTesting,
       httpRequestTimeout: pool.requestTimeout,
       onRoads: onRoads,
@@ -157,13 +179,13 @@ class WorkDetailViewState extends WorkChaptersState {
     if (source == null || chapter == null || workspace == null) return [];
     final raw = await workspace.readRuleSnapshotString();
     if (!mounted || !workspace.mounted || widget.model != model || workspace.activeSubject == null) return [];
-    final rules = workspace.playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+    final rules = workspace.stableRules(StreamRuleBindingSnapshot.parseSnapshot(raw));
     final rule = rules
         .where((r) => r.document.id == source.ruleId && r.document.version == source.version)
         .firstOrNull;
     if (rule == null) return [];
     var roads = <StreamRuleChapterRoad>[];
-    final input = _input(workspace, chapter, rules, onRoads: (_, list) => roads = list);
+    final input = _input(workspace, chapter, [rule], onRoads: (_, list) => roads = list);
     final cache = catalogFor(input)..syncRules(catalogRulesRevision(rules));
     final token = StreamRequestCancellation();
     final timer = Timer(input.budgetConfig.queryTimeout, token.cancel);
@@ -196,7 +218,7 @@ class WorkDetailViewState extends WorkChaptersState {
             );
       return [
         for (final (i, road) in roads.indexed)
-          WorkPlayRouteViewData(
+          if (road.episodes.isNotEmpty) WorkPlayRouteViewData(
             routeId: 'stream-index:$i',
             label: '线路 ${i + 1}',
             available: matches.any(
@@ -234,6 +256,7 @@ class WorkDetailViewState extends WorkChaptersState {
         model.sourceMode == WorkSourceMode.localOnly) {
       _revision++;
       _refreshTimer?.cancel();
+      _stopWarm();
       _preheat.cancel();
       _target = _scheduledWork = null;
       return;
@@ -251,6 +274,7 @@ class WorkDetailViewState extends WorkChaptersState {
     if (_target == target && !_refresh) return;
     _refresh = false;
     if (_target != target) {
+      _stopWarm();
       _preheat.cancel();
       _scheduledWork = null;
       _target = target;
@@ -287,7 +311,7 @@ class WorkDetailViewState extends WorkChaptersState {
     try {
       final raw = await workspace.readRuleSnapshotString();
       if (!mounted || !workspace.mounted || revision != _revision) return;
-      final rules = workspace.playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+      final rules = workspace.stableRules(StreamRuleBindingSnapshot.parseSnapshot(raw));
       final input = _input(workspace, chapter, rules);
       final workId = widget.model.workId;
       final saved = StreamSourceSnapshotCodec.decode(raw).workPreferences['workPreferredRule:$workId'];
@@ -304,7 +328,31 @@ class WorkDetailViewState extends WorkChaptersState {
       );
       if (_scheduledWork == key) return;
       _scheduledWork = key;
-      _preheat.schedule(() async => input, workId: workId, preferredRule: preferred, debounce: Duration.zero);
+      final session = context.findAncestorWidgetOfExactType<VelaShellPage>()
+          ?.controller.streamPlaybackSession.streamSessionBinding;
+      final prefetcher = session?.prefetcher;
+      if (prefetcher == null) {
+        _preheat.schedule(() async => input, workId: workId, preferredRule: preferred, debounce: Duration.zero);
+        return;
+      }
+      _stopWarm();
+      final token = _warmToken = StreamRequestCancellation();
+      _cancelWarm = prefetcher.cancel;
+      final health = StreamSourceHealthStore.desktop;
+      if (health.needsLoad) await health.load();
+      if (!mounted || token.isCancelled || revision != _revision) return;
+      final cache = catalogFor(input);
+      cache.syncRules(catalogRulesRevision(rules));
+      final ranked = prioritizeCatalog(input, cache, health, preferred: preferred)
+          .where((r) => !r.requiresWebview).take(4);
+      final probes = {for (final rule in ranked) rule: _input(workspace, chapter, [rule])};
+      final results = await Future.wait([
+        for (final entry in probes.entries)
+          discoverCatalog(StreamEpisodeProbe(entry.value, null), entry.key, token, cache),
+      ]);
+      if (!mounted || token.isCancelled || revision != _revision) return;
+      final match = results.map((r) => r.match).nonNulls.firstOrNull;
+      if (match != null) await prefetcher.warmCurrent(probes[match.rule]!, match);
     } catch (_) {
       // Background failures never affect visible playback.
     }
@@ -313,6 +361,8 @@ class WorkDetailViewState extends WorkChaptersState {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _network.listenable.removeListener(_stopWarm);
+    _stopWarm();
     _preheat.cancel();
     super.dispose();
   }
@@ -367,7 +417,9 @@ class WorkDetailViewState extends WorkChaptersState {
                           buildChapterRanges(tokens, chapters.length),
                           const SizedBox(height: 14),
                         ],
-                      ] else
+                      ] else if (sectionTab == WorkDetailSectionTab.relations)
+                        relatedCards(tokens, model, widget.onOpenRelatedSubject)
+                      else
                         buildSecondaryTabPlaceholder(tokens, sectionTab),
                     ],
                   ),

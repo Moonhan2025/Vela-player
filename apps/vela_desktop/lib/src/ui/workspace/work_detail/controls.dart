@@ -126,6 +126,7 @@ abstract class WorkControlsState extends WorkSelectionState {
       onTap: () {
         if (sectionTab == tab) return;
         setState(() => sectionTab = tab);
+        if (tab == WorkDetailSectionTab.relations) widget.onShowRelations?.call();
       },
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       child: Container(

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../media/stream_rules/safety.dart';
+
 final class StreamStorageRejected implements Exception {
   const StreamStorageRejected(this.code, this.message);
 
@@ -119,6 +121,16 @@ Map<String, Object?> _streamNormalizeJsonMap(
         final allowAntiCrawler =
             antiCrawlerConfig &&
             _streamAntiCrawlerDeclarativeKeys.contains(joinedKey);
+        if (template && entry.value is! Map && entry.value is! List && !(antiCrawlerConfig && key == 'captchaScript' && entry.value == '')) {
+          final disposition = StreamRuleSafety.classifyRuleField(key, entry.value,
+              headerContext: false, credentialContext: false, selectorContext: false);
+          if (disposition == RuleFieldDisposition.dangerous) {
+            throw const StreamStorageRejected('dangerous_field', '规则包含危险字段，已拒绝保存');
+          }
+          if (disposition == RuleFieldDisposition.secret) {
+            throw const StreamStorageRejected('secret_field', '规则包含敏感参数，已拒绝保存');
+          }
+        }
         _streamRejectUnsafeKey(
           key,
           template: template,

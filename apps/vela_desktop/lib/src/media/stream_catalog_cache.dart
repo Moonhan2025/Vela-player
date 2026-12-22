@@ -61,9 +61,10 @@ final class StreamCatalogCache {
   // Fetching a 2xx page is insufficient. Only a completed directory match
   // may promote its exact search and chapter responses.
   void _promote(String key, StreamRuleTransportResponse response) {
-    if (response.statusCode < 200 || response.statusCode >= 300 ||
+    if (StreamTransportRuleHttpClient.sessionResponses[response] == true ||
+        response.statusCode < 200 || response.statusCode >= 300 ||
         response.bodyText.trim().isEmpty || response.bodyText.length > 512 * 1024 ||
-        streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+        streamRuleBlockCode(response.headers, response.bodyText, statusCode: response.statusCode) != null) {
       return;
     }
     _entries.remove(key);
@@ -150,7 +151,7 @@ final class StreamCatalogClient implements StreamRuleHttpClient {
 
   void confirm(CompiledStreamRule rule, StreamRuleSearchItem selected, StreamRuleChapterSelection selection,
       StreamRuleChapter chapter) {
-    if (_epoch != cache._epoch) return;
+    if (_epoch != cache._epoch || StreamRuleRoute(rule).verified) return;
     const adapter = StreamRuleAdapter();
     for (final entry in _staged.entries) {
       final (key, response) = entry.value;

@@ -4,10 +4,23 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
+import '../../../media/stream_source_collection/validation.dart';
+import '../../../app/stream_session_binding.dart';
+import '../../../media/remote/auth/stream_transport.dart';
+import '../../../quality/network_settings.dart';
 import 'models.dart';
 import 'order_buttons.dart';
 import 'view_state.dart';
 import 'manage_tab.dart';
+
+String sourceAvailabilityLabel(StreamSourceAvailability value) => switch (value) {
+  .available => '可用',
+  .manualVerificationRequired => '需手动验证',
+  .siteBlocked => '站点拦截（403）',
+  .unreachable => '域名不可达',
+  .playbackError => '播放异常',
+  .deprecated => '已停用',
+};
 
 mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
   Widget buildDiscoverTab(
@@ -556,6 +569,53 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 ),
               ),
               tag(tokens, 'v${item.version}'),
+              if (item.duplicateHost) tag(tokens, '同一站点有多个来源'),
+              if (item.deprecated) tag(tokens, '上游已停用'),
+              if (item.rule case final rule?)
+                ValueListenableBuilder(
+                  valueListenable: VelaNetworkSettingsStore.instance.listenable,
+                  builder: (context, settings, _) {
+                    final session = StreamRuleRoute(rule);
+                    final label = item.healthLabel ?? '';
+                    final code = StreamRuleRoute.restricted[session.id] ??
+                        (label.contains('403') ? 'site_blocked' :
+                        label.startsWith('受限') ? 'challenge_detected' :
+                        label.startsWith('失效') ? 'unreachable' : null);
+                    final status = StreamSourceAvailability.classify(
+                      upstreamDeprecated: item.deprecated || item.paused,
+                      diagnosticCode: session.verified ? null : code);
+                    return Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                      if (code != null || label.isNotEmpty || item.paused || item.deprecated)
+                        tag(tokens, sourceAvailabilityLabel(status)),
+                      TextButton(
+                        onPressed: rule.baseUri?.scheme != 'https' ? null : () async {
+                          final success = await StreamSessionBinding.verifyRule(rule);
+                          if (!mounted) return;
+                          setState(() {});
+                          if (context.mounted && !success) {
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              const SnackBar(content: Text('验证未完成，请检查网络后重试')));
+                          }
+                        },
+                        child: Text(session.verified ? '手动验证（本次有效）' : '手动验证')),
+                      DropdownButton<StreamSourceNetworkRoute>(
+                        value: settings.routeForRule(session.id),
+                        items: const [
+                          DropdownMenuItem(value: StreamSourceNetworkRoute.followGlobal, child: Text('跟随全局')),
+                          DropdownMenuItem(value: StreamSourceNetworkRoute.direct, child: Text('强制直连')),
+                          DropdownMenuItem(value: StreamSourceNetworkRoute.proxy, child: Text('走代理')),
+                        ],
+                        onChanged: (next) async {
+                          if (next == null) return;
+                          final store = VelaNetworkSettingsStore.instance;
+                          final routes = {...store.value.streamSourceRoutes, session.id: next};
+                          if (next == StreamSourceNetworkRoute.followGlobal) routes.remove(session.id);
+                          await store.update(store.value.copyWith(streamSourceRoutes: routes));
+                          StreamRuleRoute.invalidate(session.id);
+                        }),
+                    ]);
+                  },
+                ),
               if (item.healthLabel case final label?)
                 tag(tokens, label, key: ValueKey('repository-health-$key')),
               tag(

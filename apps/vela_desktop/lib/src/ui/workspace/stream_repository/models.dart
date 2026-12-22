@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../media/stream_repository_index.dart';
+import '../../../media/stream_rule_adapter.dart';
 
 enum StreamRepositoryTab {
   discover('发现来源'),
@@ -160,6 +161,9 @@ final class StreamRepositorySourceViewData {
     this.collectionName = '',
     this.itemId,
     this.healthLabel,
+    this.rule,
+    this.duplicateHost = false,
+    this.deprecated = false,
     this.maintainerDeclaration = '',
     this.compatible = false,
     this.authorized = false,
@@ -180,6 +184,9 @@ final class StreamRepositorySourceViewData {
   final String collectionId;
   final String collectionName;
   final String? itemId;
+  final CompiledStreamRule? rule;
+  final bool duplicateHost;
+  final bool deprecated;
   final String? healthLabel;
   final String maintainerDeclaration;
   final bool compatible;

@@ -581,16 +581,9 @@ final class _ResolutionRun {
             fetchStatus: StreamFetchStatus.responseTooLarge,
           );
         }
-        final challenge = streamRuleLooksLikeChallenge(
-          pageBody.headers,
-          pageBody.bodyText,
-        );
-        if (challenge) {
-          return resolutionFailure(
-            StreamRuleResolutionStatus.challengeDetected,
-            diagnosticCode: 'challenge_detected',
-          );
-        }
+        final block = streamRuleBlockCode(pageBody.headers, pageBody.bodyText,
+            statusCode: pageBody.statusCode);
+        if (block != null) return mapRuleError(StreamRuleFormatException(block));
         if (resolver.detailProbe) {
           final base = mediaValidator.mediaBaseUri(pageBody, pageRequest.uri);
           if (base == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
@@ -690,6 +683,15 @@ final class _ResolutionRun {
         failure?.fetchStatus,
         failure?.diagnosticCode,
       );
+      // An explicit manual choice owns the visible verification flow. Do
+      // not obscure HTTP challenge evidence with a second headless attempt.
+      final policy = Zone.current[StreamAddressPolicy] as StreamAddressPolicy?;
+      if (failure != null && policy?.manualVerification != null && policy?.ruleRoute?.rule == rule &&
+          (failure.status == StreamRuleResolutionStatus.challengeDetected ||
+           failure.status == StreamRuleResolutionStatus.siteBlocked ||
+           failure.httpStatusCode == 403)) {
+        return failure;
+      }
       if (failure != null && (!replayable || !_mayObserve(failure))) {
         return failure;
       }
@@ -815,7 +817,8 @@ final class _ResolutionRun {
       if (_isWebViewFallbackHttpStatus(response.statusCode)) {
         return true;
       }
-      return streamRuleLooksLikeChallenge(response.headers, response.bodyText);
+      return streamRuleLooksLikeChallenge(response.headers, response.bodyText,
+          statusCode: response.statusCode);
     }
     final failure = outcome.failure;
     return failure != null &&
@@ -977,7 +980,17 @@ final class _ResolutionRun {
           ),
         );
       }
+      if (response.statusCode >= 400) {
+        final block = streamRuleBlockCode(response.headers, response.bodyText,
+            statusCode: response.statusCode);
+        if (block != null) {
+          return _FetchOutcome._(failure: mapRuleError(StreamRuleFormatException(block)));
+        }
+      }
       return _FetchOutcome._(response: response);
+    }
+    if (result.blockCode case final block?) {
+      return _FetchOutcome._(failure: mapRuleError(StreamRuleFormatException(block)));
     }
     final fetchStatus = result.status;
     final status = switch (fetchStatus) {

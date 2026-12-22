@@ -86,6 +86,8 @@ List<StreamPlayChapter> buildStreamRecentChapters(
           aliases: aliases,
           seasonNumber: season,
           kind: kind,
+          singleFeature: trusted && row?.type == 0 &&
+              rows.where((e) => e.type == 0).length == 1 && (detail?.eps ?? 1) <= 1,
           episodeNumber: episodeNumber,
           seasonEpisodeNumber: ordinal == episodeNumber ? null : ordinal,
           year: int.tryParse(year ?? ''),

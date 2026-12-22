@@ -100,13 +100,13 @@ final class _OpenState {
       ),
       callbacks: StreamOpenCallbacks(
         elapsedBeforeOpen: request.elapsedBeforeOpen,
-        probe: _probe,
+        probe: (candidate, control) => _withRoute(candidate, () => _probe(candidate, control)),
         trackHttpSearch: true,
         singleWinner: true,
         immediatePhases: true,
         deferPlayerAttempt: request.deferPlayerAttempt,
         hasRemainingRoad: (c) => _bindings[c.key]!.retry,
-        resolve: _resolve,
+        resolve: (candidate, control) => _withRoute(candidate, () => _resolve(candidate, control)),
         open: (candidate, resolved, control) {
           for (final other in probes.order) {
             if (other.candidate.key == candidate.key) continue;
@@ -142,6 +142,42 @@ final class _OpenState {
       shardFailures: result.shardFailures,
       failureHint: result.failureHint,
     );
+  }
+
+  // WebView calls may wait in a shared native queue. Keep the candidate's
+  // route across awaits without parsing a session ID or looking up a host.
+  Future<T> _withRoute<T>(SourceItemRef source, Future<T> Function() run) {
+    final policy = _bindings[source.key]!.addressPolicy;
+    return runZoned(run, zoneValues: {StreamAddressPolicy: policy});
+  }
+
+  Future<bool> _verify(RuleCandidate b, StreamOpenTaskControl control, String? code) async {
+    final policy = b.addressPolicy;
+    final route = policy.ruleRoute;
+    if (control.cancelled || b.cancel.isCancelled || route == null || !route.current) return false;
+    if (code != 'challenge_detected' && code != 'site_blocked') return false;
+    StreamRuleRoute.restricted[route.id] = code!;
+    control.accessFailure = code == 'challenge_detected'
+        ? StreamOpenShardFailure.challengeRequired : StreamOpenShardFailure.siteBlocked;
+    final verify = policy.manualVerification;
+    if (!policy.allowInteractiveChallenge || verify == null ||
+        request.manualRuleId != route.id || route.verificationAttempted) {
+      return false;
+    }
+    route.verificationAttempted = true;
+    control.pauseForVerification(true);
+    try {
+      final ok = await Future.any([
+        verify(route), b.cancel.whenCancelled.then((_) => false),
+      ]).timeout(request.webViewTimeout, onTimeout: () => false);
+      if (!ok || control.cancelled || b.cancel.isCancelled || !route.current) return false;
+      control.accessFailure = null;
+      route.accessCode = null;
+      StreamRuleRoute.restricted.remove(route.id);
+      return true;
+    } finally {
+      control.pauseForVerification(false);
+    }
   }
 
   Future<StreamProbeResult> _probe(SourceItemRef candidate, StreamOpenTaskControl control) async {
@@ -182,8 +218,14 @@ final class _OpenState {
     probes.announce(b, '目录');
     StreamProbeResult result;
     try {
-      final outcome = b.cached == null
-          ? await discoverCatalog(
+      final route = b.addressPolicy.ruleRoute;
+      if (route != null && route.requiresProxy) {
+        await route.resolve();
+        if (control.cancelled || b.cancel.isCancelled) {
+          return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+        }
+      }
+      Future<StreamEpisodeProbeOutcome> discover() => discoverCatalog(
               probes.probeFor(b),
               b.rule,
               b.cancel,
@@ -191,8 +233,13 @@ final class _OpenState {
               control: control,
               onSource: b.directories.add,
               onHit: (hit) => b.catalogHit = hit,
-            )
-          : StreamEpisodeProbeOutcome.matched(b.cached!.match);
+            );
+      var outcome = b.cached == null ? await discover() : StreamEpisodeProbeOutcome.matched(b.cached!.match);
+      if (outcome.match == null) {
+        final failure = b.catalogSource?.captureFailure;
+        final code = failure?.diagnosticCode ?? b.catalogSource?.accessCode ?? route?.accessCode;
+        if (await _verify(b, control, code)) outcome = await discover();
+      }
       if (control.cancelled || b.cancel.isCancelled) {
         return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
       }
@@ -302,6 +349,15 @@ final class _OpenState {
         final primary = result.lease?.consume().grant;
         if (primary == null) {
           code = result.diagnosticCode ?? result.status.name;
+          final access = switch (result.status) {
+            StreamRuleResolutionStatus.challengeDetected => 'challenge_detected',
+            StreamRuleResolutionStatus.siteBlocked => 'site_blocked',
+            _ => result.httpStatusCode == 403 ? 'site_blocked' : b.addressPolicy.ruleRoute?.accessCode,
+          };
+          if (code != 'challenge_window_closed' && await _verify(b, control, access)) {
+            mode = StreamResolutionMode.automatic;
+            continue;
+          }
           final challenge = result.status == StreamRuleResolutionStatus.challengeDetected || code == 'challenge_window_closed';
           if (challenge) {
             b.resolution!.accessFailure = StreamOpenShardFailure.challengeRequired;
@@ -334,14 +390,14 @@ final class _OpenState {
                 ? await _defaultLeaseFactory(
                     grant,
                     transport: b.session.transport,
-                    addressPolicy: request.addressPolicy,
+                    addressPolicy: b.addressPolicy,
                     cancellation: cancellation,
                     resolveProxyForTesting: request.resolveProxyForTesting,
                   )
                 : await factory(
                     grant,
                     transport: b.session.transport,
-                    addressPolicy: request.addressPolicy,
+                    addressPolicy: b.addressPolicy,
                     cancellation: cancellation,
                   );
             final ownership = LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce);
