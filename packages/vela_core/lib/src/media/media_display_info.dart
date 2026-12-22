@@ -477,11 +477,13 @@ abstract final class MediaTitleSanitizer {
     r'(?:part|cour|s|season)[. ]*\d+|剧场版|劇場版|电影版|電影版|movie)$',
     caseSensitive: false,
   );
+  static const _revision = r'(?:\s*v(?:er\.?)?\d+)?';
   static final _titleTail = RegExp(
-    r'^(?:(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]\s*)?'
-    r'第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回]|'
-    r'第[\d零〇一二三四五六七八九十百兩两]+[季期部]|最终季|最終季|'
-    r'(?:part|cour|season|s|ep?|[-#])?[. ]*\d{1,4})'
+    r'^(?:(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]|'
+    r'最终季|最終季|(?:part|cour|season|s)[. ]*\d+)\s*)?'
+    r'(?:第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回期]|'
+    r'(?:episode|ep?|[-#])?[. ]*\d{1,4})?'
+    '$_revision'
     r'(?:\s*(?:part|cour|ep?|[-#])[. ]*\d{1,4})?$',
     caseSensitive: false,
   );
@@ -651,7 +653,8 @@ abstract final class MediaTitleSanitizer {
         .replaceFirstMapped(_end, (m) => m[1]!);
     if (episode == null && fractionalEpisode == null) {
       final epPattern = RegExp(
-        r'(?:^|\s|[-_])(?:EP?|第)\s*(\d{1,4})(?:[话集話回])?(?:\s|$|v\d)',
+        r'(?:^|\s|[-_])(?:Episode|EP?\.?|第)\s*(\d{1,4})(?:[话集話回期])?'
+        '$_revision' r'(?=\s|$)',
         caseSensitive: false,
       ).firstMatch(cleaned);
       if (epPattern != null) {
@@ -659,7 +662,8 @@ abstract final class MediaTitleSanitizer {
         cleaned = cleaned.substring(0, epPattern.start).trim();
       } else {
         final zhEpPattern = RegExp(
-          r'(?:^|\s|[-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回](?=\s|$|[vV]\d|[:：])',
+          r'(?:^|\s|[-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回期]' '$_revision' r'(?=\s|$|[:：])',
+          caseSensitive: false,
         ).firstMatch(cleaned);
         if (zhEpPattern != null) {
           final parsedZh = _parseChineseNumber(zhEpPattern.group(1)!);
@@ -671,7 +675,7 @@ abstract final class MediaTitleSanitizer {
       }
       if (episode == null) {
         final trailingNum =
-            RegExp(r'\s[-#]\s*(\d{1,4})(?:\s|v\d|$)').firstMatch(cleaned);
+            RegExp(r'\s[-#]\s*(\d{1,4})' '$_revision' r'(?=\s|$)', caseSensitive: false).firstMatch(cleaned);
         if (trailingNum != null) {
           episode = int.tryParse(trailingNum.group(1)!);
           cleaned = cleaned.substring(0, trailingNum.start).trim();
@@ -717,7 +721,8 @@ abstract final class MediaTitleSanitizer {
       );
       cleaned = sanitizeForNetworkQuery(cleaned.replaceFirst(suffix, ''));
     }
-    if (subtitle != null || fraction != null) {
+    if (subtitle != null || fraction != null ||
+        (episode != null && RegExp(r'v(?:er\.?)?\d+$', caseSensitive: false).hasMatch(normalized))) {
       cleaned = cleaned.replaceFirst(_trailingSeason, '').trim();
     }
 

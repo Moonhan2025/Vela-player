@@ -46,26 +46,33 @@ final class StreamLocalBinding {
     return cached?.subject == null || cached?.subject?.id == subjectId ? cached : null;
   }
 
-  static String? verifiedYear(StreamEpisodeCatalog? catalog, int? subjectId) {
-    if (subjectId == null || subjectId <= 0 || catalog?.subject?.id != subjectId) return null;
-    final year = catalog?.year;
-    return year != null && RegExp(r'^[1-9][0-9]{3}$').hasMatch(year) ? year : null;
-  }
+  static String? verifiedYear(StreamEpisodeCatalog? catalog, int? subjectId) =>
+      catalog?.verifiedYear(subjectId);
 
-  StreamEpisodeCatalog _context(int id, StreamEpisodeCatalog incoming) {
-    final saved = _catalogs[id];
-    if (saved == null || saved.isEmpty) return incoming;
-    if (incoming.isEmpty) return saved;
+  StreamEpisodeCatalog _context(int id, StreamEpisodeCatalog incoming, [BangumiSubjectCandidate? search]) {
+    final saved = cachedCatalog(id);
+    if (incoming.subject != null && incoming.subject!.id != id) return incoming;
+    var rows = incoming;
     // Recents have only a bare episode snapshot. Preserve detail evidence
     // for reverse lookup, including season links and absolute numbering.
-    if ((incoming.subject == null && saved.subject != null) ||
-        (!incoming.alignment.catalogComplete && saved.alignment.catalogComplete)) {
-      final rows = {for (final e in saved) e.externalId: (e.rawSort, e.type)};
-      if (incoming.every((e) => rows[e.externalId] == (e.rawSort, e.type))) {
-        return saved;
+    if (saved != null && saved.isNotEmpty && (incoming.isEmpty ||
+        (incoming.subject == null && saved.subject != null) ||
+        (!incoming.alignment.catalogComplete && saved.alignment.catalogComplete))) {
+      final keys = {for (final e in saved) e.externalId: (e.rawSort, e.type)};
+      if (incoming.every((e) => keys[e.externalId] == (e.rawSort, e.type))) {
+        rows = saved;
       }
     }
-    return incoming;
+    final previousTotal = saved?.subject?.episodeCount ?? 0;
+    final searchTotal = search?.episodeCount ?? 0;
+    final candidate = incoming.subject ?? saved?.subject ?? (searchTotal > 0 ? search : null);
+    if (candidate == null) return rows;
+    return rows.withEvidence(
+      candidate: resolveStreamSubject(candidate, null,
+          minimumEpisodeCount: searchTotal > previousTotal ? searchTotal : previousTotal),
+      confirmedYear: saved?.verifiedYear(id) ?? incoming.verifiedYear(id),
+      links: incoming.relations ?? saved?.relations,
+    );
   }
 
   Future<List<WorkChapterViewData>> _loadLocalChapters(
@@ -73,9 +80,11 @@ final class StreamLocalBinding {
     List<BangumiEpisodeEntry> catalog,
     Future<void>? abortTrigger,
   ) async {
-    final context = _context(subject.id, catalog is StreamEpisodeCatalog
+    final incoming = catalog is StreamEpisodeCatalog
         ? catalog
-        : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject)));
+        : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject));
+    if (incoming.subject != null && incoming.subject!.id != subject.id) return const [];
+    final context = _context(subject.id, incoming, subject);
     final projection = await _readProjection(
       subject.id,
       context,
@@ -84,9 +93,7 @@ final class StreamLocalBinding {
     );
     if (projection == null) return const [];
     // Recheck after the async snapshot in case a richer load won the race.
-    if (catalog.isNotEmpty || _catalogs[subject.id]?.isNotEmpty != true) {
-      _catalogs[subject.id] = _context(subject.id, context);
-    }
+    _catalogs[subject.id] = _context(subject.id, incoming, subject);
     return projection.chapters;
   }
 

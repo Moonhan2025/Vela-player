@@ -522,6 +522,15 @@ class DanmuSearchService {
     void accept(int i, DanmuCatalogue catalogue) {
       final hit = pool[i].anime;
       final detail = catalogue.type;
+      if (!DanmuSearchTerms.mediaAgrees(singleMovie,
+          [hit.animeTitle, hit.typeDescription, catalogue.title, detail])) {
+        return;
+      }
+      if (singleMovie && (!DanmuSearchTerms.detailEditionAgrees(hit.animeTitle,
+          catalogue.title, searchType: hit.typeDescription, detailType: detail, movie: true) ||
+          !DanmuSearchTerms.sameQualifiers(primary, hit.animeTitle))) {
+        return;
+      }
       if (singleMovie) {
         if (DanmuSearchTerms.incompatibleFilmType(detail) ||
             DanmuSearchTerms.incompatibleFilmType(catalogue.title)) {
