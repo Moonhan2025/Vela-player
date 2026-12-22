@@ -446,10 +446,11 @@ abstract final class MediaTitleSanitizer {
   static final _seasonEpisode = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})');
   static final _explicitEpisode = RegExp(
     r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|'
-    r'(?:^|[\s_-]|(?<=[季期]))(?:episode|ep?\.?)\s*(\d{1,4})'
-    r'(?=$|[\s:：_-]|v(?:er\.?)?\d+)',
+    r'(?:^|[\s\[(【（\-_·/]|(?<=[季期]))(?:episode|ep?\.?)\s*[-_:：#]?\s*(\d{1,4})'
+    r'(?=$|[\s:：\])】）\[【(（·_.-]|v(?:er\.?)?\d+)',
     caseSensitive: false,
   );
+  static final _seasonBareEpisode = RegExp(r'(?<=[季期])\s*[-#]\s*(\d{1,3})(?=$|[\s\[【(（·-])');
   static final _episodeSubtitle = RegExp(
     r'\[(\d{1,3})\s+[^\]]+\]|(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
     caseSensitive: false,
@@ -501,7 +502,7 @@ abstract final class MediaTitleSanitizer {
     r'最终季|最終季|(?:part|cour|season|s)[. ]*\d+)\s*)?'
     r'(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*期\s*)?'
     r'(?:第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回]|'
-    r'(?:episode|ep?|[-#])?[. ]*\d{1,4})?'
+    r'(?<=[季期])\s*[-#]\s*\d{1,3}\s+.+|(?:episode|ep?|[-#])?[. ]*\d{1,4})?'
     '$_revision'
     r'(?:\s*(?:part|cour|ep?|[-#])[. ]*\d{1,4})?$',
     caseSensitive: false,
@@ -511,8 +512,10 @@ abstract final class MediaTitleSanitizer {
   // Keep episode and feature tags intact for the filename parser.
   static String _unwrapTitle(String text, {bool search = false}) {
     if (!text.contains('【')) return text;
-    final outside = text.replaceAll(_bracketSegment, ' ')
-        .replaceAll(_trailingTechNoiseRegex, ' ').trim();
+    // Mask metadata without shifting offsets. A bracket after the first
+    // season or episode belongs to the release tail, not the work name.
+    final masked = text.replaceAllMapped(_bracketSegment, (m) => ' ' * (m.end - m.start));
+    final outside = masked.replaceAll(_trailingTechNoiseRegex, ' ').trim();
     // Let _parseBracketedTitle consume bracket-only releases as a unit.
     if (!search && outside.isEmpty &&
         !_corner.allMatches(text).any((m) => _edition.hasMatch(m[1]!.trim()))) {
@@ -523,8 +526,15 @@ abstract final class MediaTitleSanitizer {
         outside.substring(0, ordinal.start).trim().replaceFirst(_seasonEpisodeSeparator, '');
     final standalone = prefix.isEmpty ||
         _titleTail.hasMatch(prefix.replaceFirstMapped(_seasonCour, (m) => m[1]!));
+    var titleEnd = text.length;
+    for (final pattern in [_seasonOrdinal, _seasonEpisode, _explicitEpisode]) {
+      final start = pattern.firstMatch(masked)?.start;
+      if (start != null && start < titleEnd) titleEnd = start;
+    }
     final candidates = <Match>[];
     for (final m in _corner.allMatches(text)) {
+      // The ordinal's leading whitespace can be a masked closing bracket.
+      if (m.start >= titleEnd) break;
       final value = m[1]!.trim();
       if (_releaseGroup.hasMatch(value) || _isOnlyTechnicalNoise(value) ||
           _isReleaseOrVersionTag(value) || _bracketEpisode.hasMatch(value) ||
@@ -624,7 +634,8 @@ abstract final class MediaTitleSanitizer {
     work = work.replaceAllMapped(_seasonOrdinal, (m) => '第${m[1]}${m[2]}');
     final sxe = _seasonEpisode.firstMatch(work);
     final subtitle = sxe == null
-        ? _explicitEpisode.firstMatch(work) ?? _episodeSubtitle.firstMatch(work)
+        ? _explicitEpisode.firstMatch(work) ?? _seasonBareEpisode.firstMatch(work) ??
+            _episodeSubtitle.firstMatch(work)
         : null;
     if (subtitle != null) {
       final token = subtitle[1] ?? subtitle[2]!;

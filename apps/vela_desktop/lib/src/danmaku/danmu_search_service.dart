@@ -46,7 +46,8 @@ class DanmuSearchService {
     if (remaining.length != 1) return null;
     final ep = remaining.single;
     final label = DanmuSearchTerms.normalizeWidth(ep.episodeTitle).trim();
-    if (!DanmuSearchTerms.isVerifiedFeatureEntryTitle(label, catalogue: catalogueTitle) ||
+    if (!DanmuSearchTerms.isVerifiedFeatureEntryTitle(label,
+            catalogue: catalogueTitle, matchTitles: matchTitles) ||
         !DanmuSearchTerms.detailEditionAgrees(catalogueTitle, '', episodeTitle: label, movie: true) ||
         (ep.parsedEpisodeNumber != null && ep.parsedEpisodeNumber != 1) ||
         (ep.episodeNumber.isNotEmpty && int.tryParse(ep.episodeNumber) != 1)) {
