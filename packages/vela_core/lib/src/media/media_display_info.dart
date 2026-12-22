@@ -443,7 +443,11 @@ abstract final class MediaTitleSanitizer {
     r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\[\]話话集回「])',
   );
   // Only an explicit ordinal can introduce arbitrary subtitle prose.
-  static final _seasonEpisode = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})');
+  static final _seasonEpisode = RegExp(
+    r'(?<![A-Za-z0-9])S(\d{1,2})\s*E(\d{1,4})'
+    r'(?=(?:v(?:er\.?)?\d+)?(?![A-Za-z0-9]))',
+    caseSensitive: false,
+  );
   static final _explicitEpisode = RegExp(
     r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|'
     r'(?<![A-Za-z0-9])(?:episode|ep?\.?)\s*[-_:：#]?\s*(\d{1,4})'
@@ -462,6 +466,18 @@ abstract final class MediaTitleSanitizer {
 
   static String _beforeOrdinal(String text, int start) =>
       text.substring(0, start).replaceFirst(_ordinalSeparator, '');
+
+  static RegExpMatch? _earliestMatch(String text, List<RegExp> patterns) {
+    RegExpMatch? first;
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(text);
+      if (match != null && (first == null || match.start < first.start)) {
+        first = match;
+      }
+    }
+    return first;
+  }
+
   static final _bracketSubtitle = RegExp(
     r'^\d{1,3}(?:\s+\S.*|\.5)$',
   );
@@ -497,6 +513,14 @@ abstract final class MediaTitleSanitizer {
   // an episode. Keep the outer season for identity and unwrap the title.
   static final _seasonOrdinal = RegExp(
     r'第\s*([\d零〇一二三四五六七八九十百兩两]+)\s*(季|期|部(?!分))',
+  );
+  static final _seasonDigit = RegExp(
+    r'(?<![A-Za-z0-9])(?:season\s*|s)(\d{1,2})(?![A-Za-z0-9]|\.\d)',
+    caseSensitive: false,
+  );
+  static final _englishOrdinal = RegExp(
+    r'(?<![A-Za-z0-9])(\d{1,2})(?:st|nd|rd|th)\s+season(?![A-Za-z0-9]|\.\d)',
+    caseSensitive: false,
   );
   static final _seasonCour = RegExp(
     r'(第\s*[\d零〇一二三四五六七八九十百兩两]+\s*季)\s*第\s*[\d零〇一二三四五六七八九十百兩两]+\s*期'
@@ -624,8 +648,7 @@ abstract final class MediaTitleSanitizer {
         stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
             .replaceAllMapped(_romanGlyph, _expandRoman)
             .replaceAll('_', ' ').trim();
-    // Identity comes from the entire stem before any bracket is removed.
-    int? season = extractSeasonHint(original);
+    int? season;
     final normalized = _unwrapTitle(original);
 
     final resolution = _matchResolution(normalized);
@@ -646,11 +669,14 @@ abstract final class MediaTitleSanitizer {
     // Compact season ordinals before the loose "02 subtitle" fallback.
     // Keep the ordinal in the title until the episode suffix is consumed.
     work = work.replaceAllMapped(_seasonOrdinal, (m) => '第${m[1]}${m[2]}');
-    final sxe = _seasonEpisode.firstMatch(work);
+    // A later SxxExx in subtitle prose must not replace an earlier episode.
+    // Loose subtitle digits still rank below all marked episode forms.
+    final marked = _earliestMatch(work, [
+      _seasonEpisode, _explicitEpisode, _seasonBareEpisode, _numberedBracket,
+    ]);
+    final sxe = marked?.pattern == _seasonEpisode ? marked : null;
     final subtitle = sxe == null
-        ? _explicitEpisode.firstMatch(work) ?? _seasonBareEpisode.firstMatch(work) ??
-            _numberedBracket.firstMatch(work) ??
-            _episodeSubtitle.firstMatch(work)
+        ? marked ?? _episodeSubtitle.firstMatch(work)
         : null;
     if (subtitle != null) {
       final token = subtitle[1] ?? subtitle[2]!;
@@ -765,7 +791,9 @@ abstract final class MediaTitleSanitizer {
       if (base.isNotEmpty) cleaned = base;
     }
     final seasonCour = _seasonCour.firstMatch(cleaned);
-    season ??= extractSeasonHint(cleaned);
+    // Recover bracketed seasons from the title prefix only, before the
+    // episode and its subtitle. Never scan the discarded release tail.
+    season ??= extractSeasonHint(cleaned) ?? extractSeasonHint(work);
     if (seasonCour != null) cleaned = cleaned.substring(0, seasonCour.start).trim();
     final featureToken = fraction?[1] ?? _findFeatureToken(
       toHalfWidth(original).replaceFirst(_releaseTail, ''),
@@ -1483,29 +1511,19 @@ abstract final class MediaTitleSanitizer {
 
   /// Extracts an explicit season number from a title string if present.
   static int? extractSeasonHint(String title) {
+    // Follow declaration order across scripts. R1/R2 and Roman suffixes
+    // are weaker hints than an explicit season.
+    final first = _earliestMatch(title, [
+      _seasonOrdinal, _seasonDigit, _seasonEpisode, _englishOrdinal,
+    ]);
+    if (first != null) {
+      return int.tryParse(first[1]!) ?? _parseChineseNumber(first[1]!);
+    }
     final revision = RegExp(r'(?<![a-z0-9])r([12])$', caseSensitive: false)
         .firstMatch(title.trim());
     if (revision != null) return int.parse(revision[1]!);
-    final sDigit = RegExp(
-      r'(?:season\s*|s)(\d{1,2})(?=$|[\s\W])',
-      caseSensitive: false,
-    ).firstMatch(title);
-    if (sDigit != null) {
-      return int.tryParse(sDigit.group(1)!);
-    }
-    final ordinal = RegExp(
-      r'(\d)(?:nd|rd|th)\s+season',
-      caseSensitive: false,
-    ).firstMatch(title);
-    if (ordinal != null) {
-      return int.tryParse(ordinal.group(1)!);
-    }
     final roman = _romanSuffix.firstMatch(title);
     if (roman != null) return _roman.indexOf(roman[1]!.toUpperCase()) + 1;
-    final zhNum = _seasonOrdinal.firstMatch(title);
-    if (zhNum != null) {
-      return int.tryParse(zhNum[1]!) ?? _parseChineseNumber(zhNum[1]!);
-    }
     return null;
   }
 
