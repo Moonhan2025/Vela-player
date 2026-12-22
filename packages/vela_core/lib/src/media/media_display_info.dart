@@ -451,6 +451,9 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
   static final _seasonBareEpisode = RegExp(r'(?<=[季期】])\s*[-#]\s*(\d{1,3})(?![A-Za-z0-9])');
+  static final _numberedBracket = RegExp(
+    r'\[\s*(?!0+\s*\])(\d{2,3})\s*\]|【\s*(?!0+\s*】)(\d{2,3})\s*】',
+  );
   static final _episodeSubtitle = RegExp(
     r'\[(\d{1,3})\s+[^\]]+\]|(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
     caseSensitive: false,
@@ -513,20 +516,32 @@ abstract final class MediaTitleSanitizer {
 
   // A corner segment can supply the title only without competing prose.
   // Keep episode and feature tags intact for the filename parser.
-  static String _unwrapTitle(String text, {bool search = false}) {
+  static String _unwrapTitle(String text, {bool search = false, bool beforeEpisode = false}) {
     if (!text.contains('【')) return text;
-    // Find the tail while bracketed ordinals are still visible. Retain the
-    // original tail for season, episode and technical claims below.
+    // Mask complete segments at their original offsets. An ordinal inside
+    // a title belongs to that title; a standalone tag starts at its opener.
     var titleEnd = text.length;
+    final outsideBrackets = text.replaceAllMapped(_bracketSegment, (m) {
+      final value = _bracketContent(m);
+      final ordinal = _bracketEpisode.firstMatch(value);
+      if (titleEnd == text.length &&
+          (_seasonOrdinal.matchAsPrefix(value)?.end == value.length ||
+              (_edition.hasMatch(value) && extractSeasonHint(value) != null) ||
+              (ordinal != null && ordinal.namedGroup('prefix') != null) ||
+              _numberedBracket.hasMatch(m[0]!))) {
+        titleEnd = m.start;
+      }
+      return ' ' * (m.end - m.start);
+    });
     for (final pattern in [_seasonOrdinal, _seasonEpisode, _explicitEpisode, _seasonBareEpisode]) {
-      final start = pattern.firstMatch(text)?.start;
+      final start = pattern.firstMatch(outsideBrackets)?.start;
       if (start != null && start < titleEnd) titleEnd = start;
     }
     final prefix = titleEnd == text.length ? text : _beforeOrdinal(text, titleEnd);
-    final masked = prefix.replaceAll(_bracketSegment, ' ');
+    final masked = outsideBrackets.substring(0, prefix.length);
     final outside = masked.replaceAll(_trailingTechNoiseRegex, ' ').trim();
     // Let _parseBracketedTitle consume bracket-only releases as a unit.
-    if (!search && titleEnd == text.length && outside.isEmpty &&
+    if (!search && !beforeEpisode && titleEnd == text.length && outside.isEmpty &&
         !_corner.allMatches(text).any((m) => _edition.hasMatch(m[1]!.trim()))) {
       return text;
     }
@@ -609,6 +624,8 @@ abstract final class MediaTitleSanitizer {
         stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
             .replaceAllMapped(_romanGlyph, _expandRoman)
             .replaceAll('_', ' ').trim();
+    // Identity comes from the entire stem before any bracket is removed.
+    int? season = extractSeasonHint(original);
     final normalized = _unwrapTitle(original);
 
     final resolution = _matchResolution(normalized);
@@ -618,12 +635,11 @@ abstract final class MediaTitleSanitizer {
     final audioCodec = _matchAudioCodec(normalized);
     final source = _matchSource(normalized);
 
-    int? season;
     int? episode;
     final year = _year.firstMatch(normalized);
-    final fraction = _fraction.firstMatch(normalized);
+    final fraction = _fraction.firstMatch(original);
     final fractionalEpisode = double.tryParse(fraction?[1] ?? '');
-    var work = normalized.replaceFirst(_releaseTail, '').trim();
+    var work = original.replaceFirst(_releaseTail, '').trim();
     if (fraction != null) {
       work = work.substring(0, fraction.start);
     }
@@ -633,6 +649,7 @@ abstract final class MediaTitleSanitizer {
     final sxe = _seasonEpisode.firstMatch(work);
     final subtitle = sxe == null
         ? _explicitEpisode.firstMatch(work) ?? _seasonBareEpisode.firstMatch(work) ??
+            _numberedBracket.firstMatch(work) ??
             _episodeSubtitle.firstMatch(work)
         : null;
     if (subtitle != null) {
@@ -670,7 +687,7 @@ abstract final class MediaTitleSanitizer {
       }
     }
 
-    var cleaned = work
+    var cleaned = _unwrapTitle(work, beforeEpisode: episode != null || fraction != null)
         .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
         .replaceAll(RegExp(r'［[^］]*］'), ' ')
         .replaceAll(_corner, ' ')
