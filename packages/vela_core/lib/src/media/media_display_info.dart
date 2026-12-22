@@ -446,16 +446,19 @@ abstract final class MediaTitleSanitizer {
   static final _seasonEpisode = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})');
   static final _explicitEpisode = RegExp(
     r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|'
-    r'(?:^|[\s\[(【（\-_·/]|(?<=[季期]))(?:episode|ep?\.?)\s*[-_:：#]?\s*(\d{1,4})'
-    r'(?=$|[\s:：\])】）\[【(（·_.-]|v(?:er\.?)?\d+)',
+    r'(?<![A-Za-z0-9])(?:episode|ep?\.?)\s*[-_:：#]?\s*(\d{1,4})'
+    r'(?=(?:v(?:er\.?)?\d+)?(?![A-Za-z0-9]))',
     caseSensitive: false,
   );
-  static final _seasonBareEpisode = RegExp(r'(?<=[季期])\s*[-#]\s*(\d{1,3})(?=$|[\s\[【(（·-])');
+  static final _seasonBareEpisode = RegExp(r'(?<=[季期】])\s*[-#]\s*(\d{1,3})(?![A-Za-z0-9])');
   static final _episodeSubtitle = RegExp(
     r'\[(\d{1,3})\s+[^\]]+\]|(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
     caseSensitive: false,
   );
-  static final _seasonEpisodeSeparator = RegExp(r'(?<=[季期])[\s_-]*[-_]\s*$');
+  static final _ordinalSeparator = RegExp(r'[\s\p{Ps}\-—_·・:：/]+$', unicode: true);
+
+  static String _beforeOrdinal(String text, int start) =>
+      text.substring(0, start).replaceFirst(_ordinalSeparator, '');
   static final _bracketSubtitle = RegExp(
     r'^\d{1,3}(?:\s+\S.*|\.5)$',
   );
@@ -512,29 +515,24 @@ abstract final class MediaTitleSanitizer {
   // Keep episode and feature tags intact for the filename parser.
   static String _unwrapTitle(String text, {bool search = false}) {
     if (!text.contains('【')) return text;
-    // Mask metadata without shifting offsets. A bracket after the first
-    // season or episode belongs to the release tail, not the work name.
-    final masked = text.replaceAllMapped(_bracketSegment, (m) => ' ' * (m.end - m.start));
+    // Find the tail while bracketed ordinals are still visible. Retain the
+    // original tail for season, episode and technical claims below.
+    var titleEnd = text.length;
+    for (final pattern in [_seasonOrdinal, _seasonEpisode, _explicitEpisode, _seasonBareEpisode]) {
+      final start = pattern.firstMatch(text)?.start;
+      if (start != null && start < titleEnd) titleEnd = start;
+    }
+    final prefix = titleEnd == text.length ? text : _beforeOrdinal(text, titleEnd);
+    final masked = prefix.replaceAll(_bracketSegment, ' ');
     final outside = masked.replaceAll(_trailingTechNoiseRegex, ' ').trim();
     // Let _parseBracketedTitle consume bracket-only releases as a unit.
-    if (!search && outside.isEmpty &&
+    if (!search && titleEnd == text.length && outside.isEmpty &&
         !_corner.allMatches(text).any((m) => _edition.hasMatch(m[1]!.trim()))) {
       return text;
     }
-    final ordinal = _seasonEpisode.firstMatch(outside) ?? _explicitEpisode.firstMatch(outside);
-    final prefix = ordinal == null ? outside :
-        outside.substring(0, ordinal.start).trim().replaceFirst(_seasonEpisodeSeparator, '');
-    final standalone = prefix.isEmpty ||
-        _titleTail.hasMatch(prefix.replaceFirstMapped(_seasonCour, (m) => m[1]!));
-    var titleEnd = text.length;
-    for (final pattern in [_seasonOrdinal, _seasonEpisode, _explicitEpisode]) {
-      final start = pattern.firstMatch(masked)?.start;
-      if (start != null && start < titleEnd) titleEnd = start;
-    }
+    final standalone = outside.isEmpty || _titleTail.hasMatch(outside);
     final candidates = <Match>[];
-    for (final m in _corner.allMatches(text)) {
-      // The ordinal's leading whitespace can be a masked closing bracket.
-      if (m.start >= titleEnd) break;
+    for (final m in _corner.allMatches(prefix)) {
       final value = m[1]!.trim();
       if (_releaseGroup.hasMatch(value) || _isOnlyTechnicalNoise(value) ||
           _isReleaseOrVersionTag(value) || _bracketEpisode.hasMatch(value) ||
@@ -641,14 +639,14 @@ abstract final class MediaTitleSanitizer {
       final token = subtitle[1] ?? subtitle[2]!;
       episode = int.tryParse(token) ?? _parseChineseNumber(token);
       if (episode != null) {
-        work = work.substring(0, subtitle.start).trim().replaceFirst(_seasonEpisodeSeparator, '');
+        work = _beforeOrdinal(work, subtitle.start);
       }
     }
 
     if (sxe != null) {
       season = int.tryParse(sxe.group(1)!);
       episode = int.tryParse(sxe.group(2)!);
-      work = work.substring(0, sxe.start);
+      work = _beforeOrdinal(work, sxe.start);
     } else {
       final nxee = RegExp(
         r'(?:^|[\s.\-_\[（(])(\d{1,2})[xX×](\d{2,3})(?=$|[\s.\-_\]）)vV])',
