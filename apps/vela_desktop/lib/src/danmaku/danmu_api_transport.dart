@@ -15,6 +15,7 @@ final class _PendingSearch {
   final abort = Completer<void>();
   late final Future<List<DanmuAnimeSearchResult>> result;
   int observers = 0;
+  DanmuPartialEvidence? evidence;
   bool partial = false;
   bool timedOut = false;
 }
@@ -250,6 +251,7 @@ class DanmuApiTransport {
     Future<void>? cancelled,
     int generation = 0,
     void Function(bool timedOut)? onPartial,
+    void Function(DanmuPartialEvidence evidence)? onPartialEvidence,
   }) async {
     final endpoint = _endpoint(server.url);
     final key = (endpoint, keyword, generation);
@@ -258,7 +260,7 @@ class DanmuApiTransport {
       entry.result = _request(
         '$endpoint/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
         null,
-        (data) => _parseAnime(data, server, entry),
+        (data) => _parseAnime(data, server, entry, keyword, generation),
         cancelled: entry.abort.future,
       );
       return entry;
@@ -270,7 +272,10 @@ class DanmuApiTransport {
         cancelled.then((_) => throw http.RequestAbortedException()),
       ]);
       final hits = await result.timeout(timeout);
-      if (pending.partial) onPartial?.call(pending.timedOut);
+      if (pending.evidence case final evidence?) {
+        onPartial?.call(pending.timedOut);
+        onPartialEvidence?.call(evidence);
+      }
       if (identical(_pending[key], pending)) {
         _singleFeed = !pending.partial && hits.length == 1
             ? (key: key, id: hits.single.bangumiId, age: Stopwatch()..start())
@@ -285,7 +290,8 @@ class DanmuApiTransport {
     }
   }
 
-  static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server, _PendingSearch entry) {
+  static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server,
+      _PendingSearch entry, String keyword, int generation) {
     final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?> || decoded['success'] == false) {
       throw const FormatException('Search failed');
@@ -294,6 +300,20 @@ class DanmuApiTransport {
     entry.timedOut = decoded['timedOut'] == true ||
         (timeouts is List<Object?> && timeouts.isNotEmpty);
     entry.partial = entry.timedOut || decoded['partial'] == true;
+    if (entry.partial) {
+      const known = {'dandan', 'bilibili', 'bahamut', 'tencent', 'iqiyi',
+        'youku', 'imgo', 'renren', 'animeko'};
+      final feeds = timeouts is List
+          ? timeouts.map((v) => v is String ? DanmuSearchTerms.normalizeFeed(v) : '').toSet()
+          : <String>{};
+      entry.evidence = (
+        serverUrl: server.url,
+        keyword: keyword,
+        generation: generation,
+        timedOutSources: Set.unmodifiable(feeds.where(known.contains)),
+        unidentifiedFailure: feeds.isEmpty || !feeds.every(known.contains),
+      );
+    }
     final animes = decoded['animes'];
     if (animes is! List<Object?>) return const [];
 
@@ -330,6 +350,7 @@ class DanmuApiTransport {
     DanmuServer server,
     String bangumiId, {
     String? expectedTitle,
+    void Function(String type)? onCatalogueType,
     required Duration timeout,
     Future<void>? cancelled,
   }) {
@@ -339,12 +360,13 @@ class DanmuApiTransport {
     return _request(
         '${_endpoint(server.url)}/api/v2/bangumi/${Uri.encodeComponent(bangumiId)}',
         timeout,
-        (data) => _parseEpisodes(data, expectedTitle),
+        (data) => _parseEpisodes(data, expectedTitle, onCatalogueType),
         cancelled: cancelled,
       );
   }
 
-  static List<DanmuEpisodeInfo> _parseEpisodes(String data, String? expectedTitle) {
+  static List<DanmuEpisodeInfo> _parseEpisodes(String data, String? expectedTitle,
+      void Function(String type)? onCatalogueType) {
     final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?>) {
       return const <DanmuEpisodeInfo>[];
@@ -359,6 +381,8 @@ class DanmuApiTransport {
             source: bangumi['source']?.toString() ?? '')) {
       return const [];
     }
+    final type = (bangumi['typeDescription'] ?? bangumi['type'] ?? '').toString().trim();
+    if (type.isNotEmpty) onCatalogueType?.call(type);
     final episodes = bangumi['episodes'];
     if (episodes is! List<Object?>) return const <DanmuEpisodeInfo>[];
 

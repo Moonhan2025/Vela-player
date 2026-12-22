@@ -7,6 +7,14 @@ import 'danmu_search_terms.dart';
 /// proxy configured at runtime).
 typedef DanmuServer = ({String url, String label});
 
+typedef DanmuPartialEvidence = ({
+  String serverUrl,
+  String keyword,
+  int generation,
+  Set<String> timedOutSources,
+  bool unidentifiedFailure,
+});
+
 /// Anime candidate returned by `GET /api/v2/search/anime`.
 class DanmuAnimeSearchResult {
   const DanmuAnimeSearchResult({
@@ -128,6 +136,8 @@ class DanmuMatchFetchResult {
     this.bangumiTitle,
     this.providerEpisodeNumber,
     this.sidecarSessionId,
+    this.typeDescription = '',
+    this.verifiedFeature = false,
     this.trusted = false,
     this.fetchSupplement,
     this.quality,
@@ -148,6 +158,8 @@ class DanmuMatchFetchResult {
 
   /// Only unique automatic matches or confirmed bindings may be reused.
   final bool trusted;
+  final String typeDescription;
+  final bool verifiedFeature;
 
   /// Optional one-shot lookup. The caller decides whether the first pool is sparse.
   final Future<DanmuMatchFetchResult?> Function()? fetchSupplement;
@@ -179,6 +191,8 @@ class DanmuEpisodeCandidate {
     this.catalogId,
     this.bangumiTitle,
     this.aliases = const [],
+    this.typeDescription = '',
+    this.verifiedFeature = false,
     this.provider = '',
     this.posterHintUrl,
     this.providerEpisodeNumber,
@@ -196,6 +210,8 @@ class DanmuEpisodeCandidate {
   final int? bangumiId;
   final String? catalogId;
   final String? bangumiTitle;
+  final String typeDescription;
+  final bool verifiedFeature;
   final String provider;
   final String? posterHintUrl;
   // Unlike episodeNumber, this has not been mapped to a season or cour.
