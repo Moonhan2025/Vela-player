@@ -46,9 +46,12 @@ void main() {
     '${search}category=$category', '${search}page=2&tag=$category&sort=asc',
     for (final key in ['sort', 'order', 'type', 'area', 'year', 'page', 'wd', 'keyword'])
       '$search$key=$category',
-    '?wd={keyword}&sid=&page=1', 'sid={token}]', 'sid=}', 'sid=]',
+    '?wd={keyword}&sid=&page=1',
+    '${search}category=qmxzlywdjfrv_pksguhnaitob',
+    '${search}tag=0123456789abcdef',
   ];
   final rejected = [
+    'sid={token}]', 'sid=}', 'sid=]',
     'sid=&V113_SENTINEL; Path=/; HttpOnly', 'ASP.NET_SessionId=V113_SENTINEL',
     'sid=&', 'sid="&abc"', 'sid={token}&suffix', 'sid=%26abc',
     'Set-Cookie: custom=&abc; Path=/; HttpOnly',
@@ -56,11 +59,10 @@ void main() {
     for (final key in ['token', 'key', 'auth', 'sig', 'cookie', 'session'])
       '$search$key=$category',
     '${search}category=Gv3Sz2R87xZ4aQ0P91bhmU8x',
-    '${search}category=qmxzlywdjfrv_pksguhnaitob',
     '${search}category=family_animation_and_comedy&key=x',
     '${search}tag=family_animation_and_comedy&signature=abc',
     '${search}api_key=abc', '${search}category=Basic%20abc',
-    '${search}tag=0123456789abcdef',
+    '${search}tag=0123456789abcdef0123456789abcdef',
     '${search}category=eyJhYmM.eyJkZWY.a1b2',
     '${search}category=Bearer%20abc',
   ];

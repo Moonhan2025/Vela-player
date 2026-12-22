@@ -333,44 +333,15 @@ bool _streamIsDangerousKey(List<String> tokens, String joined) {
   return tokens.any(_streamDangerousKeyTokens.contains);
 }
 
-final RegExp _streamUserInfoUrl = RegExp(r'://[^/\s@]+@');
-final RegExp _streamJwt = RegExp(
-  r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b',
-);
-final RegExp _streamPrivateKey = RegExp(r'-----BEGIN [A-Z ]*PRIVATE KEY-----');
-final RegExp _streamBearer = RegExp(
-  r'^\s*(?:bearer|basic)\s+\S{4,}',
-  caseSensitive: false,
-);
-final RegExp _streamCredentialLike = RegExp(
-  r'(?:^|;\s*)(?:token|auth|authorization|password|'
-  r'passwd|secret)\s*=',
-  caseSensitive: false,
-);
-final RegExp _streamDangerousValue = RegExp(
-  r'(?:javascript\s*:|vbscript\s*:|data\s*:\s*text/html|file\s*:|'
-  r'<script\b|document\.cookie|\beval\s*\()',
-  caseSensitive: false,
-);
-
 void _streamRejectUnsafeString(String value, {required bool template}) {
-  if (_streamPrivateKey.hasMatch(value) ||
-      _streamJwt.hasMatch(value) ||
-      _streamUserInfoUrl.hasMatch(value) ||
-      _streamBearer.hasMatch(value) ||
-      _streamCredentialLike.hasMatch(value)) {
-    throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
-  }
-  if (StreamRuleSafety.hasSensitiveQuery(value)) {
-    throw StreamStorageRejected(
-      'sensitive_url',
-      template ? '规则包含敏感参数，已拒绝保存' : '不保存临时地址或敏感参数',
-    );
-  }
+  // Templates already passed rejectionCode with their field context.
   if (!template && StreamRuleSafety.containsSecretValue(value)) {
+    if (StreamRuleSafety.hasSensitiveQuery(value)) {
+      throw const StreamStorageRejected('sensitive_url', '不保存临时地址或敏感参数');
+    }
     throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
   }
-  if (_streamDangerousValue.hasMatch(value)) {
+  if (StreamRuleSafety.containsDangerousValue(value)) {
     throw const StreamStorageRejected('dangerous_value', '存储内容包含危险内容，已拒绝保存');
   }
 }
