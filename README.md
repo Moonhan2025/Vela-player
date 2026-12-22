@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.1/Vela-Setup-1.1.1.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.1/Vela-1.1.1-portable.zip)** &nbsp;·&nbsp; [Release v1.1.1](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.1.1) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.2/Vela-Setup-1.1.2.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.2/Vela-1.1.2-portable.zip)** &nbsp;·&nbsp; [Release v1.1.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.1.2) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.1.1 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.1.2 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -50,14 +50,14 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.1.1 在统一工作台基础上补齐在线连播与两段式预解析，重构详情页千集虚拟化与网络传输层，支持规则源独立直连与置顶/置底，并强化弹幕高密度匹配、分季作用域与远端安全隔离。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.1.2 深度升级流媒体播放内核与自动选路：解耦三大核心流媒体模块，兼容 Kazumi-Plus 声明式 JSON/API 直链播放，修复健康分倒挂、WebView2 快启等待、首页在线续播集数丢失及人机验证窗闪退；升级多译名/剧场版/系列归组匹配，并根治 12 源弹幕待确认误报、高密度源排序与切集弹幕体验。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.1.1.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.1/Vela-Setup-1.1.1.exe) | 71.86 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.1.1-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.1/Vela-1.1.1-portable.zip) | 104.89 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.1.2.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.2/Vela-Setup-1.1.2.exe) | 71.95 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.1.2-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.2/Vela-1.1.2-portable.zip) | 105.02 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -78,11 +78,11 @@ v1.1.1 在统一工作台基础上补齐在线连播与两段式预解析，重�
 **SHA256**
 
 ```text
-a3a6e0e8756cf702f43df6f3f753c8d8b8d9424c5742a4b216471a58ab7982cb  Vela-Setup-1.1.1.exe  75,353,703 bytes
-09d2e1a2d6a951bb6f8a91184fe7710afbfdeb5c144f1b73ed49f87f05f94c18  Vela-1.1.1-portable.zip  109,984,258 bytes
+88e243a77092f4f14c5b3e86b78210a79ecdc71c01f292ff6b97a057a788a67f  Vela-Setup-1.1.2.exe  75,442,504 bytes
+07f458583260dbdb433a47cb5eeaf52271476b113547fe40dbe4af4b17d65d37  Vela-1.1.2-portable.zip  110,121,037 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.1.1.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.1.2.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
@@ -108,7 +108,7 @@ a3a6e0e8756cf702f43df6f3f753c8d8b8d9424c5742a4b216471a58ab7982cb  Vela-Setup-1.1
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.1.1`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.1.2`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>

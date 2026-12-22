@@ -346,6 +346,7 @@ void main() {
     test('removes non-manual episode and series bindings while preserving manual ones', () async {
       final dir = await Directory.systemTemp.createTemp('vela_w2b_dm_');
       addTearDown(() => dir.delete(recursive: true));
+      final now = DateTime.now().toUtc();
       final path = p.join(dir.path, 'vela_danmaku_bindings.json');
       final store = DiskDanmakuBindingStore(filePath: path);
       await store.load();
@@ -420,7 +421,7 @@ void main() {
           label: 'Bocchi Ep 1',
           serverUrl: 'http://127.0.0.1:9321',
           serverLabel: 'Local',
-          updatedAt: _now,
+          updatedAt: now,
           isManual: false,
         ),
         const MediaEpisodeIdentity(
@@ -444,7 +445,7 @@ void main() {
           bangumiTitle: 'Old Auto Series',
           serverUrl: 'http://127.0.0.1:9321',
           serverLabel: 'Local',
-          updatedAt: _now,
+          updatedAt: now,
           isManual: false,
         ),
       );
@@ -455,7 +456,7 @@ void main() {
           bangumiTitle: 'Manual Series',
           serverUrl: 'http://127.0.0.1:9321',
           serverLabel: 'Local',
-          updatedAt: _now,
+          updatedAt: now,
           isManual: true,
         ),
       );
@@ -467,7 +468,7 @@ void main() {
           bangumiTitle: 'Same number, different catalog',
           serverUrl: 'https://sidecar.example',
           serverLabel: 'Sidecar',
-          updatedAt: _now,
+          updatedAt: now,
           isManual: false,
         ),
       );
