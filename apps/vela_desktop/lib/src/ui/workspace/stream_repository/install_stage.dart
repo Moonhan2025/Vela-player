@@ -38,7 +38,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
                   ),
                   const SizedBox(height: 2),
                   const Text(
-                    '请逐项查看新增、变更、排除与失败项；确认只保存本地配置，不自动播放。',
+                    '失败数包含正文下载、格式和编译失败。确认只保存合格项，不自动播放。',
                     style: controlCenterSecondaryText,
                   ),
                 ],
@@ -185,7 +185,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
         for (final kind in StreamRepositoryPreviewKind.values)
           tag(
             tokens,
-            '${kind.label} ${preview.countOf(kind)}',
+            '${kind.label} ${preview.summaryCount(kind)}',
             key: ValueKey<String>('repository-preview-count-${kind.name}'),
             color: kindColor(kind),
           ),
@@ -267,7 +267,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
               ],
             ),
           ),
-          if (entry.isRetryable)
+          if (!entry.qualified && entry.isRetryable)
             OutlinedButton(
               key: ValueKey<String>('$prefix-retry-$index'),
               style: secondaryStyle(tokens),

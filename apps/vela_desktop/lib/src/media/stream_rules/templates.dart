@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 
 import 'diagnostics.dart';
 import 'models.dart';
@@ -12,6 +13,42 @@ final class StageHeaders extends UnmodifiableMapView<String, String> {
   final String method;
 }
 
+bool validMultipartFields(Object? fields) {
+  if (fields is! Map || fields.length > 64) return false;
+  final name = RegExp(r'^[A-Za-z0-9_.-]{1,64}$');
+  final path = RegExp(r'[\r\n\x00\x5c/]|^[a-z]:|filename\s*=', caseSensitive: false);
+  return fields.entries.every((entry) {
+    final key = entry.key;
+    final value = entry.value;
+    return key is String && name.hasMatch(key) &&
+        !const {'filename', 'boundary'}.contains(key.toLowerCase()) &&
+        (value is num || value is bool || value is String && !path.hasMatch(value));
+  });
+}
+
+String _encodeMultipart(Object? fields, Map<String, String> headers) {
+  if (fields is! Map || !validMultipartFields(fields) ||
+      StreamRuleSafety.unsafeRequestData(fields)) {
+    throw const StreamRuleFormatException('unsafe_body');
+  }
+  final random = Random.secure();
+  for (var attempt = 0; attempt < 4; attempt++) {
+    final boundary = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
+    if (fields.entries.any((e) => '${e.key}'.contains(boundary) ||
+        '${e.value}'.contains(boundary))) {
+      continue;
+    }
+    final buffer = StringBuffer();
+    for (final entry in fields.entries) {
+      buffer.write('--$boundary\r\nContent-Disposition: form-data; '
+          'name="${entry.key}"\r\n\r\n${entry.value}\r\n');
+    }
+    headers['Content-Type'] = 'multipart/form-data; boundary=$boundary';
+    return '${buffer.toString()}--$boundary--\r\n';
+  }
+  throw const StreamRuleFormatException('unsafe_body');
+}
+
 const episodeVariableNames = {
   'source',
   'url',
@@ -19,6 +56,7 @@ const episodeVariableNames = {
   'chapterUrl',
   'chapterPath',
   'episodeUrl',
+  'episodeId',
   'episodeIndex',
   'episodeNumber',
   'roadIndex',
@@ -215,7 +253,7 @@ mixin StreamRequestTemplates {
     final raw = chapter.rawUrl ?? chapter.url?.toString() ?? '';
     final uri = chapter.url ?? Uri.tryParse(raw);
     final query = uri?.queryParameters ?? const <String, String>{};
-    final id = query['id'] ?? chapter.id ?? query['vid'] ?? raw;
+    final id = chapter.id ?? query['id'] ?? query['vid'] ?? raw;
     return {
       'source': source,
       'url': uri?.toString() ?? raw,
@@ -228,6 +266,7 @@ mixin StreamRequestTemplates {
       'episodeIndex': '${chapter.episodeIndex}',
       'episodeNumber': '${chapter.episodeIndex + 1}',
       'id': id,
+      'episodeId': id,
       'vid': query['vid'] ?? chapter.extra['vid'] ?? id,
       'nid':
           query['nid'] ?? chapter.extra['nid'] ?? '${chapter.episodeIndex + 1}',
@@ -294,8 +333,29 @@ mixin StreamRequestTemplates {
       headers[entry.key] = value;
     }
 
+    if (stage.method == 'POST' && stage.bodyTemplate != null) {
+      // Reject repeated large substitutions before allocating the expanded body.
+      var remaining = 64 * 1024;
+      final template = stage.bodyTemplate;
+      final raw = template is String ? template : jsonEncode(template);
+      for (final match in templatePattern.allMatches(raw)) {
+        remaining -= normalizedVariables[templateVariableName(match)]?.length ?? 0;
+        if (remaining < 0) throw const StreamRuleFormatException('body_too_large');
+      }
+    }
     Object? body;
-    if (stage.formBody &&
+    if (stage.method == 'GET' || stage.bodyType == StreamRuleBodyType.none) {
+      headers.removeWhere((key, _) => key.toLowerCase() == 'content-type');
+    } else if (stage.bodyType == StreamRuleBodyType.text ||
+        stage.bodyType == StreamRuleBodyType.multipart) {
+      headers.removeWhere((key, _) => key.toLowerCase() == 'content-type');
+      if (stage.bodyType == StreamRuleBodyType.text) {
+        headers['Content-Type'] = 'text/plain; charset=utf-8';
+        body = substituteRaw(stage.bodyTemplate as String, normalizedVariables);
+      } else {
+        body = _encodeMultipart(substituteBody(stage.bodyTemplate, normalizedVariables), headers);
+      }
+    } else if (stage.formBody &&
         stage.bodyTemplate == null &&
         stage.method == 'POST') {
       // Move the already substituted query into the form, preserving
@@ -327,10 +387,6 @@ mixin StreamRequestTemplates {
         } else {
           throw const StreamRuleFormatException('unsupported_body_template');
         }
-        final encoded = body as String;
-        if (utf8.encode(encoded).length > 64 * 1024) {
-          throw const StreamRuleFormatException('body_too_large');
-        }
         if (!headers.keys.any((name) => name.toLowerCase() == 'content-type')) {
           headers['Content-Type'] =
               'application/x-www-form-urlencoded; charset=utf-8';
@@ -341,26 +397,24 @@ mixin StreamRequestTemplates {
           normalizedVariables,
           stringAsJsonText: stage.bodyTemplate is String,
         );
-        final encoded = body is String ? body : jsonEncode(body);
-        if (utf8.encode(encoded).length > 64 * 1024) {
-          throw const StreamRuleFormatException('body_too_large');
-        }
-        if ((body is Map || body is List) &&
-            !headers.keys.any((name) => name.toLowerCase() == 'content-type')) {
+        if (!headers.keys.any((name) => name.toLowerCase() == 'content-type')) {
           headers['Content-Type'] = 'application/json; charset=utf-8';
         }
       }
     }
 
-    if (rule.preferHttpApi && stageKind == StreamRuleStageKind.play) {
-      if (StreamRuleSafety.hasCredentials(uri) ||
-          !StreamRuleUrlGuard.isSafeUri(uri) ||
-          uri.hasFragment) {
-        throw const StreamRuleFormatException('unsafe_url');
+    if (!StreamRuleUrlGuard.isSafeUri(uri) ||
+        rule.preferHttpApi && stageKind == StreamRuleStageKind.play &&
+            (StreamRuleSafety.hasCredentials(uri) || uri.hasFragment)) {
+      throw const StreamRuleFormatException('unsafe_url');
+    }
+    if (body != null) {
+      final encoded = body is String ? body : jsonEncode(body);
+      if (utf8.encode(encoded).length > 64 * 1024) {
+        throw const StreamRuleFormatException('body_too_large');
       }
       final fields = body is String && stage.formBody
-          ? Uri(query: body).queryParametersAll
-          : body;
+          ? Uri(query: body).queryParametersAll : body;
       if (StreamRuleSafety.unsafeRequestData(fields)) {
         throw const StreamRuleFormatException('unsafe_body');
       }

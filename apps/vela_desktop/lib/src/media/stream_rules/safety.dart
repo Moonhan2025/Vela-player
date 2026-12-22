@@ -4,6 +4,10 @@ import '../remote/auth/safe_redirect_guard.dart';
 import '../remote/auth/stream_transport/transport_types.dart'
     show StreamAddressPolicy;
 import 'diagnostics.dart';
+import 'selectors.dart';
+import 'xpath_parser.dart';
+
+enum RuleFieldDisposition { allow, authRequired, secret, dangerous }
 
 abstract final class StreamRuleSafety {
   static final RegExp _sensitiveQuery = RegExp(
@@ -12,17 +16,21 @@ abstract final class StreamRuleSafety {
   );
   static final RegExp _userInfoUrl = RegExp(r'://[^/\s@]+@');
   static final RegExp _jwt = RegExp(
-    r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b',
+    r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
   );
   static final RegExp _privateKey = RegExp(
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
   );
   static final RegExp _headerBearer = RegExp(
-    r'^\s*(?:bearer|basic)\s+\S{4,}',
+    r'\b(?:bearer|basic)\s+\S+',
     caseSensitive: false,
   );
   static final RegExp _cookieLikeHeader = RegExp(
-    r'(?:^|;\s*)(?:session(?:id)?|token|auth|password|secret|sid|csrftoken)\s*=',
+    r'(?:^|[?&;\s])(?:session(?:id)?|token|auth|password|secret|sid|csrftoken|api[_-]?key|cookie|authorization)\s*[:=]\s*\S',
+    caseSensitive: false,
+  );
+  static final RegExp _credentialAssignment = RegExp(
+    r'''["'](?:authorization|cookie|password|passwd|secret|client[_-]?secret|access[_-]?token|token|api[_-]?key)["']\s*:\s*["']?[^"'\s,}]''',
     caseSensitive: false,
   );
   static final RegExp _dangerousValue = RegExp(
@@ -90,8 +98,157 @@ abstract final class StreamRuleSafety {
         .toList(growable: false);
   }
 
+  static RuleFieldDisposition classifyRuleField(
+    String key,
+    Object? value, {
+    required bool headerContext,
+    required bool credentialContext,
+    required bool selectorContext,
+  }) => switch (rejectionCode({key: value}, header: headerContext,
+      credentials: credentialContext, selectors: selectorContext)) {
+    null => RuleFieldDisposition.allow,
+    'auth_required' => RuleFieldDisposition.authRequired,
+    'secret_field' => RuleFieldDisposition.secret,
+    _ => RuleFieldDisposition.dangerous,
+  };
+
+  static RuleFieldDisposition _classify(
+    String key,
+    Object? value, {
+    required bool headerContext,
+    required bool credentialContext,
+    required bool selectorContext,
+  }) {
+    final name = _keyTokens(key).join();
+    if (isDangerousKey(key) || name == 'captchascript' ||
+        value is String && containsDangerousValue(value)) {
+      return RuleFieldDisposition.dangerous;
+    }
+    if (containsSecretValue(key) ||
+        value is String && containsSecretValue(value, headerContext: headerContext)) {
+      return RuleFieldDisposition.secret;
+    }
+    if (!headerContext && !credentialContext) {
+      if (key == 'auth') {
+        if (value == null ||
+            value is Map && value.length == 1 && value['enabled'] == false) {
+          return RuleFieldDisposition.allow;
+        }
+        if (value is Map && value['enabled'] == true || value == true) {
+          return RuleFieldDisposition.authRequired;
+        }
+      }
+      if (const {'requiresauth', 'authrequired', 'requireslogin', 'loginrequired',
+          'login', 'refreshcredentials'}.contains(name) &&
+          (value == true || value is Map)) {
+        return RuleFieldDisposition.authRequired;
+      }
+      if (selectorContext && (key == 'tokenPath' || key == 'signatureField') &&
+          value is String && value.length <= 512) {
+        try {
+          parseFieldPlan(value, StreamRuleResponseFormat.api);
+          return RuleFieldDisposition.allow;
+        } on SelectorSyntaxException {
+          return RuleFieldDisposition.secret;
+        }
+      }
+    }
+    if (isSensitiveKey(key) ||
+        credentialContext && const {'username', 'sid', 'pwd', 'credential', 'passphrase'}.contains(name)) {
+      return RuleFieldDisposition.secret;
+    }
+    return RuleFieldDisposition.allow;
+  }
+
+  // Check every sibling before deciding whether a capability is merely missing.
+  static String? rejectionCode(Object? root, {
+    bool header = false,
+    bool credentials = false,
+    bool selectors = false,
+    bool envelope = false,
+  }) {
+    String? result;
+    var nodes = 0;
+    void record(String code) {
+      const rank = ['auth_required', 'secret_field', 'dangerous_value', 'dangerous_field'];
+      if (result == null || rank.indexOf(code) > rank.indexOf(result!)) result = code;
+    }
+
+    void visit(Object? value, int depth, String parent,
+        {bool header = false, bool credentials = false, bool selectors = false}) {
+      if (depth > 40) throw const StreamRuleFormatException('dangerous_field');
+      if (++nodes > 10000) {
+        throw const StreamRuleFormatException('payload_too_large');
+      }
+      if (value is String) {
+        if (value.length > 65536) throw const StreamRuleFormatException('invalid_field');
+        if (containsDangerousValue(value)) record('dangerous_value');
+        if (containsSecretValue(value, headerContext: header)) record('secret_field');
+      } else if (value is List) {
+        for (final item in value) {
+          visit(item, depth + 1, '', header: header, credentials: credentials);
+        }
+      } else if (value is Map) {
+        for (final entry in value.entries) {
+          final key = entry.key;
+          if (key is! String || key.length > 128) {
+            throw const StreamRuleFormatException('invalid_field');
+          }
+          final child = entry.value;
+          if (child is String && child.length > 65536) {
+            throw const StreamRuleFormatException('invalid_field');
+          }
+          if (depth == 1 && parent == 'antiCrawlerConfig' && key == 'captchaScript') {
+            if (child == '') continue;
+            record(child is String && containsDangerousValue(child)
+                ? 'dangerous_value' : 'dangerous_field');
+          } else {
+            final disposition = _classify(key, child, headerContext: header,
+                credentialContext: credentials, selectorContext: selectors);
+            switch (disposition) {
+              case RuleFieldDisposition.dangerous:
+                record(isDangerousKey(key) || _keyTokens(key).join() == 'captchascript'
+                    ? 'dangerous_field' : 'dangerous_value');
+              case RuleFieldDisposition.secret:
+                record('secret_field');
+              case RuleFieldDisposition.authRequired:
+                record('auth_required');
+              case RuleFieldDisposition.allow:
+                break;
+            }
+          }
+          final lower = key.toLowerCase();
+          final childDepth = depth == -1 ? (key == 'rule' ? 0 : 1) : depth + 1;
+          visit(child, childDepth, key,
+              header: header || lower == 'headers' || lower == 'header',
+              credentials: credentials || const {
+                'auth', 'login', 'credentials', 'body', 'data', 'query',
+              }.contains(lower),
+              selectors: depth == 0 && const {
+                'searchApiConfig', 'chapterApiConfig', 'playApiConfig', 'playApi',
+              }.contains(key) || selectors && const {'response', 'play'}.contains(key));
+        }
+      }
+    }
+
+    try {
+      visit(root, envelope ? -1 : 0, '', header: header, credentials: credentials, selectors: selectors);
+    } on StreamRuleFormatException catch (error) {
+      return result == 'dangerous_field' ? result : error.code;
+    }
+    return result;
+  }
+
   static bool isSensitiveKey(String key) {
     final tokens = _keyTokens(key);
+    if (const {
+      'accesstoken', 'refreshtoken', 'privatekey', 'clientsecret', 'secretkey',
+      'authtoken', 'sessionkey', 'accesskey', 'tokenpath', 'signaturefield',
+      'accesskeyid', 'secretaccesskey', 'apikey', 'password', 'authorization',
+      'cookie', 'secret', 'token', 'pwd', 'passphrase', 'privatekeypem',
+    }.contains(tokens.join())) {
+      return true;
+    }
     if (tokens.isEmpty) return false;
     const single = <String>{
       'authorization',
@@ -194,6 +351,8 @@ abstract final class StreamRuleSafety {
   static bool isScriptKey(String key) => const {
     'script',
     'customscript',
+    'customjs',
+    'customjavascript',
     'javascript',
     'js',
   }.contains(key.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), ''));
@@ -252,14 +411,24 @@ abstract final class StreamRuleSafety {
   }
 
   static bool containsSecretValue(String value, {bool headerContext = false}) {
+    if (value.contains('%')) {
+      // Match escaped ASCII keys even when the rest contains a literal percent.
+      final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),
+          (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
+      if (_matchesSecret(decoded)) return true;
+    }
+    return _matchesSecret(value);
+  }
+
+  static bool _matchesSecret(String value) {
     if (_privateKey.hasMatch(value) ||
+        _credentialAssignment.hasMatch(value) ||
         _jwt.hasMatch(value) ||
         _userInfoUrl.hasMatch(value) ||
         _sensitiveQuery.hasMatch(value)) {
       return true;
     }
-    if (headerContext &&
-        (_headerBearer.hasMatch(value) || _cookieLikeHeader.hasMatch(value))) {
+    if (_headerBearer.hasMatch(value) || _cookieLikeHeader.hasMatch(value)) {
       return true;
     }
     return false;

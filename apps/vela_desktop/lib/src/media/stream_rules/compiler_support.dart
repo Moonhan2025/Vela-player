@@ -120,6 +120,12 @@ abstract class RuleCompilation {
   }
 
   bool validateCharset(Map<String, Object?> request) {
+    for (final key in ['bodyType', 'contentType']) {
+      if (request[key] != null && request[key] is! String) {
+        reportError('unsupported_body_type', '请求体类型必须是字符串');
+        return false;
+      }
+    }
     for (final key in ['charset', 'requestCharset']) {
       if (request.containsKey(key) &&
           !const {
@@ -133,8 +139,8 @@ abstract class RuleCompilation {
     return true;
   }
 
-  bool? parseFormBodyType(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return false;
+  StreamRuleBodyType? parseFormBodyType(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return StreamRuleBodyType.json;
     final parts = raw.toLowerCase().split(';');
     for (final parameter in parts.skip(1)) {
       if (!RegExp(r'^charset\s*=\s*(?:utf-?8|"utf-?8")$')
@@ -146,16 +152,106 @@ abstract class RuleCompilation {
     switch (parts.first.trim()) {
       case 'application/json':
       case 'json':
-        return false;
+        return StreamRuleBodyType.json;
+      case 'none':
+        return StreamRuleBodyType.none;
+      case 'text':
+      case 'raw':
+      case 'text/plain':
+        return StreamRuleBodyType.text;
+      case 'multipart/form-data':
+        return StreamRuleBodyType.multipart;
       case 'form':
       case 'urlencoded':
       case 'form-urlencoded':
       case 'application/x-www-form-urlencoded':
-        return true;
+        return StreamRuleBodyType.formUrlEncoded;
       default:
         reportError('unsupported_body_type', '不支持的请求体类型');
         return null;
     }
+  }
+
+  StreamRuleBodyType? compileBody(
+    StreamRuleStageKind stage,
+    String method,
+    String? raw,
+    Object? body,
+    Map<String, String> headers,
+  ) {
+    final before = diagnostics.length;
+    final result = _compileBody(method, raw, body, headers);
+    for (var i = before; i < diagnostics.length; i++) {
+      final error = diagnostics[i];
+      diagnostics[i] = StreamRuleDiagnostic(code: error.code, message: error.message,
+          stage: stage, field: '${stage.key}.request.bodyType');
+    }
+    return result;
+  }
+
+  StreamRuleBodyType? _compileBody(
+    String method,
+    String? raw,
+    Object? body,
+    Map<String, String> headers,
+  ) {
+    final empty = body == null || body == '' ||
+        body is Map && body.isEmpty || body is List && body.isEmpty;
+    if (method == 'GET' && !empty) {
+      reportError('body_requires_post', '请求体仅支持 POST');
+      return null;
+    }
+    final content = headers.entries
+        .where((e) => e.key.toLowerCase() == 'content-type').firstOrNull?.value;
+    final type = parseFormBodyType(raw ?? content);
+    if (type == null) return null;
+    if (method == 'GET') return StreamRuleBodyType.none;
+    if (content != null && parseFormBodyType(content) != type) {
+      reportError('unsupported_body_type', '请求体类型与请求头不一致');
+      return null;
+    }
+    if (type == StreamRuleBodyType.none && !empty ||
+        type == StreamRuleBodyType.text && body is! String ||
+        type == StreamRuleBodyType.multipart && !validMultipartFields(body) ||
+        type == StreamRuleBodyType.formUrlEncoded &&
+            body != null && body is! String && body is! Map) {
+      reportError('unsupported_body_template', '请求体与声明的类型不匹配');
+      return null;
+    }
+    if (body != null && !validateBodyTemplate(body)) return null;
+    Object? fields = body;
+    if (body is String) {
+      try {
+        if (type == StreamRuleBodyType.formUrlEncoded) {
+          fields = Uri(query: body).queryParametersAll;
+        } else if (type == StreamRuleBodyType.json) {
+          fields = jsonDecode(body);
+        }
+      } on FormatException {
+        // JSON text can contain placeholders that are only valid after substitution.
+        if (type != StreamRuleBodyType.json) {
+          reportError('invalid_field', '表单编码无效');
+          return null;
+        }
+      }
+    }
+    if (fields is Map || fields is List) {
+      final refusal = StreamRuleSafety.rejectionCode(fields, credentials: true);
+      if (refusal != null) {
+        reportError(refusal, '请求体包含受限内容');
+        return null;
+      }
+      if (_jsonDepth(fields) > 16) {
+        reportError('body_too_deep', '请求体模板嵌套过深');
+        return null;
+      }
+    }
+    if (StreamRuleSafety.unsafeRequestData(fields)) {
+      reportError(StreamRuleSafety.containsScriptField(fields)
+          ? 'dangerous_field' : 'secret_field', '请求体包含受限内容');
+      return null;
+    }
+    return type;
   }
 
   void validateStageTemplates(
@@ -260,14 +356,20 @@ abstract class RuleCompilation {
   }
 
   StreamRuleFieldPlan? compileSelector(
-    String raw,
-    StreamRuleResponseFormat format,
-  ) {
-    final source = raw.trim();
+    Object raw,
+    StreamRuleResponseFormat format, {
+    required StreamRuleStageKind stage,
+    required String field,
+  }) {
     try {
-      return parseFieldPlan(source, format);
-    } on SelectorSyntaxException {
-      reportError('unsupported_selector', '不支持的选择器表达式');
+      return parseFieldPlan(raw, format, stage: stage, field: '${stage.key}.$field');
+    } on SelectorSyntaxException catch (error) {
+      diagnostics.add(StreamRuleDiagnostic(
+        code: error.code,
+        message: '不支持的选择器表达式',
+        stage: stage,
+        field: '${stage.key}.$field',
+      ));
       return null;
     }
   }
@@ -294,6 +396,18 @@ String? firstString(List<Map<String, Object?>?> maps, List<String> keys) {
     for (final key in keys) {
       final value = map[key];
       if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+Object? firstSelector(List<Map<String, Object?>?> maps, List<String> keys) {
+  for (final map in maps) {
+    if (map == null) continue;
+    for (final key in keys) {
+      final value = map[key];
+      if (value == null || value is String && value.trim().isEmpty) continue;
+      return value;
     }
   }
   return null;

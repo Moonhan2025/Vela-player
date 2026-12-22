@@ -293,7 +293,7 @@ final class StreamRepositoryClient {
       if (inspection.importBatch!.persistedRules.length != 1) {
         final unsafe = inspection.importBatch!.entries
             .expand((entry) => entry.diagnostics)
-            .where((d) => d.code == 'dangerous_field' || d.code == 'dangerous_value')
+            .where((d) => d.isError)
             .firstOrNull;
         if (unsafe != null) {
           throw StreamRepositoryException(unsafe.code, unsafe.userMessage);
@@ -714,6 +714,7 @@ final class StreamRepositoryClient {
       );
     }
     final importEntry = importBatch.entries.single;
+    final diagnostic = importEntry.diagnostics.where((d) => d.isError).firstOrNull;
     final rule = importEntry.rule;
     final compiled = importEntry.compiled;
     final preview = importEntry.preview;
@@ -721,16 +722,13 @@ final class StreamRepositoryClient {
         rule == null ||
         compiled == null ||
         preview == null) {
-      final code = importEntry.diagnostics.isEmpty
-          ? importEntry.disposition.name
-          : importEntry.diagnostics.first.code;
       return _result(
         entry,
         StreamRepositoryRuleStatus.rejected,
-        code: code,
-        message: importEntry.diagnostics.isEmpty
+        code: diagnostic?.code ?? importEntry.disposition.name,
+        message: diagnostic == null
             ? '无法读取规则，请检查文件格式。'
-            : importEntry.diagnostics.first.userMessage,
+            : [diagnostic.userMessage, ?diagnostic.field].join(' · '),
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,

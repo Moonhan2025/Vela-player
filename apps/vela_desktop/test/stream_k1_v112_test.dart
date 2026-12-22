@@ -726,7 +726,7 @@ void main() {
   });
 
   test('Fix3 negative and malformed array indexes cannot be keys', () {
-    for (final path in [r'$.rows[-1]', r'$bad', r'$.rows[0x1]', r'$..id']) {
+    for (final path in [r'$.rows[-]', r'$bad', r'$.rows[0x1]', r'$..id..a..b', r'$.rows[::0]']) {
       expect(
         imported(rule({'url': '/p', 'urlPath': path})).compiled,
         isNull,
@@ -907,7 +907,7 @@ void main() {
         .single;
     expect(item.name, 'root');
     expect(
-      imported(rule({'url': '/p', 'urlPath': r'$.a..b'})).compiled,
+      imported(rule({'url': '/p', 'urlPath': r'$.a..b..c..d'})).compiled,
       isNull,
     );
   });

@@ -128,7 +128,14 @@ final class CompiledStreamRule {
   /// Additional fixed authorities are scoped to the validated API chain.
   Set<String> get declaredPlayHosts {
     final hosts = <String>{};
-    if (!preferHttpApi) return hosts;
+    final template = stages[StreamRuleStageKind.chapter]?.chapterConfig?.episodeUrlTemplate;
+    if (template != null) {
+      final uri = Uri.tryParse(template);
+      if (uri != null && uri.scheme == 'https' && StreamRuleUrlGuard.isSafeUri(uri)) {
+        hosts.add(uri.host.toLowerCase());
+      }
+    }
+    if (!preferHttpApi) return Set.unmodifiable(hosts);
     for (
       var s = stages[StreamRuleStageKind.play];
       s != null;
@@ -186,6 +193,8 @@ final class StreamRuleChapterConfig {
     this.episodesPlan,
     this.episodeNamePlan,
     this.episodeUrlPlan,
+    this.episodeIdPlan,
+    this.episodeUrlTemplate,
     this.roadNamesPlan,
     this.roadEpisodesPlan,
     this.roadSeparator,
@@ -199,6 +208,8 @@ final class StreamRuleChapterConfig {
   final StreamRuleFieldPlan? episodesPlan;
   final StreamRuleFieldPlan? episodeNamePlan;
   final StreamRuleFieldPlan? episodeUrlPlan;
+  final StreamRuleFieldPlan? episodeIdPlan;
+  final String? episodeUrlTemplate;
   final StreamRuleFieldPlan? roadNamesPlan;
   final StreamRuleFieldPlan? roadEpisodesPlan;
   final String? roadSeparator;
@@ -220,6 +231,8 @@ final class StreamRuleChapterRoad {
   final List<StreamRuleChapter> episodes;
 }
 
+enum StreamRuleBodyType { none, json, formUrlEncoded, text, multipart }
+
 final class CompiledStreamRuleStage {
   const CompiledStreamRuleStage({
     required this.kind,
@@ -237,9 +250,12 @@ final class CompiledStreamRuleStage {
     this.chapterConfig,
     this.queryTemplate = const <String, Object?>{},
     this.itemUrlTemplate,
-    this.formBody = false,
+    bool formBody = false,
+    StreamRuleBodyType? bodyType,
     this.nextPlayStage,
-  });
+  }) : bodyType = method == 'GET'
+           ? StreamRuleBodyType.none
+           : bodyType ?? (formBody ? StreamRuleBodyType.formUrlEncoded : StreamRuleBodyType.json);
 
   final StreamRuleStageKind kind;
   final StreamRuleRequestFormat requestFormat;
@@ -256,7 +272,8 @@ final class CompiledStreamRuleStage {
   final StreamRuleChapterConfig? chapterConfig;
   final Map<String, Object?> queryTemplate;
   final String? itemUrlTemplate;
-  final bool formBody;
+  final StreamRuleBodyType bodyType;
+  bool get formBody => bodyType == StreamRuleBodyType.formUrlEncoded;
   final CompiledStreamRuleStage? nextPlayStage;
 
   Iterable<String> get fieldNames => fieldPlans.keys;

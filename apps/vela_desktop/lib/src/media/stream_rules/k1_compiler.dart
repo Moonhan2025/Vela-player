@@ -46,12 +46,12 @@ mixin K1Compilation on RuleCompilation {
         reportError('missing_selector', '请补全搜索结果列表、名称和详情链接的查找方式');
         return null;
       }
-      final listPlan = compileSelector(listRaw, StreamRuleResponseFormat.xpath);
-      final namePlan = compileSelector(nameRaw, StreamRuleResponseFormat.xpath);
-      final urlPlan = compileSelector(
-        resultRaw,
-        StreamRuleResponseFormat.xpath,
-      );
+      final listPlan = compileSelector(listRaw, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.search, field: 'listPath');
+      final namePlan = compileSelector(nameRaw, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.search, field: 'namePath');
+      final urlPlan = compileSelector(resultRaw, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.search, field: 'urlPath');
       if (listPlan == null || namePlan == null || urlPlan == null) return null;
       if (diagnostics.length != before) return null;
       final usePost = StreamRuleSafety.parseSwitch(payload['usePost'] ?? false);
@@ -141,26 +141,20 @@ mixin K1Compilation on RuleCompilation {
             .where((e) => e.key.toLowerCase() == 'content-type')
             .firstOrNull
             ?.value;
-    final formBody = parseFormBodyType(bodyTypeRaw);
-    if (formBody == null) return null;
-    final body = request.containsKey('body')
-        ? request['body']
-        : request['data'];
-    if (body != null && method != 'POST') {
-      reportError('body_requires_post', '请求体仅支持 POST');
-      return null;
-    }
-    if (body != null && !validateBodyTemplate(body)) return null;
+    final body = request.containsKey('body') ? request['body'] : request['data'];
+    final bodyType = compileBody(StreamRuleStageKind.search, method,
+        bodyTypeRaw, body, headers);
+    if (bodyType == null) return null;
 
-    final listRaw = firstString(
+    final listRaw = firstSelector(
       <Map<String, Object?>?>[config],
       const <String>['listPath'],
     );
-    final nameRaw = firstString(
+    final nameRaw = firstSelector(
       <Map<String, Object?>?>[config],
       const <String>['namePath'],
     );
-    final sourceRaw = firstString(
+    final sourceRaw = firstSelector(
       <Map<String, Object?>?>[config],
       const <String>['sourcePath'],
     );
@@ -181,9 +175,12 @@ mixin K1Compilation on RuleCompilation {
         itemUrlTemplate = trimmed;
       }
     }
-    final listPlan = compileSelector(listRaw, StreamRuleResponseFormat.api);
-    final namePlan = compileSelector(nameRaw, StreamRuleResponseFormat.api);
-    final sourcePlan = compileSelector(sourceRaw, StreamRuleResponseFormat.api);
+    final listPlan = compileSelector(listRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.search, field: 'listPath');
+    final namePlan = compileSelector(nameRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.search, field: 'namePath');
+    final sourcePlan = compileSelector(sourceRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.search, field: 'sourcePath');
     if (listPlan == null || namePlan == null || sourcePlan == null) return null;
     if (diagnostics.length != before) return null;
 
@@ -194,12 +191,12 @@ mixin K1Compilation on RuleCompilation {
       urlTemplate: url,
       method: method,
       headers: Map.unmodifiable(headers),
-      bodyTemplate: body,
+      bodyTemplate: bodyType == StreamRuleBodyType.none ? null : body,
       fieldSelectors: Map.unmodifiable(<String, String>{
-        'name': nameRaw,
-        'source': sourceRaw,
+        'name': namePlan.source,
+        'source': sourcePlan.source,
       }),
-      listSelector: listRaw,
+      listSelector: listPlan.source,
       listPlan: listPlan,
       fieldPlans: Map.unmodifiable(<String, StreamRuleFieldPlan>{
         'name': namePlan,
@@ -208,7 +205,7 @@ mixin K1Compilation on RuleCompilation {
       extraPlans: const <String, StreamRuleFieldPlan>{},
       queryTemplate: Map.unmodifiable(query),
       itemUrlTemplate: itemUrlTemplate,
-      formBody: formBody,
+      bodyType: bodyType,
     );
   }
 
@@ -244,21 +241,18 @@ mixin K1Compilation on RuleCompilation {
         reportError('missing_selector', '请补全播放线路和分集链接的查找方式');
         return null;
       }
-      final roadsPlan = compileSelector(
-        roadsRaw,
-        StreamRuleResponseFormat.xpath,
-      );
-      final resultPlan = compileSelector(
-        resultRaw,
-        StreamRuleResponseFormat.xpath,
-      );
+      final roadsPlan = compileSelector(roadsRaw, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.chapter, field: 'roadsPath');
+      final resultPlan = compileSelector(resultRaw, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.chapter, field: 'episodesPath');
       final label = firstString(
         [payload],
         const ['chapterRoadName', 'chapterRoadsName', 'roadName'],
       );
       final labelPlan = label == null
           ? null
-          : compileSelector(label, StreamRuleResponseFormat.xpath);
+          : compileSelector(label, StreamRuleResponseFormat.xpath,
+          stage: StreamRuleStageKind.chapter, field: 'roadNamePath');
       if (roadsPlan == null || resultPlan == null) return null;
       if (diagnostics.length != before) return null;
       return CompiledStreamRuleStage(
@@ -270,10 +264,10 @@ mixin K1Compilation on RuleCompilation {
         headers: Map.unmodifiable(headers),
         bodyTemplate: null,
         fieldSelectors: Map.unmodifiable(<String, String>{
-          'road': roadsRaw,
+          'road': roadsPlan.source,
           'chapter': resultRaw,
         }),
-        listSelector: roadsRaw,
+        listSelector: roadsPlan.source,
         listPlan: roadsPlan,
         fieldPlans: const <String, StreamRuleFieldPlan>{},
         extraPlans: const <String, StreamRuleFieldPlan>{},
@@ -343,16 +337,10 @@ mixin K1Compilation on RuleCompilation {
             .where((e) => e.key.toLowerCase() == 'content-type')
             .firstOrNull
             ?.value;
-    final formBody = parseFormBodyType(bodyTypeRaw);
-    if (formBody == null) return null;
-    final body = request.containsKey('body')
-        ? request['body']
-        : request['data'];
-    if (body != null && method != 'POST') {
-      reportError('body_requires_post', '请求体仅支持 POST');
-      return null;
-    }
-    if (body != null && !validateBodyTemplate(body)) return null;
+    final body = request.containsKey('body') ? request['body'] : request['data'];
+    final bodyType = compileBody(StreamRuleStageKind.chapter, method,
+        bodyTypeRaw, body, headers);
+    if (bodyType == null) return null;
 
     final format =
         (firstString(
@@ -362,61 +350,76 @@ mixin K1Compilation on RuleCompilation {
                 'nested')
             .toLowerCase();
     if (format == 'nested') {
-      final roadsRaw = firstString(
+      final roadsRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['roadsPath'],
       );
-      final roadNameRaw = firstString(
+      final roadNameRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['roadNamePath'],
       );
-      final episodesRaw = firstString(
+      final episodesRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['episodesPath'],
       );
-      final episodeNameRaw = firstString(
+      final episodeNameRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['episodeNamePath'],
       );
-      final episodeUrlRaw = firstString(
+      final episodeUrlRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['episodeUrlPath'],
       );
-      if (episodesRaw == null ||
-          episodeNameRaw == null ||
-          episodeUrlRaw == null) {
+      final episodeIdRaw = firstSelector([config], const ['episodeIdPath']);
+      final template = config['episodeUrlTemplate'];
+      if (template != null) {
+        if (template is! String || template.isEmpty || template.startsWith('//') ||
+            RegExp(r'%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)', caseSensitive: false).hasMatch(template) ||
+            template.contains('#') || !validateUrlTemplate(template, baseUri) ||
+            templatePattern.allMatches(template).any((match) => !const {
+              'id', 'episodeId', 'roadIndex', 'roadNumber', 'episodeIndex', 'episodeNumber',
+            }.contains(templateVariableName(match)))) {
+          reportError('unsafe_url', '分集地址模板无效');
+          return null;
+        }
+        final probe = template.replaceAll(templatePattern, 'x');
+        final parsed = Uri.tryParse(probe);
+        if (parsed == null || probe.contains('{') || probe.contains('}') ||
+            parsed.hasScheme && (!template.toLowerCase().startsWith('https://') ||
+                !StreamRuleUrlGuard.isSafeUri(parsed)) ||
+            !parsed.hasScheme && (baseUri == null || parsed.hasAuthority) ||
+            StreamRuleSafety.hasCredentials(baseUri?.resolve(probe) ?? parsed)) {
+          reportError('unsafe_url', '分集地址必须使用固定公开主机或同源相对路径');
+          return null;
+        }
+      }
+      final explicit = config['play'] != null || config['episodePage'] != null || isPlayApi;
+      if (episodesRaw == null || episodeNameRaw == null ||
+          template != null && episodeIdRaw == null ||
+          episodeUrlRaw == null && template == null && !explicit ||
+          roadsRaw == null && roadNameRaw != null) {
         reportError('missing_selector', '章节 API 字段路径缺失');
         return null;
       }
-      final flatEpisodes = roadsRaw == null && roadNameRaw == null;
-      if (!flatEpisodes && (roadsRaw == null || roadNameRaw == null)) {
-        reportError('missing_selector', '章节 API 字段路径缺失');
-        return null;
-      }
+      final episodeIdPlan = episodeIdRaw == null ? null
+          : compileSelector(episodeIdRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'episodeIdPath');
       final roadsPlan = roadsRaw == null
           ? null
-          : compileSelector(roadsRaw, StreamRuleResponseFormat.api);
+          : compileSelector(roadsRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'roadsPath');
       final roadNamePlan = roadNameRaw == null
           ? null
-          : compileSelector(roadNameRaw, StreamRuleResponseFormat.api);
-      final episodesPlan = compileSelector(
-        episodesRaw,
-        StreamRuleResponseFormat.api,
-      );
-      final episodeNamePlan = compileSelector(
-        episodeNameRaw,
-        StreamRuleResponseFormat.api,
-      );
-      final episodeUrlPlan = compileSelector(
-        episodeUrlRaw,
-        StreamRuleResponseFormat.api,
-      );
-      if ((!flatEpisodes && (roadsPlan == null || roadNamePlan == null)) ||
-          episodesPlan == null ||
-          episodeNamePlan == null ||
-          episodeUrlPlan == null) {
-        return null;
-      }
+          : compileSelector(roadNameRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'roadNamePath');
+      final episodesPlan = compileSelector(episodesRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'episodesPath');
+      final episodeNamePlan = compileSelector(episodeNameRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'episodeNamePath');
+      final episodeUrlPlan = episodeUrlRaw == null ? null
+          : compileSelector(episodeUrlRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'episodeUrlPath');
+      if (episodesPlan == null || episodeNamePlan == null) return null;
       if (diagnostics.length != before) return null;
       return CompiledStreamRuleStage(
         kind: StreamRuleStageKind.chapter,
@@ -425,17 +428,18 @@ mixin K1Compilation on RuleCompilation {
         urlTemplate: url,
         method: method,
         headers: Map.unmodifiable(headers),
-        bodyTemplate: body,
-        formBody: formBody,
+        bodyTemplate: bodyType == StreamRuleBodyType.none ? null : body,
+        bodyType: bodyType,
         fieldSelectors: Map.unmodifiable(<String, String>{
           ...(roadNameRaw == null
               ? const <String, String>{}
-              : <String, String>{'roadName': roadNameRaw}),
-          'episodes': episodesRaw,
-          'episodeName': episodeNameRaw,
-          'episodeUrl': episodeUrlRaw,
+              : <String, String>{'roadName': roadNamePlan!.source}),
+          'episodes': episodesPlan.source,
+          'episodeName': episodeNamePlan.source,
+          if (episodeUrlRaw != null) 'episodeUrl': episodeUrlPlan!.source,
+          if (episodeIdRaw != null) 'episodeId': episodeIdPlan!.source,
         }),
-        listSelector: roadsRaw,
+        listSelector: roadsPlan?.source,
         listPlan: roadsPlan,
         fieldPlans: const <String, StreamRuleFieldPlan>{},
         extraPlans: const <String, StreamRuleFieldPlan>{},
@@ -446,15 +450,17 @@ mixin K1Compilation on RuleCompilation {
           episodesPlan: episodesPlan,
           episodeNamePlan: episodeNamePlan,
           episodeUrlPlan: episodeUrlPlan,
+          episodeIdPlan: episodeIdPlan,
+          episodeUrlTemplate: template as String?,
         ),
       );
     }
     if (format == 'delimited') {
-      final roadNamesRaw = firstString(
+      final roadNamesRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['roadNamesPath'],
       );
-      final roadEpisodesRaw = firstString(
+      final roadEpisodesRaw = firstSelector(
         <Map<String, Object?>?>[config],
         const <String>['roadEpisodesPath'],
       );
@@ -484,14 +490,10 @@ mixin K1Compilation on RuleCompilation {
         reportError('invalid_field', '章节分隔符过长');
         return null;
       }
-      final roadNamesPlan = compileSelector(
-        roadNamesRaw,
-        StreamRuleResponseFormat.api,
-      );
-      final roadEpisodesPlan = compileSelector(
-        roadEpisodesRaw,
-        StreamRuleResponseFormat.api,
-      );
+      final roadNamesPlan = compileSelector(roadNamesRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'roadNamesPath');
+      final roadEpisodesPlan = compileSelector(roadEpisodesRaw, StreamRuleResponseFormat.api,
+          stage: StreamRuleStageKind.chapter, field: 'roadEpisodesPath');
       if (roadNamesPlan == null || roadEpisodesPlan == null) return null;
       if (diagnostics.length != before) return null;
       return CompiledStreamRuleStage(
@@ -501,11 +503,11 @@ mixin K1Compilation on RuleCompilation {
         urlTemplate: url,
         method: method,
         headers: Map.unmodifiable(headers),
-        bodyTemplate: body,
-        formBody: formBody,
+        bodyTemplate: bodyType == StreamRuleBodyType.none ? null : body,
+        bodyType: bodyType,
         fieldSelectors: Map.unmodifiable(<String, String>{
-          'roadNames': roadNamesRaw,
-          'roadEpisodes': roadEpisodesRaw,
+          'roadNames': roadNamesPlan.source,
+          'roadEpisodes': roadEpisodesPlan.source,
         }),
         listSelector: null,
         listPlan: null,
@@ -527,6 +529,7 @@ mixin K1Compilation on RuleCompilation {
   }
 
   bool get isPlayApi =>
+      castMap(payload['chapterApiConfig']).containsKey('play') ||
       payload['playMode'] is String &&
       (payload['playMode'] as String).trim().toLowerCase() == 'api';
 
@@ -534,8 +537,22 @@ mixin K1Compilation on RuleCompilation {
     Uri? baseUri,
     Map<String, String> headers,
   ) {
+    final chapter = castMap(payload['chapterApiConfig']);
+    final nested = chapter['play'];
+    final entries = [
+      if (chapter.containsKey('play')) nested,
+      if (chapter.containsKey('episodePage')) chapter['episodePage'],
+      if (payload.containsKey('playApiConfig')) payload['playApiConfig'],
+      if (payload.containsKey('playApi')) payload['playApi'],
+    ];
+    if (entries.length > 1 || chapter.containsKey('play') &&
+        (nested is! Map || payload['playMode'] != null &&
+            payload['playMode'].toString().toLowerCase() != 'api')) {
+      reportError('invalid_play_api', '请只声明一个有效播放接口');
+      return null;
+    }
     if (isPlayApi) {
-      final raw = payload['playApiConfig'] ?? payload['playApi'];
+      final raw = nested ?? payload['playApiConfig'] ?? payload['playApi'];
       final config = castMap(raw);
       final steps = raw is List
           ? raw
@@ -560,7 +577,7 @@ mixin K1Compilation on RuleCompilation {
         final stepHeaders = {...headers};
         if (!mergeHeaders(stepHeaders, step['headers'])) return null;
         final response = castMap(step['response']);
-        final path = firstString(
+        final path = firstSelector(
           [step, response, castMap(request), if (next == null) config],
           const [
             'urlPath',
@@ -572,7 +589,7 @@ mixin K1Compilation on RuleCompilation {
             'path',
           ],
         );
-        final selectors = <String, String>{};
+        final selectors = <String, Object>{};
         if (next == null) {
           if (path == null) {
             reportError('missing_selector', '播放 API 缺少媒体地址路径');
@@ -589,11 +606,11 @@ mixin K1Compilation on RuleCompilation {
           for (final e in castMap(bindings).entries) {
             if (!RegExp(r'^[a-zA-Z_][a-zA-Z_0-9]{0,31}$').hasMatch(e.key) ||
                 StreamRuleSafety.isSensitiveKey(e.key) ||
-                e.value is! String) {
+                e.value is! String && e.value is! List) {
               reportError('invalid_play_api', '播放 API 提取参数无效');
               return null;
             }
-            selectors[e.key] = e.value as String;
+            selectors[e.key] = e.value!;
           }
           if (path != null) selectors['nextUrl'] = path;
           if (selectors.isEmpty) {
@@ -603,7 +620,12 @@ mixin K1Compilation on RuleCompilation {
         }
         final plans = <String, StreamRuleFieldPlan>{};
         for (final e in selectors.entries) {
-          final plan = compileSelector(e.value, StreamRuleResponseFormat.api);
+          final plan = compileSelector(
+            e.value, StreamRuleResponseFormat.api,
+            stage: StreamRuleStageKind.play,
+            field: next == null || e.key == 'nextUrl'
+                ? 'urlPath' : 'extract[${plans.length}]',
+          );
           if (plan == null) return null;
           plans[e.key] = plan;
         }
@@ -611,7 +633,7 @@ mixin K1Compilation on RuleCompilation {
           baseUri,
           stepHeaders,
           castMap(request),
-          selectors: selectors,
+          selectors: {for (final e in plans.entries) e.key: e.value.source},
           plans: plans,
           next: next,
         );
@@ -623,7 +645,13 @@ mixin K1Compilation on RuleCompilation {
     if (configRaw is! Map) return null;
     final config = castMap(configRaw);
     final episodePageRaw = config['episodePage'];
-    if (episodePageRaw == null) return null;
+    if (episodePageRaw == null) {
+      if (payload['chapterMode']?.toString().toLowerCase() != 'api' ||
+          config['episodeUrlTemplate'] == null && config['episodeUrlPath'] == null) {
+        return null;
+      }
+      return _compileEpisodeRequest(baseUri, {...headers}, {'url': '{chapterUrl}'});
+    }
     if (episodePageRaw is! Map) {
       reportError('invalid_field', '播放页配置必须为对象');
       return null;
@@ -666,6 +694,12 @@ mixin K1Compilation on RuleCompilation {
       final probe = url.replaceAll(templatePattern, 'value');
       final placeholder = templatePattern.firstMatch(url);
       final dynamicUrl = placeholder != null && placeholder.group(0) == url;
+      if (castMap(payload['chapterApiConfig']).containsKey('play') &&
+          (dynamicUrl || url.startsWith('//') ||
+              Uri.tryParse(probe)?.hasScheme == true && !url.toLowerCase().startsWith('https://'))) {
+        reportError('unsafe_url', '章节播放接口需要固定公开主机或同源相对路径');
+        return null;
+      }
       if (!dynamicUrl && !validateUrlTemplate(probe, baseUri)) return null;
       if (probe.contains('#') ||
           probe.contains('{') ||
@@ -702,22 +736,12 @@ mixin K1Compilation on RuleCompilation {
     final bodyTypeRaw =
         firstString([episodePage], const ['bodyType', 'contentType']) ??
         contentType;
-    final formBody = parseFormBodyType(bodyTypeRaw);
-    if (formBody == null) return null;
-    var body = episodePage.containsKey('body')
-        ? episodePage['body']
-        : episodePage['data'];
-    if (body != null && method != 'POST') {
-      reportError('body_requires_post', '请求体仅支持 POST');
-      return null;
-    }
-    if (body != null && !validateBodyTemplate(body)) return null;
-    if (isPlayApi && body != null) {
-      if (formBody && body is! String && body is! Map) {
-        reportError('invalid_field', '表单请求体须为字符串或对象');
-        return null;
-      }
-      if (!formBody && body is String) {
+    var body = episodePage.containsKey('body') ? episodePage['body'] : episodePage['data'];
+    final bodyType = compileBody(StreamRuleStageKind.play, method,
+        bodyTypeRaw, body, headers);
+    if (bodyType == null) return null;
+    if (isPlayApi && bodyType == StreamRuleBodyType.json && body != null) {
+      if (body is String) {
         try {
           body = jsonDecode(body);
         } on FormatException {
@@ -726,24 +750,7 @@ mixin K1Compilation on RuleCompilation {
         }
         if (!validateBodyTemplate(body)) return null;
       }
-      if (StreamRuleSafety.containsScriptField(body)) {
-        reportError('dangerous_field', '播放请求体包含自定义脚本字段');
-        return null;
-      }
-      Object? fields = body;
-      if (formBody && body is String) {
-        try {
-          fields = Uri(query: body).queryParametersAll;
-        } on FormatException {
-          reportError('unsafe_body', '表单编码无效');
-          return null;
-        }
-      }
-      if (StreamRuleSafety.unsafeRequestData(fields)) {
-        reportError('unsafe_body', '播放请求体包含受限字段');
-        return null;
-      }
-      if (!formBody && body is! Map && body is! List) {
+      if (body is! Map && body is! List) {
         reportError('invalid_field', 'JSON 请求体须为对象或数组');
         return null;
       }
@@ -760,8 +767,8 @@ mixin K1Compilation on RuleCompilation {
           : url,
       method: method,
       headers: Map.unmodifiable(headers),
-      bodyTemplate: body,
-      formBody: formBody,
+      bodyTemplate: bodyType == StreamRuleBodyType.none ? null : body,
+      bodyType: bodyType,
       fieldSelectors: Map.unmodifiable(selectors),
       listSelector: null,
       listPlan: null,
