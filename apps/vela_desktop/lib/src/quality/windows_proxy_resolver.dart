@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -91,6 +92,19 @@ class WindowsRegistryProxySettings {
 typedef WindowsRegistryProxyReader =
     Future<WindowsRegistryProxySettings?> Function();
 
+// Structural equality without exposing endpoint credentials in diagnostics.
+final class _ProxyRouteKey {
+  const _ProxyRouteKey(this._identity);
+  final Record _identity;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ProxyRouteKey && other._identity == _identity;
+
+  @override
+  int get hashCode => _identity.hashCode;
+}
+
 /// Immutable proxy resolution outcome for managed enhancement downloads.
 @immutable
 class ResolvedProxy {
@@ -118,7 +132,10 @@ class ResolvedProxy {
   final String? validationError;
   final Uri? pacUrl;
   Object get routeKey =>
-      (source, proxyUri, bypassHosts.join(';'), pacUrl, hasError);
+      _ProxyRouteKey((source, diagnosticMode, proxyUri, jsonEncode(bypassHosts), pacUrl, hasError));
+
+  Object routeKeyFor(Uri target) =>
+      !hasError && shouldBypass(target) ? direct.routeKey : routeKey;
 
   bool get hasError =>
       validationError != null && validationError!.trim().isNotEmpty;
@@ -316,6 +333,23 @@ class WindowsProxyResolver {
           ? effective.customProxyUrl
           : '',
     );
+  }
+
+  Future<ResolvedProxy> resolveForRule(String ruleId, [VelaNetworkSettings? settings]) async {
+    final snapshot = settings ?? VelaNetworkSettingsStore.instance.value;
+    final mode = snapshot.effectiveRouteForRule(ruleId);
+    final resolved = await resolve(mode: mode,
+        proxyOverride: mode == VelaProxyMode.custom ? snapshot.customProxyUrl : '');
+    if (snapshot.routeForRule(ruleId) == StreamSourceNetworkRoute.proxy &&
+        resolved.isDirect && !resolved.hasError) {
+      return const ResolvedProxy(
+        source: ProxyResolutionSource.override,
+        displayLabel: '代理不可用',
+        diagnosticMode: DiagnosticProxyMode.system,
+        validationError: '当前规则要求代理，但未找到可用出口',
+      );
+    }
+    return resolved;
   }
 
   Future<ResolvedProxy> resolve({

@@ -265,6 +265,16 @@ mixin InstallPreviewActions on RepositoryBindingState {
       for (final entry in session.index.entries) {
         if (entry.collection != r1Collection.name) continue;
         if (!group.selectedNames.contains(entry.name)) continue;
+        final result = resultsByName[entry.name];
+        if (result != null && !result.declarativeReady) {
+          entries.add(StreamRepositoryPreviewEntry.rejected(
+            name: entry.name, version: entry.version, status: result.status,
+            diagnosticCode: result.code, httpStatusCode: result.statusCode,
+            repositoryId: session.repositoryId, collectionId: group.collectionId,
+            reason: result.status == StreamRepositoryRuleStatus.rejected ? result.message : null,
+          ));
+          continue;
+        }
         final change = byKey[entry.name];
         if (change == null) {
           if (existingByUpstream.containsKey(entry.name)) {
@@ -282,7 +292,6 @@ mixin InstallPreviewActions on RepositoryBindingState {
           }
           continue;
         }
-        final result = resultsByName[entry.name];
         final detail = result == null
             ? null
             : [
@@ -348,11 +357,12 @@ mixin InstallPreviewActions on RepositoryBindingState {
         StreamRepositoryPreviewKind.updated,
       StreamSourceUpdateKind.delisted => StreamRepositoryPreviewKind.removed,
       StreamSourceUpdateKind.lost ||
-      StreamSourceUpdateKind.invalid => StreamRepositoryPreviewKind.failed,
+      StreamSourceUpdateKind.invalid => StreamRepositoryPreviewKind.excluded,
       StreamSourceUpdateKind.dangerous ||
       StreamSourceUpdateKind.blocked => StreamRepositoryPreviewKind.excluded,
     };
-    var message = overrideMessage ?? change.reasonMessage;
+    var message = overrideMessage ?? (change.kind == StreamSourceUpdateKind.lost
+        ? '已拒绝 · 未取得有效规则正文' : change.reasonMessage);
     if (overrideMessage == null &&
         detail != null &&
         detail.trim().isNotEmpty &&
@@ -367,9 +377,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
       version: change.newVersion ?? change.oldVersion,
       message: message,
       permissionExpansion: change.permissionExpanded,
-      retryable:
-          change.kind == StreamSourceUpdateKind.lost ||
-          change.kind == StreamSourceUpdateKind.invalid,
+      diagnosticCode: change.reasonCode,
       repositoryId: repositoryId,
       collectionId: collectionId,
       qualifiedOverride:
@@ -380,6 +388,10 @@ mixin InstallPreviewActions on RepositoryBindingState {
   Future<void> retryPreviewFailure(StreamRepositoryPreviewEntry entry) async {
     final pending = repoPendingInstall;
     if (pending == null || repoBusy) return;
+    if (entry.qualified || !entry.isRetryable ||
+        !pending.viewPreview.entries.contains(entry)) {
+      return;
+    }
     final repoId = entry.repositoryId;
     final collectionId = entry.collectionId;
     if (repoId == null || collectionId == null) return;
@@ -391,17 +403,14 @@ mixin InstallPreviewActions on RepositoryBindingState {
         )
         .firstOrNull;
     if (group == null) return;
-    final storedKey = group.resultsByKey.keys.firstWhere(
-      (item) => item.endsWith('/${entry.name}'),
-      orElse: () => group.session.index.entries
-          .firstWhere(
-            (item) =>
-                item.name == entry.name &&
-                group.session.collectionIds[item.collection] == collectionId,
-            orElse: () => group.session.index.entries.first,
-          )
-          .key,
-    );
+    final stored = group.resultsByKey.values
+        .where((result) => result.entry.name == entry.name)
+        .firstOrNull;
+    if (stored == null || stored.status != StreamRepositoryRuleStatus.failed ||
+        stored.code != entry.diagnosticCode || stored.statusCode != entry.httpStatusCode) {
+      return;
+    }
+    final storedKey = stored.entry.key;
     final token = repoGeneration;
     final cancellation = StreamRequestCancellation();
     repoCancellation = cancellation;
@@ -777,8 +786,8 @@ mixin InstallPreviewActions on RepositoryBindingState {
           conflict: previewSummary.countOf(
             StreamRepositoryPreviewKind.conflict,
           ),
-          failed: previewSummary.countOf(StreamRepositoryPreviewKind.failed),
-          excluded: previewSummary.countOf(
+          failed: previewSummary.summaryCount(StreamRepositoryPreviewKind.failed),
+          excluded: previewSummary.summaryCount(
             StreamRepositoryPreviewKind.excluded,
           ),
           canContinue: canContinue,

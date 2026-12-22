@@ -1,5 +1,6 @@
 final class SelectorSyntaxException implements Exception {
-  const SelectorSyntaxException();
+  const SelectorSyntaxException([this.code = 'unsupported_selector']);
+  final String code;
 }
 
 enum XPathAxis {
@@ -295,6 +296,8 @@ final class XPathParser {
   int _index = 0;
 
   static const Set<String> _functions = <String>{
+    'substring-before', 'substring-after', 'translate', 'ends-with',
+    'number', 'boolean', 'floor', 'ceiling', 'round',
     'not',
     'starts-with',
     'contains',
@@ -324,7 +327,47 @@ final class XPathParser {
       _current.text.toLowerCase() == lower;
 
   XPathAst parse() {
+    var depth = 0, unary = 0;
+    for (final token in _tokens) {
+      if (token.kind == _XPathTokenKind.lParen || token.kind == _XPathTokenKind.lBracket) {
+        depth++;
+      } else if (token.kind == _XPathTokenKind.rParen || token.kind == _XPathTokenKind.rBracket) {
+        depth--;
+      }
+      unary = token.kind == _XPathTokenKind.minus || token.kind == _XPathTokenKind.plus
+          ? unary + 1 : 0;
+      if (depth > 32 || unary > 32) throw const SelectorSyntaxException('selector_depth_exceeded');
+    }
     final expression = _parseUnion();
+    final pending = <XPathAst>[expression];
+    var nodes = 0, steps = 0;
+    while (pending.isNotEmpty) {
+      final ast = pending.removeLast();
+      nodes++;
+      switch (ast) {
+        case XPathPathAst():
+          nodes += ast.steps.length;
+          steps += ast.steps.length;
+          for (final step in ast.steps) {
+            pending.addAll(step.predicates);
+          }
+        case XPathFunctionAst():
+          pending.addAll(ast.args);
+        case XPathBinaryAst():
+          pending.addAll([ast.left, ast.right]);
+        case XPathUnaryAst():
+          pending.add(ast.operand);
+        case XPathUnionAst():
+          pending.addAll(ast.branches);
+        case XPathFilterAst():
+          pending.add(ast.input);
+          pending.addAll(ast.predicates);
+          if (ast.tail != null) pending.add(ast.tail!);
+        default:
+          break;
+      }
+      if (steps > 128 || nodes > 512) throw const SelectorSyntaxException('selector_budget_exceeded');
+    }
     if (_current.kind != _XPathTokenKind.eof) {
       throw const SelectorSyntaxException();
     }
@@ -373,10 +416,19 @@ final class XPathParser {
   }
 
   XPathAst _parseAdditive() {
-    var left = _parseUnary();
+    var left = _parseMultiplicative();
     while (_current.kind == _XPathTokenKind.plus ||
         _current.kind == _XPathTokenKind.minus) {
       final operator = _advance().text;
+      left = XPathBinaryAst(operator, left, _parseMultiplicative());
+    }
+    return left;
+  }
+
+  XPathAst _parseMultiplicative() {
+    var left = _parseUnary();
+    while (_isName('div') || _isName('mod') || _isName('*')) {
+      final operator = _advance().text.toLowerCase();
       left = XPathBinaryAst(operator, left, _parseUnary());
     }
     return left;
@@ -464,6 +516,18 @@ final class XPathParser {
       throw const SelectorSyntaxException();
     }
     _advance();
+    final (min, max) = switch (name) {
+      'true' || 'false' || 'last' || 'position' || 'text' || 'node' => (0, 0),
+      'number' || 'string' || 'string-length' || 'normalize-space' ||
+          'name' || 'local-name' => (0, 1),
+      'substring-before' || 'substring-after' || 'ends-with' ||
+          'starts-with' || 'contains' => (2, 2),
+      'substring' => (2, 3),
+      'translate' => (3, 3),
+      'concat' => (2, 512),
+      _ => (1, 1),
+    };
+    if (args.length < min || args.length > max) throw const SelectorSyntaxException();
     return XPathFunctionAst(name, List.unmodifiable(args));
   }
 

@@ -9,6 +9,8 @@ import '../media/remote/auth/stream_transport.dart';
 /// Unified outbound proxy mode for all Vela desktop HTTP/streaming consumers.
 enum VelaProxyMode { system, direct, custom }
 
+enum StreamSourceNetworkRoute { followGlobal, direct, proxy }
+
 enum StreamRuleProxyMode { followGlobal, direct }
 
 /// Validation result for a custom Bangumi API base URL.
@@ -35,6 +37,7 @@ final class BangumiBaseUrlValidation {
 @immutable
 final class VelaNetworkSettings {
   const VelaNetworkSettings({
+    this.streamSourceRoutes = const {},
     this.proxyMode = VelaProxyMode.system,
     this.streamRuleProxyMode = StreamRuleProxyMode.followGlobal,
     this.customProxyUrl = '',
@@ -48,6 +51,18 @@ final class VelaNetworkSettings {
 
   static const String defaultBangumiBaseUrl = 'https://api.bgm.tv';
   static const VelaNetworkSettings defaults = VelaNetworkSettings();
+
+  final Map<String, StreamSourceNetworkRoute> streamSourceRoutes;
+
+  StreamSourceNetworkRoute routeForRule(String ruleId) =>
+      streamSourceRoutes[ruleId] ?? StreamSourceNetworkRoute.followGlobal;
+
+  VelaProxyMode effectiveRouteForRule(String ruleId) => switch (routeForRule(ruleId)) {
+    StreamSourceNetworkRoute.followGlobal => streamRuleRoute,
+    StreamSourceNetworkRoute.direct => VelaProxyMode.direct,
+    StreamSourceNetworkRoute.proxy => proxyMode == VelaProxyMode.custom
+        ? VelaProxyMode.custom : VelaProxyMode.system,
+  };
 
   final VelaProxyMode proxyMode;
   final StreamRuleProxyMode streamRuleProxyMode;
@@ -90,6 +105,7 @@ final class VelaNetworkSettings {
   bool get usesCustomBangumiBaseUrl => bangumiBaseUrl.trim().isNotEmpty;
 
   VelaNetworkSettings copyWith({
+    Map<String, StreamSourceNetworkRoute>? streamSourceRoutes,
     VelaProxyMode? proxyMode,
     StreamRuleProxyMode? streamRuleProxyMode,
     String? customProxyUrl,
@@ -101,6 +117,7 @@ final class VelaNetworkSettings {
     String? bangumiFallbackBaseUrl,
   }) {
     return VelaNetworkSettings(
+      streamSourceRoutes: Map.unmodifiable(streamSourceRoutes ?? this.streamSourceRoutes),
       proxyMode: proxyMode ?? this.proxyMode,
       streamRuleProxyMode: streamRuleProxyMode ?? this.streamRuleProxyMode,
       customProxyUrl: customProxyUrl ?? this.customProxyUrl,
@@ -119,6 +136,7 @@ final class VelaNetworkSettings {
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
+    'streamSourceRoutes': streamSourceRoutes.map((id, route) => MapEntry(id, route.name)),
     'streamRuleProxyMode': streamRuleProxyMode.name,
     'proxyMode': proxyMode.name,
     'customProxyUrl': safeCustomProxyUrl,
@@ -141,6 +159,19 @@ final class VelaNetworkSettings {
           : '';
     }
 
+    final routes = <String, StreamSourceNetworkRoute>{};
+    final overrides = raw['streamSourceRoutes'];
+    if (overrides is Map) {
+      for (final entry in overrides.entries) {
+        final id = entry.key;
+        if (id is! String || id.trim().isEmpty || id.length > 256 ||
+            RegExp(r'[\x00-\x1f\x7f]').hasMatch(id)) {
+          continue;
+        }
+        final route = StreamSourceNetworkRoute.values.where((v) => v.name == entry.value).firstOrNull;
+        if (route != null) routes[id] = route;
+      }
+    }
     final rawMode = raw['proxyMode'];
     final mode = VelaProxyMode.values
         .where((item) => item.name == rawMode)
@@ -160,6 +191,7 @@ final class VelaNetworkSettings {
       }
     }
     return VelaNetworkSettings(
+      streamSourceRoutes: Map.unmodifiable(routes),
       streamRuleProxyMode:
           raw['streamRuleProxyMode'] == StreamRuleProxyMode.direct.name
           ? StreamRuleProxyMode.direct
@@ -303,6 +335,7 @@ final class VelaNetworkSettings {
         other.bangumiImageMirrorBaseUrl == bangumiImageMirrorBaseUrl &&
         other.bangumiAutoFallback == bangumiAutoFallback &&
         other.bangumiFallbackBaseUrl == bangumiFallbackBaseUrl &&
+        mapEquals(other.streamSourceRoutes, streamSourceRoutes) &&
         other.streamRuleProxyMode == streamRuleProxyMode &&
         other.proxyMode == proxyMode &&
         other.customProxyUrl == customProxyUrl &&
@@ -312,6 +345,7 @@ final class VelaNetworkSettings {
   @override
   int get hashCode => Object.hash(
     proxyMode,
+    Object.hashAllUnordered(streamSourceRoutes.entries.map((e) => Object.hash(e.key, e.value))),
     streamRuleProxyMode,
     ruleRepositoryAcceleratorPrefix,
     bangumiImageFollowApi,

@@ -204,7 +204,7 @@ final class StreamRepositoryIndexParser {
     _checkEnvelope(decoded);
     for (final key in decoded.keys) {
       if (key is! String ||
-          StreamRuleSafety.isSensitiveKey(key) ||
+          (key != 'auth' && StreamRuleSafety.isSensitiveKey(key)) ||
           StreamRuleSafety.isDangerousKey(key)) {
         throw const StreamRepositoryException('invalidIndex', '索引包含受限字段');
       }
@@ -300,15 +300,12 @@ final class StreamRepositoryIndexParser {
       'items',
       'entries',
     ].where((k) => map[k] != null).firstOrNull;
-    for (final e in map.entries) {
-      if (StreamRuleSafety.isScriptKey(e.key.toString()) ||
-          (e.key != selected &&
-              StreamRuleSafety.containsScriptField(e.value))) {
-        throw const StreamRepositoryException(
-          'dangerousMetadata',
-          '索引包含自定义脚本字段',
-        );
-      }
+    final refusal = StreamRuleSafety.rejectionCode(Map.of(map)..remove(selected));
+    if (refusal != null) {
+      throw StreamRepositoryException(
+        refusal.startsWith('dangerous') ? 'dangerousMetadata' : refusal,
+        refusal == 'auth_required' ? '需规则登录（暂不支持）' : '索引包含受限内容',
+      );
     }
     if (!StreamRuleSafety.validApiLevels(map)) {
       throw const StreamRepositoryException('invalidApiLevel', '索引 API 级别无效');
@@ -328,8 +325,13 @@ final class StreamRepositoryIndexParser {
     if (raw is! Map) {
       throw const _InvalidRepositoryEntry('invalidEntry', '索引条目必须为对象');
     }
-    if (StreamRuleSafety.containsScriptField(raw)) {
-      throw const _InvalidRepositoryEntry('dangerousMetadata', '索引条目包含自定义脚本字段');
+    final refusal = StreamRuleSafety.rejectionCode(raw);
+    if (refusal != null) {
+      throw _InvalidRepositoryEntry(switch (refusal) {
+        'secret_field' => 'secretMetadata',
+        'dangerous_field' || 'dangerous_value' => 'dangerousMetadata',
+        _ => refusal,
+      }, refusal == 'auth_required' ? '需规则登录（暂不支持）' : '索引条目包含受限内容');
     }
     if (!StreamRuleSafety.validApiLevels(raw)) {
       throw const _InvalidRepositoryEntry('invalidApiLevel', '规则 API 级别无效');
@@ -364,12 +366,6 @@ final class StreamRepositoryIndexParser {
       final key = entry.key;
       if (key is! String) {
         throw const _InvalidRepositoryEntry('invalidEntry', '索引条目字段名必须为字符串');
-      }
-      if (StreamRuleSafety.isSensitiveKey(key)) {
-        throw const _InvalidRepositoryEntry('secretMetadata', '索引条目包含敏感字段');
-      }
-      if (StreamRuleSafety.isDangerousKey(key)) {
-        throw const _InvalidRepositoryEntry('dangerousMetadata', '索引条目包含危险字段');
       }
       if (!knownKeys.contains(key)) {
         extra[key] = _sanitizeMetadataValue(entry.value, depth: 1);
@@ -518,12 +514,6 @@ final class StreamRepositoryIndexParser {
         final key = entry.key;
         if (key is! String) {
           throw const _InvalidRepositoryEntry('invalidMetadata', '索引元数据字段名无效');
-        }
-        if (StreamRuleSafety.isSensitiveKey(key)) {
-          throw const _InvalidRepositoryEntry('secretMetadata', '索引元数据包含敏感字段');
-        }
-        if (StreamRuleSafety.isDangerousKey(key)) {
-          throw const _InvalidRepositoryEntry('dangerousMetadata', '索引元数据包含危险字段');
         }
         result[key] = _sanitizeMetadataValue(entry.value, depth: depth + 1);
       }

@@ -85,8 +85,14 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       return parsed;
     }
 
-    if (StreamRuleSafety.containsScriptField(document.payload)) {
-      reportError('dangerous_field', '不支持自定义脚本，请使用无需运行脚本的规则。');
+    final refusal = StreamRuleSafety.rejectionCode(document.payload);
+    if (refusal != null) {
+      reportError(refusal, switch (refusal) {
+        'dangerous_field' || 'dangerous_value' => '规则包含自定义脚本或可执行内容',
+        'auth_required' => '需规则登录（暂不支持）',
+        _ => '规则包含受限内容',
+      });
+      return StreamRuleCompileResult(compiled: null, diagnostics: List.unmodifiable(diagnostics));
     }
     if (!StreamRuleSafety.validApiLevels(payload)) {
       reportError('invalid_api_level', '规则 API 级别须为 1 到 99 的整数');
@@ -344,28 +350,15 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       <Map<String, Object?>?>[requestMap, stageRaw],
       const <String>['bodyType', 'bodyFormat'],
     );
-    var formBody = parseFormBodyType(rawBodyType);
-    if (formBody == null) return null;
-
-    if (requestFormat == StreamRuleRequestFormat.xpath) {
-      if (rawBody != null) {
-        if (rawBody is! String && rawBody is! Map) {
-          reportError('invalid_field', 'XPath POST 请求体必须为表单或字符串');
-          return null;
-        }
-        formBody = true;
-      }
-    }
-    if (rawBody != null && method != 'POST') {
-      reportError('body_requires_post', '请求体仅支持 POST');
-      return null;
-    }
-    if (rawBody != null && !validateBodyTemplate(rawBody)) return null;
-
+    if (!validateCharset(requestMap) || !validateCharset(stageRaw)) return null;
     final headers = <String, String>{...commonHeaders};
     final rawHeaders = requestMap['headers'] ?? stageRaw['headers'];
     if (!mergeHeaders(headers, rawHeaders)) return null;
-    final listSelector = firstString(
+    final bodyType = compileBody(kind, method, rawBodyType ??
+        (requestFormat == StreamRuleRequestFormat.xpath && rawBody != null ? 'form' : null),
+        rawBody, headers);
+    if (bodyType == null) return null;
+    final listSelector = firstSelector(
       <Map<String, Object?>?>[responseMap, stageRaw],
       const <String>['list', 'items', 'results', 'chapterList'],
     );
@@ -379,7 +372,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
 
     StreamRuleFieldPlan? listPlan;
     if (listSelector != null) {
-      listPlan = compileSelector(listSelector, responseFormat);
+      listPlan = compileSelector(listSelector, responseFormat, stage: kind, field: 'listPath');
       if (listPlan == null) return null;
     }
 
@@ -441,11 +434,11 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     final fieldPlans = <String, StreamRuleFieldPlan>{};
     for (final entry in fieldAliases.entries) {
       final rawSelector = entry.key == 'url'
-          ? firstString(<Map<String, Object?>?>[
+          ? firstSelector(<Map<String, Object?>?>[
                   fieldsMap,
                   responseMap,
                 ], entry.value) ??
-                firstString(
+                firstSelector(
                   <Map<String, Object?>?>[stageRaw],
                   const <String>[
                     'result',
@@ -456,15 +449,15 @@ final class _CompileState extends RuleCompilation with K1Compilation {
                     'route',
                   ],
                 )
-          : firstString(<Map<String, Object?>?>[
+          : firstSelector(<Map<String, Object?>?>[
               fieldsMap,
               responseMap,
               stageRaw,
             ], entry.value);
       if (rawSelector == null) continue;
-      final plan = compileSelector(rawSelector, responseFormat);
+      final plan = compileSelector(rawSelector, responseFormat, stage: kind, field: entry.key);
       if (plan == null) return null;
-      fieldSelectors[entry.key] = rawSelector;
+      fieldSelectors[entry.key] = plan.source;
       fieldPlans[entry.key] = plan;
     }
     for (final required in requiredFields) {
@@ -483,7 +476,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       if (knownAliases.contains(entry.key)) continue;
       final value = entry.value;
       if (value is! String || value.trim().isEmpty) continue;
-      final plan = compileSelector(value, responseFormat);
+      final plan = compileSelector(value, responseFormat, stage: kind, field: 'extract[${extraPlans.length}]');
       if (plan == null) return null;
       extraPlans[entry.key] = plan;
     }
@@ -496,10 +489,10 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       urlTemplate: urlTemplate,
       method: method,
       headers: Map.unmodifiable(headers),
-      bodyTemplate: rawBody,
-      formBody: formBody,
+      bodyTemplate: bodyType == StreamRuleBodyType.none ? null : rawBody,
+      bodyType: bodyType,
       fieldSelectors: Map.unmodifiable(fieldSelectors),
-      listSelector: listSelector,
+      listSelector: listPlan?.source,
       listPlan: listPlan,
       fieldPlans: Map.unmodifiable(fieldPlans),
       extraPlans: Map.unmodifiable(extraPlans),

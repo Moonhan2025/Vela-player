@@ -85,16 +85,23 @@ final class DomNode {
 
   List<DomNode> get attributeNodes => List.unmodifiable(_attributeNodes.values);
 
-  String get rawValue {
-    if (isAttribute || isText) return value;
-    if (isDocument || isElement) return _collectInnerText();
+  String get rawValue => readValue();
+
+  String readValue([SelectorBudget? budget]) {
+    if (isAttribute || isText) {
+      budget?.consume(value.length);
+      return value;
+    }
+    if (isDocument || isElement) return _collectInnerText(budget);
     return '';
   }
 
-  String _collectInnerText() {
+  String _collectInnerText(SelectorBudget? budget) {
     final buffer = StringBuffer();
     void visit(DomNode node) {
+      budget?.consume();
       if (node.isText) {
+        budget?.consume(node.value.length);
         buffer.write(node.value);
         return;
       }

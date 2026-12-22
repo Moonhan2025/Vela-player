@@ -237,13 +237,16 @@ final class StreamRuleImporter {
       return;
     }
     final map = record;
-    if (map.containsKey('rule') && StreamRuleSafety.containsScriptField(map)) {
+    final refusal = map.containsKey('rule')
+        ? StreamRuleSafety.rejectionCode(map, envelope: true)
+        : null;
+    if (refusal != null) {
       entries.add(
         _failedEntry(
           sourceIndex: sourceIndex,
           ruleIndex: ruleIndex,
-          code: 'dangerous_field',
-          message: '规则包含自定义脚本字段，已拒绝导入',
+          code: refusal,
+          message: refusal == 'auth_required' ? '需规则登录（暂不支持）' : '规则包含受限内容，已拒绝导入',
         ),
       );
       return;
@@ -363,7 +366,7 @@ final class StreamRuleImporter {
       if (compileResult.compiled == null || compileResult.diagnostics.any((d) => d.isError)) {
         final unsupported = compileResult.diagnostics
             .where((item) => item.isError)
-            .any((item) => item.code.startsWith('unsupported_'));
+            .any((item) => item.code.startsWith('unsupported_') || item.code == 'auth_required');
         return StreamRuleImportEntry(
           disposition: unsupported
               ? StreamRuleImportDisposition.unsupported
@@ -532,9 +535,12 @@ final class StreamRuleImporter {
     int? ruleIndex,
   }) =>
       StreamRuleImportEntry(
-        disposition: StreamRuleImportDisposition.invalid,
+        disposition: code == 'auth_required'
+            ? StreamRuleImportDisposition.unsupported
+            : StreamRuleImportDisposition.invalid,
         diagnostics: <StreamRuleDiagnostic>[
-          StreamRuleDiagnostic(code: code, message: message),
+          StreamRuleDiagnostic(code: code, message: message,
+              field: code == 'auth_required' ? 'auth' : null),
         ],
         sourceIndex: sourceIndex,
         ruleIndex: ruleIndex,
@@ -639,13 +645,17 @@ final class _RuleSanitizer {
   static const int _maxStringLength = 65536;
 
   static Map<String, Object?> sanitize(Map<Object?, Object?> raw) {
+    final code = StreamRuleSafety.rejectionCode(raw);
+    if (code != null) {
+      throw _RuleRejection(code, switch (code) {
+        'auth_required' => '需规则登录（暂不支持）',
+        'dangerous_field' || 'dangerous_value' => '规则包含脚本或危险执行内容，已拒绝导入',
+        'secret_field' => '规则包含敏感信息，已拒绝导入',
+        _ => '规则超出安全限制',
+      });
+    }
     var nodes = 0;
-    Object? clone(
-      Object? value,
-      int depth, {
-      required bool headerContext,
-      bool antiCrawlerConfig = false,
-    }) {
+    Object? clone(Object? value, int depth) {
       if (depth > _maxDepth) {
         throw const _RuleRejection('payload_too_deep', '规则嵌套过深');
       }
@@ -663,32 +673,12 @@ final class _RuleSanitizer {
         if (value.length > _maxStringLength) {
           throw const _RuleRejection('invalid_field', '规则字段过长');
         }
-        if (StreamRuleSafety.containsSecretValue(
-          value,
-          headerContext: headerContext,
-        )) {
-          throw const _RuleRejection(
-            'secret_field',
-            '规则包含敏感信息，已拒绝导入',
-          );
-        }
-        if (StreamRuleSafety.containsDangerousValue(value)) {
-          throw const _RuleRejection(
-            'dangerous_value',
-            '规则包含危险内容，已拒绝导入',
-          );
-        }
         return value;
       }
       if (value is List) {
         return List<Object?>.unmodifiable(<Object?>[
           for (final item in value)
-            clone(
-              item,
-              depth + 1,
-              headerContext: headerContext,
-              antiCrawlerConfig: antiCrawlerConfig,
-            ),
+            clone(item, depth + 1),
         ]);
       }
       if (value is Map) {
@@ -701,37 +691,14 @@ final class _RuleSanitizer {
           if (key.length > 128) {
             throw const _RuleRejection('invalid_field', '规则字段名过长');
           }
-          if (StreamRuleSafety.isSensitiveKey(key)) {
-            throw const _RuleRejection(
-              'secret_field',
-              '规则包含敏感字段，已拒绝导入',
-            );
-          }
-          if (StreamRuleSafety.isDangerousKey(key) &&
-              !(antiCrawlerConfig &&
-                  StreamRuleSafety.isAntiCrawlerDeclarativeKey(key))) {
-            throw const _RuleRejection(
-              'dangerous_field',
-              '规则包含危险执行字段，已拒绝导入',
-            );
-          }
-          final lowerKey = key.toLowerCase();
-          final childHeaderContext = headerContext ||
-              lowerKey == 'headers' ||
-              lowerKey == 'header';
-          result[key] = clone(
-            entry.value,
-            depth + 1,
-            headerContext: childHeaderContext,
-            antiCrawlerConfig: lowerKey == 'anticrawlerconfig',
-          );
+          result[key] = clone(entry.value, depth + 1);
         }
         return Map<String, Object?>.unmodifiable(result);
       }
       throw const _RuleRejection('invalid_rule', '规则包含不支持的数据类型');
     }
 
-    final result = clone(raw, 1, headerContext: false);
+    final result = clone(raw, 1);
     final payload = result as Map<String, Object?>;
     if (utf8.encode(_canonicalJson(payload)).length > 256 * 1024) {
       throw const _RuleRejection('payload_too_large', '规则内容过大');

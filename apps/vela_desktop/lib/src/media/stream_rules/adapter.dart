@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:html/parser.dart' as html_parser;
 import 'package:xml/xml.dart';
 
+import 'challenge_classifier.dart';
 import 'diagnostics.dart';
 import 'direct_extract.dart';
 import 'dom.dart';
@@ -47,21 +48,6 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     caseSensitive: false,
     dotAll: true,
   );
-  static final List<String> _challengeMarkers = <String>[
-    'just a moment',
-    'checking your browser',
-    'cf-chl',
-    'challenge-platform',
-    'captcha',
-    'g-recaptcha',
-    'h-captcha',
-    'verify you are human',
-    '人机验证',
-    '安全验证',
-    '访问验证',
-    '请完成验证',
-  ];
-
   StreamRuleStageResult parseResponse(
     CompiledStreamRule rule,
     StreamRuleStageKind stageKind,
@@ -186,6 +172,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
           ),
         );
       } on StreamRuleFormatException catch (error) {
+        if (error.code == 'selector_budget_exceeded' || error.code == 'non_finite_selector') rethrow;
         if (error.code != 'missing_field') {
           unsafe++;
         } else if (!hasName) {
@@ -261,9 +248,10 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     final baseUri = _baseUriFor(rule, response);
     final config = stage.chapterConfig;
     if (config == null) {
-      return _parseLegacyChapterRoads(document, stage, baseUri);
+      final legacy = _parseLegacyChapterRoads(document, stage, baseUri);
+      return legacy.single.episodes.isEmpty ? const [] : legacy;
     }
-    final roads = switch (config.layout) {
+    final parsed = switch (config.layout) {
       StreamRuleChapterLayout.itemList => _parseLegacyChapterRoads(
         document,
         stage,
@@ -279,7 +267,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         document,
         stage,
         config,
-        baseUri,
+        config.episodeUrlTemplate == null ? baseUri : rule.baseUri,
       ),
       StreamRuleChapterLayout.apiDelimited => _parseApiDelimitedChapterRoads(
         document,
@@ -287,6 +275,20 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         baseUri,
       ),
     };
+    // Legacy named episodePage rules can address slots by upstream ordinal.
+    // Preserve the declared slot list for these positional consumers.
+    final page = rule.document.payload['chapterApiConfig'];
+    final positional = config.layout == StreamRuleChapterLayout.apiNested &&
+        config.roadNamePlan != null && config.episodeIdPlan == null &&
+        page is Map && page['episodePage'] is Map &&
+        templatePattern.allMatches(rule.stages[StreamRuleStageKind.play]?.urlTemplate ?? '')
+            .any((m) => const {'roadNumber', 'roadIndex'}.contains(templateVariableName(m)));
+    final roads = List<StreamRuleChapterRoad>.unmodifiable(
+      parsed.where((road) => road.episodes.isNotEmpty),
+    );
+    if (preserveExplicitRoads && roads.isEmpty && parsed.isNotEmpty) {
+      throw const StreamRuleFormatException('invalid_selection');
+    }
     // The declaration is a hint. Do not discard usable fallback roads.
     if (rule.multiSources != null && rule.multiSources != (roads.length > 1)) {
       onDiagnostic?.call(
@@ -297,10 +299,13 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         ),
       );
     }
-    return !preserveExplicitRoads && roads.every((road) => road.episodes.isEmpty) ? const [] : roads;
+    return positional && roads.isNotEmpty ? parsed : roads;
   }
 
   void _reportChapter(StreamRuleFormatException error, int index) {
+    if (error.code == 'selector_budget_exceeded' || error.code == 'non_finite_selector') {
+      throw error;
+    }
     onDiagnostic?.call(
       StreamRuleDiagnostic(
         code: error.code,
@@ -379,7 +384,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     final roads = <StreamRuleChapterRoad>[];
     for (var roadIndex = 0; roadIndex < roadContexts.length; roadIndex++) {
       final roadContext = roadContexts[roadIndex];
-      final roadName = _cleanText(_extract(document, config.roadNamePlan, roadContext)) ?? _xpathRoadName(roadContext);
+      final roadName = _cleanText(_extract(document, config.roadNamePlan, roadContext)) ?? _xpathRoadName(document, roadContext);
       final episodeNodes = document.selectListFrom(episodePlan, roadContext);
       final episodes = <StreamRuleChapter>[];
       for (final node in episodeNodes) {
@@ -392,11 +397,11 @@ final class StreamRuleAdapter with StreamRequestTemplates {
           final String rawUrl;
           if (node is DomNode) {
             final element = node.isElement ? node : node.parent;
-            final label = element?.rawValue.trim() ?? '';
+            final label = element == null ? '' : document.nodeText(element).trim();
             rawName = label.isEmpty
                 ? (element?.attribute('title') ?? '')
                 : label;
-            rawUrl = node.isAttribute ? node.rawValue :
+            rawUrl = node.isAttribute ? document.nodeText(node) :
                 ['href','src','data-src'].map((key) => element?.attribute(key))
                     .whereType<String>().firstWhere((s) => s.trim().isNotEmpty,
                         orElse: () => throw const StreamRuleFormatException('missing_episode_link'));
@@ -445,8 +450,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     final flatEpisodes = roadsPlan == null && roadNamePlan == null;
     if (episodesPlan == null ||
         episodeNamePlan == null ||
-        episodeUrlPlan == null ||
-        (!flatEpisodes && (roadsPlan == null || roadNamePlan == null))) {
+        (!flatEpisodes && roadsPlan == null)) {
       throw const StreamRuleFormatException('stage_not_compiled');
     }
     final roadContexts = flatEpisodes
@@ -457,11 +461,12 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     }
     var totalEpisodes = 0;
     final roads = <StreamRuleChapterRoad>[];
+    var populated = 0;
     for (var roadIndex = 0; roadIndex < roadContexts.length; roadIndex++) {
       final roadContext = roadContexts[roadIndex];
       final roadName = flatEpisodes
           ? ''
-          : _cleanText(_extract(document, roadNamePlan, roadContext)) ?? '';
+          : _cleanText(_extract(document, roadNamePlan, roadContext)) ?? '线路 ${populated + 1}';
       final episodeContexts = document.selectListFrom(
         episodesPlan,
         roadContext,
@@ -475,29 +480,44 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         final name = _requireText(
           _cleanText(_extract(document, episodeNamePlan, episodeContext)),
         );
-        final rawUrl = _requireRaw(
-          _extract(document, episodeUrlPlan, episodeContext),
+        final idPlan = config.episodeIdPlan;
+        final id = idPlan == null ? null
+            : _requireText(document.selectScalar(idPlan, episodeContext));
+        if (id != null && (id.length > maxExtractedText || id == '.' || id == '..' ||
+            RegExp(r'[\x00-\x1f\x7f]').hasMatch(id))) {
+          throw const StreamRuleFormatException('invalid_episode_id');
+        }
+        final chapter = StreamRuleChapter(
+          episodeIndex: episodes.length, name: name, id: id,
+          roadIndex: roadIndex, roadNumber: roadIndex + 1,
+          roadName: roadName.isEmpty ? null : roadName,
         );
-        episodes.add(
-          _makeChapter(
-            episodeIndex: episodes.length,
-            name: name,
-            rawUrl: rawUrl,
-            baseUri: baseUri,
-            roadIndex: roadIndex,
-            roadNumber: roadIndex + 1,
-            roadName: roadName.isEmpty ? null : roadName,
-          ),
+        final template = config.episodeUrlTemplate;
+        if (template == null && episodeUrlPlan == null) {
+          episodes.add(chapter);
+          continue;
+        }
+        final rawUrl = template == null
+            ? _requireRaw(_extract(document, episodeUrlPlan, episodeContext))
+            : template.replaceAllMapped(templatePattern, (m) =>
+                Uri.encodeComponent(episodeVariables('', chapter)[templateVariableName(m)]!));
+        final episode = _makeChapter(
+          episodeIndex: episodes.length, name: name, rawUrl: rawUrl, id: id,
+          baseUri: baseUri, roadIndex: roadIndex, roadNumber: roadIndex + 1,
+          roadName: chapter.roadName,
         );
+        if (episode.url!.hasFragment || StreamRuleSafety.hasCredentials(episode.url!) ||
+            template != null && !template.toLowerCase().startsWith('https://') &&
+                episode.url!.origin != baseUri?.origin) {
+          throw const StreamRuleFormatException('unsafe_url');
+        }
+        episodes.add(episode);
       }
-      roads.add(
-        StreamRuleChapterRoad(
-          index: roadIndex,
-          number: roadIndex + 1,
-          name: roadName,
-          episodes: List.unmodifiable(episodes),
-        ),
-      );
+      if (episodes.isNotEmpty) populated++;
+      roads.add(StreamRuleChapterRoad(
+        index: roadIndex, number: roadIndex + 1,
+        name: roadName, episodes: List.unmodifiable(episodes),
+      ));
     }
     return List.unmodifiable(roads);
   }
@@ -628,7 +648,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     );
   }
 
-  String _xpathRoadName(Object? context) {
+  String _xpathRoadName(ExtractionDocument document, Object? context) {
     if (context is! DomNode || !context.isElement) return '';
     for (final attribute in const <String>[
       'data-road',
@@ -650,7 +670,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
           local == 'h4' ||
           local == 'h5' ||
           local == 'h6') {
-        final text = _cleanText(element.rawValue);
+        final text = _cleanText(document.nodeText(element));
         if (text != null && text.isNotEmpty) return text;
       }
     }
@@ -663,7 +683,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         response.statusCode >= 300 ||
         body.length > maxResponseBytes ||
         utf8.encode(body).length > maxResponseBytes ||
-        _isChallenge(response.headers, body) ||
+        streamRuleBlockCode(response.headers, body, statusCode: response.statusCode) != null ||
         _entityDeclaration.hasMatch(body) ||
         _systemDoctype.hasMatch(body)) {
       return null;
@@ -771,15 +791,14 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     CompiledStreamRuleStage stage,
     StreamRuleTransportResponse response,
   ) {
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw const StreamRuleFormatException('http_status');
-    }
     final body = response.bodyText;
     if (utf8.encode(body).length > maxResponseBytes) {
       throw const StreamRuleFormatException('response_too_large');
     }
-    if (_isChallenge(response.headers, body)) {
-      throw const StreamRuleFormatException('challenge_detected');
+    final block = streamRuleBlockCode(response.headers, body, statusCode: response.statusCode);
+    if (block != null) throw StreamRuleFormatException(block);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw const StreamRuleFormatException('http_status');
     }
     if (stage.responseFormat == StreamRuleResponseFormat.xpath) {
       final mime = response.headers.entries
@@ -799,10 +818,10 @@ final class StreamRuleAdapter with StreamRequestTemplates {
                 r'^\s*(?:<!doctype\s+html\b|<html\b|<body\b|<head\b)',
                 caseSensitive: false,
               ).hasMatch(body));
-      return ExtractionDocument.dom(_parseMarkup(body, html: html));
+      return ExtractionDocument.dom(_parseMarkup(body, html: html), onDiagnostic: onDiagnostic);
     }
     try {
-      return ExtractionDocument.json(_parseJson(body));
+      return ExtractionDocument.json(_parseJson(body), onDiagnostic: onDiagnostic);
     } on StreamRuleFormatException catch (error) {
       if (error.code != 'invalid_json' || stage.kind == StreamRuleStageKind.play ||
           stage.kind == StreamRuleStageKind.detail ||
@@ -869,19 +888,6 @@ final class StreamRuleAdapter with StreamRequestTemplates {
       }
     }
     return value;
-  }
-
-  bool _isChallenge(Map<String, String> headers, String body) {
-    for (final entry in headers.entries) {
-      final name = entry.key.toLowerCase();
-      final value = entry.value.toLowerCase();
-      if ((name == 'cf-mitigated' || name == 'x-challenge') &&
-          value.contains('challenge')) {
-        return true;
-      }
-    }
-    final lower = body.toLowerCase();
-    return _challengeMarkers.any((marker) => lower.contains(marker));
   }
 
   Uri? _baseUriFor(

@@ -242,7 +242,7 @@ RuleBodyResult parseRuleBody(
   return RuleBodyResult.failed(
     StreamSourceUpdateKind.invalid,
     codes.isEmpty ? 'invalid_rule' : codes.first,
-    '规则正文无效',
+    codes.contains('auth_required') ? '需规则登录（暂不支持）' : '规则正文无效',
   );
 }
 
@@ -276,4 +276,46 @@ Set<String> extractRuleDomains(StreamRuleDocument document) {
 
   walk(document.payload);
   return domains;
+}
+
+/// Only compare declared hosts. A shared domain is a hint, never a merge key.
+Map<String, List<String>> duplicateStreamSourceHosts(Map<String, Uri> baseUrls) {
+  final groups = <String, List<String>>{};
+  for (final entry in baseUrls.entries) {
+    final host = entry.value.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+    if (host.isNotEmpty) (groups[host] ??= []).add(entry.key);
+  }
+  groups.removeWhere((_, ids) => ids.length < 2);
+  return groups;
+}
+
+bool isStreamSourceDeprecated(Map<String, Object?> upstream) =>
+    const ['deprecated', 'delisted', 'disabled', 'revoked', 'removed'].any(
+        (key) => StreamRuleSafety.parseSwitch(upstream[key]) == true) ||
+    upstream.containsKey('enabled') && StreamRuleSafety.parseSwitch(upstream['enabled']) == false ||
+    const {'deprecated', 'delisted', 'disabled', 'revoked', 'removed'}
+        .contains(upstream['status']?.toString().trim().toLowerCase());
+
+enum StreamSourceAvailability {
+  available, manualVerificationRequired, siteBlocked, unreachable, playbackError, deprecated;
+
+  bool get skipAutomaticRace => this != available && this != playbackError;
+
+  static StreamSourceAvailability classify({
+    bool upstreamDeprecated = false,
+    String? diagnosticCode,
+    int? httpStatusCode,
+  }) {
+    if (upstreamDeprecated) return deprecated;
+    return switch (diagnosticCode) {
+      'deprecated' || 'revoked' || 'delisted' => deprecated,
+      'site_blocked' => siteBlocked,
+      'challenge_detected' || 'manual_verification_required' => manualVerificationRequired,
+      'timeout' || 'unreachable' || 'tlsError' || 'navigation_failed' => unreachable,
+      _ when httpStatusCode == 403 => siteBlocked,
+      _ when httpStatusCode != null && httpStatusCode >= 400 => unreachable,
+      null || '' => available,
+      _ => playbackError,
+    };
+  }
 }

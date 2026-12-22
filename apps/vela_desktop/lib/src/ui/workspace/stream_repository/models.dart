@@ -214,6 +214,10 @@ final class StreamRepositorySourceViewData {
       authorizationLabel ?? (authorized ? '已授权' : '未授权');
 }
 
+enum StreamRepositoryPreviewFailure {
+  network, http, compile, security, authRequired, capability, integrity, invalidBody, cancelled,
+}
+
 @immutable
 final class StreamRepositoryPreviewEntry {
   const StreamRepositoryPreviewEntry({
@@ -226,7 +230,76 @@ final class StreamRepositoryPreviewEntry {
     this.repositoryId,
     this.collectionId,
     this.qualifiedOverride,
+    this.failure,
+    this.diagnosticCode,
+    this.httpStatusCode,
   });
+
+  factory StreamRepositoryPreviewEntry.rejected({
+    required String name,
+    required StreamRepositoryRuleStatus status,
+    required String diagnosticCode,
+    int? httpStatusCode,
+    String? version,
+    String? repositoryId,
+    String? collectionId,
+    String? reason,
+  }) {
+    final failure = switch (diagnosticCode) {
+      'auth_required' => StreamRepositoryPreviewFailure.authRequired,
+      'dangerous_field' || 'secret_field' || 'dangerous_value' || 'unsafe_url' ||
+      'unsafeRedirect' || 'forbidden_header' || 'blockedAddress' || 'blockedRedirect' =>
+        StreamRepositoryPreviewFailure.security,
+      'digestMismatch' || 'versionMismatch' || 'revoked' => StreamRepositoryPreviewFailure.integrity,
+      'invalidEncoding' || 'invalidJson' || 'responseTooLarge' || 'batchLimitExceeded' ||
+      'notSingleRule' || 'webPageDetected' => StreamRepositoryPreviewFailure.invalidBody,
+      'cancelled' => StreamRepositoryPreviewFailure.cancelled,
+      _ when status == StreamRepositoryRuleStatus.notFetched => StreamRepositoryPreviewFailure.cancelled,
+      _ when status == StreamRepositoryRuleStatus.versionMismatch => StreamRepositoryPreviewFailure.integrity,
+      _ when status == StreamRepositoryRuleStatus.disabledUnsupportedCapability ||
+          status == StreamRepositoryRuleStatus.disabledUnknownCapability =>
+          StreamRepositoryPreviewFailure.capability,
+      'timeout' || 'unreachable' || 'tlsError' || 'proxyUnavailable'
+          when status == StreamRepositoryRuleStatus.failed => StreamRepositoryPreviewFailure.network,
+      'httpError' when status == StreamRepositoryRuleStatus.failed => StreamRepositoryPreviewFailure.http,
+      _ => StreamRepositoryPreviewFailure.compile,
+    };
+    // An indexed file may be published after its index. Allow a manual retry
+    // of its 404, never an automatic retry or a retry of local validation.
+    final retry = failure == StreamRepositoryPreviewFailure.network ||
+        failure == StreamRepositoryPreviewFailure.http &&
+            const {404, 408, 425, 429, 500, 502, 503, 504}.contains(httpStatusCode);
+    final message = switch (failure) {
+      StreamRepositoryPreviewFailure.authRequired => '需规则登录（暂不支持）',
+      StreamRepositoryPreviewFailure.network => '规则正文失联 · ${switch (diagnosticCode) {
+        'timeout' => '请求超时', 'tlsError' => '安全连接失败',
+        'proxyUnavailable' => '代理不可用', _ => '无法连接仓库',
+      }}',
+      StreamRepositoryPreviewFailure.http => '正文请求失败 · HTTP ${httpStatusCode ?? "未知"}',
+      StreamRepositoryPreviewFailure.cancelled => '已取消',
+      StreamRepositoryPreviewFailure.capability => '已拒绝 · ${status.label}',
+      StreamRepositoryPreviewFailure.security => '已拒绝 · 规则包含受限内容或不安全地址',
+      StreamRepositoryPreviewFailure.integrity => '已拒绝 · ${switch (diagnosticCode) {
+        'revoked' => '规则已撤回', 'digestMismatch' => '正文校验失败', _ => '版本不匹配',
+      }}',
+      StreamRepositoryPreviewFailure.invalidBody => '已拒绝 · 规则正文格式或大小异常',
+      StreamRepositoryPreviewFailure.compile => '已拒绝 · ${reason == null || reason.isEmpty
+          ? "规则格式不兼容" : reason}',
+    };
+    return StreamRepositoryPreviewEntry(
+      kind: failure == StreamRepositoryPreviewFailure.network ||
+          failure == StreamRepositoryPreviewFailure.http
+          ? StreamRepositoryPreviewKind.failed : StreamRepositoryPreviewKind.excluded,
+      failure: failure, name: name, version: version, message: message,
+      diagnosticCode: diagnosticCode, httpStatusCode: httpStatusCode,
+      retryable: retry, qualifiedOverride: false,
+      repositoryId: repositoryId, collectionId: collectionId,
+    );
+  }
+
+  final StreamRepositoryPreviewFailure? failure;
+  final String? diagnosticCode;
+  final int? httpStatusCode;
 
   final StreamRepositoryPreviewKind kind;
   final String name;
@@ -239,7 +312,7 @@ final class StreamRepositoryPreviewEntry {
   final bool? qualifiedOverride;
 
   bool get isRetryable =>
-      kind == StreamRepositoryPreviewKind.failed || retryable;
+      kind == StreamRepositoryPreviewKind.failed && retryable;
 
   bool get qualified =>
       qualifiedOverride ??
@@ -256,6 +329,17 @@ final class StreamRepositoryPreview {
 
   int countOf(StreamRepositoryPreviewKind kind) =>
       entries.where((entry) => entry.kind == kind).length;
+
+  // The summary tracks failures during body acquisition and validation.
+  // Per-item exclusions and retry eligibility remain independent of that count.
+  int summaryCount(StreamRepositoryPreviewKind kind) => entries.where((entry) {
+    final category = switch (entry.failure) {
+      StreamRepositoryPreviewFailure.compile || StreamRepositoryPreviewFailure.invalidBody =>
+        StreamRepositoryPreviewKind.failed,
+      _ => entry.kind,
+    };
+    return category == kind;
+  }).length;
 
   bool get hasPermissionExpansion =>
       entries.any((entry) => entry.permissionExpansion);
