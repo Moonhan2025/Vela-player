@@ -12,6 +12,7 @@ This repository includes modified/unmodified source files from several third-par
 | **uosc_danmaku** | `https://github.com/Tony15246/uosc_danmaku` | **MIT** | `packages/danmaku-engine/scripts/uosc_danmaku/` | Legacy source retains its original `LICENSE`. Vela 1.0.1 excludes the Lua renderer, configuration and history file from Windows packages. |
 | **thumbfast** | `https://github.com/po5/thumbfast` | **MPL-2.0** | `packages/mpv-bootstrap/scripts/thumbfast.lua` | Unmodified script with MPL-2.0 header intact |
 | **OpenCC** (`ver.1.4.2` character mapping tables) | `https://github.com/BYVoid/OpenCC` | **Apache-2.0** (bundled as `LICENSES/OpenCC-APACHE-2.0.txt`; repository source [LICENSE-OpenCC](packages/vela_core/LICENSE-OpenCC)) | `packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart` | Derived from `STCharacters.txt` & `TSCharacters.txt` (`BYVoid/OpenCC v1.4.2`) for offline Simplified/Traditional danmaku conversion |
+| **Public Suffix List** (`2026-12-18` snapshot) | `https://publicsuffix.org/list/` | **MPL-2.0** | `apps/vela_desktop/lib/src/media/stream_rules/public_suffix_data.dart` | Offline ICANN & PRIVATE ASCII suffix table with MPL-2.0 header intact for in-memory same-origin cookie domain validation |
 
 ## 2. External Base Runtime & Optional Sidecars
 
