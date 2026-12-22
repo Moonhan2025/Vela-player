@@ -448,6 +448,9 @@ class DanmuMatchService {
           _safeDuration(q.durationMs, videoDurationSeconds);
     }
     final scoredPool = <_ScoredPool>[];
+    // A dense primary can request one live witness. Its pool is never
+    // eligible for selection, promotion or supplement.
+    final witnesses = <DanmuEpisodeCandidate, bool>{};
     final failedComments = <DanmuEpisodeCandidate>{};
     final failedCatalogues = <DanmuAnimeSearchResult>{};
     final sparseStarts = <String, DateTime>{};
@@ -630,6 +633,7 @@ class DanmuMatchService {
         }
         final endpoint = group.first.server.url;
         var sparse = sparseAnchor;
+        var witnessOnly = false;
         final triedFeeds = {
           if (sparseAnchor != null)
             for (final p in scoredPool)
@@ -695,6 +699,10 @@ class DanmuMatchService {
             priorFailures[candidate.server.url] ?? 0, active,
           );
           if (quality == null || !active()) return;
+          if (witnessOnly) {
+            witnesses[candidate] = quality.effectiveCount > 0;
+            break;
+          }
           scoredPool.add((
             candidate: candidate,
             comments: comments,
@@ -712,6 +720,7 @@ class DanmuMatchService {
               !_sparse(quality, videoDurationSeconds) && !run.rateLimited &&
               index == 0 && group.length > 1 && samePool(candidate, group[1]) &&
               _platform(candidate) != _platform(group[1])) {
+            witnessOnly = true;
             continue;
           }
           // External servers and explicit source orders retain lazy fallback.
@@ -988,6 +997,21 @@ class DanmuMatchService {
       final contenders = [primary];
       var unique = true;
       var corroborated = false;
+      bool independent(DanmuEpisodeCandidate other) {
+        final feeds = {_platform(primary), _platform(other)};
+        if (feeds.length != 2 || feeds.contains('')) return false;
+        for (final candidate in [primary, other]) {
+          final evidence = failures[candidate];
+          if (partialCandidates.contains(candidate) && evidence == null) return false;
+          if (evidence != null && (evidence.unidentifiedFailure ||
+              evidence.timedOutSources.any(feeds.contains))) {
+            return false;
+          }
+        }
+        return witnesses[other] ?? scoredPool.any(
+            (p) => p.candidate == other && p.quality.effectiveCount > 0);
+      }
+
       for (final entry in confidence.entries) {
         final other = entry.key;
         if (identical(other, primary) || !eligibleYear(other) ||
@@ -1005,9 +1029,7 @@ class DanmuMatchService {
         }
         contenders.add(other);
         if (entry.value.isHighConfidence && year != null &&
-            year == candidateYear(other) && _platform(other).isNotEmpty &&
-            _platform(primary) != _platform(other) &&
-            scoredPool.any((p) => p.candidate == other && p.quality.effectiveCount > 0)) {
+            year == candidateYear(other) && independent(other)) {
           corroborated = true;
         }
       }
@@ -1016,7 +1038,8 @@ class DanmuMatchService {
       final failedPeer = failedComments.any(sameYearPeer) ||
           failedCatalogues.any((h) => sameTitle(primary, h) &&
               DanmuSearchTerms.featureYear(h.animeTitle) == year);
-      final emptyPeer = scoredPool.any((p) =>
+      final emptyPeer = witnesses.entries.any((e) => !e.value && sameYearPeer(e.key)) ||
+          scoredPool.any((p) =>
           p.quality.effectiveCount == 0 && sameYearPeer(p.candidate));
       final partialOnly = failedPeer || (partialCandidates.contains(primary) && !corroborated);
       final evidence = failures[primary];
@@ -1056,7 +1079,7 @@ class DanmuMatchService {
               ? primary.verifiedFeature || _movieTag.hasMatch(primary.bangumiTitle ?? '')
               : (best.score.isHighConfidence || localized) &&
                   _verifiedEpisode(primary, requestedEpisode));
-      final attempted = scoredPool.map((e) => e.candidate).toSet();
+      final attempted = {...witnesses.keys, ...scoredPool.map((e) => e.candidate)};
       // Keep at most one runner-up, subject to the same supplement checks as
       // an untried reserve. A second network fetch would waste shared quota.
       final runnerUp = eligible && _sparse(best.quality, videoDurationSeconds)
@@ -1561,6 +1584,7 @@ class DanmuMatchService {
     var catalog = bangumiId.toString().trim();
     if (catalog.isEmpty && (bangumiTitle ?? '').trim().isEmpty) return null;
     final run = execution ?? DanmuMatchRun();
+    videoDurationSeconds = _automatic[run]?.seconds?.call() ?? videoDurationSeconds;
     final title = (bangumiTitle ?? '').trim();
     var movie = _movieTag.hasMatch(title) || MediaTitleSanitizer.hasMovieHint(title) ||
         DanmuSearchTerms.filmType(typeDescription);
@@ -1594,6 +1618,7 @@ class DanmuMatchService {
       return response.value ?? const [];
     }
 
+    final relocationYears = <int>{};
     var episodes = await lookup();
     // The catalogue may only exist after this instance has searched the show.
     // Never broaden a calibrated choice to a different feed, edition or year.
@@ -1617,6 +1642,8 @@ class DanmuMatchService {
               : !DanmuSearchTerms.nonTv(hit.animeTitle, hit.typeDescription)));
       final ids = matches.map((hit) => hit.bangumiId).toSet();
       if (ids.length != 1 || !run.active || run.rateLimited) return null;
+      relocationYears.addAll(matches.map((hit) =>
+          DanmuSearchTerms.featureYear(hit.animeTitle)).nonNulls);
       catalog = ids.single;
       detailTitle = '';
       searchType = typeDescription = matches.first.typeDescription;
@@ -1637,8 +1664,11 @@ class DanmuMatchService {
         return null;
       }
     }
-    if (requestedYear != null && [title, detailTitle].map(DanmuSearchTerms.featureYear)
-        .nonNulls.any((year) => year != requestedYear)) {
+    final years = {
+      ...relocationYears, ?requestedYear,
+      ?DanmuSearchTerms.featureYear(title), ?DanmuSearchTerms.featureYear(detailTitle),
+    };
+    if (years.length > 1) {
       return null;
     }
     final requiredFeature = _automatic[run]?.feature;

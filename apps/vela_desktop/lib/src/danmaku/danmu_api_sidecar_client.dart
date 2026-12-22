@@ -227,7 +227,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       final row = DanmuSearchTerms.episodeLabel(result.label, result.bangumiTitle);
       if (result.trusted && result.verifiedFeature &&
           DanmuSearchTerms.isVerifiedFeatureEntryTitle(row, catalogue: result.bangumiTitle)) {
-        _features[key] ??= DanmuMatchService.featureDuration(result);
+        final duration = DanmuMatchService.featureDuration(result);
+        if (duration != null || !_features.containsKey(key)) _features[key] = duration;
         if (_features.length > 256) _features.remove(_features.keys.first);
       }
     }

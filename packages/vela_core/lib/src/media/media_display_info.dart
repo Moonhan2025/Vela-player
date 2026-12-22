@@ -477,17 +477,21 @@ abstract final class MediaTitleSanitizer {
     r'(?:part|cour|s|season)[. ]*\d+|剧场版|劇場版|电影版|電影版|movie)$',
     caseSensitive: false,
   );
-  static const _revision = r'(?:\s*v(?:er\.?)?\d+)?(?:\s*(?:end|final|fin|完|全))?';
+  static const _revision = r'(?:\s*v(?:er\.?)?\d+)?(?:[-_·\s]*(?:end|final|fin|完|全))?';
   // A release can specify both a season and a revised cour. Neither is
   // an episode. Keep the outer season for identity and unwrap the title.
+  static final _seasonOrdinal = RegExp(
+    r'第\s*([\d零〇一二三四五六七八九十百兩两]+)\s*(季|期|部(?!分))',
+  );
   static final _seasonCour = RegExp(
-    r'(第\s*[\d一二三四五六七八九十]+\s*季)\s*第\s*[\d一二三四五六七八九十]+\s*期'
+    r'(第\s*[\d零〇一二三四五六七八九十百兩两]+\s*季)\s*第\s*[\d零〇一二三四五六七八九十百兩两]+\s*期'
     '$_revision' r'$',
     caseSensitive: false,
   );
   static final _titleTail = RegExp(
     r'^(?:(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]|'
     r'最终季|最終季|(?:part|cour|season|s)[. ]*\d+)\s*)?'
+    r'(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*期\s*)?'
     r'(?:第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回]|'
     r'(?:episode|ep?|[-#])?[. ]*\d{1,4})?'
     '$_revision'
@@ -604,6 +608,9 @@ abstract final class MediaTitleSanitizer {
     if (fraction != null) {
       work = work.substring(0, fraction.start);
     }
+    // Compact season ordinals before the loose "02 subtitle" fallback.
+    // Keep the ordinal in the title until the episode suffix is consumed.
+    work = work.replaceAllMapped(_seasonOrdinal, (m) => '第${m[1]}${m[2]}');
     final subtitle = _episodeSubtitle.firstMatch(work);
     if (subtitle != null) {
       final token = subtitle[1] ?? subtitle[2] ?? subtitle[3]!;
@@ -661,12 +668,12 @@ abstract final class MediaTitleSanitizer {
         .replaceFirstMapped(_end, (m) => m[1]!);
     if (episode == null && fractionalEpisode == null) {
       final epPattern = RegExp(
-        r'(?:^|\s|[-_])(?:Episode|EP?\.?|第)\s*(\d{1,4})(?!\s*[季期部])(?:[话集話回])?'
+        r'(?:^|\s|[-_])(?:(?:Episode|EP?\.?)\s*(\d{1,4})|第\s*(\d{1,4})(?!\s*[季期部]))(?:[话集話回])?'
         '$_revision' r'(?=\s|$)',
         caseSensitive: false,
       ).firstMatch(cleaned);
       if (epPattern != null) {
-        episode = int.tryParse(epPattern.group(1)!);
+        episode = int.tryParse(epPattern[1] ?? epPattern[2]!);
         cleaned = cleaned.substring(0, epPattern.start).trim();
       } else {
         final zhEpPattern = RegExp(
@@ -1454,7 +1461,7 @@ abstract final class MediaTitleSanitizer {
     }
     final roman = _romanSuffix.firstMatch(title);
     if (roman != null) return _roman.indexOf(roman[1]!.toUpperCase()) + 1;
-    final zhNum = RegExp(r'第\s*([1-9]|[一二三四五六七八九])\s*(?:季|期|部(?!分))').firstMatch(title);
+    final zhNum = _seasonOrdinal.firstMatch(title);
     if (zhNum != null) {
       return int.tryParse(zhNum[1]!) ?? _parseChineseNumber(zhNum[1]!);
     }

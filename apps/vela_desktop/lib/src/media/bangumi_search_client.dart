@@ -1996,7 +1996,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         _TaggedSubject(candidate, Set.unmodifiable(series), date);
   }
 
-  static const _stillEvidenceVersion = 6;
+  static const _stillEvidenceVersion = 7;
   final BangumiDataFallbackClient? _fallback;
   final EpisodeStillCache? _stillDisk;
   final _episodeStillsCache = <int, StillMapping>{};
@@ -2248,6 +2248,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         if (divergence == null || n < divergence) divergence = n;
       }
     }
+    final sourceDates = rows.map((n, row) => MapEntry(n, row.date));
     rows = Map.of(rows)..removeWhere((_, row) => row.url.isEmpty);
     int? previous;
     for (final key in rows.keys.toList()..sort()) {
@@ -2262,11 +2263,17 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
     // Recompute coverage for each projection, including old cached snapshots.
     // Raw API keys can include trailers or placeholders for another season.
-    final localRows = rows.keys.where((n) =>
-        (finishedCount == null || (dates.length == finishedCount
-            ? dates.containsKey(n) : n > 0 && n <= finishedCount)) &&
-        (targetSeason == null || rows[n]!.seasonNumber == null ||
-            rows[n]!.seasonNumber == targetSeason)).toSet();
+    bool inRange(int n) => finishedCount == null || (dates.length == finishedCount
+        ? dates.containsKey(n) : n > 0 && n <= finishedCount);
+    final absoluteNumbers = absolute.values.toSet();
+    final localRows = rows.keys.where((n) {
+      final row = rows[n]!;
+      final explicit = row.absoluteEpisodeNumber;
+      return inRange(n) && inRange(row.episodeNumber ?? n) &&
+          (finishedCount == null || explicit == null ||
+              (absoluteNumbers.isEmpty ? inRange(explicit) : absoluteNumbers.contains(explicit))) &&
+          (targetSeason == null || row.seasonNumber == null || row.seasonNumber == targetSeason);
+    }).toSet();
     final short = finishedCount != null && localRows.length < finishedCount;
     bool compatible(int key, int n) {
       final row = rows[key]!;
@@ -2305,7 +2312,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       return hit;
     }
 
-    final source = index(rows.map((n, r) => MapEntry(n, r.date)));
+    final source = index(sourceDates);
     final target = index(dates);
     // Learn stable web/TV offsets from corresponding episode numbers.
     final votes = <int, int>{};
@@ -2335,7 +2342,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final center = day(date) + shift;
       final direct = rows[n]?.date;
       final key = unique(source, center);
-      if (key != null && compatible(key, n) && unique(target, day(rows[key]!.date!) - shift) == n) {
+      if (key != null && rows.containsKey(key) && compatible(key, n) && unique(target, day(rows[key]!.date!) - shift) == n) {
         used.add(key);
         result[n] = rows[key]!.url;
       }
@@ -2373,7 +2380,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           if (targetDate == null) continue;
           final center = day(targetDate);
           final key = unique(source, center);
-          if (key != null && unique(target, day(rows[key]!.date!)) == n) {
+          if (key != null && rows.containsKey(key) && unique(target, day(rows[key]!.date!)) == n) {
             if (key + delta != n) conflict = true;
             anchors++;
           }
@@ -2581,13 +2588,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           final image = value['image'];
           if (image is! String || !EpisodeStillCache.validUrl(image.trim())) {
             continuous = false;
-            if (value['absoluteEpisodeNumber'] != null || value['episodeNumber'] != null) {
-              rows[number] = (
-                url: '', date: null, seasonNumber: season,
-                episodeNumber: int.tryParse('${value['episodeNumber']}'),
-                absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
-              );
-            }
+            rows[number] = (
+              url: '', date: _stillDate(value['airDate'] ?? value['airdate']), seasonNumber: season,
+              episodeNumber: int.tryParse('${value['episodeNumber']}'),
+              absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
+            );
             continue;
           }
           final uri = Uri.parse(image.trim());
@@ -2596,7 +2601,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
               !RegExp(r'/(?:[.]|%2e){1,2}/', caseSensitive: false).hasMatch(rawPath);
           rows[number] = (
             url: safe ? StreamCoverCache.normalizeEpisodeStillUri(uri).toString() : image.trim(),
-            date: _stillDate(value['airDate']),
+            date: _stillDate(value['airDate'] ?? value['airdate']),
             seasonNumber: season,
             episodeNumber: int.tryParse('${value['episodeNumber']}'),
             absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
