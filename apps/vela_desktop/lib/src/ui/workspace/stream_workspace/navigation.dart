@@ -247,7 +247,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     if (subject.id > 0) fallbackSelection = null;
     final favorite = favoriteIds.contains(subject.id);
     void apply() {
-      activeSubject = subject;
+      activeSubject = widget.localBinding?.resolveSubject(subject, null) ?? subject;
       activeSubjectDetail = null;
       workModel = buildStreamWorkLoadingModel(
         subject: subject,
@@ -292,12 +292,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           activeSubject?.id != subjectId) {
         return;
       }
-      activeSubject = resolveStreamSubject(activeSubject!, detail);
-      activeSubjectDetail = detail;
+      activeSubject = widget.localBinding?.resolveSubject(activeSubject!, detail) ??
+          resolveStreamSubject(activeSubject!, detail);
+      activeSubjectDetail = resolveStreamDetail(activeSubject!, detail);
       final current = workModel;
       if (current == null) return;
       setState(() {
-        workModel = copyWorkModel(current, subjectDetail: detail);
+        workModel = copyWorkModel(current, subjectDetail: activeSubjectDetail);
       });
     } catch (_) {}
   }

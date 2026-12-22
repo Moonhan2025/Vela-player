@@ -25,6 +25,13 @@ class DanmuSearchService {
     });
   }
 
+  static bool featureDurationAgrees(int? ms, int videoDurationSeconds) {
+    if (ms == null || ms <= 0) return true;
+    final video = videoDurationSeconds * 1000;
+    return ms >= 2700000 && (video <= 0 ||
+        (ms - video).abs() <= (video * .05).clamp(90000, double.infinity));
+  }
+
   static DanmuEpisodeInfo? selectFeatureEpisode(
     List<DanmuEpisodeInfo> episodes, {
     required String catalogueTitle,
@@ -39,18 +46,15 @@ class DanmuSearchService {
     if (remaining.length != 1) return null;
     final ep = remaining.single;
     final label = DanmuSearchTerms.normalizeWidth(ep.episodeTitle).trim();
-    if (!DanmuSearchTerms.featureEpisode(label) ||
+    if (!DanmuSearchTerms.isVerifiedFeatureEntryTitle(label, catalogue: catalogueTitle) ||
+        !DanmuSearchTerms.detailEditionAgrees(catalogueTitle, '', episodeTitle: label, movie: true) ||
         (ep.parsedEpisodeNumber != null && ep.parsedEpisodeNumber != 1) ||
-        (ep.episodeNumber.isNotEmpty && int.tryParse(ep.episodeNumber) != 1) ||
-        RegExp(r'上集|下集|前半|后半|分段').hasMatch(label)) {
+        (ep.episodeNumber.isNotEmpty && int.tryParse(ep.episodeNumber) != 1)) {
       return null;
     }
     final ms = ep.durationMs;
     final video = videoDurationSeconds * 1000;
-    if (ms != null && ms > 0 && (ms < 2700000 ||
-        (video > 0 && (ms - video).abs() > (video * .05).clamp(90000, double.infinity)))) {
-      return null;
-    }
+    if (!featureDurationAgrees(ms, videoDurationSeconds)) return null;
     final body = label.replaceFirst(RegExp(r'^【(?:dandan(?:play)?|animeko|bilibili|bahamut|renren)】\s*',
         caseSensitive: false), '').replaceFirst(
         RegExp(r'^(?:第\s*0*1\s*[话話集]|E(?:P)?0*1\b)\s*', caseSensitive: false), '');
@@ -172,6 +176,7 @@ class DanmuSearchService {
     int? requestedYear,
     void Function(String)? observeRelease,
     void Function(String serverUrl)? onPartial,
+    void Function(DanmuAnimeSearchResult)? onCatalogueFailure,
     void Function(DanmuPartialEvidence evidence)? onPartialEvidence,
     void Function(DanmuAnimeSearchResult hit)? observeCatalogue,
     int videoDurationSeconds = 0,
@@ -522,8 +527,8 @@ class DanmuSearchService {
     void accept(int i, DanmuCatalogue catalogue) {
       final hit = pool[i].anime;
       final detail = catalogue.type;
-      if (!DanmuSearchTerms.mediaAgrees(singleMovie,
-          [hit.animeTitle, hit.typeDescription, catalogue.title, detail])) {
+      if (!singleMovie && (DanmuSearchTerms.nonTv(hit.animeTitle, detail) ||
+          DanmuSearchTerms.nonTv(catalogue.title))) {
         return;
       }
       if (singleMovie && (!DanmuSearchTerms.detailEditionAgrees(hit.animeTitle,
@@ -533,7 +538,7 @@ class DanmuSearchService {
       }
       if (singleMovie) {
         if (DanmuSearchTerms.incompatibleFilmType(detail) ||
-            DanmuSearchTerms.incompatibleFilmType(catalogue.title)) {
+            DanmuSearchTerms.incompatibleFilmTitle(catalogue.title)) {
           return;
         }
         final type = DanmuSearchTerms.filmType(detail) ? detail : hit.typeDescription;
@@ -541,8 +546,6 @@ class DanmuSearchService {
             year: movieYear, aliases: hit.aliases, typeDescription: type,
             requireTag: requireMovieTag || hit.episodeCount > 1)) { return; }
         types[i] = type;
-      } else if (DanmuSearchTerms.nonTv(hit.animeTitle, detail)) {
-        return;
       }
       episodesPerAnime[i] = catalogue.rows;
     }
@@ -580,6 +583,8 @@ class DanmuSearchService {
         );
         if (outcome.value case final episodes?) {
           accept(i, cache[key] = (rows: episodes, type: type, title: title));
+        } else if (outcome.errorCode != null) {
+          onCatalogueFailure?.call(entry.anime);
         }
       }
     }

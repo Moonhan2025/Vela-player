@@ -219,15 +219,16 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
 
   // Episode handles can be recycled after restart. Keep proof only for the
   // issuing child and original server, catalogue, episode and label.
-  final _features = <(String, String?, int, String)>{};
+  final _features = <(String, String?, int, String), int?>{};
 
   DanmuMatchFetchResult? _rememberFeature(DanmuMatchFetchResult? result) {
     if (result != null && identical(sidecarSessionId, result.sidecarSessionId)) {
       final key = (result.serverUrl, result.catalogId, result.episodeId, result.label);
-      _features.remove(key);
-      if (result.trusted && result.verifiedFeature) {
-        _features.add(key);
-        if (_features.length > 256) _features.remove(_features.first);
+      final row = DanmuSearchTerms.episodeLabel(result.label, result.bangumiTitle);
+      if (result.trusted && result.verifiedFeature &&
+          DanmuSearchTerms.isVerifiedFeatureEntryTitle(row, catalogue: result.bangumiTitle)) {
+        _features[key] ??= DanmuMatchService.featureDuration(result);
+        if (_features.length > 256) _features.remove(_features.keys.first);
       }
     }
     return result;
@@ -385,17 +386,19 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       if (comments.isEmpty || !identical(session, sidecarSessionId)) return null;
       final title = binding.bangumiTitle ?? binding.label.split(' · ').first;
       final row = DanmuSearchTerms.episodeLabel(binding.label, title);
-      final verified = _features.contains(
-          (binding.serverUrl, binding.catalogId, binding.episodeId, binding.label));
-      final feature = verified || DanmuSearchTerms.featureBinding(title, row,
+      final key = (binding.serverUrl, binding.catalogId, binding.episodeId, binding.label);
+      final verified = _features.containsKey(key);
+      final feature = (verified && DanmuSearchTerms.isVerifiedFeatureEntryTitle(row, catalogue: title)) ||
+          DanmuSearchTerms.featureBinding(title, row,
           explicit: DanmuMatchService.expectsFeature(execution));
-      return DanmuMatchFetchResult(trusted: true, label: binding.label,
+      return DanmuMatchService.withFeatureDuration(DanmuMatchFetchResult(
+          trusted: true, label: binding.label,
           verifiedFeature: feature,
           sidecarSessionId: session,
           episodeId: binding.episodeId, comments: comments,
           serverUrl: binding.serverUrl, serverLabel: binding.serverLabel,
           catalogId: binding.catalogId, bangumiTitle: binding.bangumiTitle,
-          providerEpisodeNumber: binding.providerEpisodeNumber);
+          providerEpisodeNumber: binding.providerEpisodeNumber), _features[key]);
     }
     final fields = binding.label.split(' · ');
     final title = binding.bangumiTitle ?? (fields.length > 1 ? fields.first : '');

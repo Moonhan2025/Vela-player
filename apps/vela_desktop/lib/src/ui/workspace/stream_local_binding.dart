@@ -46,6 +46,11 @@ final class StreamLocalBinding {
     return cached?.subject == null || cached?.subject?.id == subjectId ? cached : null;
   }
 
+  BangumiSubjectCandidate resolveSubject(
+    BangumiSubjectCandidate subject, BangumiSubjectDetail? detail,
+  ) => resolveStreamSubject(subject, detail,
+      minimumEpisodeCount: cachedCatalog(subject.id)?.subject?.episodeCount);
+
   static String? verifiedYear(StreamEpisodeCatalog? catalog, int? subjectId) =>
       catalog?.verifiedYear(subjectId);
 

@@ -106,7 +106,7 @@ abstract final class DanmuSearchTerms {
   );
   static final extraEpisode = RegExp(
     r'^(?:【[^】]+】\s*)?(?:(?:S|SP|C|OVA|OAD)\s*\d+\b|'
-    r'特典|总集篇|總集篇|総集編|特别篇|特別篇|番外篇|(?:OVA|OAD|SP|Special|Recap)\b)',
+    r'预告|預告|予告|PV\s*\d*\b|特典|总集篇|總集篇|総集編|特别篇|特別篇|番外篇|(?:OVA|OAD|SP|Special|Recap)\b)',
     caseSensitive: false,
   );
 
@@ -133,7 +133,7 @@ abstract final class DanmuSearchTerms {
 
   static bool nonTvEpisode(String label, {required int season}) {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(label);
-    if (extraEpisode.hasMatch(text) || nonTv(text) ||
+    if (extraEpisode.hasMatch(text) || !mediaAgrees(false, _tags(text)) ||
         _sequel.hasMatch(text) || episodeEvidence(text).conflict) {
       return true;
     }
@@ -178,13 +178,27 @@ abstract final class DanmuSearchTerms {
 
   // Keep the whole episode label, including provider brackets and subtitles
   // separated by " · ". A film marker itself is legitimate on a feature.
-  static bool featureEpisode(String label, {String? catalogue}) {
-    final raw = episodeLabel(label, catalogue);
-    final text = MediaTitleSanitizer.normalizeTitleSymbols(raw).trim();
-    if (incompatibleFilmType(text) || featureExtra(text) || _seasonTag.hasMatch(text)) return false;
+  static bool featureEpisode(String label, {String? catalogue}) =>
+      isVerifiedFeatureEntryTitle(episodeLabel(label, catalogue), catalogue: catalogue);
+
+  static bool isVerifiedFeatureEntryTitle(String title, {String? catalogue}) {
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(title).trim();
+    if (incompatibleFilmTitle(text) || featureExtra(text) || _seasonTag.hasMatch(text)) return false;
+    if (_splitFeature.hasMatch(text)) {
+      // An E01 followed by the complete theatrical title can name a
+      // franchise installment. A standalone segment is never a feature.
+      final named = _numberedFilm.firstMatch(text);
+      if (catalogue == null || named == null || _splitFeature.hasMatch(named[1]!) ||
+          featureName(named[1]!).isEmpty || featureName(named[1]!) != featureName(catalogue)) {
+        return false;
+      }
+    }
     final evidence = episodeEvidence(text);
     return !evidence.conflict && (evidence.number == null || evidence.number == 1);
   }
+
+  static bool incompatibleFilmTitle(String title) =>
+      special.hasMatch(title) || !mediaAgrees(true, _tags(title)) || _sequel.hasMatch(title);
 
   static bool incompatibleFilmType(String type) {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(type);
@@ -198,7 +212,7 @@ abstract final class DanmuSearchTerms {
       (season ?? 1) <= 1 && _sequel.hasMatch(raw) && !_sequel.hasMatch(query);
 
   static bool nonTv(String raw, [String type = '']) =>
-      !mediaAgrees(false, [raw, type]) || movieTag.hasMatch(raw) ||
+      !mediaAgrees(false, [..._tags(raw), type]) || movieTag.hasMatch(raw) ||
       MediaTitleSanitizer.hasMovieHint(raw) ||
       special.hasMatch(raw) ||
       special.hasMatch(type) || filmType(type) ||
@@ -250,15 +264,37 @@ abstract final class DanmuSearchTerms {
       normalizeWidth(value), DanmakuScriptMode.toSimplified).toLowerCase().trim();
 
   static final _kinds = <String, RegExp>{
-    'tv': RegExp(r'电视动画|テレビアニメ|番剧|连载动画|动画剧集|日番|'
+    'tv': RegExp(r'电视动画|电视连续剧|テレビアニメ|テレビシリーズ|番剧|连载动画|动画剧集|日番|'
         r'(?<![a-z0-9])(?:tv(?:\s*(?:动画|series))?|anime\s+series)(?![a-z0-9])'),
     'movie': RegExp(r'剧场版|动画电影|电影版?|剧场アニメ|映画|'
         r'(?<![a-z0-9])(?:movie|film|theatrical)(?![a-z0-9])'),
     'ova': RegExp(r'(?<![a-z0-9])(?:ova|oad)\d*(?![a-z0-9])'),
     'ona': RegExp(r'(?<![a-z0-9])ona(?![a-z0-9])'),
     'special': RegExp(r'特别篇|番外篇?|特典|(?<![a-z0-9])(?:sp|special)\d*(?![a-z0-9])'),
+    'recap': RegExp(r'[总総]集[篇編编]|总结篇|(?<![a-z])recap(?![a-z])'),
+    'promo': RegExp(r'预告|予告|(?<![a-z])pv\d*(?![a-z])'),
     'liveAction': RegExp(r'真人版?|电视剧|[日韩美]剧|実写|(?<![a-z])live[\s_-]*action(?![a-z])'),
   };
+
+  // A subtitle is prose. Only delimited metadata or a whole standalone
+  // label can classify it. In particular, "电影之夜" is not a film tag.
+  static Iterable<String> _tags(String raw) sync* {
+    final text = _normalized(raw).replaceFirst(_feedSuffix, '');
+    for (final m in _brackets.allMatches(text)) {
+      yield m[1] ?? m[2] ?? m[3]!;
+    }
+    final plain = text.replaceAll(_brackets, ' ').trim();
+    for (final segment in plain.split(RegExp(r'[·|:：/]+'))) {
+      final part = segment.trim();
+      for (final pattern in _kinds.values) {
+        for (final m in pattern.allMatches(part)) {
+          if (m.end == part.length && (m.start == 0 || part[m.start - 1].trim().isEmpty)) {
+            yield m[0]!;
+          }
+        }
+      }
+    }
+  }
 
   static Set<String> mediaKind(String raw) {
     final text = _normalized(raw).replaceFirst(_feedSuffix, '');
@@ -292,7 +328,7 @@ abstract final class DanmuSearchTerms {
     'cut': r'删减',
     'correction': r'修正版',
     'revision': r'修订版',
-    'recap': r'总集篇|総集編|总集编',
+    'recap': r'[总総]集[篇編编]',
     'extended': r'加长',
     'restored': r'修复',
     'zh': r'国语|国配|中配|中文配音|普通话|(?:chinese|mandarin)[\s_-]*dub(?:bed)?',
@@ -302,11 +338,23 @@ abstract final class DanmuSearchTerms {
     'en': r'英配|英语|英文|english[\s_-]*dub(?:bed)?',
     'ja': r'日配|日语|japanese[\s_-]*dub(?:bed)?',
     'ko': r'韩配|韩语|korean[\s_-]*dub(?:bed)?',
+    'fr': r'法语|法配|法文版',
+    'de': r'德语|德配|德文版',
+    'es': r'西语|西配|西文版',
     'original': r'原声配音',
     'dual': r'双语',
     'multi': r'多语',
     'dub': r'配音|吹替(?:え)?|(?<![a-z])dub(?:bed)?(?![a-z])',
   };
+  static final _languageEdition = RegExp(
+    r'(?<![a-z])(english|chinese|mandarin|cantonese|french|german|spanish|korean|japanese)'
+    r'[\s_-]*(?:dub(?:bed)?|audio|version|ver)(?![a-z])',
+  );
+  static const _languages = {
+    'english': 'en', 'chinese': 'zh', 'mandarin': 'zh', 'cantonese': 'yue',
+    'french': 'fr', 'german': 'de', 'spanish': 'es', 'korean': 'ko', 'japanese': 'ja',
+  };
+  static final _unknownEdition = RegExp(r'[\u4e00-\u9fff]{1,3}(?:语|配音?|文)?版');
   static final _qualifierPatterns = {
     for (final e in _editionLabels.entries)
       e.key: RegExp('(?:${e.value})(?:配音)?版?'),
@@ -315,34 +363,57 @@ abstract final class DanmuSearchTerms {
   // Remove only recognized metadata from each bracket. An unknown remainder
   // is significant even when the same bracket also contains a known tag.
   static Set<String> editionQualifiers(String raw, {
-    bool ignorePresentation = false, bool typeField = false,
+    bool ignorePresentation = false, bool typeField = false, bool episode = false,
   }) {
     final text = _normalized(raw).replaceFirst(_feedSuffix, '').trim();
     final result = <String>{};
     String extract(String value) {
+      value = value.replaceAllMapped(_languageEdition, (m) {
+        result.add(_languages[m[1]]!);
+        return ' ';
+      });
       for (final e in _qualifierPatterns.entries) {
         if (e.value.hasMatch(value)) {
           result.add(e.key);
           value = value.replaceAll(e.value, ' ');
         }
       }
-      return value;
+      // A media marker such as 剧场版 is not an unknown language.
+      for (final p in _kinds.values) {
+        value = value.replaceAll(p, ' ');
+      }
+      return value.replaceAllMapped(_unknownEdition, (m) {
+        result.add('edition:${m[0]}');
+        return ' ';
+      });
     }
 
-    final plain = text.replaceAll(_brackets, '').trim();
-    extract(ignorePresentation ? plain.replaceFirst(_presentation, '') : plain);
+    final plain = text.replaceAll(_brackets, ' ').trim();
+    if (episode) {
+      // Inspect the suffix, not ordinary words in the middle of a plot.
+      final suffix = _stripReleaseSuffix(plain.replaceFirst(_structure, '').trim(), onToken: extract);
+      for (final pattern in [_languageEdition, ..._qualifierPatterns.values, _unknownEdition]) {
+        for (final m in pattern.allMatches(suffix)) {
+          if (m.end == suffix.length) extract(m[0]!);
+        }
+      }
+    } else {
+      extract(ignorePresentation ? plain.replaceFirst(_presentation, '') : plain);
+    }
     for (final m in _brackets.allMatches(text)) {
       final tag = (m[1] ?? m[2] ?? m[3]!).trim();
-      if (tag.isEmpty || RegExp(r'^(?:\d{4}|from\s+\S+)$').hasMatch(tag) ||
+      // Single-letter provider decoration immediately preceding an ordinal.
+      if (episode && m.start == 0 && RegExp(r'^[a-z]$').hasMatch(tag) &&
+          _episodeToken.matchAsPrefix(text.substring(m.end).trimLeft()) != null) {
+        continue;
+      }
+      if (tag.isEmpty || RegExp(r'^(?:\d{4}|from\s+\S+|dandan(?:play)?|animeko|bilibili\d*|bahamut|renren|youku|tencent|iqiyi)$').hasMatch(tag) ||
           RegExp(r'^(?:第\s*\d+\s*[话話集回]|(?:episode|ep?\.?)\s*\d+)$').hasMatch(tag) ||
-          (!typeField && (tag == plain ||
+          (!typeField && !episode && (tag == plain ||
               (m.start == 0 && tag == cleanProviderTitle(text))))) {
         continue;
       }
       var rest = extract(tag);
-      for (final pattern in _kinds.values) {
-        rest = rest.replaceAll(pattern, ' ');
-      }
       rest = rest.replaceAll(RegExp(r'日本动画|日本动漫|动漫|动画|动画片|アニメ'), '')
           .replaceAll(_featurePunctuation, '');
       if (rest.isNotEmpty) result.add('tag:$rest');
@@ -364,11 +435,16 @@ abstract final class DanmuSearchTerms {
   // Details can omit metadata. They cannot introduce an unrequested cut,
   // language or media kind, even when their title field is absent.
   static bool detailEditionAgrees(String raw, String detail, {
-    String searchType = '', String detailType = '', bool? movie,
+    String searchType = '', String detailType = '', String episodeTitle = '', bool? movie,
   }) {
-    if (movie != null && !mediaAgrees(movie, [raw, searchType, detail, detailType])) return false;
+    if (movie != null && !mediaAgrees(movie, [
+      ..._tags(raw), searchType, ..._tags(detail), detailType, ..._tags(episodeTitle),
+    ])) {
+      return false;
+    }
     final expected = editionQualifiers(raw);
-    if ((detail.isNotEmpty && !expected.containsAll(editionQualifiers(detail))) ||
+    if (!expected.containsAll(editionQualifiers(episodeTitle, episode: true)) ||
+        (detail.isNotEmpty && !expected.containsAll(editionQualifiers(detail))) ||
         [searchType, detailType].any((value) => value.isNotEmpty &&
             !expected.containsAll(editionQualifiers(value, typeField: true)))) {
       return false;
@@ -382,28 +458,49 @@ abstract final class DanmuSearchTerms {
   static final _structure = RegExp(
     r'^(?:第\s*[零〇一二三四五六七八九十百兩两\d]+\s*[季期部章]|'
     r'(?:season|part|cour|s)\s*\.?\s*\d+|'
-    r'(?:第\s*)?[零〇一二三四五六七八九十百兩两\d]+\s*[集话話回期]|'
+    r'(?:第\s*)?[零〇一二三四五六七八九十百兩两\d]+\s*[集话話回]|'
+    r'(?:(?:episode|ep)\.?\s*)?no\.?\s*\d+|#\s*\d+|'
     r'(?:第|episode|ep?|\d{1,2}[x×])\s*\.?\s*\d+|\d+)',
     caseSensitive: false,
   );
+  static const _technicalToken =
+      r'(?:(?:2160|1440|1080|720|576|480|360)[pi]|[248]k|hdr\d*|hevc|avc|'
+      r'x26[45]|h\.?26[45]|(?:10|8)bit|aac|flac|web-dl|(?:web|bd)(?:rip)?)(?![a-z0-9])';
+  static final _technical = RegExp(_technicalToken, caseSensitive: false);
+  static const _revisionToken = r'(?:v(?:er\.?)?\s*\d+|改|修正|end|fin|完)';
   static final _revision = RegExp(
-    r'^(?:v(?:er\.?)?\s*\d+|改|修正|end|fin|完)(?=$|[\s\p{P}\p{S}]|v\d|改|修正|end|fin|完)',
+    '$_revisionToken' r'(?=$|[\s\p{P}\p{S}]|v\d|改|修正|end|fin|完)',
     unicode: true, caseSensitive: false,
   );
+  static final _releaseSuffix = RegExp(
+    r'(?:^|[\s\p{P}\p{S}]+)(' '$_technicalToken|$_revisionToken' r')[\s\p{P}\p{S}]*$',
+    unicode: true, caseSensitive: false,
+  );
+
+  static String _stripReleaseSuffix(String value, {void Function(String)? onToken}) {
+    // Peel tokens from the right as well. In edition checks WEB/BD are
+    // evidence even when followed by an encode or revision marker.
+    while (value.isNotEmpty) {
+      final m = _releaseSuffix.firstMatch(value);
+      if (m == null) break;
+      onToken?.call(m[1]!);
+      value = value.substring(0, m.start);
+    }
+    return value;
+  }
+
   static final _separators = RegExp(r'^[\s\p{P}\p{S}]+', unicode: true);
 
   static String episodeBody(String label) {
     final text = normalizeWidth(label).trim()
         .replaceFirst(RegExp(r'^【[^】]+】\s*'), '');
     if (episodeEvidence(text).conflict) return '';
-    var body = text.replaceFirst(_separators, '');
+    var body = _stripReleaseSuffix(text).replaceFirst(_separators, '');
     while (body.isNotEmpty) {
-      final rest = body.replaceFirst(_structure, '');
-      if (rest == body) break;
-      body = rest.replaceFirst(_separators, '');
-      while (_revision.hasMatch(body)) {
-        body = body.replaceFirst(_revision, '').replaceFirst(_separators, '');
-      }
+      final token = _technical.matchAsPrefix(body) ?? _revision.matchAsPrefix(body) ??
+          _structure.matchAsPrefix(body);
+      if (token == null) break;
+      body = body.substring(token.end).replaceFirst(_separators, '');
     }
     return RegExp(r'[\p{L}]', unicode: true).hasMatch(body) ? body : '';
   }
@@ -444,13 +541,13 @@ abstract final class DanmuSearchTerms {
   static String normalizeWidth(String text) => String.fromCharCodes(
       text.runes.map((c) => c >= 0xff01 && c <= 0xff5e ? c - 0xfee0 : c));
 
-  static bool filmType(String type) => const {
+  static bool filmType(String type) => type.split('\n').any((field) => const {
     '剧场版', '电影', '电影版', '动画电影', '剧场アニメ', '映画', 'movie', 'film', 'theatrical',
-  }.contains(_normalized(type));
+  }.contains(_normalized(field)));
 
   static final _featureExtra = RegExp(
     r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
-    r'番外|音[频頻轨軌]|无画面|無畫面|[纯純仅僅](?:声音|聲音)|只有声音|只有聲音|'
+    r'音声|无视频|無視頻|片[头頭尾]曲|主[题題]曲|插曲|番外|音[频頻轨軌]|无画面|無畫面|[纯純仅僅](?:声音|聲音)|只有声音|只有聲音|'
     r'原声|原聲|广播剧|廣播劇|ドラマcd|音声のみ|映像なし|コメンタリー|インタビュー|'
     r'(?<![a-z0-9])(?:(?:audio|voice)[\s_-]*only|no[\s_-]*video|ost|bgm|sound[\s_-]*track|'
     r'audio(?:[\s_-]*track)?|interview|bonus|extras?|behind[\s_-]*the[\s_-]*scenes|'
@@ -462,9 +559,20 @@ abstract final class DanmuSearchTerms {
   static bool featureExtra(String raw) => [raw, normalizeWidth(raw)].any(
       (s) => special.hasMatch(s) || extraEpisode.hasMatch(s) || _featureExtra.hasMatch(s));
 
+  static final _splitFeature = RegExp(
+    r'[上中下]集|[前中后後]篇|分段|[前后後]半|第\s*[一二三四1-4]\s*部(?!分)|'
+    r'(?<![a-z0-9])(?:part|pt\.?)\s*0*[1-4](?![a-z0-9])',
+    caseSensitive: false,
+  );
+
+  static final _numberedFilm = RegExp(
+    r'^第\s*0*1\s*[话話集回]\s*(?:剧场版|劇場版)\s+(.+?)\s+第[一二三四1-4]部$',
+  );
+
   static bool featureBinding(String title, String row, {required bool explicit}) {
     if ((!explicit && !mediaKind(title).contains('movie')) ||
-        incompatibleFilmType(title) || !featureEpisode(row)) {
+        incompatibleFilmTitle(title) || !isVerifiedFeatureEntryTitle(row, catalogue: title) ||
+        !detailEditionAgrees(title, '', episodeTitle: row, movie: true)) {
       return false;
     }
     return RegExp(r'正片|本篇|本編|本片').hasMatch(row) ||
@@ -481,7 +589,7 @@ abstract final class DanmuSearchTerms {
   }) {
     if (year != null && featureYear(raw) != year) return false;
     final type = normalizeWidth(typeDescription);
-    if (incompatibleFilmType(raw) || incompatibleFilmType(type)) {
+    if (incompatibleFilmTitle(raw) || incompatibleFilmType(type)) {
       return false;
     }
     if (!movieTag.hasMatch(raw) && !filmType(type)) {
