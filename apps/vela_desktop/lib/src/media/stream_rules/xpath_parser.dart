@@ -326,18 +326,19 @@ final class XPathParser {
       _current.kind == _XPathTokenKind.name &&
       _current.text.toLowerCase() == lower;
 
-  XPathAst parse() {
-    var depth = 0, unary = 0;
-    for (final token in _tokens) {
-      if (token.kind == _XPathTokenKind.lParen || token.kind == _XPathTokenKind.lBracket) {
-        depth++;
-      } else if (token.kind == _XPathTokenKind.rParen || token.kind == _XPathTokenKind.rBracket) {
-        depth--;
-      }
-      unary = token.kind == _XPathTokenKind.minus || token.kind == _XPathTokenKind.plus
-          ? unary + 1 : 0;
-      if (depth > 32 || unary > 32) throw const SelectorSyntaxException('selector_depth_exceeded');
+  int _depth = 0;
+
+  XPathAst _nested(XPathAst Function() parseChild) {
+    if (_depth >= 32) throw const SelectorSyntaxException('selector_depth_exceeded');
+    _depth++;
+    try {
+      return parseChild();
+    } finally {
+      _depth--;
     }
+  }
+
+  XPathAst parse() {
     final expression = _parseUnion();
     final pending = <XPathAst>[expression];
     var nodes = 0, steps = 0;
@@ -438,7 +439,7 @@ final class XPathParser {
     if (_current.kind == _XPathTokenKind.minus ||
         _current.kind == _XPathTokenKind.plus) {
       final operator = _advance().text;
-      return XPathUnaryAst(operator, _parseUnary());
+      return XPathUnaryAst(operator, _nested(_parseUnary));
     }
     return _parsePrimary();
   }
@@ -457,7 +458,7 @@ final class XPathParser {
     }
     if (token.kind == _XPathTokenKind.lParen) {
       _advance();
-      final inner = _parseUnion();
+      final inner = _nested(_parseUnion);
       if (_current.kind != _XPathTokenKind.rParen) {
         throw const SelectorSyntaxException();
       }
@@ -465,7 +466,7 @@ final class XPathParser {
       final predicates = <XPathAst>[];
       while (_current.kind == _XPathTokenKind.lBracket) {
         _advance();
-        predicates.add(_parseUnion());
+        predicates.add(_nested(_parseUnion));
         if (_current.kind != _XPathTokenKind.rBracket) {
           throw const SelectorSyntaxException();
         }
@@ -504,7 +505,7 @@ final class XPathParser {
     final args = <XPathAst>[];
     if (_current.kind != _XPathTokenKind.rParen) {
       while (true) {
-        args.add(_parseUnion());
+        args.add(_nested(_parseUnion));
         if (_current.kind == _XPathTokenKind.comma) {
           _advance();
           continue;
@@ -604,7 +605,7 @@ final class XPathParser {
       final predicates = <XPathAst>[];
       while (_current.kind == _XPathTokenKind.lBracket) {
         _advance();
-        predicates.add(_parseUnion());
+        predicates.add(_nested(_parseUnion));
         if (_current.kind != _XPathTokenKind.rBracket) {
           throw const SelectorSyntaxException();
         }

@@ -26,6 +26,7 @@ final class StreamPlayChapter {
     required this.displayTitle,
     required this.seriesTitle,
     this.subjectId,
+    this.subjectEpisodeCount,
     this.resolveLocalEpisode,
     this.catalogComplete = false,
     this.year,
@@ -44,6 +45,7 @@ final class StreamPlayChapter {
   final String displayTitle;
   final String seriesTitle;
   final int? subjectId;
+  final int? subjectEpisodeCount;
   final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
   final bool catalogComplete;
   final String? year;
@@ -454,7 +456,8 @@ base class StreamProbeSource {
     final supplied = request.transport;
     final reuse = supplied != null && identical(supplied.ruleRoute, route);
     final transport = reuse ? supplied : StreamTransport(
-          allowedHosts: approvedHosts,
+          allowedHosts: {...approvedHosts, ...rule.declaredPlayHosts},
+          redirectHosts: approvedHosts,
           addressPolicy: addressPolicy,
           resolveProxyForTesting: request.resolveProxyForTesting,
         );
@@ -463,7 +466,7 @@ base class StreamProbeSource {
       approvedHosts: approvedHosts,
       transport: transport,
       ownsTransport: !reuse,
-      client: _RuleScopedHttpClient(client, approvedHosts, rule.stages[StreamRuleStageKind.play]),
+      client: _RuleScopedHttpClient(client, approvedHosts, rule.declaredPlayHosts, rule.stages[StreamRuleStageKind.play]),
     );
   }
   final CompiledStreamRule rule;
@@ -494,6 +497,12 @@ final class StreamRuleHttpSession {
 
   final Set<String> approvedHosts;
   final _RuleScopedHttpClient _client;
+  // Share the validated transport, but leave the original page intact for
+  // the static resolver, which has its own extractor and exclusion list.
+  late final StreamRuleHttpClient playClient = _RuleScopedHttpClient(
+    _client._inner, approvedHosts, _client._playHosts, _client.play,
+    synthesizeVideo: false,
+  );
   set directoryControl(StreamOpenTaskControl control) => _client.directoryControl = control;
   final StreamTransport transport;
   final bool ownsTransport;
@@ -515,11 +524,14 @@ final class StreamRuleHttpSession {
 
 final class _RuleScopedHttpClient implements StreamRuleHttpClient {
   StreamOpenTaskControl? directoryControl;
-  _RuleScopedHttpClient(this._inner, this._approvedHosts, this.play);
+  _RuleScopedHttpClient(this._inner, this._approvedHosts, this._playHosts, this.play,
+      {this.synthesizeVideo = true});
+  final bool synthesizeVideo;
   final CompiledStreamRuleStage? play;
 
   final StreamRuleHttpClient _inner;
   final Set<String> _approvedHosts;
+  final Set<String> _playHosts;
   final Map<String, StreamRuleHttpResult> _cache = <String, StreamRuleHttpResult>{};
 
   StreamFetchStatus? validateOutbound(StreamRuleTransportRequest request) {
@@ -535,7 +547,9 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
       return StreamFetchStatus.invalidRequest;
     }
     final host = uri.host.toLowerCase();
-    if (host.endsWith('.') || !_approvedHosts.contains(host)) {
+    final declared = request.stage == StreamRuleStageKind.play &&
+        scheme == 'https' && _playHosts.contains(host);
+    if (host.endsWith('.') || (!_approvedHosts.contains(host) && !declared)) {
       return StreamFetchStatus.hostNotAllowed;
     }
     for (final entry in request.headers.entries) {
@@ -573,7 +587,7 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
       // Non-declarative resolver pages bypass parsePlayResponse. Feed the
       // same validated candidate through its HTML5 media and lease checks.
       final response = checked.response;
-      if (request.stage == StreamRuleStageKind.play &&
+      if (synthesizeVideo && request.stage == StreamRuleStageKind.play &&
           response != null &&
           play?.listPlan == null &&
           (play?.fieldPlans.isEmpty ?? true) &&
@@ -605,7 +619,9 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
       return const StreamRuleHttpResult.failure(StreamFetchStatus.blockedRedirect);
     }
     final host = finalUri.host.toLowerCase();
-    if (host.endsWith('.') || !_approvedHosts.contains(host)) {
+    final declared = request.stage == StreamRuleStageKind.play &&
+        finalUri.origin == request.uri.origin && _playHosts.contains(host);
+    if (host.endsWith('.') || (!_approvedHosts.contains(host) && !declared)) {
       return const StreamRuleHttpResult.failure(StreamFetchStatus.blockedRedirect);
     }
     return result;
@@ -686,7 +702,8 @@ Set<String> _ruleApprovedHosts(CompiledStreamRule rule) {
     final host = baseUri.host.toLowerCase();
     if (_isValidHost(host)) hosts.add(host);
   }
-  for (final stage in rule.stages.values) {
+  // Follow-up API hosts are playback-only, never directory authorities.
+  for (final stage in rule.stages.byKind.values) {
     final templateHost = _literalTemplateHost(stage.urlTemplate);
     if (templateHost != null) hosts.add(templateHost);
     final itemHost = _literalTemplateHost(stage.itemUrlTemplate);
@@ -1114,10 +1131,11 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     if (roads.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.wrongEpisode));
     }
+    roads = StreamRuleAdapter.indexedRoads(roads);
     final chapterRoads = <StreamChapterRoad>[
       for (var i = 0; i < roads.length; i++)
         StreamChapterRoad(
-          roadIndex: i,
+          roadIndex: roads[i].index,
           roadNumber: roads[i].number,
           roadName: roads[i].name,
           chapterNames: <String>[for (final episode in roads[i].episodes) episode.name],

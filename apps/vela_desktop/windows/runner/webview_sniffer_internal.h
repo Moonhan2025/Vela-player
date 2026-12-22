@@ -96,6 +96,7 @@ struct BrowserDirectory {
   explicit BrowserDirectory(std::wstring path) : folder(std::move(path)) {}
   ~BrowserDirectory();
   std::wstring folder;
+  std::shared_ptr<std::atomic<int>> outstanding;
 };
 
 struct EnvPayload : PostedPayload {
@@ -138,7 +139,7 @@ struct CookiesPayload : PostedPayload {
   flutter::EncodableList verified_cookies;
 };
 
-void PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
+bool PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
                  PostedPayload* payload);
 std::string WideToUtf8(const std::wstring& wide);
 std::wstring Utf8ToWide(const std::string& utf8);
@@ -323,6 +324,8 @@ struct WebViewSnifferHost::Impl {
     std::set<std::wstring> excluded;
     ULONGLONG hard_deadline = 0, verification_deadline = 0;
     ULONGLONG stage_deadline = 0;
+    ULONGLONG active_limit = 0;
+    int verification_window_ms = 0;
     bool cookie_fetch_pending = false;
     bool cookie_timer_active = false;
     std::wstring found_media_url;
@@ -334,6 +337,9 @@ struct WebViewSnifferHost::Impl {
 
   std::shared_ptr<UiPost> ui = std::make_shared<UiPost>();
   HWND dispatcher = nullptr;
+  std::vector<std::unique_ptr<CompletePayload>> deferred;
+  static constexpr UINT_PTR kDrainTimer = static_cast<UINT_PTR>(-1);
+  std::shared_ptr<std::atomic<int>> outstanding = std::make_shared<std::atomic<int>>(0);
   std::map<std::string, std::unique_ptr<Session>> sessions;
   struct BrowserProcesses {
     std::map<DWORD, HANDLE> handles;
@@ -361,6 +367,7 @@ struct WebViewSnifferHost::Impl {
     ComPtr<ICoreWebView2Environment> shared_environment;
     std::shared_ptr<vela_sniffer::BrowserDirectory> directory;
     std::wstring proxy_arguments;
+    std::string browser_scope;
     uint64_t environment_epoch = 0;
     bool environment_creating = false;
     uint64_t generation = 0;
@@ -376,7 +383,7 @@ struct WebViewSnifferHost::Impl {
   std::array<Slot, 2> slots{Slot(0), Slot(1)};
   Slot verification{2};
   Slot& GetSlot(uint32_t index) { return index == 2 ? verification : slots.at(index); }
-  Slot* AcquireSlot(const std::wstring& proxy_arguments);
+  Slot* AcquireSlot(const std::wstring& proxy_arguments, const std::string& scope);
   void RetireEnvironment(Slot& slot);
   void DetachBlankHandler(Slot& slot);
   void DropIdle(Slot& slot);
@@ -431,7 +438,7 @@ struct WebViewSnifferHost::Impl {
   void CreateEnvironment(Session* session);
   void OnEnvCreated(std::unique_ptr<EnvPayload> payload);
   void StartController(Session* session);
-  void ApplySettings(Session* session);
+  bool ApplySettings(Session* session);
   void OnControllerCreated(std::unique_ptr<ControllerPayload> payload);
   void OnDownloadStarting(const std::string& session_id,
                           ICoreWebView2DownloadStartingEventArgs* args);

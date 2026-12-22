@@ -504,9 +504,7 @@ final class StreamSessionBinding {
     }
 
     final host = _webViewSniffer;
-    if (host is MethodChannelWebViewSniffer && _addressPolicy.useSystemProxy &&
-        rules.any((r) => _network.value.routeForRule(r.document.id) != StreamSourceNetworkRoute.followGlobal ||
-            StreamRuleRoute(r).verified)) {
+    if (host is MethodChannelWebViewSniffer && _addressPolicy.useSystemProxy) {
       _routedBrowser ??= routedStreamBrowser(host);
     }
     StreamPlayRequest requestFor(List<CompiledStreamRule> candidates) => StreamPlayRequest(
@@ -514,7 +512,7 @@ final class StreamSessionBinding {
       confirmedRuleId: reuse && manualRuleId == null ? saved.rule : null,
       onWinner: (winner) {
         if (!current()) return;
-        _roads[winner.rule.document.id] = winner.chapterRoads.where((r) => r.episodes.isNotEmpty).toList();
+        _roads[winner.rule.document.id] = StreamRuleAdapter.indexedRoads(winner.chapterRoads);
         if (manualRuleId != null && intent.manualWorkIndex != null) {
           _confirmed = (
             work: intent.workId,
@@ -530,7 +528,7 @@ final class StreamSessionBinding {
       preferredRuleId: preferred,
       deferPlayerAttempt: true,
       onRoads: (id, roads) {
-        if (current()) _roads[id] = roads.where((r) => r.episodes.isNotEmpty).toList();
+        if (current()) _roads[id] = StreamRuleAdapter.indexedRoads(roads);
       },
       prefetcher: prefetcher,
       next: following == null ? null : (episode: following.episode, work: queryFor(following)),
@@ -1246,6 +1244,8 @@ final class StreamSessionBinding {
   }
 
   PlaybackQueueEntry _queueEntry(StreamPlayChapter target, String workId, {required int mainCount, SourceItemRef? source, LogicalEpisodeKey? local}) {
+    final authoritative = target.subjectEpisodeCount;
+    if (authoritative != null && authoritative > 1) mainCount = authoritative;
     final seriesId = target.episode.resolvedSeriesId;
     final subjectId = _subjectId(target, workId);
     final structured = RegExp(r'^s([0-9]+)e([0-9]+)$', caseSensitive: false).firstMatch(target.episode.episodeKey);
@@ -1270,7 +1270,7 @@ final class StreamSessionBinding {
         ...streamFeatureMetadata(
           movie: target.query.kind == StreamEpisodeKind.movie,
           special: target.query.kind == StreamEpisodeKind.special,
-          single: target.query.singleFeature,
+          single: mainCount <= 1 && target.query.singleFeature,
           mainCount: target.catalogComplete || mainCount > 1 ? mainCount : null,
         ),
         if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year,
@@ -1350,8 +1350,9 @@ final class StreamSessionBinding {
     if (shards.contains(StreamOpenShardFailure.resolveTransport)) {
       return hint == null || hint.isEmpty ? '媒体解析失败，请重试或换源' : '在线播放地址解析失败（$hint），请重试';
     }
-    if (shards.contains(StreamOpenShardFailure.probeTimeout)) return '目录查询超时，请重试或换源';
-    if (shards.contains(StreamOpenShardFailure.probeTransport)) return '搜索请求失败，来源暂时不可用';
+    final page = depth == null ? '' : '（已跟进 $depth 层嵌套页）';
+    if (shards.contains(StreamOpenShardFailure.probeTimeout)) return '目录查询超时$page，请重试或换源';
+    if (shards.contains(StreamOpenShardFailure.probeTransport)) return '搜索请求失败$page，来源暂时不可用';
     if (shards.isNotEmpty) return '在线播放失败，请重试或换源';
     if (!business.contains(StreamOpenBusinessFailure.unavailable) &&
         !business.contains(StreamOpenBusinessFailure.rejected)) {

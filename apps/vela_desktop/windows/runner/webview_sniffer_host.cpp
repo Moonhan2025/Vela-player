@@ -99,7 +99,7 @@ void ReadHeadersArg(const flutter::EncodableMap& args, std::wstring* referer,
 
 BrowserDirectory::~BrowserDirectory() {
   if (folder.empty()) return;
-  std::thread([folder = std::move(folder)]() {
+  std::thread([folder = std::move(folder), pending = outstanding]() {
     const std::filesystem::path path(folder);
     // The process may still be flushing its transient profile after Close.
     int absent = 0;
@@ -112,18 +112,22 @@ BrowserDirectory::~BrowserDirectory() {
       if (absent >= 5) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    if (pending) --*pending;
   }).detach();
 }
 
-void PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
+bool PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
                  PostedPayload* payload) {
-  std::unique_ptr<PostedPayload> pending(payload);
-  if (!ui) return;
+  // Completion retains ownership on failure for the STA retry queue.
+  std::unique_ptr<PostedPayload> pending(message == kMsgComplete ? nullptr : payload);
+  if (!ui) return false;
   std::lock_guard<std::mutex> lock(ui->mutex);
   if (ui->alive && ui->hwnd && IsWindow(ui->hwnd) &&
       PostMessageW(ui->hwnd, message, 0, reinterpret_cast<LPARAM>(payload))) {
     pending.release();
+    return true;
   }
+  return false;
 }
 
 }  // namespace vela_sniffer
@@ -182,6 +186,12 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::DispatcherProc(
   if (self != nullptr) {
     switch (message) {
       case WM_TIMER:
+        if (wparam == kDrainTimer) {
+          KillTimer(hwnd, kDrainTimer);
+          auto queue = std::exchange(self->deferred, {});
+          for (auto& item : queue) self->OnComplete(std::move(item));
+          return 0;
+        }
         for (auto& slot : self->slots) {
           if (slot.idle_timer && wparam == slot.idle_timer && slot.active_id.empty()) {
             self->DropIdle(slot);
@@ -331,6 +341,26 @@ void WebViewSnifferHost::Impl::Shutdown() {
     DestroyWindow(to_destroy);
   }
   dispatcher = nullptr;
+  deferred.clear();
+  // Creation completions are marshalled to this STA. Preserve a pending quit
+  // message for the outer loop and bound the wait even under message load.
+  const auto end = GetTickCount64() + 5000;
+  std::optional<int> quit;
+  while ((!browser_processes->AllExited() || outstanding->load()) &&
+         GetTickCount64() < end) {
+    MSG message{};
+    for (int i = 0; i < 32 && GetTickCount64() < end &&
+         PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
+      if (message.message == WM_QUIT) {
+        quit = static_cast<int>(message.wParam);
+        continue;
+      }
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+    }
+    MsgWaitForMultipleObjectsEx(0, nullptr, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+  }
+  if (quit) PostQuitMessage(*quit);
 }
 
 void WebViewSnifferHost::Impl::BrowserProcesses::Track(DWORD pid) {
@@ -465,7 +495,8 @@ void WebViewSnifferHost::Impl::NoteProgress(Session* session) {
   if (!session->hwnd || session->challenge_window_visible ||
       session->completing) return;
   const auto now = GetTickCount64();
-  const auto until = std::min(session->hard_deadline, session->stage_deadline + 1500);
+  const auto until = std::min(session->active_limit ? session->active_limit : session->hard_deadline,
+                              session->stage_deadline + 1500);
   if (until <= now || until <= session->stage_deadline) return;
   if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
                static_cast<UINT>(until - now), nullptr)) {
@@ -556,6 +587,8 @@ void WebViewSnifferHost::Impl::StartSharedEnvironmentCreation(
     return;
   }
   slot.directory = std::make_shared<BrowserDirectory>(shared_dir.wstring());
+  slot.directory->outstanding = outstanding;
+  ++*outstanding;
   auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
   if (!options || FAILED(options->put_AdditionalBrowserArguments(slot.proxy_arguments.c_str()))) {
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment(slot);
@@ -698,14 +731,14 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
   }
 }
 
-void WebViewSnifferHost::Impl::ApplySettings(Session* session) {
+bool WebViewSnifferHost::Impl::ApplySettings(Session* session) {
   ComPtr<ICoreWebView2Settings> settings;
   if (FAILED(session->webview->get_Settings(&settings)) || !settings) {
-    return;
+    return false;
   }
   settings->put_IsScriptEnabled(TRUE);
   settings->put_IsWebMessageEnabled(FALSE);
-  settings->put_AreDefaultScriptDialogsEnabled(!session->foreground);
+  if (FAILED(settings->put_AreDefaultScriptDialogsEnabled(FALSE))) return false;
   settings->put_AreDefaultContextMenusEnabled(FALSE);
   settings->put_AreDevToolsEnabled(FALSE);
 
@@ -718,6 +751,7 @@ void WebViewSnifferHost::Impl::ApplySettings(Session* session) {
       CoTaskMemFree(ua);
     }
   }
+  return true;
 }
 
 void WebViewSnifferHost::Impl::OnControllerCreated(
@@ -750,10 +784,14 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   }
   session->webview.As(&session->webview2);
   session->webview.As(&session->webview4);
-  ApplySettings(session);
+  if (!ApplySettings(session)) {
+    RequestCompletion(session, ErrorMap("controller_failed"));
+    return;
+  }
   ResizeWebView(session);
   session->controller->put_IsVisible(TRUE);
-  if (session->foreground) {
+  // This handler captures no session. Keep it through parking and reuse.
+  if (created) {
     auto popup = Microsoft::WRL::Callback<ICoreWebView2NewWindowRequestedEventHandler>(
         [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
           return args ? args->put_Handled(TRUE) : E_POINTER;
@@ -764,8 +802,10 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
       RequestCompletion(session, ErrorMap("controller_failed"));
       return;
     }
-    ShowForeground(session);
+  } else {
+    session->has_popup = true;
   }
+  if (session->foreground) ShowForeground(session);
 
   const std::string session_id = session->id;
   auto requested_handler = Microsoft::WRL::Callback<
@@ -1025,7 +1065,13 @@ void WebViewSnifferHost::Impl::MaybeEmitChallenge(Session* session) {
   session->challenge_required_emitted = true;
   session->challenge_was_required = true;
   const auto now = GetTickCount64();
-  if (session->verification_deadline > now && session->verification_deadline > session->stage_deadline &&
+  // The Dart verification watchdog starts when this event is received, not
+  // at admission. Its slice can be shorter than the remaining active slice.
+  if (session->verification_window_ms > 0) {
+    session->verification_deadline = std::min(session->verification_deadline,
+        now + session->verification_window_ms);
+  }
+  if (session->verification_deadline > now && session->verification_deadline != session->stage_deadline &&
       SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
                static_cast<UINT>(session->verification_deadline - now), nullptr)) {
     session->stage_deadline = session->verification_deadline;
@@ -1046,10 +1092,16 @@ WebViewSnifferHost::Impl::Session* WebViewSnifferHost::Impl::FindCaller(
 }
 
 WebViewSnifferHost::Impl::Slot* WebViewSnifferHost::Impl::AcquireSlot(
-    const std::wstring& arguments) {
+    const std::wstring& arguments, const std::string& scope) {
+  for (auto& slot : slots) {
+    if (slot.active_id.empty() && slot.state != SlotState::kClosing &&
+        slot.proxy_arguments == arguments && slot.browser_scope == scope &&
+        slot.idle_controller) return &slot;
+  }
   for (auto& slot : slots) {
     if (!slot.active_id.empty() || slot.state == SlotState::kClosing) continue;
-    if (slot.proxy_arguments != arguments) {
+    if (slot.proxy_arguments != arguments || slot.browser_scope != scope) {
+      slot.browser_scope = scope;
       DropIdle(slot);
       RetireEnvironment(slot);
       slot.proxy_arguments = arguments;
@@ -1076,7 +1128,7 @@ void WebViewSnifferHost::Impl::DropIdle(Slot& slot) {
 }
 
 bool WebViewSnifferHost::Impl::Park(Slot& slot, Session* session) {
-  if (shut_down || slot.index == 2 || session->challenge_was_required || !session->controller || !session->webview ||
+  if (shut_down || !session->has_popup || slot.index == 2 || session->challenge_was_required || !session->controller || !session->webview ||
       !session->hwnd || slot.idle_controller) return false;
   auto* view = session->webview.Get();
   view->Stop();
@@ -1182,7 +1234,7 @@ void WebViewSnifferHost::Impl::DetachListeners(Session* raw) {
   if (std::exchange(raw->detached, true)) return;
   raw->frames.clear();
   if (raw->webview) {
-    if (raw->has_popup) raw->webview->remove_NewWindowRequested(raw->popup_token);
+    // Popup suppression lives for the entire controller lifetime.
     if (raw->has_starting) raw->webview->remove_NavigationStarting(raw->starting);
     if (raw->has_frame_created && raw->webview4)
       raw->webview4->remove_FrameCreated(raw->frame_created);
@@ -1294,7 +1346,7 @@ void WebViewSnifferHost::Impl::Sniff(
     result->Success(flutter::EncodableValue(ErrorMap("invalid_proxy")));
     return;
   }
-  Slot* slot = manual ? &verification : AcquireSlot(arguments);
+  Slot* slot = manual ? &verification : AcquireSlot(arguments, ReadStringArg(args, "browserScope"));
   if (!slot) {
     result->Success(flutter::EncodableValue(ErrorMap("busy")));
     return;
@@ -1328,7 +1380,12 @@ void WebViewSnifferHost::Impl::Sniff(
   session->hard_deadline = now + timeout_ms;
   session->verification_deadline = now + std::clamp(
       ReadIntArg(args, "verificationTimeoutMs", timeout_ms), initial_timeout_ms, timeout_ms);
+  session->verification_window_ms = std::clamp(
+      ReadIntArg(args, "verificationWindowMs", 0), 0, timeout_ms);
   session->stage_deadline = now + initial_timeout_ms;
+  if (args.count(flutter::EncodableValue("activeTimeoutMs"))) {
+    session->active_limit = session->stage_deadline;
+  }
   const auto excluded = args.find(flutter::EncodableValue("excludedUrls"));
   if (excluded != args.end()) {
     if (auto list = std::get_if<flutter::EncodableList>(&excluded->second)) {

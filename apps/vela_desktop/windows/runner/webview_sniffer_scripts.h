@@ -66,7 +66,7 @@ constexpr wchar_t kMediaScript[] =
     L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
     L"var rect=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};"
     L"var w=rect&&rect.width?rect.width:0;var h=rect&&rect.height?rect.height:0;"
-    L"if(!hasKey||w<80||h<80||/(^|[ _.-])(ads?|advert|tracking|analytics|stats)([ _.-]|$)/.test(meta))continue;"
+    L"if(!hasKey||w<80||h<80||/(^|[ /?#&_.-])(ads?|advert|tracking|analytics|stats)([ /?#&_.-]|$)/.test(meta))continue;"
     L"scored.push({u:resolved,s:Math.min(w*h,900000)});"
     L"}catch(e){}}"
     L"scored.sort(function(a,b){return b.s-a.s;});"

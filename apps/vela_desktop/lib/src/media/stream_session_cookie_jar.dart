@@ -93,7 +93,15 @@ final class StreamSessionCookieJar {
           'firm', 'ind', 'ad', 'ed', 'geo', 'res', 'web', 'gob'}.contains(labels.first)) {
       return false;
     }
-    return !const {'github.io', 'appspot.com', 'pages.dev', 'workers.dev', 'vercel.app',
+    if (host != domain) {
+      // A parent must be one registrant label above a known suffix.
+      final suffix = labels.skip(1).join('.');
+      if (!const {'com', 'net', 'org', 'edu', 'co.uk', 'org.uk', 'com.cn',
+          'com.hk', 'com.tw', 'ne.jp', 'co.jp', 'org.cn', 'net.cn'}.contains(suffix)) {
+        return false;
+      }
+    }
+    return !const {'k12.ca.us', 'github.io', 'appspot.com', 'pages.dev', 'workers.dev', 'vercel.app',
       'netlify.app', 'cloudfront.net', 'azurewebsites.net', 'blogspot.com', 'herokuapp.com',
       's3.amazonaws.com'}.contains(domain);
   }

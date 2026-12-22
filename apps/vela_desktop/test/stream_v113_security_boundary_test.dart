@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'package:vela_desktop/src/app/stream_session_binding.dart';
+import 'stream_k1_v112_test.dart' as k1;
+import 'package:vela_desktop/src/media/stream_source_collection.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_media_lease.dart';
 import 'stream_fix3_v112_test.dart' show getLocal;
 
@@ -140,6 +144,134 @@ class _Restricted extends Sniffer {
 }
 
 void main() {
+  test('B-P1-05 authoritative episode count survives a one-row queue', () async {
+    final f = streamFixtures;
+    final h = await f.start();
+    addTearDown(h.close);
+    final c = f.chapter(catalogId: 801, episodeNumber: 1, title: '第一集');
+    final chapter = StreamPlayChapter(episode: c.episode, query: c.query,
+        seriesTitle: c.seriesTitle, displayTitle: c.displayTitle,
+        catalogComplete: true, subjectEpisodeCount: 11);
+    final result = await f.open(h, f.intent(rules: [f.rule(name: 'count', host: 'alpha')], chapters: [chapter]));
+    expect(result.opened, isTrue);
+    expect(h.controller.localQueueSnapshot().current!.item.metadata['mainEpisodeCount'], '11');
+  });
+  test('P1-09 SQLite snapshot round trip', () async {
+    final root = await Directory.systemTemp.createTemp('vela-inert-');
+    addTearDown(() => root.delete(recursive: true));
+    final db = await SqliteLibraryRepository.open(VelaDataDir.resolve({'LOCALAPPDATA': root.path}));
+    addTearDown(db.close);
+    final doc = k1.imported({...k1.rule({'url': '/p', 'urlPath': 'u', 'tokenPath': r'$.token'}),
+        'auth': {'enabled': false}}).rule!.toJson();
+    final rules = {'rules': [{'document': doc}]};
+    await db.saveStreamRuleSnapshot(StreamRuleSnapshot(snapshotId: 'test',
+        scopeKey: 'workspace:stream_rules', ruleVersion: '1', digest: 'a' * 64,
+        rules: rules, createdAt: DateTime.utc(2026)));
+    expect((await db.latestStreamRuleSnapshot('workspace:stream_rules'))!.rules, rules);
+    final collection = importDirectSourceRule(StreamSourceCollectionSnapshot.empty(),
+        ruleJson: jsonEncode(doc['rule']));
+    final aggregate = StreamSourceSnapshotAggregate.empty().copyWith(collection: collection);
+    final encoded = StreamSourceSnapshotCodec.encodeMap(aggregate);
+    final projected = (encoded['rules'] as List).single as Map;
+    expect(projected['document']['rule']['auth'], {'enabled': false});
+    expect(projected['document']['rule']['playApiConfig']['tokenPath'], r'$.token');
+    await db.saveStreamRuleSnapshot(StreamRuleSnapshot(snapshotId: 'projected',
+        scopeKey: 'workspace:projected', ruleVersion: '1', digest: 'b' * 64,
+        rules: encoded, createdAt: DateTime.utc(2026)));
+    final loaded = await db.latestStreamRuleSnapshot('workspace:projected');
+    expect(StreamSourceSnapshotCodec.decodeMap(loaded!.rules).collection.directItems, hasLength(1));
+  });
+
+  test('P1-14 final probe Toast keeps only validated depth', () async {
+    final result = await openStreamPlayRequest(StreamPlayRequest(lifecycle: StreamOpenLifecycle(),
+        rules: [source('toast')], work: fixtureWork(), episode: fixtureEpisode,
+        httpClient: FakeRuleHttpClient(respond), open: (_) async => false));
+    for (final failure in [StreamOpenShardFailure.probeTimeout, StreamOpenShardFailure.probeTransport]) {
+      final message = StreamSessionBinding.failureMessage(StreamOpenResult(
+          outcome: StreamOpenOutcome.failed, stats: result.stats, shardFailures: {failure},
+          failureHint: 'private:iframe:2'));
+      expect(message, contains('2'));
+      expect(message, isNot(contains('private')));
+    }
+  });
+  for (final mode in ['plain', 'mixed', 'range', 'siblings', 'variant']) {
+    test('P0-04 P1-08 scoped HTTP $mode', () async {
+      final old = VelaNetworkSettingsStore.instance;
+      VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false,
+          initial: const VelaNetworkSettings(streamRuleProxyMode: StreamRuleProxyMode.direct));
+      addTearDown(() {
+        StreamRuleRoute.clear();
+        VelaNetworkSettingsStore.instance = old;
+      });
+      final route = StreamRuleRoute(source('fixture'));
+      final base = route.rule.baseUri!;
+      final proxy = await route.resolve();
+      final scope = route.scope(proxy);
+      expect(StreamRuleRoute.jar.store(scope, verifiedUri: base, cookies: [
+        StreamSessionCookie(name: 'pass', value: 'fixture', domain: base.host,
+            path: '/', secure: true, httpOnly: true),
+      ], userAgent: 'verified-browser'), isTrue);
+      route.verifiedWith(proxy);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final seen = <String, String?>{};
+      server.listen((request) async {
+        final path = request.uri.path;
+        seen[path] = request.headers.value('cookie');
+        final out = request.response;
+        if (path == '/master.m3u8' && mode == 'variant') {
+          out.headers.set('content-type', 'application/vnd.apple.mpegurl');
+          out.write('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nhttps://other.example.test/media.m3u8\n');
+        } else if (path.endsWith('.m3u8')) {
+          out.headers.set('content-type', 'application/vnd.apple.mpegurl');
+          out.write('#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttps://other.example.test/b.ts\n'
+              '#EXTINF:1,\n${base.origin}/a.ts\n#EXT-X-ENDLIST\n');
+        } else if (path.endsWith('.ts')) {
+          out.headers.set('content-type', 'video/mp2t');
+          out.add([71,1,2,3]);
+        } else {
+          out.statusCode = mode == 'range' ? 503 : 200;
+          out.headers.set('content-type', mode == 'mixed' ? 'TeXt/HtMl' : 'text/plain');
+          out.write('<form id="challenge-form">verify you are human</form>');
+        }
+        await out.close();
+      });
+      final transport = StreamTransport(allowedHosts: const {},
+          addressPolicy: const StreamAddressPolicy.desktop().forRule(route),
+          hostPolicy: StreamTransportHostPolicy.publicHttpsMediaOnly,
+          minimumRequestInterval: Duration.zero,
+          resolveHostForTesting: (_) async => [InternetAddress('11.12.13.14')]);
+      addTearDown(transport.close);
+      Future<T> local<T>(Future<T> Function() run) =>
+          HttpOverrides.runWithHttpOverrides(run, _LocalDial(server.port));
+      if (mode == 'siblings' || mode == 'variant') {
+        final lease = await local(() => StreamMediaLease.start(transport: transport,
+            sourceUri: base.resolve('/master.m3u8'), prefetchInitialSegments: false));
+        addTearDown(lease.release);
+        Future<List<Uri>> urls(Uri uri) async => utf8.decode((await getLocal(uri)).body)
+            .split('\n').where((l) => l.startsWith('http')).map(Uri.parse).toList();
+        var list = await urls(lease.manifestUri);
+        if (mode == 'variant') list = await urls(list.single);
+        expect(list, hasLength(2));
+        for (final uri in list) {
+          expect((await getLocal(uri)).body, [71,1,2,3]);
+        }
+        expect(seen['/b.ts'], isNull);
+        expect(seen['/a.ts'], mode == 'variant' ? null : 'pass=fixture');
+      } else {
+        final uri = base.resolve('/challenge');
+        if (mode == 'range') {
+          expect((await local(() => transport.openRange(uri, start: 0, end: 3))).statusCode, 503);
+        } else {
+          expect((await local(() => transport.get(uri))).ok, isTrue);
+        }
+        expect(seen['/challenge'], 'pass=fixture');
+        expect(StreamRuleRoute.jar.headersFor(scope, base), isEmpty);
+      }
+    });
+  }
+
+
 
   test('non-success HTTP keeps trusted challenge evidence and discards other headers', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4,0);

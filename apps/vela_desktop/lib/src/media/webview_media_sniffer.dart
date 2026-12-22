@@ -171,6 +171,7 @@ final class WebViewSniffRequest {
     this.timeoutMs = 30000,
     this.verificationTimeoutMs,
     this.activeTimeoutMs,
+    this.verificationWindowMs,
     this.useLegacyParser = false,
     this.adBlocker = true,
     this.fastStart = false,
@@ -184,6 +185,7 @@ final class WebViewSniffRequest {
   final int timeoutMs;
   final int? verificationTimeoutMs;
   final int? activeTimeoutMs;
+  final int? verificationWindowMs;
   final bool useLegacyParser;
   final bool adBlocker;
   final bool fastStart;
@@ -204,6 +206,7 @@ final class WebViewSniffRequest {
     'excludedUrls': excludedUrls.take(32).toList(),
     'initialTimeoutMs': _initialTimeoutMs,
     if (activeTimeoutMs != null) 'activeTimeoutMs': activeTimeoutMs,
+    if (verificationWindowMs != null) 'verificationWindowMs': verificationWindowMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,
@@ -274,6 +277,7 @@ final class WebViewPageRequest {
     this.adBlocker = true,
     this.verificationTimeoutMs,
     this.activeTimeoutMs,
+    this.verificationWindowMs,
     this.interactiveChallengeAllowed = true,
   });
 
@@ -284,6 +288,7 @@ final class WebViewPageRequest {
   final bool adBlocker;
   final int? verificationTimeoutMs;
   final int? activeTimeoutMs;
+  final int? verificationWindowMs;
   final bool interactiveChallengeAllowed;
 
   Map<String, Object?> toChannelArguments() => <String, Object?>{
@@ -295,6 +300,7 @@ final class WebViewPageRequest {
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
     'initialTimeoutMs': verificationTimeoutMs != null && timeoutMs >= 3000 ? timeoutMs - 1500 : timeoutMs,
     if (activeTimeoutMs != null) 'activeTimeoutMs': activeTimeoutMs,
+    if (verificationWindowMs != null) 'verificationWindowMs': verificationWindowMs,
     if (verificationTimeoutMs != null)
       'verificationTimeoutMs': verificationTimeoutMs,
     'captureHtml': true,
@@ -398,7 +404,9 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
   @override
   int get maxConcurrentSessions => 2;
 
+  String get channelName => _channel.name;
   (BinaryMessenger, String) get hostKey => (_channel.binaryMessenger, _channel.name);
+  final _preparing = <String, StreamRequestCancellation>{};
   final _drains = <String, Completer<void>>{};
   final _manual = <String, void Function()>{};
 
@@ -461,22 +469,31 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
     });
     if (routes.containsKey(id)) return const {'errorCode': 'busy'};
     routes[id] = this;
+    final preparation = _preparing[id] = StreamRequestCancellation();
     final drained = _drains[id] = Completer<void>();
     Future<Object?> invoke() async {
       try {
-        return await _channel.invokeMethod<Object?>(method, args);
+        return await runZoned(() => _channel.invokeMethod<Object?>(method, args),
+            zoneValues: {StreamRequestCancellation: preparation});
       } finally {
         if (identical(routes[id], this)) routes.remove(id);
         if (routes.isEmpty && identical(_routes[key], routes)) {
           _routes.remove(key);
           _channel.setMethodCallHandler(null);
         }
+        _preparing.remove(id);
         _drains.remove(id);
         drained.complete();
       }
     }
 
     final timeout = Duration(milliseconds: args['timeoutMs']! as int);
+    final ms = timeout.inMilliseconds;
+    if (args['mode'] != 'manual_verify' && args['activeTimeoutMs'] == null && ms > 10) {
+      final reserve = (ms ~/ 5).clamp(1, 250).clamp(1, ms - 10);
+      args['activeTimeoutMs'] = (args['initialTimeoutMs'] as int? ?? ms).clamp(10, ms - reserve);
+      args['verificationTimeoutMs'] = (args['verificationTimeoutMs'] as int? ?? ms).clamp(10, ms - reserve);
+    }
     final result = await invoke().timeout(timeout, onTimeout: () {
       unawaited(cancelSession(id));
       return const {'errorCode': 'timeout'};
@@ -889,6 +906,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
     if (!_validSessionId(sessionId)) return;
     final owner = _routes[hostKey]?[sessionId];
     if (!identical(owner, this)) return;
+    _preparing[sessionId]?.cancel();
     _manual[sessionId]?.call();
     try {
       await _channel.invokeMethod<Object?>('cancelSession', <String, Object?>{

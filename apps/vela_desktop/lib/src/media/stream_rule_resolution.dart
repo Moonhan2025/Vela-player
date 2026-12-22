@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/services.dart';
 
@@ -36,13 +38,17 @@ export 'stream_rules/resolution/webview_bridge.dart'
 // Keep the same host, slot pool, cancellation protocol and validated WebView
 // arguments. The original channel derives its proxy from global settings.
 MethodChannelWebViewSniffer routedStreamBrowser(MethodChannelWebViewSniffer host) {
-  final (messenger, name) = host.hostKey;
-  return MethodChannelWebViewSniffer(channel: _RuleChannel(name, messenger));
+  return MethodChannelWebViewSniffer(channel: _RuleChannel(host));
 }
 
 final class _RuleChannel extends MethodChannel {
-  _RuleChannel(String name, BinaryMessenger messenger)
-      : super(name, const StandardMethodCodec(), messenger);
+  _RuleChannel(this.host) : super(host.channelName);
+
+  final MethodChannelWebViewSniffer host;
+
+  // Pure HTTP sessions never touch the Flutter platform binding.
+  @override
+  BinaryMessenger get binaryMessenger => host.hostKey.$1;
 
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
@@ -51,7 +57,15 @@ final class _RuleChannel extends MethodChannel {
       final policy = Zone.current[StreamAddressPolicy] as StreamAddressPolicy?;
       final route = policy?.ruleRoute;
       if (route != null) {
-        final exit = await route.resolve();
+        final cancellation = Zone.current[StreamRequestCancellation] as StreamRequestCancellation?;
+        final elapsed = Stopwatch()..start();
+        final exit = await Future.any([
+          route.resolve(),
+          if (cancellation != null) cancellation.whenCancelled.then((_) => null),
+        ]);
+        if (exit == null || cancellation?.isCancelled == true) {
+          throw PlatformException(code: 'cancelled');
+        }
         final target = Uri.parse(arguments['url'] as String);
         final direct = exit.findProxyString(target) == 'DIRECT';
         final proxy = exit.proxyUri;
@@ -60,6 +74,16 @@ final class _RuleChannel extends MethodChannel {
           throw PlatformException(code: 'invalid_proxy');
         }
         arguments = Map<String, Object?>.of(arguments)..remove('proxyUrl');
+        arguments['browserScope'] = sha256.convert(utf8.encode(jsonEncode([
+          route.id, route.digest, route.revision, exit.source.name,
+          exit.diagnosticMode.name, proxy?.origin, exit.bypassHosts, direct,
+        ]))).toString();
+        final active = arguments['activeTimeoutMs'] as int?;
+        if (active != null) {
+          final remaining = active - elapsed.elapsedMilliseconds;
+          if (remaining < 10) throw PlatformException(code: 'timeout');
+          arguments['activeTimeoutMs'] = remaining;
+        }
         arguments['proxyMode'] = direct ? 'direct' : 'custom';
         if (!direct) arguments['proxyUrl'] = proxy!.origin;
       }

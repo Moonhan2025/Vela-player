@@ -1073,54 +1073,19 @@ Map<String, Map<String, DateTime>> _decodeRecent(Object? raw) {
   return _normalizeRecent(result);
 }
 
-bool _containsUnsafeContent(
-  Object? value, {
-  bool headerContext = false,
-  bool antiCrawlerConfig = false,
-}) {
-  if (value is String) {
-    if (StreamRuleSafety.containsSecretValue(
-          value,
-          headerContext: headerContext,
-        ) ||
-        StreamRuleSafety.containsDangerousValue(value)) {
-      return true;
-    }
-    return false;
+bool _containsUnsafeContent(Object? value) {
+  if (StreamRuleSafety.rejectionCode(value, snapshot: true) != null) return true;
+  bool invalidHeaders(Object? node) {
+    if (node is List) return node.any(invalidHeaders);
+    if (node is! Map) return false;
+    return node.entries.any((entry) {
+      final key = (entry.key as String).toLowerCase();
+      return ((key == 'headers' || key == 'header') &&
+              !_isSafeDeclarativeHeaderMap(entry.value)) ||
+          invalidHeaders(entry.value);
+    });
   }
-  if (value is List) {
-    return value.any(
-      (item) => _containsUnsafeContent(
-        item,
-        headerContext: headerContext,
-        antiCrawlerConfig: antiCrawlerConfig,
-      ),
-    );
-  }
-  if (value is Map) {
-    for (final entry in value.entries) {
-      final key = entry.key;
-      if (key is! String) return true;
-      final lower = key.toLowerCase();
-      final isHeaderMap = lower == 'headers' || lower == 'header';
-      if (isHeaderMap && !_isSafeDeclarativeHeaderMap(entry.value)) return true;
-      if (StreamRuleSafety.isSensitiveKey(key)) return true;
-      final allowAntiCrawler = antiCrawlerConfig &&
-          StreamRuleSafety.isAntiCrawlerDeclarativeKey(key);
-      if (StreamRuleSafety.isDangerousKey(key) && !allowAntiCrawler) {
-        return true;
-      }
-      if (_containsUnsafeContent(
-        entry.value,
-        headerContext: headerContext || isHeaderMap,
-        antiCrawlerConfig: lower == 'anticrawlerconfig',
-      )) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return false;
+  return invalidHeaders(value);
 }
 
 const Set<String> _safeDeclarativeHeaderNames = <String>{

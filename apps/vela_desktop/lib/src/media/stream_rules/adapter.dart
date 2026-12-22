@@ -233,6 +233,23 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     ]);
   }
 
+  // Menu IDs and cached selections address upstream ordinals. Gaps are
+  // invisible to the menu but keep every list consumer on the same index.
+  static List<StreamRuleChapterRoad> indexedRoads(List<StreamRuleChapterRoad> roads) {
+    final result = <StreamRuleChapterRoad>[];
+    for (final road in roads) {
+      if (road.index < result.length || road.index >= const StreamRuleAdapter().maxChapters) {
+        throw const StreamRuleFormatException('invalid_selection');
+      }
+      while (result.length < road.index) {
+        result.add(StreamRuleChapterRoad(index: result.length, number: result.length + 1,
+            name: '', episodes: const []));
+      }
+      result.add(road);
+    }
+    return List.unmodifiable(result);
+  }
+
   List<StreamRuleChapterRoad> parseChapterRoadsResponse(
     CompiledStreamRule rule,
     StreamRuleTransportResponse response, {

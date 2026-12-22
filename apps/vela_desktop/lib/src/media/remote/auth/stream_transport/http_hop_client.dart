@@ -495,6 +495,23 @@ final class HttpHopClient {
     });
   }
 
+  static bool textual(HttpClientResponse response) {
+    final type = response.headers['content-type']?.firstOrNull?.toLowerCase() ?? '';
+    return type.startsWith('text/') || type.contains('json') || type.contains('xml');
+  }
+
+  static Future<String> readEvidence(HttpClientResponse response,
+      RequestContext context, Duration timeout) async {
+    const limit = 65536;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.timeout(timeout)) {
+      if (context.cancelled || context.aborted) throw const Cancelled();
+      bytes.add(chunk.take(limit - bytes.length).toList());
+      if (bytes.length >= limit) break;
+    }
+    return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+  }
+
   Future<HopResult> sendHop({
     Future<void Function(int, Map<String,String>, String)> Function(HttpClientRequest)? inject,
     required String method,
@@ -507,6 +524,7 @@ final class HttpHopClient {
     required Duration requestTimeout,
     required RangeRequest? range,
     required bool allowShorterRange,
+    bool hostPolicyIsRuleRequest = false,
   }) async {
     var reusable = false;
     final client = createHopClient(
@@ -549,16 +567,8 @@ final class HttpHopClient {
         // Only the classification leaves the hop. Bound decompressed error
         // evidence independently of the normal page/playlist allowance.
         var body = '';
-        if (range == null && (response.headers['content-type']?.firstOrNull ?? '')
-            .toLowerCase().contains('text/')) {
-          final limit = maxBytes.clamp(0, 65536);
-          final bytes = BytesBuilder(copy: false);
-          await for (final chunk in response.timeout(requestTimeout)) {
-            if (context.cancelled || context.aborted) throw const Cancelled();
-            bytes.add(chunk.take(limit - bytes.length).toList());
-            if (bytes.length >= limit) break;
-          }
-          body = utf8.decode(bytes.takeBytes(), allowMalformed: true);
+        if (textual(response)) {
+          body = await readEvidence(response, context, requestTimeout);
           observe?.call(status, evidence, body);
         } else {
           await response.listen(null).cancel();
@@ -615,9 +625,11 @@ final class HttpHopClient {
       response.headers.forEach((name, values) {
         responseHeaders[name.toLowerCase()] = values.join(', ');
       });
-      if (observe != null && range == null && bytes.length <= 1024 * 1024 &&
-          (responseHeaders['content-type'] ?? '').contains('html')) {
-        observe(status, responseHeaders, utf8.decode(bytes, allowMalformed: true));
+      // Use the same bounded response and charset decoder as the rule client.
+      if (observe != null && (textual(response) ||
+          (range == null && hostPolicyIsRuleRequest))) {
+        observe(status, responseHeaders, StreamFetchResponse(statusCode: status,
+            headers: responseHeaders, bodyBytes: bytes, uri: uri).text);
       }
       reusable = true;
       return HopResult.success(

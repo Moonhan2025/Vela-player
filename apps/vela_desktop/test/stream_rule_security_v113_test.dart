@@ -3,7 +3,42 @@ import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'stream_k1_v112_test.dart' show rule, imported;
 import 'package:vela_desktop/src/media/stream_rule_import.dart';
 
+import 'package:vela_desktop/src/storage/stream_repository/validation.dart';
+
 void main() {
+  final secret = throwsA(isA<StreamStorageRejected>().having((e) => e.code, 'code', 'secret_field'));
+  for (final field in ['name', 'author', 'description']) {
+    test('P0-01 reject cookie assignments in $field', () {
+      for (final value in ['Set-Cookie: fixture=x; Secure', 'Cookie: fixture=x',
+          'cf_clearance=sentinel', '__cf_bm=sentinel']) {
+        final entry = imported({...rule(), field: value});
+        expect(entry.rule, isNull);
+        expect(entry.diagnostics.first.code, 'secret_field');
+        expect(entry.toJson().toString(), isNot(contains(value)));
+        expect(() => streamValidatedTemplate({field: value}), secret);
+      }
+      streamValidatedTemplate({field: 'Cookie Bearer password'});
+    });
+  }
+  test('P0-02 storage checks keys before container types', () {
+    for (final bad in [
+      {'js': <String, Object?>{}}, {'customJS': <Object?>[]}, {'j_s': <String, Object?>{}}, {'Js': null}, {'JS': false},
+      {'antiCrawlerConfig': {'captchaScript': <String, Object?>{}}},
+      {'nested': [{'customJS': <Object?>[]}]},
+    ]) {
+      expect(() => streamValidatedTemplate({'rule': bad}), throwsA(
+          isA<StreamStorageRejected>().having((e) => e.code, 'code', 'dangerous_field')));
+    }
+    streamValidatedTemplate({'rule': {'antiCrawlerConfig': {'captchaScript': ''}}});
+  });
+  test('P1-09 contextual fields survive storage', () {
+    final safe = imported({...rule({'url': '/p', 'urlPath': 'u', 'tokenPath': r'$.token'}),
+        'auth': {'enabled': false}});
+    expect(safe.compiled, isNotNull);
+    final doc = streamValidatedTemplate(safe.rule!.toJson());
+    expect(const StreamRuleImporter().importPersisted(doc).persistedRules, hasLength(1));
+    expect(() => streamValidatedTemplate({'tokenPath': r'$.token'}), secret);
+  });
   test('only inert auth and known selector positions are accepted', () {
     for (final auth in [null, {'enabled': false}]) {
       expect(imported({...rule(), 'auth': auth}).compiled, isNotNull);

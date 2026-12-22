@@ -3,8 +3,20 @@ import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'stream_k1_v112_test.dart' show rule, imported;
 import 'package:vela_desktop/src/media/stream_rules/selectors.dart';
 import 'package:vela_desktop/src/media/stream_rules/dom.dart';
+import 'package:vela_desktop/src/media/stream_rules/xpath_parser.dart' show SelectorSyntaxException;
 
 void main() {
+  test('P1-11 combined XPath recursion', () {
+    for (final path in ["${'-' * 20}(${'-' * 20}1)", "${'number(' * 20}${'-' * 20}1${')' * 20}"]) {
+      expect(() => parseFieldPlan(path, StreamRuleResponseFormat.xpath), throwsA(isA<SelectorSyntaxException>()));
+    }
+    parseFieldPlan("${'-' * 15}(${'-' * 16}1)", StreamRuleResponseFormat.xpath);
+  });
+  test('P2-01 translate charges UTF-16 expansion', () {
+    final root = DomNode.document()..addChild(DomNode.element('a', {})..addChild(DomNode.text('a' * 60000)));
+    expect(() => ExtractionDocument.dom(root).selectRootValue(
+        parseFieldPlan("translate(//a,'a','😀')", StreamRuleResponseFormat.xpath)), throwsFormatException);
+  });
   final data = {'rows': [{'id': 1, 'k': 'v'}, {'id': 2}, {'id': 3}]};
   plan(String path) => parseFieldPlan(path, StreamRuleResponseFormat.api);
   test('global bounded paths, negative offsets, slices and literal equality', () {

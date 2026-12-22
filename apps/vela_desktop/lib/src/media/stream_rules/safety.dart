@@ -29,6 +29,10 @@ abstract final class StreamRuleSafety {
     r'(?:^|[?&;\s])(?:session(?:id)?|token|auth|password|secret|sid|csrftoken|api[_-]?key|cookie|authorization)\s*[:=]\s*\S',
     caseSensitive: false,
   );
+  static final RegExp _cookieAssignment = RegExp(
+    r'''\b(?:(?:set-)?cookie["']?\s*:|(?:cf_clearance|__cf_bm|__cfduid|phpsessid|jsessionid|session_?id|sid|csrftoken)["']?\s*[:=])\s*\S''',
+    caseSensitive: false,
+  );
   static final RegExp _credentialAssignment = RegExp(
     r'''["'](?:authorization|cookie|password|passwd|secret|client[_-]?secret|access[_-]?token|token|api[_-]?key)["']\s*:\s*["']?[^"'\s,}]''',
     caseSensitive: false,
@@ -167,6 +171,7 @@ abstract final class StreamRuleSafety {
     bool credentials = false,
     bool selectors = false,
     bool envelope = false,
+    bool snapshot = false,
   }) {
     String? result;
     var nodes = 0;
@@ -176,7 +181,7 @@ abstract final class StreamRuleSafety {
     }
 
     void visit(Object? value, int depth, String parent,
-        {bool header = false, bool credentials = false, bool selectors = false}) {
+        {bool header = false, bool credentials = false, bool selectors = false, bool inPayload = false}) {
       if (depth > 40) throw const StreamRuleFormatException('dangerous_field');
       if (++nodes > 10000) {
         throw const StreamRuleFormatException('payload_too_large');
@@ -190,7 +195,7 @@ abstract final class StreamRuleSafety {
         }
       } else if (value is List) {
         for (final item in value) {
-          visit(item, depth + 1, '', header: header, credentials: credentials);
+          visit(item, depth + 1, '', header: header, credentials: credentials, inPayload: inPayload);
         }
       } else if (value is Map) {
         for (final entry in value.entries) {
@@ -222,8 +227,13 @@ abstract final class StreamRuleSafety {
             }
           }
           final lower = key.toLowerCase();
-          final childDepth = depth == -1 ? (key == 'rule' ? 0 : 1) : depth + 1;
+          final isPayload = snapshot && key == 'rule' && !header && !credentials &&
+              (parent.isEmpty && depth == 0 ||
+                  (parent == 'document' || parent == 'rule') &&
+                  value['schema'] == 'vela.stream_rule.v1') && !inPayload;
+          final childDepth = isPayload ? 0 : depth == -1 ? (key == 'rule' ? 0 : 1) : depth + 1;
           visit(child, childDepth, key,
+              inPayload: inPayload || isPayload,
               header: header || lower == 'headers' || lower == 'header',
               credentials: credentials || const {
                 'auth', 'login', 'credentials', 'body', 'data', 'query',
@@ -423,6 +433,7 @@ abstract final class StreamRuleSafety {
   );
 
   static bool containsSecretValue(String value, {bool headerContext = false, bool displayField = false}) {
+    if (_cookieAssignment.hasMatch(value)) return true;
     if (displayField && !headerContext && _authTerms.hasMatch(value)) return false;
     if (value.contains('%')) {
       // Match escaped ASCII keys even when the rest contains a literal percent.
@@ -434,7 +445,7 @@ abstract final class StreamRuleSafety {
   }
 
   static bool _matchesSecret(String value) {
-    if (_privateKey.hasMatch(value) ||
+    if (_cookieAssignment.hasMatch(value) || _privateKey.hasMatch(value) ||
         _credentialAssignment.hasMatch(value) ||
         _jwt.hasMatch(value) ||
         _userInfoUrl.hasMatch(value) ||

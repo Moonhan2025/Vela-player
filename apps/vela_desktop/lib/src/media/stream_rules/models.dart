@@ -142,7 +142,7 @@ final class CompiledStreamRule {
       s = s.nextPlayStage
     ) {
       final authority = RegExp(
-        r'^(?:https?:)?//([^/?#]+)',
+        r'^(?:https:)?//([^/?#]+)',
         caseSensitive: false,
       ).firstMatch(s.urlTemplate)?.group(1);
       if (authority == null ||

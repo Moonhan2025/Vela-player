@@ -415,12 +415,13 @@ final class _ResolutionRun {
         return _emptyDirectory(invalidResponse,StreamRuleResolutionStatus.noChapters);
       }
     }
+    final selectedRoad = roads.where((r) => r.index == chapterSelection.roadIndex).firstOrNull;
     if (chapterSelection.roadIndex < 0 ||
         chapterSelection.episodeIndex < 0 ||
-        chapterSelection.roadIndex >= roads.length) {
+        selectedRoad == null) {
       return _failure(StreamRuleResolutionStatus.invalidSelection);
     }
-    final road = roads[chapterSelection.roadIndex];
+    final road = selectedRoad;
     if (chapterSelection.episodeIndex >= road.episodes.length) {
       return _failure(StreamRuleResolutionStatus.invalidSelection);
     }
@@ -458,7 +459,8 @@ final class _ResolutionRun {
       final pageFromChapterUrl =
           layout == null ||
           layout == StreamRuleChapterLayout.itemList ||
-          layout == StreamRuleChapterLayout.xpathRoads;
+          layout == StreamRuleChapterLayout.xpathRoads ||
+          chapterStage?.chapterConfig?.episodeUrlTemplate != null;
       if (!pageFromChapterUrl || chapter.url == null) {
         return _failure(StreamRuleResolutionStatus.invalidRule);
       }
@@ -883,7 +885,8 @@ final class _ResolutionRun {
       );
     }
     final host = uri.host.toLowerCase();
-    final hosts = request.stage == StreamRuleStageKind.play ? _apiHosts : resolver._approvedHosts;
+    final hosts = request.stage == StreamRuleStageKind.play && scheme == 'https'
+        ? _apiHosts : resolver._approvedHosts;
     if (host.endsWith('.') || !hosts.contains(host)) {
       return resolutionFailure(
         StreamRuleResolutionStatus.transportFailure,
@@ -972,7 +975,7 @@ final class _ResolutionRun {
               uri.userInfo.isNotEmpty ||
               !{'http', 'https'}.contains(uri.scheme) ||
               !(resolver._approvedHosts.contains(uri.host.toLowerCase()) ||
-                uri.host == requested.host && _apiHosts.contains(uri.host)))) {
+                uri.origin == requested.origin && _apiHosts.contains(uri.host)))) {
         return _FetchOutcome._(
           failure: resolutionFailure(
             StreamRuleResolutionStatus.unsafeMedia,

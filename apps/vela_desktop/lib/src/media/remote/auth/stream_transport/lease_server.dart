@@ -242,7 +242,7 @@ extension _LeaseServer on StreamMediaLease {
         resourceUri: upstream,
       );
       final range = resource.range;
-      final resultFuture = range != null
+      final resultFuture = StreamTransport.withMediaScope(() => range != null
           ? _transport!.getRange(
               upstream,
               start: range.start,
@@ -265,7 +265,7 @@ extension _LeaseServer on StreamMediaLease {
               headers: resourceHeaders,
               maxBytes: _maxResourceBytes,
               cancellation: sharedToken,
-            );
+            ), stripped: (_) => resource.stripped);
       result = await resultFuture.timeout(
         _timeout,
         onTimeout: () {

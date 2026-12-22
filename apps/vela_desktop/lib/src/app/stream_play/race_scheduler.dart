@@ -537,7 +537,7 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
       diagnosticCode != null &&
       diagnosticCode.startsWith('webview_timeout:iframe:')) {
     final depth = int.tryParse(diagnosticCode.substring('webview_timeout:iframe:'.length));
-    if (depth != null && depth > 0) {
+    if (depth != null && depth >= 0 && depth <= 3) {
       return '嗅探超时（已跟进 $depth 层嵌套页）';
     }
   }

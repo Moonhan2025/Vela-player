@@ -75,6 +75,10 @@ Map<String, Object?> _streamNormalizeJsonMap(
   Map<String, Object?> raw, {
   required bool template,
 }) {
+  if (template) {
+    final code = StreamRuleSafety.rejectionCode(raw, snapshot: true);
+    if (code != null) throw StreamStorageRejected(code, '规则内容未通过安全检查');
+  }
   var nodes = 0;
   Object? clone(Object? value, int depth, {bool antiCrawlerConfig = false}) {
     if (depth > 32) {
@@ -121,15 +125,10 @@ Map<String, Object?> _streamNormalizeJsonMap(
         final allowAntiCrawler =
             antiCrawlerConfig &&
             _streamAntiCrawlerDeclarativeKeys.contains(joinedKey);
-        if (template && entry.value is! Map && entry.value is! List && !(antiCrawlerConfig && key == 'captchaScript' && entry.value == '')) {
-          final disposition = StreamRuleSafety.classifyRuleField(key, entry.value,
-              headerContext: false, credentialContext: false, selectorContext: false);
-          if (disposition == RuleFieldDisposition.dangerous) {
-            throw const StreamStorageRejected('dangerous_field', '规则包含危险字段，已拒绝保存');
-          }
-          if (disposition == RuleFieldDisposition.secret) {
-            throw const StreamStorageRejected('secret_field', '规则包含敏感参数，已拒绝保存');
-          }
+        if (StreamRuleSafety.isScriptKey(key) ||
+            joinedKey == 'captchascript' &&
+                !(antiCrawlerConfig && key == 'captchaScript' && entry.value == '')) {
+          throw const StreamStorageRejected('dangerous_field', '存储内容包含危险字段，已拒绝保存');
         }
         _streamRejectUnsafeKey(
           key,
@@ -140,7 +139,7 @@ Map<String, Object?> _streamNormalizeJsonMap(
         result[key] = clone(
           entry.value,
           depth + 1,
-          antiCrawlerConfig: joinedKey == 'anticrawlerconfig',
+          antiCrawlerConfig: key == 'antiCrawlerConfig' && (template || depth == 0),
         );
       }
       return Map<String, Object?>.unmodifiable(result);
@@ -296,7 +295,9 @@ void _streamRejectUnsafeKey(
   if (_streamHeaderKeys.contains(joined) && !allowSafeHeaders) {
     throw const StreamStorageRejected('header_not_allowed', '不保存请求头');
   }
-  if (_streamIsSensitiveKey(tokens)) {
+  // Only the path-aware pass above can authorize these declarative fields.
+  final classified = template && const {'auth', 'tokenPath', 'signatureField'}.contains(key);
+  if (!classified && _streamIsSensitiveKey(tokens)) {
     throw StreamStorageRejected(
       'secret_field',
       template ? '规则包含敏感参数，已拒绝保存' : '存储内容包含敏感字段，已拒绝保存',
@@ -372,6 +373,9 @@ void _streamRejectUnsafeString(String value, {required bool template}) {
       'sensitive_url',
       template ? '规则包含敏感参数，已拒绝保存' : '不保存临时地址或敏感参数',
     );
+  }
+  if (!template && StreamRuleSafety.containsSecretValue(value)) {
+    throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
   }
   if (_streamDangerousValue.hasMatch(value)) {
     throw const StreamStorageRejected('dangerous_value', '存储内容包含危险内容，已拒绝保存');

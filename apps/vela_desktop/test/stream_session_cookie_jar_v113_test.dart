@@ -38,6 +38,15 @@ void main() {
     expect(save(cookie(url.host)), isTrue);
   });
 
+  test('P1-07 conservative parent suffixes', () {
+    for (final parent in ['k12.ca.us', 'unknown.multi.test', 'example.co.uk']) {
+      final base = Uri.https('www.$parent', '/play');
+      final key = (ruleId: 'r', ruleRevision: 'a', origin: base.origin, routeKey: 'x', networkRevision: 1);
+      expect(jar.store(key, verifiedUri: base, cookies: [cookie('.$parent')], userAgent: 'agent'),
+          parent == 'example.co.uk');
+    }
+  });
+
   test('reject ambiguous, unrelated and public suffix domains', () {
     for (final domain in ['.com', '.co.uk', '.com.cn', '.com.hk', '.com.tw', '.ne.jp',
         '.co.jp', '.org.cn', '.net.cn', '.github.io', '.example.com.', '..example.com', 'sibling.example.com']) {

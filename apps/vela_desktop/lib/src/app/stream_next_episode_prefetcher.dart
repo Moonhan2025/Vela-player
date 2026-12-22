@@ -31,7 +31,7 @@ Future<StreamRuleResolutionResult> resolveStreamSelection(
   return StreamRuleResolver(
     detailProbe: detailProbe,
     adapter: const StreamRuleAdapter(preferDirectMedia: true),
-    transport: request.httpClient ?? StreamTransportRuleHttpClient(source.session.transport),
+    transport: source.session.playClient,
     approvedHosts: source.approvedHosts,
     requestTimeout: request.budgetConfig.staticPageBudget(
       request.httpRequestTimeout, (detailProbe || browser != null) && match.rule.requiresWebview,
@@ -78,7 +78,25 @@ final class StreamNextEpisodePrefetcher {
   bool _refreshRequested = false;
   DateTime? _retryAfter;
 
+  Object? _detailOwner;
+
+  // Reserve ownership before directory I/O. Playback invalidates even a
+  // reservation whose directory result has not arrived yet.
+  Object beginDetail() {
+    final owner = Object();
+    if (_next == null || _detailProbe) {
+      cancel();
+      _detailOwner = owner;
+    }
+    return owner;
+  }
+
+  void cancelDetail(Object owner) {
+    if (identical(owner, _detailOwner)) cancel();
+  }
+
   void cancel() {
+    _detailOwner = null;
     _flight?.cancel();
     _flight = null;
     _expiry?.cancel();
@@ -136,8 +154,10 @@ final class StreamNextEpisodePrefetcher {
 
   /// W3 calls this with the already matched top directory for the current
   /// or resume episode. Use one owner per detail page, cancelled on exit.
-  Future<bool> warmCurrent(StreamEpisodeProbeInput request, StreamEpisodeProbeMatch match) async {
-    cancel();
+  Future<bool> warmCurrent(StreamEpisodeProbeInput request, StreamEpisodeProbeMatch match,
+      {Object? owner}) async {
+    final ticket = owner ?? beginDetail();
+    if (!identical(_detailOwner, ticket) || _next != null) return false;
     final selection = match.chapterSelection;
     final ruleId = request.manualRuleId?.trim() ?? '';
     final roadName = request.manualRoadName?.trim().toLowerCase() ?? '';

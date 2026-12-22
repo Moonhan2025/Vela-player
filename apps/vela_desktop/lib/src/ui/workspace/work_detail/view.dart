@@ -337,7 +337,8 @@ class WorkDetailViewState extends WorkChaptersState {
       }
       _stopWarm();
       final token = _warmToken = StreamRequestCancellation();
-      _cancelWarm = prefetcher.cancel;
+      final owner = prefetcher.beginDetail();
+      _cancelWarm = () => prefetcher.cancelDetail(owner);
       final health = StreamSourceHealthStore.desktop;
       if (health.needsLoad) await health.load();
       if (!mounted || token.isCancelled || revision != _revision) return;
@@ -352,7 +353,7 @@ class WorkDetailViewState extends WorkChaptersState {
       ]);
       if (!mounted || token.isCancelled || revision != _revision) return;
       final match = results.map((r) => r.match).nonNulls.firstOrNull;
-      if (match != null) await prefetcher.warmCurrent(probes[match.rule]!, match);
+      if (match != null) await prefetcher.warmCurrent(probes[match.rule]!, match, owner: owner);
     } catch (_) {
       // Background failures never affect visible playback.
     }

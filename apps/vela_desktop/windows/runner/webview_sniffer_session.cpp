@@ -33,6 +33,7 @@ bool IsAdOrTrackerUrl(const std::wstring& uri) {
       L"51.la",
       L"umeng.com",
       L"pagead",
+      L"/analytics/", L"/tracking/", L"/stats/", L"/adverts/",
       L"/ads/", L"/ad/", L"/banner", L"advert",
       L"/preroll", L"/pre-roll", L"/trailer", L"/preview", L"/teaser",
       L"adserver",
@@ -179,7 +180,12 @@ void WebViewSnifferHost::Impl::RequestCompletion(
   payload->slot_generation = session->slot_generation;
   payload->session_id = session->id;
   payload->result = std::move(result);
-  PostPayload(ui, kMsgComplete, payload);
+  if (!PostPayload(ui, kMsgComplete, payload)) {
+    deferred.emplace_back(payload);
+    if (dispatcher && !SetTimer(dispatcher, kDrainTimer, USER_TIMER_MINIMUM, nullptr)) {
+      PostMessageW(dispatcher, WM_TIMER, kDrainTimer, 0);
+    }
+  }
 }
 
 namespace {
@@ -699,7 +705,23 @@ bool WebViewSnifferHost::Impl::TryFailPlayerNavigation(
     BindPlayers(s);
     // DNS may finish before the first DOM sample. Re-evaluate that exact
     // navigation only after the parent's selection and media scan arrive.
-    if (!nav->second.selected_player) {
+    const auto path = AsciiLower(nav->second.uri);
+    const auto scheme = path.find(L"://");
+    if (scheme == std::wstring::npos) return false;
+    auto start = path.find_first_of(L"/?#", scheme + 3);
+    bool explicit_player = false;
+    while (start != std::wstring::npos && path[start] == L'/') {
+      const auto end = path.find_first_of(L"/?#", ++start);
+      const auto segment = path.substr(start, end - start);
+      const auto name = segment.substr(0, segment.find(L'.'));
+      if (name == L"player" || name == L"embed" || name == L"video") {
+        explicit_player = true;
+        break;
+      }
+      start = end;
+    }
+    if (!explicit_player) return false;
+    if (!nav->second.selected_player || !s->loading_frames.empty()) {
       nav->second.failure = error;
       return false;
     }
@@ -1032,8 +1054,14 @@ void WebViewSnifferHost::Impl::OnScriptResult(
         WideToUtf8(values[1]).size() > 1024 || values[1].find_first_of(L"\r\n") != std::wstring::npos ||
         values[1].find(L'\0') != std::wstring::npos ||
         ContainsHardBlockMarker(values[2]) ||
-        ContainsChallengeMarker(values[2], session->document_status, session->challenge_header, false)) {
+        values[2].size() < 2) {
       RequestCompletion(session, ErrorMap("challenge_detected"));
+      return;
+    }
+    if (ContainsChallengeMarker(values[2], session->document_status, session->challenge_header,
+                                values[2].rfind(L"B\n", 0) == 0)) {
+      session->confirming = false;
+      EnableWindow(session->confirm_button, TRUE);
       return;
     }
     session->effective_user_agent = values[1];
@@ -1229,7 +1257,7 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   BindPlayers(session);
   for (auto& pair : session->frame_navigations) {
     auto& nav = pair.second;
-    if (nav.selected_player && nav.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
+    if (session->loading_frames.empty() && nav.selected_player && nav.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
       const auto failure = std::exchange(nav.failure, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
       if (FinishNavigationFailure(session, pair.first, false, failure)) return;
     }
@@ -1292,9 +1320,9 @@ void WebViewSnifferHost::Impl::ConfirmManual(Session* s) {
         return S_OK;
       });
   // Read-only top-level query. No document.cookie, media script or DOM action.
-  constexpr wchar_t query[] = LR"([location.origin, navigator.userAgent,
-    document.title + '\n' + (document.body?.innerText || '').slice(0,4096)])";
-  if (FAILED(s->webview->ExecuteScript(query, done.Get()))) {
+  const std::wstring query = std::wstring(L"[location.origin,navigator.userAgent,") +
+      kChallengeScript + L"]";
+  if (FAILED(s->webview->ExecuteScript(query.c_str(), done.Get()))) {
     RequestCompletion(s, ErrorMap("verification_failed"));
   }
 }

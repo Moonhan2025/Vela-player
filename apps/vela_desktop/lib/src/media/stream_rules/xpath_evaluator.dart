@@ -354,8 +354,11 @@ final class _XPathEvaluator {
             ? source.substring(0, index) : source.substring(index + needle.length);
       case 'translate':
         final input = text(0);
-        final from = text(1).runes;
-        final to = text(2).runes.toList();
+        final source = text(1);
+        final replacement = text(2);
+        budget.consume(source.length + replacement.length);
+        final from = source.runes;
+        final to = replacement.runes.toList();
         final mapping = <int, int?>{};
         var index = 0;
         for (final rune in from) {
@@ -365,7 +368,10 @@ final class _XPathEvaluator {
         final buffer = StringBuffer();
         for (final rune in input.runes) {
           final output = mapping.containsKey(rune) ? mapping[rune] : rune;
-          if (output != null) buffer.writeCharCode(output);
+          if (output != null) {
+            budget.consume(output > 0xffff ? 2 : 1);
+            buffer.writeCharCode(output);
+          }
         }
         return buffer.toString();
       case 'ends-with':

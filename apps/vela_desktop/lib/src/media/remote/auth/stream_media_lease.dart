@@ -56,11 +56,13 @@ final class _LeaseResource {
   _LeaseResource.manifest(this.kind, this.manifestBytes)
     : upstream = null,
       range = null,
+      stripped = false,
       pinned = false,
       contentType = _hlsContentType;
 
   final StreamByteRange? range;
-  _LeaseResource.bytes(this.upstream, {this.range, this.pinned = false})
+  final bool stripped;
+  _LeaseResource.bytes(this.upstream, {this.range, this.pinned = false, required this.stripped})
     : kind = _ResourceKind.remoteBytes,
       manifestBytes = null,
       contentType = null;
@@ -286,19 +288,39 @@ final class StreamMediaLease {
       publicCdn ? _safeMediaHeaders(headers) : _sanitizeCookieHeaders(headers),
     );
     HlsVodLoadResult loaded;
+    final sessionOrigin = transport.ruleRoute?.rule.baseUri?.origin;
+    final restricted = <Uri>{};
+    bool crossOrigin(Uri uri) => sessionOrigin != null && uri.origin != sessionOrigin;
+    bool strip(Uri uri) => crossOrigin(uri) || restricted.contains(uri);
     var headerCacheHit = StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
     // Playback accepts two nested masters. Respect stricter caller limits.
     final hlsLoader =
         loader ??
         HlsVodLoader(transport, limits: const HlsPlaylistLimits(maxDepth: 3));
+    // Record only edges from a crossed master, including A-B-A redirects.
+    // The loader may try a sibling variant after a failed branch.
+    void inherit(Uri uri, Uint8List bytes) {
+      restricted.add(uri);
+      if (!latin1.decode(bytes).contains('#EXT-X-STREAM-INF')) return;
+      try {
+        final parent = HlsPlaylistParser.parse(utf8.decode(bytes), baseUri: uri,
+            allowedHosts: transport.allowedHosts, allowPublicHttps: publicCdn,
+            limits: hlsLoader.limits);
+        restricted.addAll(parent.variants.map((v) => v.uri));
+        restricted.addAll(parent.renditions.map((r) => r.uri).whereType<Uri>());
+      } on FormatException {
+        // The loader reports invalid manifests.
+      }
+    }
+
+    Future<HlsVodLoadResult> load(Uri uri, Map<String, String> headers, [int? index]) =>
+        StreamTransport.withMediaScope(
+          () => hlsLoader.load(uri, headers: headers, variantIndex: index, cancellation: cancellation),
+          stripped: strip, onStrippedManifest: inherit,
+        );
     try {
       Future<HlsVodLoadResult> loadWith(Map<String, String> loadHeaders) =>
-          hlsLoader.load(
-            sourceUri,
-            headers: loadHeaders,
-            variantIndex: variantIndex,
-            cancellation: cancellation,
-          );
+          load(sourceUri, loadHeaders, variantIndex);
       final result = await StreamCdnHeaderPolicyCache.shared.negotiate(
         sourceUri, effectiveHeaders, loadWith,
         (e) {
@@ -443,14 +465,13 @@ final class StreamMediaLease {
 
     Future<HlsPlaylist> loadRenditionPlaylist(Uri uri) async {
       try {
-        final result = await hlsLoader.load(
+        final result = await load(
           uri,
-          headers: headersForResource(
+          headersForResource(
             effectiveHeaders,
             mediaOrigin: sourceUri.origin,
             resourceUri: uri,
           ),
-          cancellation: cancellation,
         );
         final renditionPlaylist = result.playlist;
         if (renditionPlaylist.kind != HlsPlaylistKind.media ||
@@ -583,14 +604,17 @@ final class StreamMediaLease {
           'http://127.0.0.1:$port/$sessionToken/$token';
       String pathOf(String token) => '/$sessionToken/$token';
       final resources = <String, _LeaseResource>{};
-      final tokens = <(Uri, int?, int?), String>{};
+      final tokens = <(Uri, int?, int?, bool), String>{};
+      final mediaStripped = strip(loaded.playlistUri);
       String localUrlForUpstream(
         Uri uri, [
         HlsByteRange? range,
         bool pinned = false,
+        bool inherited = false,
       ]) {
+        final stripped = inherited || crossOrigin(uri);
         final offset = range == null ? null : range.offset ?? 0;
-        final key = (uri, offset, range?.length);
+        final key = (uri, offset, range?.length, stripped);
         final existing = tokens[key];
         if (existing != null) return localUrl(existing);
         if (tokens.length >= maxResources) {
@@ -610,6 +634,7 @@ final class StreamMediaLease {
         resources[pathOf(token)] = _LeaseResource.bytes(
           uri,
           pinned: pinned,
+          stripped: stripped,
           range: range == null
               ? null
               : StreamByteRange(start: offset!, end: offset + range.length - 1),
@@ -619,7 +644,7 @@ final class StreamMediaLease {
 
       final mediaBytes = _buildMediaPlaylist(
         playlist,
-        localUrlForUpstream,
+        (uri, [range, pinned = false]) => localUrlForUpstream(uri, range, pinned, mediaStripped),
         maxPlaylistBytes,
       );
       resources[pathOf(mediaToken)] = _LeaseResource.manifest(
@@ -633,7 +658,8 @@ final class StreamMediaLease {
             .last;
         final renditionBytes = _buildMediaPlaylist(
           entry.value,
-          localUrlForUpstream,
+          (uri, [range, pinned = false]) =>
+              localUrlForUpstream(uri, range, pinned, strip(entry.value.baseUri)),
           maxPlaylistBytes,
         );
         resources[pathOf(token)] = _LeaseResource.manifest(
@@ -665,6 +691,7 @@ final class StreamMediaLease {
               uri,
               range == null ? null : range.offset ?? 0,
               range?.length,
+              mediaStripped || crossOrigin(uri),
             )];
         if (token == null) return;
         final path = pathOf(token);

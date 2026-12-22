@@ -176,6 +176,7 @@ final class StreamRuleRoute {
 final class StreamTransport {
   StreamTransport({
     required Set<String> allowedHosts,
+    this.redirectHosts,
     StreamAddressPolicy addressPolicy = const StreamAddressPolicy.production(),
     this.hostPolicy = StreamTransportHostPolicy.explicitAllowlist,
     this.timeout = const Duration(seconds: 10),
@@ -206,6 +207,7 @@ final class StreamTransport {
     }
   }
 
+  final Set<String>? redirectHosts;
   final StreamRuleRoute? ruleRoute;
   final StreamAddressPolicy _addressPolicy;
   final StreamTransportHostPolicy hostPolicy;
@@ -218,15 +220,29 @@ final class StreamTransport {
   final Duration timeout;
   final int maxResponseBytes;
   bool _closed = false;
-  bool _crossOriginMedia = false;
-
-  bool _stripSession(Uri uri, bool crossed) {
-    if (hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly &&
-        (crossed || uri.origin != ruleRoute?.rule.baseUri?.origin)) {
-      _crossOriginMedia = true;
+  Uri _redirect(Uri current, String location) {
+    final next = _policy.resolveRedirect(current, location);
+    if (redirectHosts != null && current.origin != next.origin &&
+        !redirectHosts!.contains(next.host)) {
+      throw const TransportFailure(StreamFetchStatus.blockedRedirect);
     }
-    return crossed || _crossOriginMedia;
+    return next;
   }
+
+  // The HLS loader and CDN adapter keep their existing request APIs.
+  // Scope inheritance to the async call, never to a reusable transport.
+  static final _mediaScope = Object();
+
+  static Future<T> withMediaScope<T>(
+    Future<T> Function() run, {
+    required bool Function(Uri) stripped,
+    void Function(Uri, Uint8List)? onStrippedManifest,
+  }) => runZoned(run, zoneValues: {
+    _mediaScope: (stripped, onStrippedManifest),
+  });
+
+  static (bool Function(Uri), void Function(Uri, Uint8List)?)? get _scope =>
+      Zone.current[_mediaScope] as (bool Function(Uri), void Function(Uri, Uint8List)?)?;
 
   StreamAddressPolicy get addressPolicy => _addressPolicy;
 
@@ -427,7 +443,7 @@ final class StreamTransport {
       final execution = () async {
         var currentUri = uri;
         var redirects = 0;
-        var crossed = false;
+        var crossed = _scope?.$1(currentUri) ?? false;
         if (!_policy.headersValid(headers)) {
           throw const TransportFailure(StreamFetchStatus.blockedHeader);
         }
@@ -491,12 +507,13 @@ final class StreamTransport {
             }
             request.headers.set(HttpHeaders.rangeHeader, range.headerValue);
             request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-            final observe = await ruleRoute?.inject(request, currentUri, _stripSession(currentUri, crossed));
+            final observe = await ruleRoute?.inject(request, currentUri, crossed);
             final response = await request.close();
-            observe?.call(response.statusCode, {
+            final evidence = {
               for (final key in ['cf-mitigated','x-challenge'])
                 if (response.headers[key] case final values?) key: values.join(','),
-            }, '');
+            };
+            observe?.call(response.statusCode, evidence, '');
             final status = response.statusCode;
             if (redirectStatuses.contains(status)) {
               final location = response.headers.value(
@@ -515,14 +532,18 @@ final class StreamTransport {
               if (location == null || location.trim().isEmpty) {
                 throw const TransportFailure(StreamFetchStatus.protocolError);
               }
-              final next = _policy.resolveRedirect(currentUri, location);
+              final next = _redirect(currentUri, location);
               if (next.origin != currentUri.origin) crossed = true;
               currentUri = next;
               redirects++;
               continue;
             }
             if (status < 200 || status >= 300) {
-              await response.listen(null).cancel();
+              if (observe != null && HttpHopClient.textual(response)) {
+                observe(status, evidence, await HttpHopClient.readEvidence(response, context, effectiveTimeout));
+              } else {
+                await response.listen(null).cancel();
+              }
               _hops.release(client, context);
               activeClient = null;
 
@@ -872,7 +893,7 @@ final class StreamTransport {
   }) async {
     var currentUri = initialUri;
     var redirects = 0;
-    var crossed = false;
+    var crossed = _scope?.$1(currentUri) ?? false;
     if (!_policy.headersValid(headers)) {
       throw const TransportFailure(StreamFetchStatus.blockedHeader);
     }
@@ -921,7 +942,8 @@ final class StreamTransport {
       }
       try {
         final hop = await _hops.sendHop(
-          inject: ruleRoute == null ? null : (request) => ruleRoute!.inject(request, currentUri, _stripSession(currentUri, crossed)),
+          hostPolicyIsRuleRequest: hostPolicy == StreamTransportHostPolicy.explicitAllowlist,
+          inject: ruleRoute == null ? null : (request) => ruleRoute!.inject(request, currentUri, crossed),
           method: method,
           uri: currentUri,
           headers: activeHeaders,
@@ -952,7 +974,7 @@ final class StreamTransport {
           if (location == null || location.trim().isEmpty) {
             throw const TransportFailure(StreamFetchStatus.protocolError);
           }
-          final next = _policy.resolveRedirect(currentUri, location);
+          final next = _redirect(currentUri, location);
           if (method != 'GET' && next.origin != currentUri.origin) {
             throw const TransportFailure(StreamFetchStatus.blockedRedirect);
           }
@@ -963,6 +985,7 @@ final class StreamTransport {
         }
         final statusCode = hop.statusCode;
         if (statusCode >= 200 && statusCode < 300) {
+          if (crossed && hop.bodyBytes != null) _scope?.$2?.call(currentUri, hop.bodyBytes!);
           return StreamFetchResult._(
             status: StreamFetchStatus.ok,
             response: StreamFetchResponse(

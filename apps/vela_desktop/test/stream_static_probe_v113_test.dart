@@ -4,10 +4,12 @@ import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
 import 'package:vela_desktop/src/media/webview_media_sniffer.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart' show LogicalEpisodeKey;
 import 'package:vela_desktop/src/app/stream_open_budget.dart';
 import 'package:vela_desktop/src/app/stream_play_request.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 
+import 'stream_k1_v112_test.dart' as k1;
 import 'stream_startup_speedup_s1_test.dart' show Sniffer;
 import 'stream_f1_v112_test.dart' show respond, source;
 import 'stream_play_request_test.dart' hide main;
@@ -21,6 +23,78 @@ class _Capture extends Sniffer {
 }
 
 void main() {
+  test('P1-10 fixed episode host reaches transport', () async {
+    final rule = fixtureCompile({...fixtureRulePayload(name: 'hosts'), 'chapterMode': 'api',
+      'chapterApiConfig': {
+        'request': {'url': '/episodes'}, 'format': 'nested',
+        'roadsPath': 'roads', 'episodesPath': 'rows', 'episodeNamePath': 'name',
+        'episodeIdPath': 'id', 'episodeUrlTemplate': 'https://play.example.invalid/p/{id}',
+      }});
+    String? redirect;
+    final http = FakeRuleHttpClient((r) => fixtureOk('<video></video>', finalUri: redirect));
+    final input = StreamEpisodeProbeInput(rules: [rule], work: fixtureWork(),
+        episode: fixtureEpisode, httpClient: http);
+    final binding = StreamProbeSource(input, rule);
+    addTearDown(binding.session.closeOwnedOnce);
+    expect(rule.declaredPlayHosts, contains('play.example.invalid'));
+    expect(binding.approvedHosts, isNot(contains('play.example.invalid')));
+    expect(binding.session.transport.allowedHosts, contains('play.example.invalid'));
+    Future<StreamRuleHttpResult> send(StreamRuleStageKind stage) =>
+        binding.session.playClient.send(StreamRuleTransportRequest(
+          stage: stage, format: StreamRuleRequestFormat.xpath, method: 'GET',
+          headers: const {}, uri: Uri.parse('https://play.example.invalid/p/7'),
+        ), cancellation: StreamRequestCancellation());
+    expect((await send(StreamRuleStageKind.play)).ok, isTrue);
+    expect((await send(StreamRuleStageKind.chapter)).status, StreamFetchStatus.hostNotAllowed);
+    expect((await send(StreamRuleStageKind.search)).status, StreamFetchStatus.hostNotAllowed);
+    redirect = 'https://unknown.example.invalid/p/7';
+    expect((await send(StreamRuleStageKind.play)).status, StreamFetchStatus.blockedRedirect);
+  });
+  test('P1-10 follow-up host is playback only', () {
+    final rule = k1.imported(k1.rule({'steps': [
+      {'url': '/lookup', 'extract': {'vid': 'id'}},
+      {'url': 'https://next.example.invalid/movie/{vid}', 'urlPath': 'media'},
+    ]})).compiled!;
+    final binding = StreamProbeSource(StreamEpisodeProbeInput(
+        rules: [rule], work: fixtureWork(), episode: fixtureEpisode), rule);
+    addTearDown(binding.session.closeOwnedOnce);
+    expect(binding.approvedHosts, isNot(contains('next.example.invalid')));
+    expect(binding.session.transport.allowedHosts, contains('next.example.invalid'));
+  });
+  test('P1-12 first and middle empty roads preserve manual B ordinal', () async {
+    final rule = source('slots');
+    final http = FakeRuleHttpClient((r) => r.stage == StreamRuleStageKind.chapter
+        ? fixtureOk(fixtureChapterBody().replaceAll('<div class="road"', '<div class="road"></div><div class="road"'))
+        : respond(r));
+    final input = StreamEpisodeProbeInput(rules: [rule], work: fixtureWork(),
+        episode: fixtureEpisode, httpClient: http, manualRoadIndex: 3);
+    final binding = StreamProbeSource(input, rule);
+    addTearDown(binding.session.closeOwnedOnce);
+    final match = (await StreamEpisodeProbe(input, null).runProbe(binding, StreamRequestCancellation())).match!;
+    final road = match.chapterRoads[match.chapterSelection.roadIndex];
+    expect(road.index, 3);
+    expect(road.episodes.single.url!.path, '/r1/play/2');
+  });
+  test('P1-13 delayed detail cannot displace playback prefetch', () async {
+    final rule = source('owner');
+    final http = FakeRuleHttpClient(respond);
+    final input = StreamEpisodeProbeInput(rules: [rule], work: fixtureWork(),
+        episode: fixtureEpisode, httpClient: http);
+    final binding = StreamProbeSource(input, rule);
+    addTearDown(binding.session.closeOwnedOnce);
+    final match = (await StreamEpisodeProbe(input, null).runProbe(binding, StreamRequestCancellation())).match!;
+    final warm = StreamNextEpisodePrefetcher();
+    addTearDown(warm.dispose);
+    final owner = warm.beginDetail();
+    warm.arm(StreamEpisodeProbeInput(rules: [rule], work: fixtureWork(episode: 2),
+        episode: LogicalEpisodeKey('series-target', 's02e02'),
+        next: (episode: fixtureEpisode, work: fixtureWork()), httpClient: http), rule);
+    warm.cancelDetail(owner);
+    expect(await warm.warmCurrent(input, match, owner: owner), isFalse);
+    expect(await warm.warmCurrent(input, match), isFalse);
+    await warm.prefetch();
+    expect(warm.take(input), isNotNull);
+  });
   for (final code in ['challenge_detected', 'webview_iframe_failed:iframe:3']) {
     test('capture preserves $code before HTTP conversion', () async {
       final rule = source('capture', web: true);
