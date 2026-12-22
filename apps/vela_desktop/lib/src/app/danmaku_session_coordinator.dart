@@ -8,7 +8,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmu_search_terms.dart';
-import '../danmaku/danmu_search_service.dart';
 import '../danmaku/danmu_match_service.dart';
 import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
@@ -1609,7 +1608,8 @@ class DanmakuSessionCoordinator {
             (lifecycle is DanmuApiSidecarClient
                 ? lifecycle : null);
         if (!seriesBinding.isManual) {
-          DanmuMatchService.guardAutomaticLookup(execution, context, episodeNumber);
+          DanmuMatchService.guardAutomaticLookup(execution, context, episodeNumber,
+              seconds: preloadClient == null ? () => _measuredSeconds : null);
         }
         matched = direct != null
             ? await direct.fetchEpisodeByBangumiId(
@@ -2130,24 +2130,9 @@ class DanmakuSessionCoordinator {
     }
 
     final measurement = _firstMeasured;
-    bool confirmedSingle(DanmuSearchContext target) => calibratedAt == null &&
-        target.online && target.complete && target.singleFeature &&
-        !target.vetoesFeature(episodeNumber);
-
-    Future<int?> measuredFor(DanmuMatchFetchResult? result, Duration Function() remaining,
-        DanmuMatchRun run, DanmakuVersionFence fence) async {
-      bool active() => current() && identical(measurement, _firstMeasured) &&
-          run.active && pipeline.matchesFence(fence) && remaining() > Duration.zero &&
-          bindingStore.get(bindingKey)?.isManual != true;
-      if (!active()) return null;
-      final seconds = await measurement.future.timeout(remaining(), onTimeout: () => 0);
-      if (!active() || seconds <= 0) return null;
-      if (result != null && result.verifiedFeature &&
-          !DanmuSearchService.featureDurationAgrees(DanmuMatchService.featureDuration(result), seconds)) {
-        return null;
-      }
-      return seconds;
-    }
+    bool canReview(DanmuMatchRun run, DanmakuVersionFence fence) =>
+        current() && identical(measurement, _firstMeasured) && run.active &&
+        pipeline.matchesFence(fence) && bindingStore.get(bindingKey)?.isManual != true;
 
     late final DanmakuAutoLoadHandle handle;
     handle = _danmakuAutoLoad.startLoad(
@@ -2287,7 +2272,8 @@ class DanmakuSessionCoordinator {
           } else {
             pipeline.recordFirstScreenRemoteRequest();
             if (!binding.isManual) {
-              DanmuMatchService.guardAutomaticLookup(execution, context, episodeNumber);
+              DanmuMatchService.guardAutomaticLookup(execution, context, episodeNumber,
+                  seconds: () => _measuredSeconds);
             }
             result = await _fetchBinding(pipeline, binding, execution, remaining());
           }
@@ -2298,21 +2284,12 @@ class DanmakuSessionCoordinator {
         }
         // Returning a miss here enters the ordinary measured auto-match
         // path. A provisional TV binding must never publish before it.
-        if (!binding.isManual && result != null &&
-            (result.verifiedFeature ? DanmuMatchService.featureDuration(result) != null
-                : confirmedSingle(context))) {
-          final seconds = await measuredFor(result, remaining, execution, fence);
-          if (seconds == null || (!result.verifiedFeature && seconds >= 2700)) return null;
+        if (!binding.isManual && result != null) {
+          result = await pipeline.reviewAutomaticMatch(result, context, episodeNumber,
+              current: () => canReview(execution, fence) && remaining() > Duration.zero,
+              measurement: measurement.future, remaining: remaining);
         }
-        if (result?.promotion != null && _measuredSeconds > 0) {
-          result = await DanmuMatchService.recheckPromotion(result!, _measuredSeconds,
-              () => current() && execution.active && pipeline.matchesFence(fence));
-        }
-        final requiredFeature = context.requiredFeature(episodeNumber);
-        if (!execution.active || result == null || result.comments.isEmpty ||
-            (!binding.isManual && requiredFeature != null && result.verifiedFeature != requiredFeature)) {
-          return null;
-        }
+        if (!execution.active || result == null || result.comments.isEmpty) return null;
         _scheduleExtraMissingAndStaleRefresh(
           pipeline: pipeline,
           item: item,
@@ -2399,7 +2376,6 @@ class DanmakuSessionCoordinator {
             : _startMatch(() => current() &&
                 handle.generation == _danmakuAutoLoad.currentGeneration &&
                 pipeline.matchesFence(fence));
-        final unknownFeature = confirmedSingle(resolvedExtra);
         final startedWithoutDuration = usePreload || !measurement.isCompleted;
         var matched = usePreload
             ? prefetched?.result
@@ -2416,33 +2392,23 @@ class DanmakuSessionCoordinator {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
-        final timedFeature = matched != null && matched.verifiedFeature &&
-            DanmuMatchService.featureDuration(matched) != null;
-        if (calibratedAt == null && (timedFeature ||
-            (unknownFeature && matched?.verifiedFeature != true &&
-                (matched != null || startedWithoutDuration)))) {
-          final seconds = await measuredFor(matched, remaining, execution, fence);
-          if (seconds == null) return null;
-          if (matched?.verifiedFeature != true && seconds >= 2700) {
-            // A confirmed TV match at zero seconds is still provisional.
-            // Bypass automatic series lookup and never fall back to that TV
-            // identity if the measured feature search misses.
-            if (_retriedFeature || execution.rateLimited) return null;
-            _retriedFeature = true;
-            final retryBudget = remaining();
-            matched = await pipeline.matchSidecarEpisode(
-              execution: execution,
-              fileName: fileName, fileHash16Mb: activeIdentity?.partialFileHash16Mb,
-              fileSizeBytes: fileSize, fallbackTitle: effectiveTitle, fallbackEpisodeNumber: episodeNumber,
-              context: resolvedExtra.withBudget(retryBudget), deadlineOverride: retryBudget,
-            );
-            if (await measuredFor(matched, remaining, execution, fence) == null) return null;
-          }
-        }
-        if (matched?.promotion != null && _measuredSeconds > 0) {
-          matched = await DanmuMatchService.recheckPromotion(matched!, _measuredSeconds,
-              () => current() && execution.active && identical(measurement, _firstMeasured) &&
-                  pipeline.matchesFence(fence));
+        if (calibratedAt == null && (matched != null || startedWithoutDuration)) {
+          matched = await pipeline.reviewAutomaticMatch(matched, resolvedExtra, episodeNumber,
+            current: () => canReview(execution, fence) && remaining() > Duration.zero,
+            measurement: measurement.future,
+            remaining: remaining,
+            retryFeature: () async {
+              if (_retriedFeature || execution.rateLimited) return null;
+              _retriedFeature = true;
+              final retryBudget = remaining();
+              return pipeline.matchSidecarEpisode(
+                execution: execution,
+                fileName: fileName, fileHash16Mb: activeIdentity?.partialFileHash16Mb,
+                fileSizeBytes: fileSize, fallbackTitle: effectiveTitle, fallbackEpisodeNumber: episodeNumber,
+                context: resolvedExtra.withBudget(retryBudget), deadlineOverride: retryBudget,
+              );
+            },
+          );
         }
         if (current() && pipeline.matchesFence(fence) && execution.rateLimited) {
           _rateLimitedGeneration = handle.generation;
@@ -2450,7 +2416,6 @@ class DanmakuSessionCoordinator {
         if (!current() ||
             !pipeline.matchesFence(fence) ||
             matched == null ||
-            (unknownFeature && _measuredSeconds >= 2700 && !matched.verifiedFeature) ||
             matched.comments.isEmpty) {
           return null;
         }
@@ -2798,9 +2763,11 @@ class DanmakuSessionCoordinator {
           fence: fence,
           fallbackTitle: parsedTitle,
           matched: recovered,
+          context: context,
+          episodeNumber: episodeNumber,
           generation: generation,
         );
-        return;
+        if (!current() || _danmakuBindingCache.get(bindingKey)?.isManual == true) return;
       }
     }
 
@@ -2988,6 +2955,8 @@ class DanmakuSessionCoordinator {
       bindingKey: bindingKey,
       fallbackTitle: parsedName.title,
       matched: matched,
+      context: context,
+      episodeNumber: episodeNumber,
       generation: gen,
     );
   }
@@ -3001,6 +2970,8 @@ class DanmakuSessionCoordinator {
     required int sessionGeneration,
     required DanmakuBindingKey bindingKey,
     required String fallbackTitle,
+    required DanmuSearchContext context,
+    required int? episodeNumber,
     required DanmuMatchFetchResult matched,
     required int generation,
   }) async {
@@ -3012,11 +2983,31 @@ class DanmakuSessionCoordinator {
         pipeline.isSourceEnabled('danmu_api') &&
         _danmakuBindingCache.get(bindingKey)?.isManual != true;
     if (!current() || _hasMatchedRemoteDanmaku(pipeline)) return;
-    if (matched.promotion != null && _measuredSeconds > 0) {
-      final checked = await DanmuMatchService.recheckPromotion(matched, _measuredSeconds, current);
-      if (checked == null || !current() || _hasMatchedRemoteDanmaku(pipeline)) return;
-      matched = checked;
-    }
+    final measurement = _firstMeasured;
+    final elapsed = Stopwatch()..start();
+    Duration remaining() => _danmakuAutoLoad.budgets.totalRemoteBudget - elapsed.elapsed;
+    bool active() => current() && identical(measurement, _firstMeasured) &&
+        !_hasMatchedRemoteDanmaku(pipeline) && remaining() > Duration.zero;
+    final checked = await pipeline.reviewAutomaticMatch(matched, context, episodeNumber,
+      current: active,
+      measurement: measurement.future,
+      remaining: remaining,
+      retryFeature: () async {
+        if (_retriedFeature || _rateLimitedGeneration == generation) return null;
+        _retriedFeature = true;
+        final budget = remaining();
+        return pipeline.matchSidecarEpisode(
+          execution: _startMatch(active),
+          fileName: _matchName(item, _currentIdentity),
+          fileHash16Mb: _currentIdentity?.partialFileHash16Mb,
+          fallbackTitle: context.aliases.firstOrNull ?? fallbackTitle,
+          fallbackEpisodeNumber: episodeNumber,
+          context: context.withBudget(budget), deadlineOverride: budget,
+        );
+      },
+    );
+    if (!active() || checked == null || checked.comments.isEmpty) return;
+    matched = checked;
     final saved = _persistAutoDanmakuBindings(
       item: item,
       identity: _currentIdentity,

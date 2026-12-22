@@ -15,6 +15,8 @@ import 'danmaku_block_rule_store.dart';
 import 'danmaku_parser.dart';
 import 'danmaku_style.dart';
 import 'danmu_api_sidecar_client.dart';
+import 'danmu_match_service.dart';
+import 'danmu_search_service.dart';
 import 'danmu_search_terms.dart';
 
 /// Four-dimensional version fence guarding every async danmaku writeback.
@@ -182,8 +184,53 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   int? _lastMatchedBangumiId;
   String? _lastMatchedBangumiTitle;
   Duration _mediaDuration = Duration.zero;
-  Duration _sessionDuration = Duration.zero;
-  void recordSessionDuration(Duration value) => _sessionDuration = value;
+  int _measuredDurationSeconds = 0;
+  void recordSessionDuration(Duration value) => _measuredDurationSeconds = value.inSeconds;
+
+  int _matchSeconds(DanmuSearchContext? context) =>
+      context?.online == true || _measuredDurationSeconds > 0
+          ? _measuredDurationSeconds : _mediaDuration.inSeconds;
+
+  // All automatic publication paths share the same decision. A confirmed
+  // single episode may need a fresh film search after a zero-duration probe.
+  Future<DanmuMatchFetchResult?> reviewAutomaticMatch(
+    DanmuMatchFetchResult? result, DanmuSearchContext context, int? episode, {
+    required bool Function() current,
+    Future<int>? measurement,
+    Duration Function()? remaining,
+    Future<DanmuMatchFetchResult?> Function()? retryFeature,
+  }) async {
+    if (!current()) return null;
+    final single = context.online && context.complete && context.singleFeature &&
+        !context.vetoesFeature(episode);
+    final timed = result != null && result.verifiedFeature &&
+        DanmuMatchService.featureDuration(result) != null;
+    var seconds = _matchSeconds(context);
+    if (timed || (single && result?.verifiedFeature != true)) {
+      if (seconds <= 0 && measurement != null && remaining != null) {
+        final budget = remaining();
+        if (budget <= Duration.zero) return null;
+        seconds = await measurement.timeout(budget, onTimeout: () => 0);
+      }
+      if (!current() || seconds <= 0) return null;
+    }
+    final needsFilm = single && seconds >= 2700;
+    if (needsFilm && result?.verifiedFeature != true && retryFeature != null) {
+      result = await retryFeature();
+    }
+    if (!current() || result == null) return null;
+    if (result.promotion != null && seconds > 0) {
+      result = await DanmuMatchService.recheckPromotion(result, seconds, current);
+      if (!current() || result == null) return null;
+    }
+    final required = needsFilm ? true : context.requiredFeature(episode);
+    if (required != null && required != result.verifiedFeature) return null;
+    if (result.verifiedFeature && !DanmuSearchService.featureDurationAgrees(
+        DanmuMatchService.featureDuration(result), seconds)) {
+      return null;
+    }
+    return result;
+  }
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
   final _timelineChanges = ValueNotifier<int>(0);
@@ -1501,7 +1548,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       fileName: fileName,
       fileHash16Mb: fileHash16Mb,
       fileSizeBytes: fileSizeBytes,
-      videoDurationSeconds: context?.online == true ? _sessionDuration.inSeconds : _mediaDuration.inSeconds,
+      videoDurationSeconds: _matchSeconds(context),
       fallbackTitle: fallbackTitle,
       fallbackEpisodeNumber: fallbackEpisodeNumber,
       fallbackSeasonNumber: _seasonForEpisode(_activeEpisodeKey),
@@ -1935,9 +1982,16 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               updatedAt: restoredEntry?.archivedAt ?? _clock(),
             );
           }
+          final run = execution;
+          Future<DanmuMatchFetchResult?> review(DanmuMatchFetchResult? value) async {
+            if (context == null || value == null) return value;
+            return reviewAutomaticMatch(value, context, episodeNumber,
+                current: () => matchesFence(fence) && run.active);
+          }
           if (boundEpisode != null) {
             fetched = await client.fetchBinding(boundEpisode,
                 execution: execution, budget: timeoutOverride);
+            if (!boundEpisode.isManual) fetched = await review(fetched);
           }
           if (fetched == null &&
               boundEpisode != null &&
@@ -1959,6 +2013,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               serverLabel: seriesBinding.serverLabel,
               deadlineOverride: timeoutOverride,
             );
+            if (!seriesBinding.isManual) fetched = await review(fetched);
           }
           if (fetched == null &&
               seriesBinding != null &&
@@ -1972,13 +2027,14 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fileName: fileName ?? mediaTitle ?? episodeKey,
             fileHash16Mb: fileHash16Mb,
             fileSizeBytes: fileSizeBytes,
-            videoDurationSeconds: 0,
+            videoDurationSeconds: _matchSeconds(context),
             fallbackTitle: mediaTitle,
             fallbackEpisodeNumber: episodeNumber,
             fallbackSeasonNumber: _seasonForEpisode(episodeKey),
             context: context,
             deadlineOverride: timeoutOverride,
             );
+            fetched = await review(fetched);
             if (fetched?.trusted != true) return false;
           }
         }

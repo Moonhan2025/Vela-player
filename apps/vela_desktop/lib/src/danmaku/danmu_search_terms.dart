@@ -131,9 +131,31 @@ abstract final class DanmuSearchTerms {
         : label;
   }
 
+  static final _specialPrefix = RegExp(
+    r'^(?:ova|oav|oad|sp|special|recap|pv|cm|[总総總]集[篇編编]|特[别別][篇編编]|'
+    r'特典|番外篇?|预告|預告|予告)\d*(?=$|[\s\p{P}\p{S}])',
+    caseSensitive: false, unicode: true,
+  );
+
+  static String _stripOrdinals(String value) {
+    // Season, ordinal and release revision may all precede a structural
+    // marker. A resolution such as 4K is not a bare episode number.
+    while (value.isNotEmpty && _technical.matchAsPrefix(value) == null) {
+      final token = _structure.matchAsPrefix(value) ?? _revision.matchAsPrefix(value);
+      if (token == null) break;
+      value = value.substring(token.end).replaceFirst(_separators, '');
+    }
+    return value;
+  }
+
+  static String _episodeProse(String text) =>
+      _stripOrdinals(text.replaceAll(_brackets, ' ').trim());
+
   static bool nonTvEpisode(String label, {required int season}) {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(label);
-    if (extraEpisode.hasMatch(text) || !mediaAgrees(false, _tags(text)) ||
+    if (RegExp(r'^(?:【[^】]+】\s*)?(?:S|C)\s*\d+\b', caseSensitive: false).hasMatch(text) ||
+        _specialPrefix.hasMatch(_episodeProse(text)) ||
+        !mediaAgrees(false, _tags(text, episode: true)) ||
         _sequel.hasMatch(text) || episodeEvidence(text).conflict) {
       return true;
     }
@@ -264,31 +286,35 @@ abstract final class DanmuSearchTerms {
       normalizeWidth(value), DanmakuScriptMode.toSimplified).toLowerCase().trim();
 
   static final _kinds = <String, RegExp>{
-    'tv': RegExp(r'电视动画|电视连续剧|テレビアニメ|テレビシリーズ|番剧|连载动画|动画剧集|日番|'
+    'tv': RegExp(r'电视动画|テレビアニメ|テレビシリーズ|番剧|连载动画|动画剧集|日番|'
         r'(?<![a-z0-9])(?:tv(?:\s*(?:动画|series))?|anime\s+series)(?![a-z0-9])'),
     'movie': RegExp(r'剧场版|动画电影|电影版?|剧场アニメ|映画|'
         r'(?<![a-z0-9])(?:movie|film|theatrical)(?![a-z0-9])'),
-    'ova': RegExp(r'(?<![a-z0-9])(?:ova|oad)\d*(?![a-z0-9])'),
+    'ova': RegExp(r'(?<![a-z0-9])(?:ova|oav|oad)\d*(?![a-z0-9])'),
     'ona': RegExp(r'(?<![a-z0-9])ona(?![a-z0-9])'),
-    'special': RegExp(r'特别篇|番外篇?|特典|(?<![a-z0-9])(?:sp|special)\d*(?![a-z0-9])'),
+    'special': RegExp(r'特[别別][篇编編]|番外篇?|特典|(?<![a-z0-9])(?:sp|special)\d*(?![a-z0-9])'),
     'recap': RegExp(r'[总総]集[篇編编]|总结篇|(?<![a-z])recap(?![a-z])'),
-    'promo': RegExp(r'预告|予告|(?<![a-z])pv\d*(?![a-z])'),
-    'liveAction': RegExp(r'真人版?|电视剧|[日韩美]剧|実写|(?<![a-z])live[\s_-]*action(?![a-z])'),
+    'promo': RegExp(r'预告|予告|(?<![a-z])(?:pv|cm)\d*(?![a-z])'),
+    'liveAction': RegExp(r'真人版?|电视剧|[日韩美]剧|実写|连续剧|影集|ドラマ|'
+        r'(?<![a-z])(?:tv[\s_-]*)?drama(?![a-z])|(?<![a-z])live[\s_-]*action(?![a-z])'),
   };
 
   // A subtitle is prose. Only delimited metadata or a whole standalone
   // label can classify it. In particular, "电影之夜" is not a film tag.
-  static Iterable<String> _tags(String raw) sync* {
+  static Iterable<String> _tags(String raw, {bool episode = false}) sync* {
     final text = _normalized(raw).replaceFirst(_feedSuffix, '');
     for (final m in _brackets.allMatches(text)) {
-      yield m[1] ?? m[2] ?? m[3]!;
+      final value = (m[1] ?? m[2] ?? m[3]!).trim();
+      if (!episode || _kinds.values.any((p) => p.matchAsPrefix(value)?.end == value.length)) {
+        yield value;
+      }
     }
-    final plain = text.replaceAll(_brackets, ' ').trim();
-    for (final segment in plain.split(RegExp(r'[·|:：/]+'))) {
+    final plain = episode ? _episodeProse(text) : text.replaceAll(_brackets, ' ').trim();
+    for (final segment in plain.split(_segments)) {
       final part = segment.trim();
       for (final pattern in _kinds.values) {
         for (final m in pattern.allMatches(part)) {
-          if (m.end == part.length && (m.start == 0 || part[m.start - 1].trim().isEmpty)) {
+          if (m.end == part.length && (m.start == 0 || !episode && part[m.start - 1].trim().isEmpty)) {
             yield m[0]!;
           }
         }
@@ -313,16 +339,21 @@ abstract final class DanmuSearchTerms {
 
   static final _feedSuffix = RegExp(r'\bfrom\s+\S+\s*$');
   static final _brackets = RegExp(r'【([^【】]*)】|\[([^\[\]]*)\]|\(([^()]*)\)');
+  // Preserve compound release names but split a separator after bare WEB.
+  static final _segments = RegExp(r'[·|:：/—]+|-(?!(?:ray|dl)\b)');
   static final _editionLabels = <String, String>{
+    '4k': r'(?<![a-z0-9])4k(?![a-z0-9])',
+    'hdr': r'(?<![a-z0-9])hdr\d*(?![a-z0-9])',
+    'audio-source': r'新音源',
     'web': r'网络(?:放送|版)|网路版|(?<![a-z0-9])web(?:[\s_-]*(?:dl|rip))?(?![a-z0-9])',
-    'bd': r'蓝光|(?<![a-z0-9])(?:bd|blu[\s_-]*ray)(?![a-z0-9])',
+    'bd': r'蓝光|(?<![a-z0-9])(?:bd(?:rip)?|blu[\s_-]*ray)(?![a-z0-9])',
     'dvd': r'(?<![a-z0-9])dvd(?![a-z0-9])',
     'tv-cut': r'(?<![a-z0-9])tv版',
     'remake': r'重制|重製|(?<![a-z])(?:remake|remaster(?:ed)?)(?![a-z])',
     'director': r"导演剪辑|director['’]?s\s+cut",
     'special-cut': r'特别剪辑',
     'theatrical-cut': r'剧场剪辑',
-    'edit': r'剪辑版',
+    'edit': r'剪辑',
     'full': r'完整版',
     'uncut': r'未删减|无修正?|uncensored|uncut',
     'cut': r'删减',
@@ -388,13 +419,25 @@ abstract final class DanmuSearchTerms {
       });
     }
 
+    // An episode can contain prose on either side of a metadata segment.
+    // Inspect standalone editions, retaining release tokens before stripping.
+    void segment(String value, {bool bracket = false}) {
+      final body = bracket ? value : _stripReleaseSuffix(value, onToken: extract);
+      for (final pattern in [_languageEdition, ..._qualifierPatterns.values, _unknownEdition]) {
+        for (final m in pattern.allMatches(body)) {
+          if (m.end == body.length && (m.start == 0 ||
+              !bracket && body[m.start - 1].trim().isEmpty)) {
+            extract(m[0]!);
+          }
+        }
+      }
+    }
+
     final plain = text.replaceAll(_brackets, ' ').trim();
     if (episode) {
-      // Inspect the suffix, not ordinary words in the middle of a plot.
-      final suffix = _stripReleaseSuffix(plain.replaceFirst(_structure, '').trim(), onToken: extract);
-      for (final pattern in [_languageEdition, ..._qualifierPatterns.values, _unknownEdition]) {
-        for (final m in pattern.allMatches(suffix)) {
-          if (m.end == suffix.length) extract(m[0]!);
+      for (final part in text.split(_brackets)) {
+        for (final piece in part.split(_segments)) {
+          segment(_stripOrdinals(piece.trim()));
         }
       }
     } else {
@@ -402,14 +445,13 @@ abstract final class DanmuSearchTerms {
     }
     for (final m in _brackets.allMatches(text)) {
       final tag = (m[1] ?? m[2] ?? m[3]!).trim();
-      // Single-letter provider decoration immediately preceding an ordinal.
-      if (episode && m.start == 0 && RegExp(r'^[a-z]$').hasMatch(tag) &&
-          _episodeToken.matchAsPrefix(text.substring(m.end).trimLeft()) != null) {
+      if (episode) {
+        segment(tag, bracket: true);
         continue;
       }
       if (tag.isEmpty || RegExp(r'^(?:\d{4}|from\s+\S+|dandan(?:play)?|animeko|bilibili\d*|bahamut|renren|youku|tencent|iqiyi)$').hasMatch(tag) ||
           RegExp(r'^(?:第\s*\d+\s*[话話集回]|(?:episode|ep?\.?)\s*\d+)$').hasMatch(tag) ||
-          (!typeField && !episode && (tag == plain ||
+          (!typeField && (tag == plain ||
               (m.start == 0 && tag == cleanProviderTitle(text))))) {
         continue;
       }
@@ -438,7 +480,7 @@ abstract final class DanmuSearchTerms {
     String searchType = '', String detailType = '', String episodeTitle = '', bool? movie,
   }) {
     if (movie != null && !mediaAgrees(movie, [
-      ..._tags(raw), searchType, ..._tags(detail), detailType, ..._tags(episodeTitle),
+      ..._tags(raw), searchType, ..._tags(detail), detailType, ..._tags(episodeTitle, episode: true),
     ])) {
       return false;
     }
@@ -459,13 +501,14 @@ abstract final class DanmuSearchTerms {
     r'^(?:第\s*[零〇一二三四五六七八九十百兩两\d]+\s*[季期部章]|'
     r'(?:season|part|cour|s)\s*\.?\s*\d+|'
     r'(?:第\s*)?[零〇一二三四五六七八九十百兩两\d]+\s*[集话話回]|'
-    r'(?:(?:episode|ep)\.?\s*)?no\.?\s*\d+|#\s*\d+|'
+    r'(?:(?:episode|ep)\.?\s*)?(?:no\.?|#)\s*\d+|'
     r'(?:第|episode|ep?|\d{1,2}[x×])\s*\.?\s*\d+|\d+)',
     caseSensitive: false,
   );
   static const _technicalToken =
-      r'(?:(?:2160|1440|1080|720|576|480|360)[pi]|[248]k|hdr\d*|hevc|avc|'
-      r'x26[45]|h\.?26[45]|(?:10|8)bit|aac|flac|web-dl|(?:web|bd)(?:rip)?)(?![a-z0-9])';
+      r'(?:\d{3,4}\s*[x×]\s*\d{3,4}|\d{3,4}[pi]|[248]k|hdr\d*|hevc|avc|av1|vp9|'
+      r'x26[45]|h\.?26[45]|(?:10|8)bit|aac|flac|ac3|dts|opus|remux|raw|'
+      r'chs|cht|gb|big5|jpsc|jptc|sc|tc|sub|ass|srt|简体|繁体|简繁|双语|内嵌|外挂|web-dl|(?:web|bd)(?:rip)?)(?![a-z0-9])';
   static final _technical = RegExp(_technicalToken, caseSensitive: false);
   static const _revisionToken = r'(?:v(?:er\.?)?\s*\d+|改|修正|end|fin|完)';
   static final _revision = RegExp(
@@ -547,12 +590,12 @@ abstract final class DanmuSearchTerms {
 
   static final _featureExtra = RegExp(
     r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
-    r'音声|无视频|無視頻|片[头頭尾]曲|主[题題]曲|插曲|番外|音[频頻轨軌]|无画面|無畫面|[纯純仅僅](?:声音|聲音)|只有声音|只有聲音|'
+    r'音[频頻讯訊乐樂声聲轨軌]|[无無](?:画面|畫面|视频|視頻|影像|映像)|[画畫]面なし|特典|片[头頭尾]曲|主[题題]曲|插曲|番外|[纯純仅僅](?:声音|聲音)|只有声音|只有聲音|'
     r'原声|原聲|广播剧|廣播劇|ドラマcd|音声のみ|映像なし|コメンタリー|インタビュー|'
-    r'(?<![a-z0-9])(?:(?:audio|voice)[\s_-]*only|no[\s_-]*video|ost|bgm|sound[\s_-]*track|'
+    r'(?<![a-z0-9])(?:instrumental|(?:audio|voice|music)[\s_-]*only|no[\s_-]*video|ost|bgm|sound[\s_-]*track|'
     r'audio(?:[\s_-]*track)?|interview|bonus|extras?|behind[\s_-]*the[\s_-]*scenes|'
     r'pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
-    r'opening|ending|mv|sp|ova|oad|recap)\d*(?![a-z0-9])',
+    r'opening|ending|mv|sp|ova|oav|oad|recap)\d*(?![a-z0-9])',
     caseSensitive: false,
   );
 
@@ -560,8 +603,8 @@ abstract final class DanmuSearchTerms {
       (s) => special.hasMatch(s) || extraEpisode.hasMatch(s) || _featureExtra.hasMatch(s));
 
   static final _splitFeature = RegExp(
-    r'[上中下]集|[前中后後]篇|分段|[前后後]半|第\s*[一二三四1-4]\s*部(?!分)|'
-    r'(?<![a-z0-9])(?:part|pt\.?)\s*0*[1-4](?![a-z0-9])',
+    r'[上中下前后後][集篇編编部卷巻半]|分段|分割|第\s*[一二三四五1-5]\s*(?:部分|[部篇編编章卷巻节節])|'
+    r'(?<![a-z0-9])(?:part|pt\.?|disc|vol\.?)\s*0*[1-9]\d*(?![a-z0-9])',
     caseSensitive: false,
   );
 
