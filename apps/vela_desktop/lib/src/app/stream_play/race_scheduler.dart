@@ -198,33 +198,35 @@ final class _OpenState {
       }
       b.match = outcome.match;
       final match = b.match;
-      final last = probes.catalog.winner(probes.workKey);
-      if (match != null &&
-          last != null &&
-          request.manualRuleId == null &&
-          request.manualRoadIndex == null &&
-          request.manualRoadName == null &&
-          last.ruleId == b.rule.document.id &&
-          last.revision == catalogRuleRevision(b.rule) &&
-          last.workUrl == match.selectedItem.url) {
-        final preferred = match.fallbackChapterSelections.where((s) => s.roadIndex == last.roadIndex).firstOrNull;
-        if (preferred != null) {
-          final reordered = StreamEpisodeProbeMatch(
-            rule: match.rule,
-            keyword: match.keyword,
-            workIndex: match.workIndex,
-            selectedItem: match.selectedItem,
-            chapterRoads: match.chapterRoads,
-            chapterSelection: preferred,
-            sourceRef: match.sourceRef,
-            chapterMs: match.chapterMs,
-            queryFallbackTier: match.queryFallbackTier,
-            preloadedHit: match.preloadedHit,
-            fallbackChapterSelections: [match.chapterSelection, ...match.fallbackChapterSelections.where((s) => s != preferred)],
-          );
-          // The single-use grant belongs to the original road, not the directory.
-          b.cached = null;
-          b.match = probes.probeFor(b).selectRoad(reordered, preferred);
+      if (match != null) {
+        _bindHistory(b, match);
+        if (_manualRoad && match.fallbackChapterSelections.isNotEmpty) {
+          // A preheated automatic directory may still list alternatives.
+          // Strip them before output failure can schedule another open.
+          b.match = probes.probeFor(b).selectRoad(match, match.chapterSelection, remainingRoads: const []);
+        } else if (match.fallbackChapterSelections.isNotEmpty) {
+          final last = probes.catalog.winner(probes.workKey);
+          final sticky = last != null && last.ruleId == b.rule.document.id &&
+              last.revision == catalogRuleRevision(b.rule) && last.workUrl == match.selectedItem.url;
+          final roads = [match.chapterSelection, ...match.fallbackChapterSelections];
+          final costs = <StreamRuleChapterSelection, int>{};
+          for (final selection in roads) {
+            final chapter = match.chapterRoads[selection.roadIndex].episodes[selection.episodeIndex];
+            final uri = chapter.url;
+            costs[selection] = b.roadCost(
+              selection.roadIndex,
+              direct: (selection == match.chapterSelection && b.cached?.lease.isValid == true) ||
+                  (uri != null && directMediaHint(uri, excludedMediaUrls: const {}) != null),
+              preferred: sticky && selection.roadIndex == last.roadIndex,
+            );
+          }
+          final ranked = roads.toList()..sort((a, b) {
+            final order = costs[a]!.compareTo(costs[b]!);
+            return order != 0 ? order : roads.indexOf(a).compareTo(roads.indexOf(b));
+          });
+          // A speculative grant belongs only to its selected road.
+          if (ranked.first != match.chapterSelection) b.cached = null;
+          b.match = probes.probeFor(b).selectRoad(match, ranked.first, remainingRoads: ranked.skip(1).toList());
         }
       }
       result = outcome.probe;
@@ -237,24 +239,42 @@ final class _OpenState {
       probes.matches[candidate.key] = b.match!;
       request.onProbeMatch?.call(b.match!);
     } else if (!control.cancelled) {
-      probes.report(b, false, result.businessFailure?.name ?? result.shardFailure?.name);
+      final capture = b.catalogSource?.captureFailure;
+      final diagnostic = capture?.diagnosticCode;
+      if (capture != null && diagnostic != null) {
+        b.sniffCode = diagnostic;
+        control.recordFailureHint(_resolutionFailureHint(capture.status!, diagnosticCode: diagnostic));
+      }
+      probes.report(b, false, diagnostic ?? result.businessFailure?.name ?? result.shardFailure?.name);
     }
     return result;
   }
 
+  bool get _manualRoad => request.manualRoadIndex != null || (request.manualRoadName?.trim().isNotEmpty ?? false);
+
+  void _bindHistory(RuleCandidate b, StreamEpisodeProbeMatch match) {
+    final work = streamIdentityDigest(match.selectedItem.url?.toString() ?? match.selectedItem.name);
+    b.bindHistory(probes.catalog, '${probes.workKey}/${catalogRuleRevision(b.rule)}/$work', request.clock);
+  }
+
   Future<AcquiredStreamPlay> _acquire(RuleCandidate b) async {
-    final cancellation = b.cancel;
     final match = b.match!;
     ResolveFailure? failure;
     String? code;
-    for (final selection in [match.chapterSelection, ...match.fallbackChapterSelections]) {
+    final roads = [match.chapterSelection, if (!_manualRoad) ...match.fallbackChapterSelections];
+    final control = b.resolution!;
+    Future<AcquiredStreamPlay?> tryRoad(
+      StreamRuleChapterSelection selection,
+      StreamRequestCancellation cancellation,
+    ) async {
       // Each road gets one discovery and at most one recovery with the
       // failed grants excluded. A stale cache entry is consumed only once.
+      var recovered = false;
       final cached = b.cached;
       final prepared = cached != null && cached.lease.isValid && selection == match.chapterSelection ? cached.result : null;
       StreamResolutionMode? mode = prepared == null ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
       while (mode != null && !cancellation.isCancelled) {
-        if (!await b.resolution!.resumeStaticResolution()) break;
+        if (!await control.resumeStaticResolution() || cancellation.isCancelled) break;
         if (mode == StreamResolutionMode.automatic && (!b.rule.requiresWebview || request.webViewSniffer == null)) {
           probes.announce(b, '静态解析');
         }
@@ -272,9 +292,9 @@ final class _OpenState {
                 onPhase: request.onResolutionPhase,
                 excluded: b.failedMedia.map((uri) => uri.toString()).toSet(),
               );
+        if (cancellation.isCancelled) return null;
         b.sniff.stop();
         b.sniffCode = result.diagnosticCode ?? b.sniffCode;
-        if (cancellation.isCancelled) break;
         if (result.lease != null) {
           if (!await b.resolution!.resumeStaticResolution()) break;
           if (cancellation.isCancelled) break;
@@ -297,11 +317,9 @@ final class _OpenState {
               episodeNumber: request.work.episodeNumber,
             ),
           );
-          if ((probes.order.length > 1 && result.status == StreamRuleResolutionStatus.timeout) ||
-              challenge ||
-              result.status == StreamRuleResolutionStatus.cancelled) {
+          if (challenge || result.status == StreamRuleResolutionStatus.cancelled) {
             probes.report(b, false, code);
-            throw failure;
+            throw failure!;
           }
           break;
         }
@@ -340,19 +358,58 @@ final class _OpenState {
             probes.matches[b.candidate.key] = selected;
             return (match: selected, binding: b, grant: grant, issued: issued, ownership: ownership);
           } catch (error) {
+            if (cancellation.isCancelled) return null;
             b.failedMedia.add(grant.mediaUri);
             code = _leaseFailureCode(error);
             if (failure?.leaseFailed != true) {
               failure = ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error), leaseFailed: true);
             }
           } finally {
-            b.issue.stop();
-            if (!b.issued.isCompleted) b.issued.complete();
+            if (!cancellation.isCancelled) {
+              b.issue.stop();
+              if (!b.issued.isCompleted) b.issued.complete();
+            }
           }
         }
-        mode = result.afterLeaseRejection;
+        mode = recovered ? null : result.afterLeaseRejection;
+        recovered = true;
       }
-      if (cancellation.isCancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
+      return null;
+    }
+
+    // Only split roads need to sample the installed resolve deadline.
+    if (roads.length > 1 && !await control.resumeStaticResolution()) {
+      throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
+    }
+    for (final (index, selection) in roads.indexed) {
+      final cancellation = StreamRequestCancellation();
+      final detach = b.cancel.addListener(cancellation.cancel);
+      var acquired = false;
+      try {
+        final win = await control.runRoad<AcquiredStreamPlay>(
+          remainingRoads: roads.length - index,
+          manual: _manualRoad,
+          cancel: cancellation.cancel,
+          run: () => tryRoad(selection, cancellation),
+        );
+        if (win != null) {
+          acquired = true;
+          return win;
+        }
+        if (b.cancel.isCancelled || control.cancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
+        if (cancellation.isCancelled && failure?.leaseFailed != true) {
+          code = 'webview_timeout';
+          failure = const ResolveFailure(StreamRuleResolutionStatus.timeout, hint: '嗅探超时');
+        }
+        b.coolRoad(selection.roadIndex);
+      } finally {
+        if (!acquired) {
+          detach();
+          cancellation.cancel();
+          b.sniff.stop();
+          b.issue.stop();
+        }
+      }
     }
     probes.report(b, false, code);
     throw failure ?? const ResolveFailure(StreamRuleResolutionStatus.noMedia);
@@ -369,6 +426,7 @@ final class _OpenState {
         ..match = match
         ..catalogHit = old.catalogHit
         ..directories.addAll(old.directories);
+      _bindHistory(b, match);
       b.failedMedia.addAll(old.failedMedia);
       b.watch.start();
       b.admitted.complete();
@@ -411,6 +469,11 @@ final class _OpenState {
 }
 
 String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnosticCode, int? episodeNumber}) {
+  final iframe = RegExp(r'^webview_iframe_failed(?::iframe:([0-3]))?$').firstMatch(diagnosticCode ?? '');
+  if (iframe != null) {
+    final depth = iframe[1];
+    return depth == null ? '播放器嵌套页连接失败' : '播放器嵌套页连接失败（已跟进 $depth 层嵌套页）';
+  }
   if (diagnosticCode == 'challenge_window_closed') {
     return '人机验证未完成，请重试';
   }

@@ -77,6 +77,7 @@ final class StreamPlayHandoff {
     final result = await _openOne(candidate, resolved, control);
     if (resolved.payload case final _ResolvedStreamPlay play when !control.cancelled) {
       if (result.kind == StreamOpenAttemptKind.opened) {
+        play.binding.recordPlayback();
         probes.report(play.binding, true);
       } else {
         _failOutput(play.binding);
@@ -86,6 +87,7 @@ final class StreamPlayHandoff {
   }
 
   void _failOutput(RuleCandidate binding) {
+    binding.coolRoad(binding.match!.chapterSelection.roadIndex);
     if (!binding.hasRemaining) {
       probes.report(binding, false, 'open_failed');
       return;
@@ -94,6 +96,7 @@ final class StreamPlayHandoff {
     final previous = binding.match!;
     binding.cached = null;
     binding.match = probes.probeFor(binding).selectRoad(previous, previous.fallbackChapterSelections.first);
+    probes.matches[binding.candidate.key] = binding.match!;
     binding.retry = true;
   }
 

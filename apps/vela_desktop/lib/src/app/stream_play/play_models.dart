@@ -25,6 +25,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.manualRoadName,
     super.manualRoadIndex,
     super.manualWorkKeyword,
+    super.rememberedQueries,
     super.manualWorkIndex,
     super.manualWorkItem,
     super.onRoads,
@@ -100,6 +101,47 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
 }
 
 final class RuleCandidate extends StreamProbeSource {
+  // Share only timing samples and short backoff within this catalog session.
+  // The existing health store provides bounded, ten-sample median history.
+  static final _times = Expando<StreamSourceHealthStore>();
+  static final _cooldowns = Expando<Map<String, DateTime>>();
+  late final StreamSourceHealthStore _frames;
+  late final Map<String, DateTime> _until;
+  late final String _scope;
+  late final DateTime Function() _now;
+
+  void bindHistory(Object catalog, String scope, DateTime Function()? clock) {
+    _frames = _times[catalog] ??= StreamSourceHealthStore();
+    _until = _cooldowns[catalog] ??= {};
+    _scope = scope;
+    _now = clock ?? DateTime.now;
+  }
+
+  String _roadKey(int index) => '$_scope/$index';
+
+  int roadCost(int index, {required bool direct, required bool preferred}) {
+    final key = _roadKey(index);
+    final history = _frames.read(key);
+    final median = history.attempts == 0 ? 2000 : history.medianMs.clamp(0, 18000);
+    return median - (direct ? 1000 : 0) - (preferred ? 20000 : 0) +
+        (_until[key]?.isAfter(_now()) == true ? 60000 : 0);
+  }
+
+  void coolRoad(int index) {
+    final key = _roadKey(index);
+    _until.remove(key);
+    if (_until.length >= 512) _until.remove(_until.keys.first);
+    _until[key] = _now().add(const Duration(minutes: 2));
+  }
+
+  void recordPlayback() {
+    final key = _roadKey(match!.chapterSelection.roadIndex);
+    _until.remove(key);
+    if (frameAtMs != null && openedAtMs != null) {
+      _frames.record(key, succeeded: true, elapsedMs: frameAtMs! - openedAtMs!);
+    }
+  }
+
   final cancel = StreamRequestCancellation();
   final nativeTime = Stopwatch(), queueTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();

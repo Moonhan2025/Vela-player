@@ -62,7 +62,7 @@ extension _LeaseServer on StreamMediaLease {
         throw const _LeaseHttpFailure(503);
       }
       final length = payload.bytes.length;
-      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader)?.trim().toLowerCase();
       final slice = _resolveRange(rangeHeader, length);
       if (slice.invalid) {
         request.response.statusCode = 416;
@@ -296,6 +296,13 @@ extension _LeaseServer on StreamMediaLease {
       }
     }
     final response = result.response!;
+    final expected = resource.range;
+    if (expected != null &&
+        (response.statusCode != HttpStatus.partialContent ||
+            response.rangeStart != expected.start || response.rangeEnd != expected.end ||
+            response.bodyBytes.length != expected.length)) {
+      throw const _LeaseHttpFailure(502);
+    }
     if (response.bodyBytes.length > _maxResourceBytes) {
       throw const _LeaseHttpFailure(502);
     }

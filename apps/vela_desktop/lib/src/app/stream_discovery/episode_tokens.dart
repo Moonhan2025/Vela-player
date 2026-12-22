@@ -33,7 +33,10 @@ Set<int> workParts(String title) {
 
 bool isExtra(String name) => RegExp(r'预告|真人|剪辑|花絮|解说|(?<![a-z])(?:pv|trailer)(?![a-z])').hasMatch(canonicalTitle(name));
 
-String _withoutParts(String title) => title.replaceAll(_partSeason, ' ').replaceAll(_cour, ' ').trim();
+// Volume numbers are packaging metadata, never part/season evidence.
+final _volume = RegExp(r'(?<![a-z0-9])vol\s*[._-]?\s*\d{1,3}(?![a-z0-9])', caseSensitive: false);
+String _withoutParts(String title) =>
+    title.replaceAll(_partSeason, ' ').replaceAll(_cour, ' ').replaceAll(_volume, ' ').trim();
 
 bool isCollection(String title) => canonicalTitle(title).contains('合集');
 
@@ -50,7 +53,7 @@ Set<int> workSeasons(String canonical) {
   return seasons;
 }
 
-final RegExp _partSeason = RegExp(r'(?<![a-z0-9])(?:part|cour|vol)\s*[._-]?\s*([0-9]{1,2})(?![0-9])', caseSensitive: false);
+final RegExp _partSeason = RegExp(r'(?<![a-z0-9])(?:part|cour)\s*[._-]?\s*([0-9]{1,2})(?![0-9])', caseSensitive: false);
 final RegExp _specialMarker = RegExp(
   r'(?<![a-z])(?:sp|specials?)(?=$|[^a-z])|特别篇|特別篇|特别编|番外篇|番外|小剧场|小劇場|特典',
   caseSensitive: false,
@@ -68,6 +71,7 @@ final List<RegExp> _seasonRemoval = <RegExp>[
   _romanSeason,
   _cour,
   _partSeason,
+  _volume,
 ];
 final List<RegExp> _releaseTagRemoval = <RegExp>[
   RegExp(r'无修版|无修|未删减|未刪減|国语|國語|粤语|粵語|日配|中配|完结|完結|tv版|全集|高清|超清|蓝光|藍光', caseSensitive: false),

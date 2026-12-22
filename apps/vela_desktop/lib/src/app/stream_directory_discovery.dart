@@ -119,6 +119,7 @@ base class StreamEpisodeProbeInput {
     this.manualRoadName,
     this.manualRoadIndex,
     this.manualWorkKeyword,
+    Iterable<String> rememberedQueries = const [],
     this.manualWorkIndex,
     this.manualWorkItem,
     this.confirmedRuleId,
@@ -133,7 +134,9 @@ base class StreamEpisodeProbeInput {
     this.onWebViewChallengeRequired,
     this.httpRequestTimeout,
     this.next,
-  }) : rules = List<CompiledStreamRule>.unmodifiable(rules);
+  }) : rememberedQueries = List.unmodifiable(rememberedQueries),
+       rules = List<CompiledStreamRule>.unmodifiable(rules);
+  final List<String> rememberedQueries;
   final List<CompiledStreamRule> rules;
   final StreamEpisodeQuery work;
   final LogicalEpisodeKey episode;
@@ -209,7 +212,9 @@ final class StreamEpisodeProbe {
   Future<StreamEpisodeProbeOutcome> runProbe(StreamProbeSource binding, StreamRequestCancellation cancellation) =>
       _discover(binding, cancellation);
 
-  StreamEpisodeProbeMatch selectRoad(StreamEpisodeProbeMatch match, StreamRuleChapterSelection selection) {
+  StreamEpisodeProbeMatch selectRoad(StreamEpisodeProbeMatch match, StreamRuleChapterSelection selection, {
+    List<StreamRuleChapterSelection>? remainingRoads,
+  }) {
     final road = match.chapterRoads[selection.roadIndex];
     final chapter = road.episodes[selection.episodeIndex];
     final remaining = [match.chapterSelection, ...match.fallbackChapterSelections].skipWhile((e) => e != selection).skip(1);
@@ -223,7 +228,7 @@ final class StreamEpisodeProbe {
       preloadedHit: match.preloadedHit,
       chapterMs: match.chapterMs,
       queryFallbackTier: match.queryFallbackTier,
-      fallbackChapterSelections: remaining.toList(),
+      fallbackChapterSelections: remainingRoads ?? remaining.toList(),
       sourceRef: _buildSourceRef(
         rule: match.rule,
         selected: match.selectedItem,
@@ -352,6 +357,9 @@ final class StreamEpisodeProbe {
       onChallengeRequired: this.request.onWebViewChallengeRequired,
     );
     if (capture.ok) return StreamRuleHttpResult.success(capture.response!);
+    // The bridge already notifies WebViewChallengePolicy once. Preserve the
+    // same failure on this directory before reducing it to an HTTP status.
+    binding.recordCaptureFailure(capture);
     final status = capture.status;
     if (status == StreamRuleResolutionStatus.timeout) {
       return const StreamRuleHttpResult.failure(StreamFetchStatus.timeout);
@@ -413,6 +421,13 @@ base class StreamProbeSource {
   final CompiledStreamRule rule;
   late final Set<String> approvedHosts = _ruleApprovedHosts(rule);
   late final StreamRuleHttpSession session;
+  StreamRulePageCaptureResult? captureFailure;
+  void recordCaptureFailure(StreamRulePageCaptureResult failure) {
+    if (captureFailure?.status != StreamRuleResolutionStatus.challengeDetected) {
+      captureFailure = failure;
+    }
+  }
+
   final chapter = Stopwatch();
   final search = Stopwatch();
   int queryTier = -1;
@@ -809,8 +824,12 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final aliases = hasLockedWork
         ? [lockedKeyword]
         : request.work.primaryTitle == null
-        ? StreamSearchQueryPlanner.fromAliases(request.work.aliases)
-        : StreamSearchQueryPlanner.plan(title: request.work.primaryTitle!, aliases: request.work.aliases);
+        ? StreamSearchQueryPlanner.fromAliases(request.work.aliases, rememberedQueries: request.rememberedQueries)
+        : StreamSearchQueryPlanner.plan(
+            title: request.work.primaryTitle!,
+            aliases: request.work.aliases,
+            rememberedQueries: request.rememberedQueries,
+          );
     if (aliases.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
     }

@@ -10,6 +10,7 @@ import '../media/stream_rule_resolution.dart';
 import '../media/webview_media_sniffer.dart';
 import 'stream_directory_discovery.dart';
 
+export '../media/stream_rules/resolution/media_extractor.dart' show directMediaHint;
 export 'stream_directory_discovery.dart';
 
 /// Playback, diagnostics and prefetch all enter the resolver here. Directory
@@ -21,17 +22,19 @@ Future<StreamRuleResolutionResult> resolveStreamSelection(
   StreamRuleChapterSelection selection,
   StreamRequestCancellation cancellation, {
   required StreamResolutionMode mode,
+  bool detailProbe = false,
   Set<String> excluded = const {},
   StreamResolutionTrace? onPhase,
 }) {
   final request = probe.request;
   final StreamWebViewSniffer? browser = probe.sniffer;
   return StreamRuleResolver(
+    detailProbe: detailProbe,
     adapter: const StreamRuleAdapter(preferDirectMedia: true),
     transport: request.httpClient ?? StreamTransportRuleHttpClient(source.session.transport),
     approvedHosts: source.approvedHosts,
     requestTimeout: request.budgetConfig.staticPageBudget(
-      request.httpRequestTimeout, browser != null && match.rule.requiresWebview,
+      request.httpRequestTimeout, (detailProbe || browser != null) && match.rule.requiresWebview,
     ),
     clock: request.clock,
     webViewSniffer: browser,
@@ -71,6 +74,7 @@ final class StreamNextEpisodePrefetcher {
   Timer? _expiry;
   StreamEpisodeProbeMatch? _directory;
   bool _warmed = false;
+  bool _detailProbe = false;
   bool _refreshRequested = false;
   DateTime? _retryAfter;
 
@@ -81,6 +85,7 @@ final class StreamNextEpisodePrefetcher {
     _expiry = null;
     _next = null;
     _warmed = false;
+    _detailProbe = false;
     _directory = null;
     _retryAfter = null;
     _refreshRequested = false;
@@ -119,6 +124,7 @@ final class StreamNextEpisodePrefetcher {
           : null,
       manualWorkIndex: request.manualWorkIndex,
       manualWorkKeyword: request.manualWorkKeyword,
+      rememberedQueries: request.rememberedQueries,
       httpClient: request.httpClient,
       transport: request.transport,
       resolveProxyForTesting: request.resolveProxyForTesting,
@@ -128,7 +134,33 @@ final class StreamNextEpisodePrefetcher {
     );
   }
 
+  /// W3 calls this with the already matched top directory for the current
+  /// or resume episode. Use one owner per detail page, cancelled on exit.
+  Future<bool> warmCurrent(StreamEpisodeProbeInput request, StreamEpisodeProbeMatch match) async {
+    cancel();
+    final selection = match.chapterSelection;
+    final ruleId = request.manualRuleId?.trim() ?? '';
+    final roadName = request.manualRoadName?.trim().toLowerCase() ?? '';
+    if (_disabled || !request.rules.contains(match.rule) ||
+        (ruleId.isNotEmpty && match.rule.document.id != ruleId) ||
+        (request.manualWorkIndex != null && request.manualWorkIndex != match.workIndex) ||
+        (request.manualWorkItem != null && !identical(request.manualWorkItem, match.selectedItem)) ||
+        (request.manualRoadIndex != null && request.manualRoadIndex != selection.roadIndex) ||
+        selection.roadIndex < 0 || selection.roadIndex >= match.chapterRoads.length ||
+        (roadName.isNotEmpty && match.chapterRoads[selection.roadIndex].name.trim().toLowerCase() != roadName) ||
+        match.sourceRef.seriesCanonicalId != request.episode.resolvedSeriesId ||
+        match.sourceRef.episodeKey != request.episode.episodeKey) {
+      return false;
+    }
+    _next = request;
+    _directory = match;
+    _detailProbe = true;
+    await prefetch();
+    return identical(_ready?.match, match) && _ready!.lease.isValid;
+  }
+
   Future<void> prefetch({bool refresh = true}) async {
+    final detailProbe = _detailProbe;
     final request = _next;
     if (_disabled || request == null || (!refresh && _warmed)) return;
     _refreshRequested |= refresh;
@@ -143,11 +175,15 @@ final class StreamNextEpisodePrefetcher {
     _warmed = true;
     _retryAfter = now.add(const Duration(seconds: 8));
     final token = _flight = StreamRequestCancellation();
-    final timeout = Timer(const Duration(seconds: 8), token.cancel);
+    final timeout = Timer(
+      detailProbe ? request.budgetConfig.staticPageBudget(request.httpRequestTimeout, _directory!.rule.requiresWebview)
+          : const Duration(seconds: 8),
+      token.cancel,
+    );
     StreamProbeSource? source;
     try {
       final state = StreamEpisodeProbe(request, null);
-      final b = source = StreamProbeSource(request, request.rules.single);
+      final b = source = StreamProbeSource(request, _directory?.rule ?? request.rules.single);
       final match = _directory ?? (await state.runProbe(b, token)).match;
       if (match == null || token.isCancelled || _disabled) return;
       _directory = match;
@@ -156,7 +192,7 @@ final class StreamNextEpisodePrefetcher {
       _retryAfter = now.add(const Duration(seconds: 12));
       final result = await resolveStreamSelection(
         state, b, match, match.chapterSelection, token,
-        mode: StreamResolutionMode.staticOnly,
+        mode: StreamResolutionMode.staticOnly, detailProbe: detailProbe,
       );
       if (token.isCancelled || _disabled || !result.ok || result.lease?.isValid != true) return;
       _ready = PreparedStreamEpisode(match, result);
@@ -185,6 +221,7 @@ final class StreamNextEpisodePrefetcher {
         request.confirmedRuleId != next.confirmedRuleId ||
         !identical(request.manualWorkItem, next.manualWorkItem) ||
         request.manualWorkKeyword != next.manualWorkKeyword ||
+        !listEquals(request.rememberedQueries, next.rememberedQueries) ||
         request.manualWorkIndex != next.manualWorkIndex ||
         request.manualRuleId != next.manualRuleId ||
         request.manualRoadIndex != next.manualRoadIndex ||
@@ -197,6 +234,12 @@ final class StreamNextEpisodePrefetcher {
   }
 
   bool _sameQuery(StreamEpisodeQuery a, StreamEpisodeQuery b) =>
+      a.primaryTitle == b.primaryTitle &&
+      a.partNumber == b.partNumber &&
+      a.mergedEpisodeNumber == b.mergedEpisodeNumber &&
+      a.numberingConfirmed == b.numberingConfirmed &&
+      a.singleFeature == b.singleFeature &&
+      a.confirmedSpecialSort == b.confirmedSpecialSort &&
       a.seasonNumber == b.seasonNumber &&
       a.episodeNumber == b.episodeNumber &&
       a.seasonEpisodeNumber == b.seasonEpisodeNumber &&

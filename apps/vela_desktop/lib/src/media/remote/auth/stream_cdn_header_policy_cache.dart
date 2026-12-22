@@ -21,10 +21,12 @@ final class StreamCdnHeaderPolicyCache {
     Uri uri,
     Map<String, String> safeHeaders,
     Future<T> Function(Map<String, String>) attempt,
-    bool Function(Object) forbidden,
-  ) async {
+    bool Function(Object) forbidden, {
+    StreamCdnHeaderPolicy? initialPolicy,
+    void Function(StreamCdnHeaderPolicy)? onSuccess,
+  }) async {
     final host = _key(uri);
-    final preferred = _policies[host];
+    final preferred = initialPolicy ?? _policies[host];
     final attempts = <int, (StreamCdnHeaderPolicy, Map<String, String>)>{};
     for (final policy in [?preferred, ...StreamCdnHeaderPolicy.values]) {
       final headers = Map.of(safeHeaders);
@@ -44,6 +46,7 @@ final class StreamCdnHeaderPolicyCache {
           if (_policies.length >= 256) _policies.remove(_policies.keys.first);
           _policies[host] = policy;
         }
+        onSuccess?.call(policy);
         return (value: value, headers: headers);
       } catch (error) {
         if (_policies[host] == policy) _policies.remove(host);
@@ -180,6 +183,8 @@ final class StreamCdnTransport {
     int start,
     int end, {
     bool sequential = false,
+    StreamCdnHeaderPolicy? initialPolicy,
+    void Function(StreamCdnHeaderPolicy)? onSuccess,
   }) async {
     try {
       final result = await StreamCdnHeaderPolicyCache.shared.negotiate(
@@ -205,6 +210,8 @@ final class StreamCdnTransport {
             e is StreamRangeOpenResult &&
             e.status == StreamFetchStatus.httpError &&
             e.statusCode == 403,
+        initialPolicy: initialPolicy,
+        onSuccess: onSuccess,
       );
       return result.value;
     } on StreamRangeOpenResult catch (failure) {

@@ -36,17 +36,53 @@ final class StreamOpenTaskControl {
   bool _timedOut = false;
   _ActiveDeadline? _stage;
   _ActiveDeadline? _query;
+  _ActiveDeadline? _road;
+  bool _verifying = false;
+
+  /// Only a split road needs a separate timer. The final road remains
+  /// governed by the original stage and total deadlines.
+  Future<T?> runRoad<T extends Object>({
+    required int remainingRoads,
+    required bool manual,
+    required void Function() cancel,
+    required Future<T?> Function() run,
+  }) async {
+    final stage = _stage?.remaining ?? _session.config.resolveTimeout;
+    final total = _session._total.remaining;
+    final remaining = stage < total ? stage : total;
+    final slice = _session.config.roadBudget(
+      remaining: remaining, remainingRoads: remainingRoads, manual: manual,
+    );
+    if (cancelled || slice <= Duration.zero) return null;
+    if (slice >= remaining) return run();
+    final expiry = Completer<T?>();
+    final deadline = _road = _ActiveDeadline(slice, () {
+      expiry.complete(null);
+      cancel();
+    });
+    try {
+      return await Future.any([run(), expiry.future]);
+    } finally {
+      deadline.cancel();
+      _road = null;
+    }
+  }
 
   /// Only a single selected source can wait for a person. The browser
   /// enforces its own finite verification limit while these clocks are idle.
   void pauseForVerification(bool paused) {
     if (cancelled) return;
+    _verifying = paused;
+    _road?.pause(paused || _waiting > 0);
     _session._total.pause(paused);
     _query?.pause(paused);
     _stage?.pause(paused || _waiting > 0);
   }
 
   StreamOpenShardFailure? accessFailure;
+  void recordFailureHint(String hint) {
+    if (!cancelled) _session._recordFailureHint(hint, priority: -1);
+  }
 
   /// Sample only after native admission. Queue time counts against total
   /// elapsed time but never against the active resolve slice.
@@ -61,17 +97,23 @@ final class StreamOpenTaskControl {
     // shorter custom deadlines. A lone source retains its full active slice.
     final share = competing ? min(_session.config.resolveTimeout * 2 ~/ 3, const Duration(seconds: 6)) : requested;
     final outer = min(_session.config.resolveTimeout, min(stage, total));
-    final active = min(outer, min(requested, share));
+    final active = min(_road?.remaining ?? outer, min(outer, min(requested, share)));
     return active;
   }
 
   int _waiting = 0;
   Future<void> waitForSlot(Future<void> available) async {
-    if (++_waiting == 1) _stage?.pause(true);
+    if (++_waiting == 1) {
+      _stage?.pause(true);
+      _road?.pause(true);
+    }
     try {
       await available;
     } finally {
-      if (--_waiting == 0) _stage?.pause(false);
+      if (--_waiting == 0 && !_verifying) {
+        _stage?.pause(false);
+        _road?.pause(false);
+      }
     }
   }
 
@@ -107,6 +149,7 @@ final class StreamOpenTaskControl {
   Future<void> _closeActive() async {
     if (_closed) return;
     _closed = true;
+    _road?.cancel();
     final closers = List<Future<void> Function()>.of(_closers);
     _closers.clear();
     for (final close in closers) {
@@ -295,6 +338,7 @@ Future<StreamOpenResult> openStreamWithBudget({
   var opening = false;
   bool stopped() => session.isStopped || done.isCompleted;
   void recordMatch(SourceItemRef candidate) {
+    if (qualified.containsKey(candidate.key)) return;
     session._stats.qualifiedCandidates++;
     qualified[candidate.key] = candidate;
   }
@@ -320,7 +364,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         if (roundDone.isCompleted) {
           // The probe may have completed just before admission froze.
           // Keep its directory for failover, never its lease.
-          if (!stopped() && race.value?.matched == true) {
+          if (!session.isStopped && race.value?.matched == true) {
             session._stats.completedProbes++;
             recordMatch(candidate);
           }
@@ -479,7 +523,6 @@ Future<StreamOpenResult> openStreamWithBudget({
     final (candidate, request) = ready.removeAt(0);
     if (callbacks.singleWinner) {
       // Freeze admission before handing the sole prepared lease to the player.
-      roundDone.complete();
       cursor = probes.length;
       // Ready losers and interrupted resolvers still have a directory
       // descriptor in qualified. Their leases cannot cross this round.
@@ -498,6 +541,9 @@ Future<StreamOpenResult> openStreamWithBudget({
       final openOp = session._newOp(candidate);
       if (!callbacks.deferPlayerAttempt) openOp.control.beginPlayerOpen();
       final openFuture = Future<StreamOpenAttemptResult>.sync(() => callbacks.open(candidate, request, openOp.control));
+      // The synchronous handoff cancels losers. Enqueue the stop signal
+      // after already-completed probe futures, before yielding to the player.
+      if (callbacks.singleWinner && !roundDone.isCompleted) roundDone.complete();
       final openRace = await _race<StreamOpenAttemptResult>(openFuture, stops: [session.stopFuture], timeout: config.outputTimeout);
       if (session.isStopped) {
         session._releaseOp(openOp);
@@ -781,7 +827,7 @@ final class _StreamOpenSession {
   final Set<StreamOpenShardFailure> _shardFailures = <StreamOpenShardFailure>{};
   String? _failureHint;
 
-  int _hintPriority = -1;
+  int _hintPriority = -2;
 
   void _recordFailureHint(String hint, {int priority = 0}) {
     final trimmed = hint.trim();

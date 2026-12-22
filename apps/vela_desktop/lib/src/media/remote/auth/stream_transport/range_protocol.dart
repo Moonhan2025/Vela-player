@@ -252,8 +252,9 @@ String _generateStrongToken() {
   return base64Url.encode(bytes).replaceAll('=', '');
 }
 
-_ByteRange _parseRequestRange(String raw, int total) {
-  if (raw.length > 64 || raw.trim() != raw) {
+_ByteRange _parseRequestRange(String rangeHeader, int total) {
+  final raw = rangeHeader.trim().toLowerCase();
+  if (raw.length > 64) {
     throw const _LeaseFailure(StreamRangeLeaseError.invalidRange);
   }
   final match = RegExp(r'^bytes=([0-9]{1,15})-([0-9]{0,15})$').firstMatch(raw);
@@ -293,12 +294,15 @@ _EntityMetadata _validateProbeResponse(StreamFetchResponse response) {
   }
   if (!sequential) {
     final range = _parseContentRange(headers['content-range']);
-    if (response.statusCode != 206 ||
+    if (response.statusCode != HttpStatus.partialContent ||
+        response.rangeStart != 0 || response.rangeEnd != _probeLength - 1 ||
         range.start != 0 ||
         range.end != _probeLength - 1 ||
         range.total != total) {
       throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
     }
+  } else if (headers.containsKey('content-range')) {
+    throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
   }
   _validateContentLength(
     headers['content-length'],

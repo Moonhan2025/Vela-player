@@ -15,7 +15,28 @@ final _media = RegExp(
   caseSensitive: false,
 );
 
-Uri? extractDirectMedia(String body, Uri? base) {
+Uri? extractDirectMedia(String body, Uri? base, {bool playerOnly = false}) {
+  if (playerOnly) {
+    // Accept only a literal top-level player assignment, never executable
+    // expressions, nested recommendations, or a generic config/video tag.
+    final assignment = RegExp(r'^(?:(?:var|let|const)\s+|window\.)?player_aaaa\s*=\s*(?=\{)');
+    for (final script in html.parse(body).querySelectorAll('script:not([src])').take(64)) {
+      final text = script.text.trim();
+      final start = assignment.firstMatch(text)?.end;
+      if (start == null) continue;
+      final end = _objectEnd(text, start);
+      if (end == null || !RegExp(r'^\s*;?\s*$').hasMatch(text.substring(end))) continue;
+      try {
+        final data = jsonDecode(text.substring(start, end));
+        if (data is! Map || data['url'] is! String || (data['encrypt'] ?? 0).toString() != '0') continue;
+        final uri = StreamRuleUrlGuard.resolveMediaUrl(data['url'] as String, baseUri: base);
+        if (!uri.hasFragment && RegExp(r'\.(mp4|m3u8)$', caseSensitive: false).hasMatch(uri.path)) return uri;
+      } on FormatException {
+        continue;
+      }
+    }
+    return null;
+  }
   Uri? validate(String? value) {
     if (value == null) return null;
     try {
