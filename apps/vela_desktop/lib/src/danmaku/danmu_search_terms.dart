@@ -13,6 +13,11 @@ final class DanmuSearchContext {
     this.seasonEpisode,
     this.season,
     this.part,
+    this.isMovie = false,
+    this.singleFeature = false,
+    this.mainEpisodeCount,
+    this.isSpecial = false,
+    this.online = false,
     this.complete = false,
     this.nonMain = false,
     this.episodeTitle = '',
@@ -37,6 +42,11 @@ final class DanmuSearchContext {
     seasonEpisode: seasonEpisode,
     season: season,
     part: part,
+    isMovie: isMovie,
+    singleFeature: singleFeature,
+    mainEpisodeCount: mainEpisodeCount,
+    isSpecial: isSpecial,
+    online: online,
     complete: complete,
     nonMain: nonMain,
     episodeTitle: episodeTitle,
@@ -47,6 +57,8 @@ final class DanmuSearchContext {
   final int? seasonEpisode;
   final int? season;
   final int? part;
+  final bool isMovie, singleFeature, isSpecial, online;
+  final int? mainEpisodeCount;
   final bool complete;
   final bool nonMain;
   final String episodeTitle;
@@ -161,7 +173,7 @@ abstract final class DanmuSearchTerms {
   static bool featureEpisode(String label, {String? catalogue}) {
     final raw = episodeLabel(label, catalogue);
     final text = MediaTitleSanitizer.normalizeTitleSymbols(raw).trim();
-    if (incompatibleFilmType(text) || extraEpisode.hasMatch(text) || _seasonTag.hasMatch(text)) return false;
+    if (incompatibleFilmType(text) || featureExtra(text) || _seasonTag.hasMatch(text)) return false;
     final evidence = episodeEvidence(text);
     return !evidence.conflict && (evidence.number == null || evidence.number == 1);
   }
@@ -173,7 +185,8 @@ abstract final class DanmuSearchTerms {
 
   static bool incompatibleFilmType(String type) {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(type);
-    return special.hasMatch(text) || _tvType.hasMatch(text) || _sequel.hasMatch(text);
+    return special.hasMatch(text) || _tvType.hasMatch(text) ||
+        _liveAction.hasMatch(text) || _sequel.hasMatch(text);
   }
 
   static final _sequel = RegExp(r'[（(【\[]\s*(?:续篇|續篇|続編)\s*[)）】\]]');
@@ -186,7 +199,7 @@ abstract final class DanmuSearchTerms {
       movieTag.hasMatch(raw) ||
       MediaTitleSanitizer.hasMovieHint(raw) ||
       special.hasMatch(raw) ||
-      special.hasMatch(type) ||
+      special.hasMatch(type) || filmType(type) ||
       _liveAction.hasMatch(type) ||
       RegExp(r'【(?:电视剧|電視劇|真人[^】]*)】').hasMatch(raw) ||
       RegExp(r'电影|電影|剧场|劇場|movie|film', caseSensitive: false)
@@ -252,16 +265,45 @@ abstract final class DanmuSearchTerms {
       featureYear(first) == featureYear(other) &&
       featureName(first).isNotEmpty && featureName(first) == featureName(other);
 
+  static String normalizeFeed(String name) => switch (name.trim().toLowerCase()) {
+    'dandanplay' => 'dandan',
+    'bilibili1' => 'bilibili',
+    'qq' => 'tencent',
+    final feed => feed,
+  };
+
+  static String normalizeWidth(String text) => String.fromCharCodes(
+      text.runes.map((c) => c >= 0xff01 && c <= 0xff5e ? c - 0xfee0 : c));
+
+  static bool filmType(String type) => const {
+    '剧场版', '劇場版', '电影', '電影', '电影版', '電影版', '映画', 'movie',
+  }.contains(normalizeWidth(type).trim().toLowerCase());
+
+  static final _featureExtra = RegExp(
+    r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
+    r'音频解说|音頻解說|副音轨|副音軌|评论音轨|評論音軌|'
+    r'(?<![a-z0-9])(?:pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
+    r'opening|ending|mv|sp|ova|oad|recap)\d*(?![a-z0-9])',
+    caseSensitive: false,
+  );
+
+  static bool featureExtra(String raw) => [raw, normalizeWidth(raw)].any(
+      (s) => special.hasMatch(s) || extraEpisode.hasMatch(s) || _featureExtra.hasMatch(s));
+
   static bool matchesFilm(
     String raw,
     Iterable<String> titles, {
     required int? year,
     Iterable<String> aliases = const [],
     bool requireTag = true,
+    String typeDescription = '',
   }) {
     if (year != null && featureYear(raw) != year) return false;
-    if (incompatibleFilmType(raw)) return false;
-    if (!movieTag.hasMatch(raw)) {
+    final type = normalizeWidth(typeDescription);
+    if (incompatibleFilmType(raw) || incompatibleFilmType(type)) {
+      return false;
+    }
+    if (!movieTag.hasMatch(raw) && !filmType(type)) {
       // Legacy untyped single-item catalogues require an intact exact name.
       if (requireTag || RegExp(r'【(?:TV[^】]*|番剧|日番|WEB|网络放送|OVA|特典)】',
           caseSensitive: false).hasMatch(raw)) {
