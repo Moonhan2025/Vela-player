@@ -219,18 +219,22 @@ abstract final class DanmuSearchTerms {
     final text = MediaTitleSanitizer.normalizeTitleSymbols(title).trim();
     if (incompatibleFilmTitle(text) || featureExtra(text) || _seasonTag.hasMatch(text)) return false;
     if (text.contains('/')) {
-      // Exempt only a literal work name. A separate fraction after it still
-      // splits the feature, even if it has the same value as the title.
-      var segments = text.toLowerCase();
+      // Compare title keys, but retain the original separators in the tail.
+      // A second 1/2 after a complete title still splits the feature.
+      final segments = text.replaceAll(_featureDate, ' ');
+      final key = featureName(segments);
+      var titleLength = 0;
       for (final raw in [?catalogue, ...matchTitles]) {
-        final name = _featureTitle(raw).replaceFirst(_catalogueYearSuffix, '').trim();
-        if (name.contains('/') && segments.contains(name)) {
-          segments = segments.replaceFirst(name, ' ');
-          break;
+        if (!_featureFraction.hasMatch(normalizeWidth(raw))) continue;
+        final name = featureName(raw);
+        if (name.isEmpty) continue;
+        for (final prefix in [name, '正片$name']) {
+          if (prefix.length > titleLength && key.startsWith(prefix)) titleLength = prefix.length;
         }
       }
-      segments = segments.replaceAll(_featureDate, ' ');
-      if (_featureFraction.allMatches(segments).any((m) => int.parse(m[1]!) <= int.parse(m[2]!))) {
+      for (final m in _featureFraction.allMatches(segments)) {
+        if (int.parse(m[1]!) > int.parse(m[2]!)) continue;
+        if (titleLength > 0 && featureName(segments.substring(0, m.end)).length <= titleLength) continue;
         return false;
       }
     }
@@ -328,7 +332,7 @@ abstract final class DanmuSearchTerms {
   };
 
   static final _tagNumber = RegExp(r'\d+$');
-  static final _wordPhrase = RegExp(r'^[a-z]+(?:\s+[a-z]+)+$');
+  static final _englishWord = RegExp(r'^[a-z]+$');
 
   static String? _wholeKind(String value) {
     for (final kind in _kinds.entries) {
@@ -347,15 +351,16 @@ abstract final class DanmuSearchTerms {
         yield value;
       } else {
         final tokens = value.split(_tagSeparators);
-        // Movie/film can be nouns in a subtitle ("A New Movie"). A sequence
-        // of known release tokens ("Movie HEVC") is still metadata.
-        final prose = _wordPhrase.hasMatch(value) && tokens.any((word) =>
-            _wholeKind(word) == null && _technical.matchAsPrefix(word) == null);
+        // Keep compound release names together when looking for prose.
+        final words = value.replaceAll(_releaseSource, ' ').replaceAll(_technical, ' ');
+        final prose = words.split(_tagSeparators).any((word) =>
+            _englishWord.hasMatch(word) && _wholeKind(word) == null && !_revision.hasMatch(word));
         for (final token in tokens) {
           // Classify the stem so numbered Latin tags retain their word boundary.
           final stem = token.replaceFirst(_tagNumber, '');
           final kind = _wholeKind(stem);
-          if (kind == null || kind == 'tv' || kind == 'ona' || (prose && kind == 'movie')) continue;
+          if (kind == null || kind == 'tv' || kind == 'ona') continue;
+          if (prose && (token == 'movie' || token == 'film' || token == 'special')) continue;
           yield stem;
         }
       }
@@ -394,7 +399,8 @@ abstract final class DanmuSearchTerms {
   }
 
   static final _feedSuffix = RegExp(r'\bfrom\s+\S+\s*$');
-  static final _tagSeparators = RegExp(r'[\s/|·\-_,，、+:：;；&]+');
+  // U+30FB (・) is punctuation inside the kana range.
+  static final _tagSeparators = RegExp(r'[^A-Za-z0-9\u4e00-\u9fff\u3040-\u30ff]+|・');
   static final _brackets = RegExp(r'【([^【】]*)】|\[([^\[\]]*)\]|\(([^()]*)\)');
   // Preserve compound release names but split a separator after bare WEB.
   static final _segments = RegExp(r'[·|:：/—]+|-(?!(?:ray|dl)\b)');
@@ -434,6 +440,9 @@ abstract final class DanmuSearchTerms {
     'multi': r'多语',
     'dub': r'配音|吹替(?:え)?|(?<![a-z])dub(?:bed)?(?![a-z])',
   };
+  static final _releaseSource = RegExp(
+    ['bd', 'web', 'dvd'].map((key) => _editionLabels[key]!).join('|'),
+  );
   static final _languageEdition = RegExp(
     r'(?<![a-z])(english|chinese|mandarin|cantonese|french|german|spanish|korean|japanese)'
     r'[\s_-]*(?:dub(?:bed)?|audio|version|ver)(?![a-z])',
@@ -584,9 +593,10 @@ abstract final class DanmuSearchTerms {
   static const _technicalToken =
       r'(?:\d{3,4}\s*[x×]\s*\d{3,4}|\d{3,4}[pi]|[248]k|hdr\d*|hevc|avc|av1|vp9|'
       r'x26[45]|h\.?26[45]|(?:10|8)bit|aac|flac|ac3|dts|opus|remux|raw|'
-      r'(?:中日|简繁|简体|繁体|双语|中文|英文|日文|内嵌|内封|外挂|官方|精校|特效|中英|简中|繁中)*字幕(?=$|[\s\p{P}\p{S}])|'
-      r'中日双语|简中|繁中|中字|双字|内封|生肉|熟肉|无字|'
-      r'chs|cht|gb|big5|jpsc|jptc|sc|tc|sub|ass|srt|简体|繁体|简繁|双语|内嵌|外挂|web-dl|(?:web|bd)(?:rip)?)(?![a-z0-9])';
+      r'(?:(?:中日|简繁|简体|繁体|双语|中文|英文|日文|内嵌|内封|外挂|官方|精校|特效|中英|简中|繁中|繁日|简日)*(?:无字幕|字幕|[简繁]体中文)|'
+      r'[繁简中日英双多官内嵌封外挂特精生熟无]{1,6}(?:双语|中英|中日|简繁|繁日|简日|中文|日文|英文|语|文|字幕|字)|'
+      r'简中|繁中|内封|生肉|熟肉|简体|繁体|简繁|内嵌|外挂)(?=$|[\s\p{P}\p{S}])|'
+      r'chs|cht|gb|big5|jpsc|jptc|sc|tc|sub|ass|srt|web-dl|(?:web|bd)(?:rip)?)(?![a-z0-9])';
   static final _technical = RegExp(_technicalToken, unicode: true, caseSensitive: false);
   static const _revisionToken = r'(?:v(?:er\.?)?\s*\d+|改|修正|end|fin|完)';
   static final _revision = RegExp(
@@ -616,14 +626,15 @@ abstract final class DanmuSearchTerms {
     final text = DanmakuTextConverter.convert(normalizeWidth(label), DanmakuScriptMode.toSimplified).trim()
         .replaceFirst(RegExp(r'^【[^】]+】\s*'), '');
     if (episodeEvidence(text).conflict) return '';
-    var body = _stripReleaseSuffix(text).replaceFirst(_separators, '');
-    while (body.isNotEmpty) {
-      final token = _technical.matchAsPrefix(body) ?? _revision.matchAsPrefix(body) ??
-          _structure.matchAsPrefix(body);
-      if (token == null) break;
-      body = body.substring(token.end).replaceFirst(_separators, '');
+    final body = _stripOrdinals(_stripReleaseSuffix(text).replaceFirst(_separators, ''));
+    // Only discard a language or encode prefix if the entire body is metadata.
+    var rest = body;
+    while (rest.isNotEmpty) {
+      final token = _technical.matchAsPrefix(rest);
+      if (token == null) return RegExp(r'[\p{L}]', unicode: true).hasMatch(rest) ? body : '';
+      rest = _stripOrdinals(rest.substring(token.end).replaceFirst(_separators, ''));
     }
-    return RegExp(r'[\p{L}]', unicode: true).hasMatch(body) ? body : '';
+    return '';
   }
 
   static final _namedEdition = RegExp(
@@ -681,13 +692,14 @@ abstract final class DanmuSearchTerms {
   static bool featureExtra(String raw) => [raw, normalizeWidth(raw)].any(
       (s) => special.hasMatch(s) || extraEpisode.hasMatch(s) || _featureExtra.hasMatch(s));
 
-  static final _catalogueYearSuffix = RegExp(r'(?:[（(【\[]\s*(?:19|20)\d{2}\s*[）)】\]]|\s+(?:19|20)\d{2})$');
   static final _featureDate = RegExp(
-    r'(?<!\d)(?:(?:19|20)\d{2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{1,2}|'
-    r'\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*(?:19|20)\d{2})(?!\d)',
+    r'(?<!\d)(?:(?:19|20)\d{2}/\d{1,2}/\d{1,2}|'
+    r'(?:19|20)\d{2}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/(?:19|20)\d{2})(?!\d)',
   );
   static final _featureFraction = RegExp(
-    r'(?<!\d)0*([1-9])\s*/\s*0*([2-9])(?!\d)',
+    // A compact parenthesized year label (YYYY-M/D) is not a standalone part.
+    r'(?<!\d)(?!(?<=\((?:19|20)\d{2}-)\d{1,2}/\d{1,2}\))'
+    r'0*([1-9])\s*/\s*0*([2-9])(?!\d)',
   );
   static final _splitFeature = RegExp(
     r'[上中下前后後][集篇編编部卷巻半]|分段|分割|第\s*0?[一二三四五1-9]\s*(?:部分|[部篇編编章卷巻节節])|'
