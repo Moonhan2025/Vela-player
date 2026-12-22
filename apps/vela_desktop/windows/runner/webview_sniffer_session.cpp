@@ -671,7 +671,8 @@ bool WebViewSnifferHost::Impl::FinishNavigationFailure(
   if (main_document) {
     if (s->navigation_id != id || !ValidateWebViewUrl(s->document_uri)) return false;
   } else {
-    if (!IsSelectedPlayer(s, id) || !s->loading_frames.empty() ||
+    if (s->challenge_script_in_flight || !s->challenge_sample_clear ||
+        !IsSelectedPlayer(s, id) || !s->loading_frames.empty() ||
         s->media_script_in_flight || s->frame_failures || !s->main.valid) return false;
     // A failed frame may itself be unscriptable. Every live sibling must
     // have finished sampling its current navigation before we can fail.
@@ -689,6 +690,16 @@ bool WebViewSnifferHost::Impl::FinishNavigationFailure(
   result[flutter::EncodableValue("http_status")] = flutter::EncodableValue(0);
   RequestCompletion(s, std::move(result));
   return true;
+}
+
+// Either callback can finish last. Recheck live selection, sibling and media
+// guards using the navigation's original failure, never a cached verdict.
+bool WebViewSnifferHost::Impl::ReplayFrameFailure(Session* s) {
+  for (const auto& [id, nav] : s->frame_navigations) {
+    if (nav.selected_player && nav.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN &&
+        FinishNavigationFailure(s, id, false, nav.failure)) return true;
+  }
+  return false;
 }
 
 bool WebViewSnifferHost::Impl::TryFailPlayerNavigation(
@@ -1020,6 +1031,7 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
 
 void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
   if (session->challenge_script_in_flight) return;
+  session->challenge_sample_clear = false;
   session->challenge_script_in_flight = true;
   const std::shared_ptr<UiPost> post = ui;
   const std::string session_id = session->id;
@@ -1162,6 +1174,11 @@ void WebViewSnifferHost::Impl::OnScriptResult(
       if (ContainsChallengeMarker(text, session->document_status, session->challenge_header,
                                   text.rfind(L"B\n", 0) == 0)) {
         MaybeEmitChallenge(session);
+        return;
+      }
+      if (text.size() >= 2 && text[1] == L'\n' && (text[0] == L'0' || has_video)) {
+        session->challenge_sample_clear = true;
+        ReplayFrameFailure(session);
       }
     }
     return;
@@ -1257,13 +1274,15 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   }
   if (session->use_legacy_parser) merge(session->main);
   BindPlayers(session);
-  for (auto& pair : session->frame_navigations) {
-    auto& nav = pair.second;
-    if (session->loading_frames.empty() && nav.selected_player && nav.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
-      if (FinishNavigationFailure(session, pair.first, false, nav.failure)) return;
-    }
-  }
+  if (ReplayFrameFailure(session)) return;
   session->playback = states[best];
+  // Do not navigate away from a pending verdict and invalidate its epoch.
+  if (!session->challenge_sample_clear && std::any_of(
+          session->frame_navigations.begin(), session->frame_navigations.end(),
+          [](const auto& pair) {
+            return pair.second.selected_player &&
+                pair.second.failure != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+          })) return;
   if (!complete && !best) session->playback = "observing";
   // Missing Frame2 support, an empty tag, or an unrelated child's
   // failed script must not veto a validated player in another frame.
@@ -1320,9 +1339,9 @@ void WebViewSnifferHost::Impl::ConfirmManual(Session* s) {
         PostPayload(post, kMsgScriptResult, payload);
         return S_OK;
       });
-  // Read-only top-level query. No document.cookie, media script or DOM action.
+  // Read-only same-origin query. No document.cookie, media script or DOM action.
   const std::wstring query = std::wstring(L"[location.origin,navigator.userAgent,") +
-      kChallengeScript + L"]";
+      kManualChallengeScript + L"]";
   if (FAILED(s->webview->ExecuteScript(query.c_str(), done.Get()))) {
     RequestCompletion(s, ErrorMap("verification_failed"));
   }

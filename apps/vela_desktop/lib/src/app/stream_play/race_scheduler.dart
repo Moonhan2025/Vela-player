@@ -306,14 +306,24 @@ final class _OpenState {
 
   Future<AcquiredStreamPlay> _acquire(RuleCandidate b) async {
     final match = b.match!;
-    ResolveFailure? failure;
-    String? code;
     final roads = [match.chapterSelection, if (!_manualRoad) ...match.fallbackChapterSelections];
     final control = b.resolution!;
+    Never finishFailure() {
+      final failure = control.roadFailure;
+      if (failure == null) throw const ResolveFailure(StreamRuleResolutionStatus.noMedia);
+      b.sniffCode = failure.code;
+      probes.report(b, false, failure.code);
+      throw failure.error;
+    }
+
     Future<AcquiredStreamPlay?> tryRoad(
       StreamRuleChapterSelection selection,
       StreamRequestCancellation cancellation,
     ) async {
+      // Scope newly observed access evidence to this road. Earlier verdicts
+      // survive only in the ranked record, never on the next road's result.
+      control.accessFailure = null;
+      b.addressPolicy.ruleRoute?.accessCode = null;
       // Each road gets one discovery and at most one recovery with the
       // failed grants excluded. A stale cache entry is consumed only once.
       var recovered = false;
@@ -348,35 +358,30 @@ final class _OpenState {
         }
         final primary = result.lease?.consume().grant;
         if (primary == null) {
-          code = result.diagnosticCode ?? result.status.name;
+          final code = result.diagnosticCode ?? result.status.name;
           final access = switch (result.status) {
             StreamRuleResolutionStatus.challengeDetected => 'challenge_detected',
             StreamRuleResolutionStatus.siteBlocked => 'site_blocked',
             _ => result.httpStatusCode == 403 ? 'site_blocked' : b.addressPolicy.ruleRoute?.accessCode,
           };
-          if (code?.split(':').first != 'challenge_window_closed' && await _verify(b, control, access)) {
+          if (code.split(':').first != 'challenge_window_closed' && await _verify(b, control, access)) {
             mode = StreamResolutionMode.automatic;
             continue;
           }
-          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected || code?.split(':').first == 'challenge_window_closed';
-          if (challenge) {
-            b.resolution!.accessFailure = StreamOpenShardFailure.challengeRequired;
-          } else if (result.status == StreamRuleResolutionStatus.siteBlocked) {
-            b.resolution!.accessFailure ??= StreamOpenShardFailure.siteBlocked;
-          }
-          if ((challenge || result.status == StreamRuleResolutionStatus.timeout) && failure?.leaseFailed != true) failure = null;
-          failure ??= ResolveFailure(
-            result.status,
-            hint: _resolutionFailureHint(
-              result.status,
-              diagnosticCode: result.diagnosticCode,
-              episodeNumber: request.work.episodeNumber,
-            ),
-          );
-          if (challenge || result.status == StreamRuleResolutionStatus.cancelled) {
-            probes.report(b, false, code);
-            throw failure!;
-          }
+          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected ||
+              code.split(':').first == 'challenge_window_closed' || access == 'challenge_detected';
+          final shard = challenge ? StreamOpenShardFailure.challengeRequired
+              : access == 'site_blocked' ? StreamOpenShardFailure.siteBlocked
+              : result.status == StreamRuleResolutionStatus.timeout ? StreamOpenShardFailure.resolveTimeout
+              : StreamOpenShardFailure.resolveTransport;
+          final depth = _iframeDepth(code);
+          control.recordRoadFailure((
+            roadIndex: selection.roadIndex, code: code, iframeDepth: depth, shard: shard,
+            error: ResolveFailure(result.status, hint: _resolutionFailureHint(
+              result.status, diagnosticCode: code, iframeDepth: depth, episodeNumber: request.work.episodeNumber,
+            )),
+          ));
+          if (challenge || result.status == StreamRuleResolutionStatus.cancelled) finishFailure();
           break;
         }
         for (final grant in primary.candidates) {
@@ -416,10 +421,12 @@ final class _OpenState {
           } catch (error) {
             if (cancellation.isCancelled) return null;
             b.failedMedia.add(grant.mediaUri);
-            code = _leaseFailureCode(error);
-            if (failure?.leaseFailed != true) {
-              failure = ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error), leaseFailed: true);
-            }
+            control.recordRoadFailure((
+              roadIndex: selection.roadIndex, code: _leaseFailureCode(error), iframeDepth: null,
+              shard: StreamOpenShardFailure.leaseTransport,
+              error: ResolveFailure(StreamRuleResolutionStatus.transportFailure,
+                  hint: _leaseFailureHint(error), leaseFailed: true),
+            ));
           } finally {
             if (!cancellation.isCancelled) {
               b.issue.stop();
@@ -453,9 +460,12 @@ final class _OpenState {
           return win;
         }
         if (b.cancel.isCancelled || control.cancelled) throw const ResolveFailure(StreamRuleResolutionStatus.cancelled);
-        if (cancellation.isCancelled && failure?.leaseFailed != true) {
-          code = 'webview_timeout';
-          failure = const ResolveFailure(StreamRuleResolutionStatus.timeout, hint: '嗅探超时');
+        if (cancellation.isCancelled) {
+          control.recordRoadFailure((
+            roadIndex: selection.roadIndex, code: 'webview_timeout', iframeDepth: null,
+            shard: StreamOpenShardFailure.resolveTimeout,
+            error: const ResolveFailure(StreamRuleResolutionStatus.timeout, hint: '嗅探超时'),
+          ));
         }
         b.coolRoad(selection.roadIndex);
       } finally {
@@ -467,8 +477,7 @@ final class _OpenState {
         }
       }
     }
-    probes.report(b, false, code);
-    throw failure ?? const ResolveFailure(StreamRuleResolutionStatus.noMedia);
+    finishFailure();
   }
 
   Future<StreamResolvedRequest> _resolve(SourceItemRef candidate, StreamOpenTaskControl control) async {
@@ -524,8 +533,13 @@ final class _OpenState {
   }
 }
 
-String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnosticCode, int? episodeNumber}) {
-  final depth = RegExp(r':iframe:([0-3])$').firstMatch(diagnosticCode ?? '')?[1];
+int? _iframeDepth(String code) {
+  final value = RegExp(r':iframe:([0-9]|1[0-6])$').firstMatch(code)?[1];
+  return value == null ? null : int.parse(value);
+}
+
+String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnosticCode, int? iframeDepth, int? episodeNumber}) {
+  final depth = iframeDepth ?? _iframeDepth(diagnosticCode ?? '');
   final code = diagnosticCode?.split(':').first;
   final reason = switch (status) {
     _ when code == 'webview_iframe_failed' => '播放器嵌套页连接失败',

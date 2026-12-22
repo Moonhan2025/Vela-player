@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import '../remote/auth/safe_redirect_guard.dart';
@@ -30,7 +31,7 @@ abstract final class StreamRuleSafety {
     caseSensitive: false,
   );
   static final RegExp _cookieAssignment = RegExp(
-    r'''\b(?:(?:set-)?cookie["']?\s*:|(?:cf_clearance|__cf_bm|__cfduid|phpsessid|jsessionid|session_?id|sid|csrftoken)["']?\s*[:=])\s*\S''',
+    r'''\b(?:(?:set-)?cookie["']?\s*:|(?:__(?:host|secure|http)-[^\s:=;"']+|cf_clearance|__cf_bm|__cfduid|phpsessid|jsessionid|session_?id|sid|csrftoken)["']?\s*[:=])\s*\S''',
     caseSensitive: false,
   );
   // Some extension fields contain JSON-encoded header records or tuples.
@@ -197,6 +198,21 @@ abstract final class StreamRuleSafety {
             displayField: !credentials && _displayFields.contains(parent))) {
           record('secret_field');
         }
+        // Extension fields can contain a serialized record or list. Reuse
+        // this walk's depth and node budgets even for nested JSON strings.
+        final text = value.trim();
+        if ((text.startsWith('{') && text.endsWith('}')) ||
+            (text.startsWith('[') && text.endsWith(']'))) {
+          Object? decoded;
+          try {
+            decoded = jsonDecode(text);
+          } on FormatException {
+            // CSS / XPath expressions and templates can also use brackets.
+            return;
+          }
+          visit(decoded, depth + 1, parent, header: header,
+              credentials: credentials, inPayload: inPayload);
+        }
       } else if (value is List) {
         for (final item in value) {
           visit(item, depth + 1, '', header: header, credentials: credentials, inPayload: inPayload);
@@ -246,6 +262,7 @@ abstract final class StreamRuleSafety {
                 'searchApiConfig', 'chapterApiConfig', 'playApiConfig', 'playApi',
               }.contains(key) || selectors && const {'response', 'play'}.contains(key));
         }
+        if (isStructuredCookie(value)) record('secret_field');
       }
     }
 
@@ -257,17 +274,43 @@ abstract final class StreamRuleSafety {
     return result;
   }
 
+  static bool isStructuredCookie(Map<Object?, Object?> fields) {
+    if (fields.length < 2) return false;
+    var named = false, valued = false, cookieAttribute = false, sensitiveName = false;
+    for (final entry in fields.entries) {
+      final key = entry.key;
+      if (key is! String) continue;
+      final field = _keyTokens(key).join();
+      final child = entry.value;
+      if (field == 'name' && child is String && child.trim().isNotEmpty) {
+        named = true;
+        sensitiveName |= isSensitiveKey(child.trim());
+      } else if (field == 'value' && child != null && (child is! String || child.isNotEmpty)) {
+        valued = true;
+      } else if (const {'path', 'domain', 'httponly', 'samesite', 'secure',
+          'expires', 'maxage', 'partitioned'}.contains(field)) {
+        cookieAttribute = true;
+      }
+    }
+    return named && valued && (sensitiveName || cookieAttribute);
+  }
+
   // Header arrays, name/value records and extension maps share this check.
   // Match whole names only so descriptive lists remain harmless.
+  static final _cookiePrefix = RegExp(r'^__(?:host-http|host|secure|http)-', caseSensitive: false);
+
   static bool isCookieName(String value) {
-    if (value.length > 512) return false;
+    if (value.length > 512) return _cookiePrefix.hasMatch(value.trimLeft());
     final decoded = value.replaceAllMapped(RegExp(r'%([0-7][a-fA-F0-9])'),
         (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
-    return const {
+    // Reserved prefixes identify cookies even with an unknown suffix.
+    final name = decoded.trim();
+    final bare = name.replaceFirst(_cookiePrefix, '');
+    return bare != name || const {
       'cookie', 'cookies', 'setcookie', 'setcookie2', 'cfclearance', 'cfbm',
       'cfduid', 'phpsessid', 'jsessionid', 'sessionid', 'session', 'sid',
       'csrftoken', 'xsrftoken', 'aspnetsessionid',
-    }.contains(_keyTokens(decoded).join());
+    }.contains(_keyTokens(bare).join());
   }
 
   static bool isSensitiveKey(String key) {
@@ -396,7 +439,7 @@ abstract final class StreamRuleSafety {
       return value.any((v) => containsScriptField(v, depth + 1));
     }
     if (value is Map) {
-      return value.entries.any(
+      return isStructuredCookie(value) || value.entries.any(
         (e) =>
             (e.key is String && isScriptKey(e.key as String)) ||
             containsScriptField(e.value, depth + 1),

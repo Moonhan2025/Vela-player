@@ -1328,8 +1328,8 @@ final class StreamSessionBinding {
 
   static String failureMessage(StreamOpenResult result, {int? episodeNumber}) {
     final raw = result.failureHint?.trim();
-    final depth = RegExp(r':iframe:([0-3])$').firstMatch(raw ?? '')?[1] ??
-        RegExp(r'已跟进 ([0-3]) 层嵌套页').firstMatch(raw ?? '')?[1];
+    final depth = RegExp(r':iframe:([0-9]|1[0-6])$').firstMatch(raw ?? '')?[1] ??
+        RegExp(r'已跟进 ([0-9]|1[0-6]) 层嵌套页').firstMatch(raw ?? '')?[1];
     final hint = depth == null || raw!.contains('已跟进') ? raw : '播放器位于第$depth层页面';
     final business = result.businessFailures.toSet();
     if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);

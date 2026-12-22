@@ -295,6 +295,7 @@ struct WebViewSnifferHost::Impl {
     bool completing = false;
     bool media_script_in_flight = false;
     bool challenge_script_in_flight = false;
+    bool challenge_sample_clear = false;
     bool page_script_in_flight = false;
     bool play_prompt_in_flight = false;
     bool play_prompt_attempted = false;
@@ -402,6 +403,7 @@ struct WebViewSnifferHost::Impl {
   void ConfirmManual(Session* session);
   void ReadManualCookies(Session* session);
   static bool IsFatalNavigationError(COREWEBVIEW2_WEB_ERROR_STATUS status) noexcept;
+  bool ReplayFrameFailure(Session* session);
   bool TryFailPlayerNavigation(Session* session,
       ICoreWebView2NavigationCompletedEventArgs* args, bool main_document);
   bool IsSelectedPlayer(Session* session, UINT64 id);

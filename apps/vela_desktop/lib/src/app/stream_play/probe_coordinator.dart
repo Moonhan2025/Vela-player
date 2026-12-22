@@ -142,13 +142,18 @@ final _codes = <String>{
   kWebViewRuntimeMissingErrorCode,
 };
 
+final _depthSuffix = RegExp(r':iframe:(?:[0-9]|1[0-6])$');
+final _navigationCode = RegExp(
+  r'^navigation_failed\((?:web_error=[0-9]{1,2}(?:,http=[0-9]{1,3})?|http=[0-9]{1,3})\)$',
+);
+final _playlistCode = RegExp(r'^hls:http:[1-5][0-9]{2}$');
+
 String? _safeCode(String? code) {
-  if (code == null || _codes.contains(code)) return code;
-  if (RegExp(r'^navigation_failed\((?:web_error=[0-9]{1,2}(?:,http=[0-9]{1,3})?|http=[0-9]{1,3})\)$').hasMatch(code)) {
-    return code;
-  }
-  if (RegExp(r'^(hls:http:[1-5][0-9]{2}|(?:webview_timeout|webview_iframe_failed):iframe:[0-3])$').hasMatch(code)) return code;
-  return 'unknown';
+  if (code == null) return null;
+  final suffix = _depthSuffix.firstMatch(code);
+  final base = suffix == null ? code : code.substring(0, suffix.start);
+  return _codes.contains(base) || _navigationCode.hasMatch(base) || _playlistCode.hasMatch(base)
+      ? code : 'unknown';
 }
 
 // Dispatch by underlying browser, including separate Dart owners of a channel.

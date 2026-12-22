@@ -146,7 +146,10 @@ void Regression(bool ok, const char* label) {
   if (!ok) ++failures;
 }
 
+#include "webview_sniffer_test.cpp"
+
 void PoolTests() {
+  RouteTests();
   Host host;
   host.Prewarm();
   Check(!host.slots[1].environment_creating, "lazy second slot");
@@ -160,7 +163,7 @@ void PoolTests() {
     request[Value("browserScope")] = Value("pool");
     request[Value("activeTimeoutMs")] = Value(110000);
     request[Value("verificationWindowMs")] = Value(90000);
-    if (*id == 'B') request[Value("proxyMode")] = Value("direct");
+    request[Value("proxyMode")] = Value(*id == 'A' ? "direct" : "system");
     host.Sniff(request, nullptr);
     auto* s = host.FindCaller(id);
     Check(s && !s->completing, "admitted");
@@ -236,6 +239,11 @@ void PoolTests() {
                       <iframe src="https://fixture.test/ad/player"></iframe>)";
           } else if (uri == L"https://fixture.test/block" || uri == L"https://fixture.test/ad/player") {
             headers += L"\r\nCF-Mitigated: Challenge";
+          } else if (uri == L"https://www.example.test/play/nested") {
+            html = R"(<iframe src="/panel"></iframe><iframe style="width:0;height:0;border:0" src="/panel"></iframe>)";
+            headers += L"\r\nSet-Cookie: pref=one; Path=/; Secure";
+          } else if (uri == L"https://www.example.test/panel") {
+            html = R"(<form id="challenge-form"><input></form>)";
           } else if (uri == L"https://www.example.test/play/frame") {
             html = R"(<iframe src="https://other.test/Challenge"></iframe>)";
             headers += L"\r\nSet-Cookie: pref=one; Path=/; Secure";
@@ -309,6 +317,9 @@ void PoolTests() {
     host.Cancel(manual);
     Check(Pump([&] { return !host.FindCaller("verify"); }), "challenge drained");
   }
+  NestedConfirmation(host, manual, install);
+  FailureOrder(host, start, ready, install);
+  a = host.FindCaller("A");
   auto token = install(a);
   a->webview->Navigate(L"https://fixture.test/");
   Check(Pump([&] { return a->main.valid && a->main.player_count == 1 &&
@@ -337,7 +348,7 @@ void PoolTests() {
   Check(Pump([&] {
     for (auto& item : a->frames)
       if (item.first != record.frame_id && (!item.second.snapshot.valid || item.second.pending)) return false;
-    return !a->media_script_in_flight;
+    return !a->media_script_in_flight && !a->challenge_script_in_flight;
   }), "sibling sampled");
   for (auto& item : a->frames) {
     if (item.first == record.frame_id) continue;
@@ -479,6 +490,7 @@ int main() {
     host.ui->hwnd = host.dispatcher;
     flutter::EncodableMap request{{Value("sessionId"), Value("cold")},
         {Value("url"), Value("https://fixture.test/")}};
+    request[Value("proxyMode")] = Value(host.slots[0].proxy_arguments.empty() ? "system" : "direct");
     host.Sniff(request, nullptr);
     auto* active = host.FindCaller("cold");
     active->target_url = L"about:blank";
@@ -497,7 +509,7 @@ int main() {
     host.Cancel(request);
     Check(Pump([&] { return host.sessions.empty(); }), "cold drained");
     host.slots[0].visited = true;
-    auto* slot = host.AcquireSlot(L"", "");
+    auto* slot = host.AcquireSlot(host.slots[0].proxy_arguments, "");
     Regression(slot && !slot->idle_controller && !slot->directory, "P1-01 unscoped visited profile retired");
   }
   {

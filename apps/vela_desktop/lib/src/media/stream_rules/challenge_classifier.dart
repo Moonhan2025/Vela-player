@@ -4,7 +4,7 @@ import 'package:html/parser.dart' as html;
 final _blocked = RegExp('error 1020|sorry, you have been blocked|you are unable to access');
 final _prompt = RegExp(
   'just a moment|checking your browser|verify you are human|captcha|'
-  '人机验证|安全验证|访问验证|请完成验证|cf-chl|challenge-platform',
+  '人机验证|安全验证|访问验证|请完成验证|人機驗證|安全驗證|訪問驗證|請完成驗證|cf-chl|challenge-platform',
 );
 final _component = RegExp('challenge-form|cf-chl|captcha|cf-turnstile|challenge-platform');
 final _hidden = RegExp(r'display\s*:\s*none|visibility\s*:\s*hidden');

@@ -520,7 +520,8 @@ final class HttpHopClient {
     var scanned = 0;
     List<int>? tail;
     void classify() {
-      final text = utf8.decode(prefix.toBytes(), allowMalformed: true);
+      final text = StreamFetchResponse.decodeText(
+          prefix.toBytes(), response.headers['content-type']?.firstOrNull, partial: true);
       scanned = prefix.length;
       block = streamRuleBlockCode(evidence, text, statusCode: status);
       if (block != null) observe?.call(status, evidence, text);
@@ -567,7 +568,8 @@ final class HttpHopClient {
       bytes.add(chunk.take(limit - bytes.length).toList());
       if (bytes.length >= limit) break;
     }
-    return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+    return StreamFetchResponse.decodeText(
+        bytes.takeBytes(), response.headers['content-type']?.firstOrNull, partial: true);
   }
 
   Future<HopResult> sendHop({

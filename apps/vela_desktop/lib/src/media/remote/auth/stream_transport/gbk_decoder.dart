@@ -26,7 +26,7 @@ final _decode = _kernel
       ),
       int Function(int, int, Pointer<Uint8>, int, Pointer<Uint16>, int)
     >('MultiByteToWideChar');
-String? tryDecodeGbk(Uint8List bytes) {
+String? tryDecodeGbk(Uint8List bytes, {bool big5 = false, bool partial = false}) {
   if (!Platform.isWindows || bytes.isEmpty) return null;
   final n = bytes.length;
   final block = _alloc(0, n * 3);
@@ -35,7 +35,9 @@ String? tryDecodeGbk(Uint8List bytes) {
     final input = block + n * 2;
     input.asTypedList(n).setAll(0, bytes);
     final output = block.cast<Uint16>();
-    final count = _decode(54936, 8, input, n, output, n);
+    // A bounded evidence sample may end inside a multi-byte character.
+    // Preserve preceding text in that case. Full responses stay strict.
+    final count = _decode(big5 ? 950 : 54936, partial ? 0 : 8, input, n, output, n);
     return count <= 0 ? null : String.fromCharCodes(output.asTypedList(count));
   } finally {
     _free(block);

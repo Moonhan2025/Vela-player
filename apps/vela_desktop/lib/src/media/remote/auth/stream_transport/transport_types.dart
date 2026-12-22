@@ -248,9 +248,9 @@ final class StreamFetchResponse {
     r'''\bcharset\s*=\s*["']?([a-z0-9_-]+)''',
     caseSensitive: false,
   );
-  String get text {
-    final contentType =
-        headers['content-type'] ?? headers['Content-Type'] ?? '';
+  String get text => decodeText(bodyBytes, headers['content-type'] ?? headers['Content-Type']);
+
+  static String decodeText(Uint8List bodyBytes, String? contentType, {bool partial = false}) {
     final prefix = String.fromCharCodes(
       bodyBytes,
       0,
@@ -261,23 +261,24 @@ final class StreamFetchResponse {
       caseSensitive: false,
     ).firstMatch(prefix)?.group(0);
     final charset =
-        (_charset.firstMatch(contentType) ?? _charset.firstMatch(meta ?? ''))
+        (_charset.firstMatch(contentType ?? '') ?? _charset.firstMatch(meta ?? ''))
             ?.group(1)
             ?.toLowerCase();
-    if (const {
+    final big5 = const {'big5', 'big-5', 'big5-hkscs', 'cp950'}.contains(charset);
+    if (big5 || const {
       'gb2312',
       'gbk',
       'gb18030',
       'cp936',
       'x-gbk',
     }.contains(charset)) {
-      final decoded = tryDecodeGbk(bodyBytes);
+      final decoded = tryDecodeGbk(bodyBytes, big5: big5, partial: partial);
       if (decoded != null) return decoded;
     }
     try {
       return utf8.decode(bodyBytes);
     } on FormatException {
-      return tryDecodeGbk(bodyBytes) ??
+      return tryDecodeGbk(bodyBytes, partial: partial) ??
           utf8.decode(bodyBytes, allowMalformed: true);
     }
   }

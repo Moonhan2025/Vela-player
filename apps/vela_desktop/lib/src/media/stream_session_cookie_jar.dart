@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'stream_rule_adapter.dart';
+import 'stream_rules/public_suffix_data.dart';
 
 typedef StreamSessionScope = ({
   String ruleId,
@@ -76,37 +77,53 @@ final class StreamSessionCookieJar {
   static final _cookieValue = RegExp(r'^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*$');
   static final _label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
 
-  // WebView2's CookieManager already applies browser public-suffix policy.
-  // Reject ambiguous domains again before admitting its filtered result.
+  // Offline ICANN + private section, with additional shared hosting boundaries.
+  static final _suffixes = streamPublicSuffixData.trim().split('\n').toSet()
+    ..addAll(const {
+      'amazonaws.com', 'cloudfront.net', 'azurewebsites.net', 'workers.dev',
+      'github.io', 'pages.dev', 'vercel.app', 'netlify.app', 'herokuapp.com',
+      'appspot.com', 'firebaseapp.com', 'web.app', 'r2.dev', 'fly.dev',
+      'onrender.com', 'surge.sh', 'myshopify.com', 'eu.org',
+      'uk.com', 'us.com', 'eu.com', 'gb.com', 'uk.net', 'gb.net', 'jp.net',
+    });
+
+  static String? _registrable(String host) {
+    final labels = host.split('.');
+    if (labels.length < 2 || !labels.every(_label.hasMatch)) return null;
+    // Longest matching rule wins. An exception removes the leftmost
+    // label from the suffix, making the exception itself registrable.
+    var suffix = labels.last;
+    var first = labels.length - 2;
+    for (var i = first; i >= 0; i--) {
+      final wildcard = _suffixes.contains('*.$suffix');
+      suffix = '${labels[i]}.$suffix';
+      if (_suffixes.contains('!$suffix')) return suffix;
+      if (wildcard || _suffixes.contains(suffix) ||
+          (i == labels.length - 2 && labels.last.length == 2 &&
+              const {'ac', 'co', 'com', 'edu', 'go', 'gov', 'mil', 'net', 'ne', 'org', 'or',
+                'id', 'asn', 'gen', 'gr', 'lg', 'nom', 'sch', 'school', 'biz', 'info',
+                'firm', 'ind', 'ad', 'ed', 'geo', 'res', 'web', 'gob'}.contains(labels[i]))) {
+        first = i - 1;
+      }
+    }
+    return first < 0 ? null : labels.skip(first).join('.');
+  }
+
   static bool _matchesDomain(String host, String raw) {
     final domain = (raw.startsWith('.') ? raw.substring(1) : raw).toLowerCase();
-    if (domain.length > 253 || host.endsWith('.') ||
+    if (host.length > 253 || host.endsWith('.') ||
         (host != domain && !host.endsWith('.$domain'))) {
       return false;
     }
     if (InternetAddress.tryParse(host) != null) return host == domain && !raw.startsWith('.');
-    final labels = domain.split('.');
-    if (labels.length < 2 || !labels.every(_label.hasMatch)) return false;
-    if (labels.length == 2 && labels.last.length == 2 &&
-        const {'ac', 'co', 'com', 'edu', 'go', 'gov', 'mil', 'net', 'ne', 'org', 'or',
-          'id', 'asn', 'gen', 'gr', 'lg', 'nom', 'sch', 'school', 'biz', 'info',
-          'firm', 'ind', 'ad', 'ed', 'geo', 'res', 'web', 'gob'}.contains(labels.first)) {
+    // Only an immediate parent is eligible, never a more distant ancestor.
+    // Unknown namespaces remain host-only.
+    if (host != domain && (host.substring(host.indexOf('.') + 1) != domain ||
+        !_suffixes.contains(host.split('.').last))) {
       return false;
     }
-    if (host != domain) {
-      if (host != 'www.$domain') return false;
-      // Exactly one registrant label above an explicitly supported suffix.
-      final suffix = labels.skip(1).join('.');
-      if (!const {'com', 'net', 'org', 'tv', 'cc', 'me', 'io', 'xyz', 'top',
-          'vip', 'fun', 'site', 'app', 'dev', 'icu', 'cn', 'jp', 'tw', 'hk', 'uk',
-          'co.uk', 'org.uk', 'com.cn',
-          'com.hk', 'com.tw', 'ne.jp', 'co.jp', 'org.cn', 'net.cn'}.contains(suffix)) {
-        return false;
-      }
-    }
-    return !const {'uk.com', 'us.com', 'eu.com', 'gb.com', 'uk.net', 'gb.net', 'jp.net', 'k12.ca.us', 'github.io', 'appspot.com', 'pages.dev', 'workers.dev', 'vercel.app',
-      'netlify.app', 'cloudfront.net', 'azurewebsites.net', 'blogspot.com', 'herokuapp.com',
-      's3.amazonaws.com'}.contains(domain);
+    final site = _registrable(host);
+    return site != null && site == _registrable(domain);
   }
 
   static bool _matchesOrigin(StreamSessionScope scope, Uri uri) =>
@@ -178,6 +195,7 @@ final class StreamSessionCookieJar {
     final pairs = <String>[];
     for (final item in entry.cookies) {
       final c = item.cookie;
+      if (!_matchesDomain(target.host, c.domain)) continue;
       if ((c.secure && target.scheme != 'https') || !_matchesPath(c.path, target)) continue;
       pairs.add('${c.name}=${c.value}');
     }

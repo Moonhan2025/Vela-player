@@ -7,6 +7,23 @@ import 'stream_play/open_budget_models.dart';
 
 export 'stream_play/open_budget_models.dart';
 
+// Match failureMessage's ordering when several sources finish out of order.
+int _failurePriority(StreamOpenShardFailure? failure) => switch (failure) {
+  StreamOpenShardFailure.leaseTransport => 4,
+  StreamOpenShardFailure.challengeRequired => 3,
+  StreamOpenShardFailure.siteBlocked => 2,
+  StreamOpenShardFailure.resolveTimeout => 1,
+  _ => 0,
+};
+
+typedef StreamRoadFailure = ({
+  int roadIndex,
+  String code,
+  int? iframeDepth,
+  StreamOpenShardFailure shard,
+  StreamResolveFailureHint error,
+});
+
 final class StreamOpenTaskControl {
   StreamOpenTaskControl._(this._session, this._key);
   final SourceItemKey _key;
@@ -80,8 +97,21 @@ final class StreamOpenTaskControl {
   }
 
   StreamOpenShardFailure? accessFailure;
+  StreamRoadFailure? _roadFailure;
+  StreamRoadFailure? get roadFailure => _roadFailure;
+
+  void recordRoadFailure(StreamRoadFailure next) {
+    final previous = _roadFailure;
+    if (previous == null || _failurePriority(next.shard) > _failurePriority(previous.shard)) {
+      _roadFailure = next;
+    }
+  }
+
   void recordFailureHint(String hint) {
-    if (!cancelled) _session._recordFailureHint(hint, priority: -1);
+    if (!cancelled) {
+      _session._recordFailureHint(hint,
+          priority: accessFailure == null ? -1 : _failurePriority(accessFailure));
+    }
   }
 
   /// Sample only after native admission. Queue time counts against total
@@ -443,7 +473,15 @@ Future<StreamOpenResult> openStreamWithBudget({
         exhausted.add(candidate.key);
         op.control._timedOut = race.isTimeout && !stopped();
         await op.abort();
-        if (!stopped()) session._recordShard(op.control.accessFailure ?? StreamOpenShardFailure.resolveTimeout);
+        if (!stopped()) {
+          final road = op.control.roadFailure;
+          final shard = road != null && _failurePriority(road.shard) > 1
+              ? road.shard : op.control.accessFailure ?? StreamOpenShardFailure.resolveTimeout;
+          session._recordShard(shard);
+          if (road?.shard == shard) {
+            session._recordFailureHint(road!.error.userHint, priority: _failurePriority(shard));
+          }
+        }
         return;
       }
       if (race.isFailure) {
@@ -451,11 +489,14 @@ Future<StreamOpenResult> openStreamWithBudget({
         final error = race.error;
         final timedOut = error is StreamResolveFailureHint && error.timedOut;
         final lease = error is StreamResolveFailureHint && error.leaseFailed;
-        session._recordShard(lease
-            ? StreamOpenShardFailure.leaseTransport
-            : op.control.accessFailure ?? (timedOut ? StreamOpenShardFailure.resolveTimeout : StreamOpenShardFailure.resolveTransport));
+        final road = op.control.roadFailure;
+        final shard = road != null && identical(error, road.error)
+            ? road.shard
+            : lease ? StreamOpenShardFailure.leaseTransport
+            : op.control.accessFailure ?? (timedOut ? StreamOpenShardFailure.resolveTimeout : StreamOpenShardFailure.resolveTransport);
+        session._recordShard(shard);
         if (error is StreamOpenFailureHint) {
-          session._recordFailureHint(error.userHint, priority: lease ? 2 : timedOut ? 1 : 0);
+          session._recordFailureHint(error.userHint, priority: _failurePriority(shard));
         }
         return;
       }
@@ -880,6 +921,13 @@ final class _StreamOpenSession {
   }
 
   void _recordShard(StreamOpenShardFailure failure) {
+    // An access failure without evidence must not inherit a lower-ranked
+    // source's depth. Allow its own hint to be recorded immediately after.
+    final priority = _failurePriority(failure);
+    if (priority >= 2 && priority > _hintPriority) {
+      _failureHint = null;
+      _hintPriority = priority - 1;
+    }
     _shardFailures.add(failure);
     _stats.shardFailures++;
   }

@@ -142,6 +142,9 @@ Map<String, Object?> _streamNormalizeJsonMap(
           antiCrawlerConfig: key == 'antiCrawlerConfig' && (template || depth == 0),
         );
       }
+      if (!template && StreamRuleSafety.isStructuredCookie(result)) {
+        throw const StreamStorageRejected('secret_field', '存储内容包含敏感字段，已拒绝保存');
+      }
       return Map<String, Object?>.unmodifiable(result);
     }
     throw const StreamStorageRejected('invalid_payload', '存储内容包含不支持的数据类型');
