@@ -457,10 +457,15 @@ abstract final class DanmuSearchTerms {
       e.key: RegExp('(?:${e.value})(?:配音)?版?'),
   };
 
+  // The sidecar uses whole 【...】 fields for broadcast formats. In other
+  // positions WEB can be a release qualifier, including compound rip tags.
+  static const _onaTags = {'web', '网络放送', 'ona'};
+
   // Remove only recognized metadata from each bracket. An unknown remainder
   // is significant even when the same bracket also contains a known tag.
   static Set<String> editionQualifiers(String raw, {
     bool ignorePresentation = false, bool typeField = false, bool episode = false,
+    Set<String>? broadcasts,
   }) {
     final text = _normalized(raw).replaceFirst(_feedSuffix, '').trim();
     final result = <String>{};
@@ -508,11 +513,28 @@ abstract final class DanmuSearchTerms {
           segment(_stripOrdinals(piece.trim()));
         }
       }
+    } else if (typeField) {
+      for (final line in plain.split('\n')) {
+        final field = line.trim();
+        // Generic ONA types also describe streamed TV episodes.
+        if (field == 'web' || field == '网络放送') {
+          broadcasts?.add('ona');
+        } else {
+          if (_wholeKind(field) == 'tv') broadcasts?.add('tv');
+          extract(field);
+        }
+      }
     } else {
       extract(ignorePresentation ? plain.replaceFirst(_presentation, '') : plain);
     }
     for (final m in _brackets.allMatches(text)) {
       final tag = (m[1] ?? m[2] ?? m[3]!).trim();
+      if (m[1] != null && _onaTags.contains(tag)) {
+        broadcasts?.add('ona');
+        if (episode) result.add('web');
+        continue;
+      }
+      if (_wholeKind(tag) == 'tv') broadcasts?.add('tv');
       if (episode) {
         // Keep multi-word qualifiers such as English Dub and Blu-ray.
         final rest = tag
@@ -540,9 +562,21 @@ abstract final class DanmuSearchTerms {
     return result;
   }
 
-  static bool sameQualifiers(String a, String b) {
-    final left = editionQualifiers(a);
-    final right = editionQualifiers(b);
+  // Legacy unqualified titles can use 【WEB】 as a release name synonymous
+  // with a parenthesized web edition. Provider metadata removes that ambiguity.
+  static final _webAlias = RegExp('^([^【】()]+)\\((?:${_editionLabels['web']})\\)\$');
+
+  static bool sameQualifiers(String a, String b, {bool presentationOnly = false}) {
+    final formats = <String>{};
+    final left = editionQualifiers(a, broadcasts: formats);
+    final right = editionQualifiers(b, broadcasts: formats, ignorePresentation: presentationOnly);
+    if (formats.length > 1) return false;
+    if (presentationOnly) return !formats.contains('ona') && left.isEmpty && right.isEmpty;
+    if (formats.contains('ona') && (left.contains('web') || right.contains('web'))) {
+      final label = _normalized(left.contains('web') ? b : a);
+      final alias = _webAlias.firstMatch(_normalized(left.contains('web') ? a : b));
+      if (alias != null && label == '${alias[1]}【web】') return true;
+    }
     return left.length == right.length && left.containsAll(right);
   }
 
@@ -553,12 +587,18 @@ abstract final class DanmuSearchTerms {
     caseSensitive: false,
   );
 
-  static bool episodeEditionAgrees(String catalogue, String label) =>
-      editionQualifiers(catalogue).containsAll(
-          editionQualifiers(label.replaceAll(_encodeLabel, ' '), episode: true));
+  static bool episodeEditionAgrees(String catalogue, String label) {
+    final formats = <String>{};
+    final expected = editionQualifiers(catalogue, broadcasts: formats);
+    final actual = editionQualifiers(label.replaceAll(_encodeLabel, ' '),
+        episode: true, broadcasts: formats);
+    return formats.length <= 1 && expected.containsAll(actual);
+  }
 
-  static String versionIdentity(String raw) {
-    final tags = editionQualifiers(raw).toList()..sort();
+  static String versionIdentity(String raw, {bool includeBroadcast = true}) {
+    final formats = <String>{};
+    final tags = editionQualifiers(raw, broadcasts: formats).toList()..sort();
+    if (includeBroadcast && formats.contains('ona')) tags.add('ona');
     return (AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(raw)), tags).toString();
   }
 
@@ -572,11 +612,13 @@ abstract final class DanmuSearchTerms {
     ])) {
       return false;
     }
-    final expected = editionQualifiers(raw);
-    if (!expected.containsAll(editionQualifiers(episodeTitle, episode: true)) ||
-        (detail.isNotEmpty && !expected.containsAll(editionQualifiers(detail))) ||
+    final formats = <String>{};
+    final expected = editionQualifiers(raw, broadcasts: formats);
+    if (!expected.containsAll(editionQualifiers(episodeTitle, episode: true, broadcasts: formats)) ||
+        (detail.isNotEmpty && !expected.containsAll(editionQualifiers(detail, broadcasts: formats))) ||
         [searchType, detailType].any((value) => value.isNotEmpty &&
-            !expected.containsAll(editionQualifiers(value, typeField: true)))) {
+            !expected.containsAll(editionQualifiers(value, typeField: true, broadcasts: formats))) ||
+        formats.length > 1 || movie == true && formats.contains('ona')) {
       return false;
     }
     if (detail.isEmpty) return true;

@@ -397,7 +397,8 @@ class DanmuMatchService {
           [title, if (context?.originalTitle.isNotEmpty == true) context!.originalTitle]
               .any((t) => DanmuSearchTerms.sameFullTitle(
                   DanmuSearchTerms.cleanProviderTitle(raw), t) &&
-                  DanmuSearchTerms.versionIdentity(t) == DanmuSearchTerms.versionIdentity(raw) &&
+                  DanmuSearchTerms.versionIdentity(t, includeBroadcast: false) ==
+                      DanmuSearchTerms.versionIdentity(raw, includeBroadcast: false) &&
                   DanmuSearchTerms.compatibleEdition(t, raw) && _editionKey(t) == _editionKey(raw));
     }
 
@@ -1047,7 +1048,7 @@ class DanmuMatchService {
       final exempt = partialOnly && !failedPeer && requestedEpisode != null && requestedYear != null &&
           year == requestedYear && yearsOf(primary).length == 1 &&
           managed(primary.server.url) &&
-          const {'dandan', 'bilibili', 'bahamut'}.contains(feed) &&
+          const {'dandan', 'animeko', 'bilibili', 'bahamut'}.contains(feed) &&
           best.quality.effectiveCount > 0 && strong(primary, best.score) &&
           evidence != null && evidence.generation == generation &&
           evidence.serverUrl == primary.server.url && !evidence.unidentifiedFailure &&
@@ -1065,8 +1066,7 @@ class DanmuMatchService {
       // complete current-episode hit only. Never promote it to a series.
       final presentationOnly = requestedYear == null && requestedEpisode != null &&
           !partialCandidates.contains(primary) &&
-          DanmuSearchTerms.editionQualifiers(title).isEmpty &&
-          DanmuSearchTerms.editionQualifiers(raw, ignorePresentation: true).isEmpty;
+          DanmuSearchTerms.sameQualifiers(title, raw, presentationOnly: true);
       final trusted = (editionMatches || presentationOnly) &&
           consistent(primary) && !unconfirmedFilm && active() && _policy.clock().difference(startedAt) < effectiveDeadline &&
           unique && (best.score.isHighConfidence || primary.hasHashMatch) &&
