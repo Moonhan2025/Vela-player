@@ -686,7 +686,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Directory? stillDirectory,
     http.Client? client,
     String? baseUrl,
-    this.timeout = const Duration(seconds: 5),
+    this.timeout = const Duration(seconds: 15),
     DateTime Function()? clock,
     ProxyAwareHttpClientProvider? proxyClientProvider,
   })  : _fallback = fallback ?? (client == null ? BangumiDataFallbackClient.shared : null),
@@ -711,7 +711,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       _explicitBaseUrl ??
       VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl;
 
-  /// Hard upper bound for the single request (contract: <= 5s).
+  /// Per-request upper bound, defaulting to 15 seconds.
   final Duration timeout;
 
   /// Descriptive User-Agent as required by the Bangumi API usage policy.

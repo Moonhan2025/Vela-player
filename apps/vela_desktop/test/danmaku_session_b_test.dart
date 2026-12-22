@@ -117,8 +117,8 @@ class _ManagedClient extends DanmuApiSidecarClient {
   Future<bool> ensureSidecarAvailable() async => true;
 }
 
-class _Client extends DanmuApiSidecarClient {
-  _Client() : super(baseEndpoint: 'https://default.example');
+class SessionTestClient extends DanmuApiSidecarClient {
+  SessionTestClient() : super(baseEndpoint: 'https://default.example');
   int ensures = 0;
   int matches = 0;
   int emptyMatches = 0;
@@ -153,6 +153,7 @@ class _Client extends DanmuApiSidecarClient {
   bool missingSupplement = false;
   int poolSize = 14;
   bool trusted = true;
+  String? posterHintUrl;
   String? catalogue;
   String? title;
   final matching = Completer<void>();
@@ -182,6 +183,7 @@ class _Client extends DanmuApiSidecarClient {
   DanmuMatchFetchResult result(int id) => DanmuMatchFetchResult(
     sidecarSessionId: sidecarSessionId,
     trusted: trusted,
+    posterHintUrl: posterHintUrl,
     bangumiTitle: catalogue,
     label: 'pool $id',
     episodeId: id,
@@ -322,7 +324,7 @@ void main() {
       originalFileName: 'test.mkv',
       source: DisplayTitleSource.bangumiMatched,
     );
-    late _Client client;
+    late SessionTestClient client;
     late _Archive archive;
     late _BindingPipeline pipeline;
     late DanmakuSessionCoordinator session;
@@ -335,7 +337,7 @@ void main() {
     setUp(() async {
       final temp = await Directory.systemTemp.createTemp('vela_binding_');
       addTearDown(() => temp.delete(recursive: true));
-      client = _Client();
+      client = SessionTestClient();
       archive = _Archive();
       pipeline = _BindingPipeline(
         sidecarClient: client,
@@ -487,17 +489,25 @@ void main() {
       expect(pipeline.mergedComments.where((c) => c.isSelf).single.text, 'saved');
     });
 
-    test('unverified automatic pool stays temporary across refresh', () async {
+    test('unverified automatic pool persists only this episode across refresh', () async {
       client.trusted = false;
+      client.missingSupplement = true;
       session.loadForCurrent(item, generation);
       await settle();
       expect(pipeline.lastMatchedEpisodeId, 101);
-      expect(cache.get(key), isNull);
-      expect(archive.writes, isEmpty);
-      await session.refreshCurrentDanmaku();
+      expect(toasts, contains('弹幕加载成功 · 共 14 条'));
+      expect(cache.get(key)?.episodeId, 101);
+      expect(cache.getSeries('series'), isNull);
+      expect(archive.writes, [key]);
+      final refresh = await session.refreshCurrentDanmaku();
       await pumpEventQueue();
-      expect(cache.get(key), isNull);
-      expect(archive.writes, isEmpty);
+      expect(refresh.failed, isFalse);
+      expect(client.boundRequests.single.$1, 101);
+      expect(cache.get(key)?.episodeId, 101);
+      expect(cache.getSeries('series'), isNull);
+      expect(archive.writes, [key, key]);
+      expect(toasts.join(), isNot(contains('待确认')));
+      expect(toasts.join(), isNot(contains('预览')));
     });
 
     test('restore auto admits a smaller verified pool after manual selection', () async {

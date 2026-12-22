@@ -1305,13 +1305,8 @@ class DanmakuSessionCoordinator {
           serverLabel: matched.serverLabel,
           updatedAt: now,
         );
-        if (!matched.trusted) {
-          final store = _danmakuBindingCache;
-          if (store is DiskDanmakuBindingStore) store.showPreview(binding);
-          return;
-        }
         final poster = matched.posterHintUrl;
-        if (poster != null && item.kind == MediaSourceKind.localFile) {
+        if (matched.trusted && poster != null && item.kind == MediaSourceKind.localFile) {
           _rememberMatchedPoster?.call(item, poster);
         }
         episodeWrite = _persistDanmakuBinding(binding, identity).catchError((Object _) {});
@@ -1804,14 +1799,22 @@ class DanmakuSessionCoordinator {
       r'^s([0-9]+)e[0-9]+$',
       caseSensitive: false,
     ).firstMatch(identity?.episodeKey ?? '')?[1];
+    final title = names.firstOrNull ?? identity?.series.title ?? file.cleanSeriesTitle;
+    final year = RegExp(r'^\d{4}$').hasMatch(item.metadata['year'] ?? '')
+        ? int.parse(item.metadata['year']!) : null;
+    final original = (verified.isEmpty ? null : info?.originalTitle) ??
+        item.metadata['originalTitle'] ?? '';
+    // Partial results require an exact primary or original title. Use the
+    // spare exact-title slot only for a curated equivalent, never a search hint.
+    final alternate = original.isEmpty || original == title
+        ? AnimeAliasCatalog.alternateFullTitle(title, year) : null;
+    if (alternate != null) names.add(title);
     return DanmuSearchContext(
       names,
-      title: names.firstOrNull ?? identity?.series.title ?? file.cleanSeriesTitle,
-      originalTitle: (verified.isEmpty ? null : info?.originalTitle) ??
-          item.metadata['originalTitle'] ?? '',
+      title: title,
+      originalTitle: alternate ?? original,
       bangumiId: info?.bangumiSubjectId ?? (identity == null ? null : _subject(identity.series)),
-      year: RegExp(r'^\d{4}$').hasMatch(item.metadata['year'] ?? '')
-          ? int.parse(item.metadata['year']!) : null,
+      year: year,
       absolute: int.tryParse(item.metadata['absoluteEpisodeNumber'] ?? '') ??
           (online && !item.metadata.containsKey('seasonEpisodeNumber')
               ? identity?.episodeNumber : null),
@@ -2086,16 +2089,15 @@ class DanmakuSessionCoordinator {
               final sources = pipeline.currentSources
                   .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
                   .toList(growable: false);
-              final preview = autoMatchedResult?.trusted == false;
               final first = pipeline.mergedComments.firstOrNull?.timestamp;
               final quietOpening = isOnline(item) && first != null &&
                   first - _readInterpolatedPosition() > const Duration(seconds: 12);
               _publishToast(
-                preview ? '弹幕匹配待确认 · 仅本集预览' : '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
+                '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
                 subtitle: quietOpening
                     ? '首条弹幕在 ${_digits(first.inMinutes)}:${_digits(first.inSeconds % 60)}'
                     : sources.firstOrNull?.label,
-                kind: preview ? VelaToastKind.info : VelaToastKind.success,
+                kind: VelaToastKind.success,
               );
             }
           } else if ((manualRecovery ||
@@ -3021,7 +3023,7 @@ class DanmakuSessionCoordinator {
     );
     await pipeline.applyRemoteArchiveComments(
       expectedFence: fence,
-      persistToArchive: matched.trusted,
+      persistToArchive: true,
       episodeKey: bindingKey.episodeKey,
       comments: matched.comments,
       label: matched.label,
@@ -3040,9 +3042,9 @@ class DanmakuSessionCoordinator {
     if (!_localDanmakuHintShown && pipeline.totalMergedCount > 0) {
       _localDanmakuHintShown = true;
       _publishToast(
-        matched.trusted ? '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条' : '弹幕加载成功 · 仅本集预览，匹配待确认',
+        '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
         subtitle: matched.label,
-        kind: matched.trusted ? VelaToastKind.success : VelaToastKind.info,
+        kind: VelaToastKind.success,
       );
     }
   }
@@ -3062,32 +3064,16 @@ class DanmakuSessionCoordinator {
   }) async {
     final episodeKey = bindingKey.episodeKey;
     if (fence != null && !pipeline.matchesFence(fence)) return;
-    if (matched != null && !matched.trusted && (pipeline.hasSidecarClient || pipeline.hasOfflineArchive ||
-        pipeline.runtimeSettings?.lowMemoryMode == true)) {
-      await pipeline.applyRemoteArchiveComments(
-        expectedFence: fence,
-        persistToArchive: false,
-        episodeKey: episodeKey,
-        comments: remote.comments,
-        label: remote.label,
-        serverUrl: remote.serverUrl,
-        serverLabel: remote.serverLabel,
-        episodeId: remote.episodeId,
-        bangumiId: bangumiId,
-        bangumiTitle: bangumiTitle,
-      );
-    } else {
-      await pipeline.applyRemoteComments(
-        episodeKey: episodeKey,
-        comments: remote.comments,
-        label: remote.label,
-        serverUrl: remote.serverUrl,
-        serverLabel: remote.serverLabel,
-        episodeId: remote.episodeId,
-        bangumiId: bangumiId,
-        bangumiTitle: bangumiTitle,
-      );
-    }
+    await pipeline.applyRemoteComments(
+      episodeKey: episodeKey,
+      comments: remote.comments,
+      label: remote.label,
+      serverUrl: remote.serverUrl,
+      serverLabel: remote.serverLabel,
+      episodeId: remote.episodeId,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
+    );
     if (fence != null && !pipeline.matchesFence(fence)) return;
     StartupTimingRecorder.instance.milestone('merged', count: pipeline.totalMergedCount);
     await _supplementIfSparse(

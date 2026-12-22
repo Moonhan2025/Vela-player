@@ -127,6 +127,30 @@ void main() {
     });
   }
 
+  test('G8 trusts the dandan 跑者 alias when animeko times out', () async {
+    const title = '赛博朋克：边缘跑者(2022)【网络放送】from dandan';
+    const episode = '【dandan】第3话 犯罪高手';
+    DanmuSearchContext local({String? original}) => DanmakuSessionCoordinator.streamTitles(MediaItem(
+      id: 'ep3', providerId: 'local', kind: MediaSourceKind.localFile,
+      locator: '$cyber - 03.mp4', displayTitle: cyber,
+      metadata: {'year': '2022', 'originalTitle': ?original},
+    ));
+    const english = 'Cyberpunk: Edgerunners';
+    expect(local(original: english).originalTitle, english);
+    final context = local();
+    expect(context.title, cyber);
+    expect(context.aliases.first, cyber);
+    final run = DanmuMatchRun();
+    final hit = await probe([title], title: context.title, context: context,
+        timeouts: ['animeko'], run: run, lengths: {1: 10}, labels: {1: episode});
+    expect(run.incompleteSearch, isTrue);
+    expect(hit?.label, '$title · $episode');
+    expect(hit?.episodeId, 103);
+    expect(hit?.trusted, isTrue);
+    expect(hit, isNot(isA<VerifiedSeriesMatch>()));
+    expect((await probe([title], context: context, timeouts: ['dandan']))?.trusted, isNot(true));
+  });
+
   test('B1 animeko with independent timeout and unrelated dandan hits', () async {
     final hit = await probe([
       _web,

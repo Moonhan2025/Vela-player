@@ -3,6 +3,7 @@ import 'media_display_info.dart';
 /// Title metadata only. A shared franchise label is never a playback alias.
 abstract final class AnimeAliasCatalog {
   static const _clannad = ['团子大家族', 'CLANNAD'];
+  static const _edgerunners = ['赛博朋克：边缘行者', '赛博朋克：边缘跑者'];
   static const _families = [
     _clannad,
     ['链锯人', '电锯人', '鏈鋸人', '電鋸人'],
@@ -56,7 +57,7 @@ abstract final class AnimeAliasCatalog {
     ['中二病也要谈恋爱', '中二病也想谈恋爱', '中二病也想談戀愛', '中二病でも恋がしたい'],
     ['来自深渊', '來自深淵', 'メイドインアビス', 'Made in Abyss'],
     ['86-不存在的战区-', '86－不存在的戰區－', '86 -不存在的战区-', '86 Eighty-Six'],
-    ['赛博朋克：边缘行者', '赛博浪客', '電馭叛客：邊緣行者', 'Cyberpunk: Edgerunners'],
+    [..._edgerunners, '赛博浪客', '電馭叛客：邊緣行者', 'Cyberpunk: Edgerunners'],
     ['别当欧尼酱了！', '别当哥哥了！', '不當哥哥了！', 'お兄ちゃんはおしまい！'],
     ['莉兹与青鸟', '莉茲與青鳥', 'リズと青い鳥', 'Liz and the Blue Bird'],
     ['声之形', '聲之形', '聲の形', 'A Silent Voice'],
@@ -73,6 +74,12 @@ abstract final class AnimeAliasCatalog {
     ['犬夜叉', 'Inuyasha'],
     ['百变小樱', '魔卡少女樱', '庫洛魔法使', '百变小樱魔术卡', 'カードキャプターさくら', 'Cardcaptor Sakura'],
   ];
+
+  /// Only exact, dated title pairs qualify. Discovery aliases can be shorter.
+  static String? alternateFullTitle(String title, int? year) {
+    if (year != 2022 || !_edgerunners.contains(title)) return null;
+    return _edgerunners.firstWhere((name) => name != title);
+  }
 
   static final _movie = RegExp(r'剧场版|劇場版|电影版|電影版|(?<![a-z])(?:the\s+)?movie(?![a-z])', caseSensitive: false);
   static final _boundary = RegExp(

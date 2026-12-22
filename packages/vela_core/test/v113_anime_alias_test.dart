@@ -14,6 +14,7 @@ void main() {
     ('轻音', '轻音少女'),
     ('迷宫饭', '迷宮飯'),
     ('莉可丽丝', 'Lycoris Recoil'),
+    ('赛博朋克：边缘行者', '赛博朋克：边缘跑者'),
     ('间谍过家家', 'SPY×FAMILY'),
     ('Fate/Zero', '命运之夜前传'),
     ('化物语', '化物語'),
@@ -55,6 +56,19 @@ void main() {
     expect(AnimeAliasCatalog.seasonNumberFor('别的作品 R2'), isNull);
     expect(aliases('药屋少女的呢喃 第二季 Part.2'), contains('药师少女的独语 第二季 Part.2'));
     expect(aliases('【剧场版】链锯人 蕾塞篇'), contains('【剧场版】电锯人 蕾塞篇'));
+  });
+
+  test('only the full 2022 Edgerunners pair provides an exact alternate', () {
+    const primary = '赛博朋克：边缘行者';
+    const alternate = '赛博朋克：边缘跑者';
+    final other = AnimeAliasCatalog.alternateFullTitle;
+    expect(other(primary, 2022), alternate);
+    expect(other(alternate, 2022), primary);
+    expect(other(primary, null), isNull);
+    expect(other(primary, 2023), isNull);
+    for (final title in ['赛博朋克', '边缘跑者', '赛博浪客', '$primary 第二季']) {
+      expect(other(title, 2022), isNull, reason: title);
+    }
   });
 
   test('compact sequels and subtitle guards', () {

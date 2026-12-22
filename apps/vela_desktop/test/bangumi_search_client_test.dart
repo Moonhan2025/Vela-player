@@ -280,11 +280,13 @@ void main() {
       }
     });
 
-    test('default timeout stays within the 5s contract', () {
+    test('default timeout allows slow responses up to 15s', () {
       final client = HttpBangumiSearchClient(
         client: MockClient((request) async => _jsonUtf8('{"data":[]}')),
       );
-      expect(client.timeout, lessThanOrEqualTo(const Duration(seconds: 5)));
+      expect(client.timeout, const Duration(seconds: 15));
+      expect(client.timeout, greaterThan(const Duration(seconds: 5)));
+      expect(client.timeout, lessThanOrEqualTo(const Duration(seconds: 15)));
     });
 
     test('rejects a 302 chain as soon as redirect headers arrive', () async {
