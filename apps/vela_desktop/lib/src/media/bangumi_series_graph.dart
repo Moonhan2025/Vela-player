@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:vela_core/vela_core.dart';
 
@@ -30,6 +31,20 @@ typedef BangumiSeriesNode = ({
   int? season,
   int? part,
 });
+
+/// Preserve bounded rejection evidence through the existing Set-based loader.
+final class SeriesRejections extends UnmodifiableSetView<int> {
+  SeriesRejections(super.ids, this.rejectOverflow);
+
+  final bool rejectOverflow;
+}
+
+extension SeriesRejectionEvidence on Set<int> {
+  bool get rejectOverflow => switch (this) {
+    SeriesRejections ids => ids.rejectOverflow,
+    _ => false,
+  };
+}
 
 typedef BangumiSeriesGraph = ({
   int rootId,
@@ -175,6 +190,7 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
           if (id is! int || id <= 0 || id == layer[i + j].subject.id) continue;
           final via = BangumiSeriesRelation.parse(row['relation']);
           if (via == null || row['type'] != 2) {
+            if (rejected.contains(id)) continue;
             if (rejected.length < maxNodes) {
               rejected.add(id);
             } else {
@@ -182,13 +198,19 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
             }
             continue;
           }
-          if (via == BangumiSeriesRelation.prequel) {
-            final ids = prequels.putIfAbsent(layer[i + j].subject.id, () => <int>{});
-            if (ids.length >= maxNodes) {
+          if (via == BangumiSeriesRelation.prequel || via == BangumiSeriesRelation.sequel) {
+            final from = layer[i + j].subject.id;
+            final (later, earlier) = via == BangumiSeriesRelation.prequel ? (from, id) : (id, from);
+            if (prequels.length >= maxNodes && !prequels.containsKey(later)) {
               truncated = true;
               break;
             }
-            ids.add(id);
+            final ids = prequels.putIfAbsent(later, () => <int>{});
+            if (ids.length >= maxNodes && !ids.contains(earlier)) {
+              truncated = true;
+              break;
+            }
+            ids.add(earlier);
           }
           final item = parse(row);
           if (item != null) admit(item, depth + 1, layer[i + j].subject.id, via);
@@ -212,7 +234,7 @@ Future<BangumiSeriesGraph?> buildSeriesGraph({
   if (cancelled()) return null;
   return (
     rootId: root.id,
-    rejectedIds: Set<int>.unmodifiable(rejected),
+    rejectedIds: SeriesRejections(rejected, rejectOverflow),
     prequels: Map<int, Set<int>>.unmodifiable(prequels.map((id, ids) =>
         MapEntry(id, Set<int>.unmodifiable(ids)))),
     nodes: List<BangumiSeriesNode>.unmodifiable(nodes.values.toList()..sort(_timeline)),

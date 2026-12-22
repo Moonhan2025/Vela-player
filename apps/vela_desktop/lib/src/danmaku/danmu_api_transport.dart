@@ -351,6 +351,7 @@ class DanmuApiTransport {
     String bangumiId, {
     String? expectedTitle,
     void Function(String type)? onCatalogueType,
+    void Function(String title)? onCatalogueTitle,
     required Duration timeout,
     Future<void>? cancelled,
   }) {
@@ -360,13 +361,13 @@ class DanmuApiTransport {
     return _request(
         '${_endpoint(server.url)}/api/v2/bangumi/${Uri.encodeComponent(bangumiId)}',
         timeout,
-        (data) => _parseEpisodes(data, expectedTitle, onCatalogueType),
+        (data) => _parseEpisodes(data, expectedTitle, onCatalogueType, onCatalogueTitle),
         cancelled: cancelled,
       );
   }
 
   static List<DanmuEpisodeInfo> _parseEpisodes(String data, String? expectedTitle,
-      void Function(String type)? onCatalogueType) {
+      void Function(String type)? onCatalogueType, void Function(String title)? onCatalogueTitle) {
     final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?>) {
       return const <DanmuEpisodeInfo>[];
@@ -376,6 +377,7 @@ class DanmuApiTransport {
       return const <DanmuEpisodeInfo>[];
     }
     final title = bangumi['animeTitle']?.toString().trim() ?? '';
+    onCatalogueTitle?.call(title);
     if (expectedTitle != null && expectedTitle.isNotEmpty && title.isNotEmpty &&
         !DanmuSearchTerms.sameCatalogue(expectedTitle, title,
             source: bangumi['source']?.toString() ?? '')) {

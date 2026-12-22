@@ -12,6 +12,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   BangumiEpisodeCatalog? catalog,
   BangumiSubjectDetail? subjectDetail,
   int? subjectEpisodeCount,
+  StreamEpisodeCatalog? cachedCatalog,
   String? resumePreferredRuleId,
 }) {
   final candidates = <RecentWatchEntry>[];
@@ -34,7 +35,10 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   final detail = subjectDetail?.subjectId == subjectId ? subjectDetail : null;
   final subject = detail == null ? null : BangumiSubjectCandidate(
       id: detail.subjectId, name: detail.name, nameCn: detail.nameCn, aliases: detail.aliases);
-  final counts = [subjectEpisodeCount, detail?.eps].nonNulls.where((n) => n > 0);
+  final entries = catalog?.episodes;
+  final cached = cachedCatalog ?? (entries is StreamEpisodeCatalog ? entries : null);
+  final cachedSubject = subjectId != null && cached?.subject?.id == subjectId ? cached?.subject : null;
+  final counts = [subjectEpisodeCount, cachedSubject?.episodeCount, detail?.eps].nonNulls.where((n) => n > 0);
   final authoritative = counts.isEmpty ? null : counts.reduce((a, b) => a > b ? a : b);
   final storedTitles = candidates.map((item) => item.seriesTitle).whereType<String>();
   final official = [detail?.nameCn, detail?.name].whereType<String>()
@@ -53,7 +57,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     if (subjectId != null)
       for (final row in rows) streamWorkChapterKey(subjectId, row.externalId): row,
   };
-  final year = streamSubjectYear(detail);
+  final year = streamSubjectYear(detail) ?? StreamLocalBinding.verifiedYear(cached, subjectId);
   final seriesTitle = official.firstOrNull ?? streamWorkTitle(metadata?.title) ??
       storedTitles.firstOrNull ?? '';
   // Catalogue order is the same order used by the detail page. Sparse
@@ -193,6 +197,7 @@ extension _RecentPlayback on PlaybackSession {
       metadata: metadata == null ? null :
           (aliases: metadata.aliases, title: metadata.title, season: metadata.season),
       subjectEpisodeCount: metadata?.count,
+      cachedCatalog: cached,
       subjectDetail: detail,
       catalog: catalog,
       resumePreferredRuleId: preferredRule,

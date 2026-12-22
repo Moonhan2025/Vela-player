@@ -584,7 +584,8 @@ class PlaybackEventCoordinator {
         if (policy.speedLocked && effectiveState.rate > 1.0) {
           policy.enforceSpeedLock();
         }
-        final bucketsChanged = danmakuSessionCoordinator.onPlaybackSample(effectiveState);
+        final bucketsChanged = matches && danmakuSessionCoordinator.onPlaybackSample(
+            effectiveState, generation: session.generation);
         playbackQueueCoordinator.maybePersistProgress();
 
         final structuralChanged = effectiveState.status != prev.status ||

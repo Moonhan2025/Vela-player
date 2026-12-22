@@ -63,6 +63,13 @@ final class DanmuSearchContext {
   final bool nonMain;
   final String episodeTitle;
 
+  bool vetoesFeature(int? episode) =>
+      (mainEpisodeCount ?? 0) > 1 || (season ?? 1) > 1 || part != null || isSpecial ||
+      [absolute, seasonEpisode, episode].nonNulls.any((n) => n != 1);
+
+  bool? requiredFeature(int? episode) =>
+      vetoesFeature(episode) ? false : isMovie ? true : null;
+
   int? mapped(DanmakuSeriesBinding binding, int number) => binding.mapEpisode(
     absolute ?? number,
     season: season,
@@ -146,7 +153,7 @@ abstract final class DanmuSearchTerms {
   static final _episodeToken = RegExp(
     r'(?:第\s*)?(?:\d+|[零〇一二三四五六七八九十百兩两]+)\s*[话集話回]|'
     r'第\s*\d+(?=$|[\s\]】):：·])|'
-    r'(?<![a-z0-9])(?:s\d{1,2}\s*e|ep?|episode\s*|\d{1,2}[x×])\s*\d+(?![a-z0-9])',
+    r'(?<![a-z0-9])(?:s\d{1,2}\s*e|(?:episode|ep?)\.?|\d{1,2}\s*[x×])\s*\d+(?![a-z0-9])',
     caseSensitive: false,
   );
 
@@ -155,7 +162,7 @@ abstract final class DanmuSearchTerms {
     if (_partialOrRange.hasMatch(text)) return (number: null, conflict: true);
     int? number;
     for (final token in _episodeToken.allMatches(text)) {
-      final part = token[0]!.replaceFirst(RegExp(r'^episode', caseSensitive: false), 'EP');
+      final part = token[0]!.replaceFirst(RegExp(r'^(?:episode|ep?)\.?', caseSensitive: false), 'EP');
       final value = MediaTitleSanitizer.parseEpisodeNumberFromLabel(
         '', episodeTitle: part,
       );
@@ -247,20 +254,33 @@ abstract final class DanmuSearchTerms {
     caseSensitive: false,
   );
 
-  static String versionIdentity(String raw) {
+  static (int?, String) _versionMarkers(String raw) {
     final text = DanmakuTextConverter.convert(normalizeWidth(raw),
         DanmakuScriptMode.toSimplified).toLowerCase();
-    final tags = _version.allMatches(text).map((m) => m[0]!).toList()..sort();
-    final season = AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(text));
-    return '$season|$tags';
+    final tags = _version.allMatches(text).map((m) => m[0]!).toSet().toList()..sort();
+    return (AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(text)), tags.join('|'));
+  }
+
+  static String versionIdentity(String raw) => _versionMarkers(raw).toString();
+
+  static bool detailEditionAgrees(String raw, String detail) {
+    if (detail.isEmpty) return true;
+    final (season, tags) = _versionMarkers(detail);
+    final (expectedSeason, expectedTags) = _versionMarkers(raw);
+    return (season == null || season == expectedSeason) &&
+        (tags.isEmpty || tags == expectedTags) &&
+        (!_namedEdition.hasMatch(detail) || compatibleEdition(raw, detail));
   }
 
   static String episodeBody(String label) {
     final text = normalizeWidth(label).trim()
-        .replaceFirst(RegExp(r'^【[^】]+】\s*'), '')
-        .replaceFirst(RegExp(r'^(?:第\s*\d+\s*[集话話回]|(?:episode|ep?)?\s*\d+)\s*',
-            caseSensitive: false), '').trim();
-    return RegExp(r'[\p{L}]', unicode: true).hasMatch(text) ? text : '';
+        .replaceFirst(RegExp(r'^【[^】]+】\s*'), '');
+    if (episodeEvidence(text).conflict) return '';
+    // Use exactly the ordinal tokens accepted by episodeEvidence, including
+    // repeated numbering in different scripts. Punctuation alone proves nothing.
+    final body = text.replaceAll(_episodeToken, ' ')
+        .replaceFirst(RegExp(r'^[\s\p{P}\d]+', unicode: true), '').trim();
+    return RegExp(r'[\p{L}]', unicode: true).hasMatch(body) ? body : '';
   }
 
   static final _namedEdition = RegExp(
@@ -285,6 +305,7 @@ abstract final class DanmuSearchTerms {
       .replaceFirst(RegExp(r'^电锯人'), '链锯人');
 
   static bool sameFeature(String first, String other) =>
+      versionIdentity(first) == versionIdentity(other) && compatibleEdition(first, other) &&
       featureYear(first) == featureYear(other) &&
       featureName(first).isNotEmpty && featureName(first) == featureName(other);
 
@@ -304,8 +325,8 @@ abstract final class DanmuSearchTerms {
 
   static final _featureExtra = RegExp(
     r'预告|預告|予告|特报|特報|番宣|宣传片|宣傳片|花絮|幕后|幕後|访谈|訪談|'
-    r'番外|音频解说|音頻解說|音轨|音軌|纯音频|純音頻|'
-    r'(?<![a-z0-9])(?:pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
+    r'番外|音频解说|音頻解說|音轨|音軌|[纯純仅僅]音[频頻]|'
+    r'(?<![a-z0-9])(?:audio[\s_-]+only|pv|cm|trailer|teaser|commentary|op|ed|ncop|nced|'
     r'opening|ending|mv|sp|ova|oad|recap)\d*(?![a-z0-9])',
     caseSensitive: false,
   );

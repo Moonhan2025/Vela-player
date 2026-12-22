@@ -297,6 +297,8 @@ class PlaybackSession {
     events.telemetryListenable.addListener(_streamTelemetryListener);
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
       danmakuPipeline: danmakuPipeline,
+      cachedSubjectYear: (id) => int.tryParse(StreamLocalBinding.verifiedYear(
+          StreamLocalBinding(workspaceLibrary: workspaceLibraryCoordinator).cachedCatalog(id), id) ?? ''),
       rememberMatchedPoster: (item, url) {
         final entry = historyStore.findByLocator(item.locator);
         if (entry != null && historyStore.findManualBangumiBindingForEntry(entry) == null) {
@@ -671,6 +673,7 @@ class PlaybackSession {
       library?.timing.markFirstPlayback();
     }
     if (verifiedStream) {
+      danmakuSessionCoordinator.recordMeasurement(state, generation);
       unawaited(streamSessionBinding.onVerifiedOutput(generation));
     }
     if (streamItem) {

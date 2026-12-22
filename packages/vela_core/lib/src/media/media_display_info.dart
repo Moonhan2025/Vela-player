@@ -443,7 +443,7 @@ abstract final class MediaTitleSanitizer {
     r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\[\]話话集回「])',
   );
   static final _episodeSubtitle = RegExp(
-    r'(?:BD\s*)?第\s*(\d{1,4})\s*[集话話回]|\[(\d{1,3})\s+[^\]]+\]|'
+    r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|\[(\d{1,3})\s+[^\]]+\]|'
     r'(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
     caseSensitive: false,
   );
@@ -478,8 +478,9 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
   static final _titleTail = RegExp(
-    r'^(?:第\s*[\d一二三四五六七八九十]+\s*[季期部]\s*第\s*\d+\s*[话話集]|'
-    r'第[\d一二三四五六七八九十]+[季期部话話集]|最终季|最終季|'
+    r'^(?:(?:第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]\s*)?'
+    r'第\s*(?:\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[话話集回]|'
+    r'第[\d零〇一二三四五六七八九十百兩两]+[季期部]|最终季|最終季|'
     r'(?:part|cour|season|s|ep?|[-#])?[. ]*\d{1,4})'
     r'(?:\s*(?:part|cour|ep?|[-#])[. ]*\d{1,4})?$',
     caseSensitive: false,
@@ -595,8 +596,9 @@ abstract final class MediaTitleSanitizer {
     }
     final subtitle = _episodeSubtitle.firstMatch(work);
     if (subtitle != null) {
-      episode = int.parse(subtitle[1] ?? subtitle[2] ?? subtitle[3]!);
-      work = work.substring(0, subtitle.start);
+      final token = subtitle[1] ?? subtitle[2] ?? subtitle[3]!;
+      episode = int.tryParse(token) ?? _parseChineseNumber(token);
+      if (episode != null) work = work.substring(0, subtitle.start);
     }
 
     final sxe = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})').firstMatch(work);
