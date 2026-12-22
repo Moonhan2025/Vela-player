@@ -4,6 +4,7 @@ import 'dart:convert';
 import '../../remote/auth/stream_transport.dart';
 import '../../stream_rule_adapter.dart';
 import '../../webview_media_sniffer.dart';
+import '../direct_extract.dart';
 import 'error_mapper.dart';
 import 'media_extractor.dart';
 import 'models.dart';
@@ -12,6 +13,7 @@ import 'webview_bridge.dart';
 final class StreamRuleResolver {
   StreamRuleResolver({
     required this._transport,
+    this.detailProbe = false,
     required Iterable<String> approvedHosts,
     this._adapter = const StreamRuleAdapter(),
     Duration requestTimeout = const Duration(seconds: 8),
@@ -74,6 +76,8 @@ final class StreamRuleResolver {
   final Duration _webViewTimeout;
   final WebViewChallengeCallback? _onWebViewChallengeRequired;
 
+  final bool detailProbe;
+
   static Set<String> _normalizeApprovedHosts(Iterable<String> hosts) {
     final normalized = <String>{};
     for (final raw in hosts) {
@@ -126,11 +130,7 @@ final class StreamRuleResolver {
       );
     }
     final internalCancel = StreamRequestCancellation();
-    if (cancellation != null) {
-      unawaited(
-        cancellation.whenCancelled.then((_) => internalCancel.cancel()),
-      );
-    }
+    final detach = cancellation?.addListener(internalCancel.cancel);
     return _ResolutionRun(
       resolver: this,
       rule: rule,
@@ -139,11 +139,12 @@ final class StreamRuleResolver {
       chapterSelection: chapterSelection,
       cancel: internalCancel,
       excludedMediaUrls: Set.unmodifiable(excludedMediaUrls),
-      mode: forceWebViewSniff ? StreamResolutionMode.browserRecovery : mode,
+      mode: detailProbe ? StreamResolutionMode.staticOnly
+          : forceWebViewSniff ? StreamResolutionMode.browserRecovery : mode,
       onPhase: onPhase,
       preloadedWorkItem: preloadedWorkItem,
       preloadedChapterRoads: preloadedChapterRoads,
-    ).execute();
+    ).execute().whenComplete(() => detach?.call());
   }
 }
 
@@ -590,6 +591,14 @@ final class _ResolutionRun {
             diagnosticCode: 'challenge_detected',
           );
         }
+        if (resolver.detailProbe) {
+          final base = mediaValidator.mediaBaseUri(pageBody, pageRequest.uri);
+          if (base == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
+          final hint = extractDirectMedia(pageBody.bodyText, base, playerOnly: true);
+          if (hint == null) return _failure(StreamRuleResolutionStatus.noMedia);
+          media = mediaValidator.validateMediaUri(hint.toString(), baseUri: base, declaredType: null).candidate;
+          return media == null ? _failure(StreamRuleResolutionStatus.unsafeMedia) : null;
+        }
         final staticTags = extractStaticMediaTags(pageBody.bodyText);
         final direct = adapter.preferDirectMedia
             ? adapter.directMediaUri(pageBody, baseUri: pageRequest.uri)
@@ -662,7 +671,17 @@ final class _ResolutionRun {
     // A validated browser-only GET needs no speculative player-shell fetch.
     // POST, HTTP APIs, static prefetch and callers without a browser stay HTTP.
     final directBrowser = replayable && rule.requiresWebview;
-    if (mode != StreamResolutionMode.browserRecovery && !directBrowser) {
+    if (!rule.preferHttpApi && pageRequest.method == 'GET' &&
+        RegExp(r'\.(mp4|m3u8)$', caseSensitive: false).hasMatch(pageRequest.uri.path)) {
+      final hint = directMediaHint(pageRequest.uri, excludedMediaUrls: excludedMediaUrls);
+      if (hint == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
+      media = mediaValidator.validateMediaUri(hint.toString(), baseUri: hint, declaredType: null).candidate;
+      if (media == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
+    } else if (resolver.detailProbe && !rule.preferHttpApi &&
+        (pageRequest.method != 'GET' || declarativeLines ||
+            RegExp(r'\.(?:m4v|webm|mkv|mov|flv|ts|m4s|mpd)$', caseSensitive: false).hasMatch(pageRequest.uri.path))) {
+      return _failure(StreamRuleResolutionStatus.noMedia);
+    } else if (mode != StreamResolutionMode.browserRecovery && !directBrowser) {
       final failure = await staticPage();
       onPhase?.call(
         StreamResolutionPhase.staticPage,
@@ -676,6 +695,9 @@ final class _ResolutionRun {
       }
     }
     if (_cancelled) return _cancelledFailure();
+    if (media == null && mode == StreamResolutionMode.staticOnly) {
+      return _failure(StreamRuleResolutionStatus.noMedia);
+    }
     if (media == null) {
       final sniffed = await _bridge.sniffWebView(
         _pageUriForSniff(pageResponse, pageRequest),

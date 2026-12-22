@@ -142,10 +142,12 @@ final class StreamRangeLeaseManager {
     final fixedHeaders = _prepareFixedHeaders(sourceUri, headers);
     var headerCacheHit =
         StreamCdnHeaderPolicyCache.shared.lookup(sourceUri) != null;
+    late StreamCdnHeaderPolicy policy;
     final probe = await _probe(
       sourceUri,
       fixedHeaders,
       onRejected: () => headerCacheHit = false,
+      onSuccess: (value) => policy = value,
       cancellation: cancellation,
     );
     final metadata = probe.value.metadata;
@@ -191,6 +193,9 @@ final class StreamRangeLeaseManager {
       transport,
       sourceUri,
       fixedHeaders,
+      // Keep the safe originals for a later 403 renegotiation. A different
+      // lease on the same host must not override this probe's first choice.
+      policy,
       metadata,
       probe.value.bytes,
       headerCacheHit,
@@ -326,6 +331,7 @@ final class StreamRangeLeaseManager {
     Uri sourceUri,
     Map<String, String> fixedHeaders, {
     required void Function() onRejected,
+    required void Function(StreamCdnHeaderPolicy) onSuccess,
     StreamRequestCancellation? cancellation,
   }) => StreamCdnHeaderPolicyCache.shared.negotiate(
     sourceUri,
@@ -337,6 +343,7 @@ final class StreamRangeLeaseManager {
           e.reason == StreamRangeLeaseError.upstreamRejected &&
           cancellation?.isCancelled != true;
     },
+    onSuccess: onSuccess,
   );
 
   Future<_RangeProbe> _probeOnce(
@@ -404,7 +411,8 @@ final class StreamRangeLeaseManager {
       return (
         metadata: metadata,
         bytes:
-            metadata.seekable && metadata.etag != null && result.redirects == 0
+            response.statusCode == HttpStatus.partialContent &&
+                metadata.seekable && metadata.etag != null && result.redirects == 0
             ? bytes
             : Uint8List(0),
       );
@@ -427,6 +435,7 @@ final class StreamRangeLease {
     this._transport,
     this._sourceUri,
     this._fixedHeaders,
+    this._policy,
     this._metadata,
     this._prefix,
     this.headerCacheHit,
@@ -441,6 +450,7 @@ final class StreamRangeLease {
   final StreamTransport _transport;
   Uri? _sourceUri;
   Map<String, String> _fixedHeaders;
+  StreamCdnHeaderPolicy _policy;
   final _EntityMetadata _metadata;
   final bool headerCacheHit;
   Uint8List _prefix;
@@ -496,6 +506,7 @@ final class StreamRangeLease {
     _path = null;
     _sourceUri = null;
     _fixedHeaders = <String, String>{};
+    _prefix = Uint8List(0);
     final active = _activeCancellations.toList(growable: false);
     _activeCancellations.clear();
     for (final cancellation in active) {
@@ -811,6 +822,8 @@ final class StreamRangeLease {
         cursor,
         chunkEnd,
         sequential: cursor == 0 && range.end == totalBytes - 1,
+        initialPolicy: _policy,
+        onSuccess: (policy) => _policy = policy,
       );
       if (prefix.isNotEmpty &&
           (result.status == StreamFetchStatus.protocolError ||
@@ -864,7 +877,10 @@ final class StreamRangeLease {
         previousTag = tag;
         previousDate = date;
         final int length;
-        if (response.statusCode == 200) {
+        if (response.statusCode == HttpStatus.ok) {
+          if (cursor != 0 || range.end != totalBytes - 1 || headers.containsKey('content-range')) {
+            throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
+          }
           _validateContentLength(
             headers['content-length'],
             response.totalBytes,
@@ -872,7 +888,7 @@ final class StreamRangeLease {
           _validateEntity(_metadata, sourceUri, headers, response.totalBytes);
           sequential = true;
           length = totalBytes;
-        } else {
+        } else if (response.statusCode == HttpStatus.partialContent) {
           length = _validateRangeResponse(
             response,
             _metadata,
@@ -880,6 +896,8 @@ final class StreamRangeLease {
             cursor,
             chunkEnd,
           );
+        } else {
+          throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
         }
         if (prefix.isNotEmpty) {
           await forward(prefix);
@@ -927,6 +945,12 @@ final class StreamRangeLease {
         await forward(tail.takeBytes());
         cursor += length;
       } catch (error) {
+        if (prefix.isNotEmpty && !headersWritten && error is _LeaseFailure) {
+          await response.body.listen(null).cancel();
+          prefix = _prefix = Uint8List(0);
+          cursor = 0;
+          continue;
+        }
         cancellation.cancel();
         if (!headersWritten) rethrow;
         // A 206 has already started. Truncate it instead of appending a

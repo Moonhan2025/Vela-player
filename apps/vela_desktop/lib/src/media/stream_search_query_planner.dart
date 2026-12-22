@@ -25,6 +25,7 @@ abstract final class StreamSearchQueryPlanner {
     required String title,
     List<String>? aliases,
     String? originalTitle,
+    Iterable<String> rememberedQueries = const [],
     int? seasonNumber,
   }) {
     final seen = <String>{};
@@ -38,13 +39,23 @@ abstract final class StreamSearchQueryPlanner {
     }
 
     final primary = sanitize(title);
+    // Reserve room for the primary and independent original in the
+    // caller's bounded keyword window.
+    for (final query in rememberedQueries) {
+      add(query, 0);
+      if (steps.length == 2) break;
+    }
     add(primary, 0);
+    if (rememberedQueries.isNotEmpty) add(originalTitle, 0);
     // An explicit list is a caller's keyword budget (including manual
     // searches). Always try marker-free movie titles before script variants.
     final movie = MediaTitleSanitizer.hasMovieHint(title);
-    for (final name in AnimeAliasCatalog.aliasesFor(title, seasonNumber: seasonNumber)) {
-      if (aliases == null || aliases.contains(name) || seasonNumber != null || movie) {
-        add(name, 1);
+    final catalogTitle = title.contains('【') ? primary : title;
+    final catalog = AnimeAliasCatalog.aliasesFor(catalogTitle, seasonNumber: seasonNumber);
+    final installment = movie || seasonNumber != null || AnimeAliasCatalog.seasonNumberFor(catalogTitle) != null;
+    if (installment) {
+      for (final name in catalog) {
+        if (aliases == null || aliases.contains(name) || seasonNumber != null || movie) add(name, 1);
       }
     }
     final part = RegExp(
@@ -81,10 +92,17 @@ abstract final class StreamSearchQueryPlanner {
         }
       }
     }
+    // Ordinary synonyms belong to the alias tier. Keep the original
+    // spelling and its season-base form ahead of new catalog translations.
+    if (!installment && aliases == null) {
+      for (final name in catalog) {
+        add(name, 3);
+      }
+    }
     return StreamSearchQueryPlan._(List.unmodifiable(steps));
   }
 
-  static List<String> fromAliases(List<String> aliases) {
+  static List<String> fromAliases(List<String> aliases, {Iterable<String> rememberedQueries = const []}) {
     final names = aliases.where((s) => sanitize(s).isNotEmpty).toList();
     if (names.isEmpty) return const [];
     // History expansion can put stripped aliases before the real title.
@@ -95,6 +113,6 @@ abstract final class StreamSearchQueryPlanner {
             (s) => stripStreamSeasonBaseAlias(s) == names.first,
             orElse: () => names.first,
           );
-    return plan(title: primary, aliases: names.length == 1 ? null : names);
+    return plan(title: primary, aliases: names.length == 1 ? null : names, rememberedQueries: rememberedQueries);
   }
 }

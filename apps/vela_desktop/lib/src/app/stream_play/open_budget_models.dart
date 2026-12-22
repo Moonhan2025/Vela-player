@@ -67,6 +67,19 @@ final class StreamOpenBudgetConfig {
 
   static const webViewRaceDelay = Duration(milliseconds: 1200);
 
+  Duration roadBudget({
+    required Duration remaining,
+    required int remainingRoads,
+    required bool manual,
+  }) {
+    if (remaining <= Duration.zero) return Duration.zero;
+    if (manual || remainingRoads <= 1) return remaining;
+    const floor = Duration(seconds: 2);
+    final share = remaining ~/ remainingRoads;
+    final slice = share < floor ? floor : share;
+    return slice < remaining ? slice : remaining;
+  }
+
   Duration staticPageBudget(Duration? requested, bool reserveBrowser) {
     final share = resolveTimeout ~/ 4;
     final slice = reserveBrowser ? (share < webViewRaceDelay ? share : webViewRaceDelay) : resolveTimeout;

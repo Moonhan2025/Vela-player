@@ -103,7 +103,9 @@ List<String> expandStreamWorkAliases(Iterable<String> titles, {int? seasonNumber
   final expanded = {...names};
   for (final title in names) {
     if (BangumiTitleMatcher.isMergedTitle(title)) continue;
-    final alternatives = AnimeAliasCatalog.aliasesFor(title, seasonNumber: season);
+    final clean = title.contains('【') ? MediaTitleSanitizer.stripSearchDecorations(title) : title;
+    if (clean.isNotEmpty) expanded.add(clean);
+    final alternatives = AnimeAliasCatalog.aliasesFor(clean, seasonNumber: season);
     expanded.addAll(alternatives);
     if (season != null &&
         season > 1 &&

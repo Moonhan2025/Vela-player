@@ -282,7 +282,7 @@ final class StreamMediaLease {
       throw const StreamMediaLeaseException(StreamMediaLeaseError.cancelled);
     }
     final publicCdn = transport.hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly;
-    final effectiveHeaders = _withDefaultMediaHeaders(
+    var effectiveHeaders = _withDefaultMediaHeaders(
       publicCdn ? _safeMediaHeaders(headers) : _sanitizeCookieHeaders(headers),
     );
     HlsVodLoadResult loaded;
@@ -307,6 +307,7 @@ final class StreamMediaLease {
         },
       );
       loaded = result.value;
+      effectiveHeaders = result.headers;
     } on HlsFetchException catch (error) {
       final detailCode = 'http:${error.statusCode ?? error.status.name}';
       if (error.status == StreamFetchStatus.cancelled ||

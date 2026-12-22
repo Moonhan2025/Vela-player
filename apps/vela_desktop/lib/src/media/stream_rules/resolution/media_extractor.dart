@@ -370,6 +370,15 @@ String? _safeEntityChar(int? code) {
   return String.fromCharCode(code);
 }
 
+/// A media-looking chapter is evidence only. Playback still issues a lease.
+Uri? directMediaHint(Uri pageUri, {required Set<String> excludedMediaUrls}) {
+  if (!RegExp(r'\.(mp4|m3u8)$', caseSensitive: false).hasMatch(pageUri.path)) return null;
+  final validator = MediaValidator({pageUri.host}, excludedMediaUrls);
+  return validator.validateMediaUri(
+    pageUri.toString(), baseUri: pageUri, declaredType: null,
+  ).candidate?.uri;
+}
+
 final class MediaValidator {
   MediaValidator(this.approvedHosts, this.excludedMediaUrls);
 
