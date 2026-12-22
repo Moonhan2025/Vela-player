@@ -13,44 +13,76 @@ enum RuleFieldDisposition { allow, authRequired, secret, dangerous }
 
 abstract final class StreamRuleSafety {
   static final RegExp _sensitiveQuery = RegExp(
-    r'[?&](?:token|access_token|refresh_token|id_token|api_?key|key|'
-    r'password|passwd|secret|client_secret|signature|sig|auth|authorization|cookie|session|'
+    r'^(?:token|access_token|refresh_token|id_token|api[_-]?key|key|'
+    r'password|passwd|secret|client_secret|signature|sign|sig|auth|authorization|cookie|session|'
     r'expires|expire|exp|x-amz-signature|x-amz-credential|x-amz-security-token|'
     r'x-oss-signature|x-oss-credential|x-oss-security-token|ossaccesskeyid|'
-    r'awsaccesskeyid|key-pair-id|policy)(?==|[&#]|$)',
+    r'awsaccesskeyid|key-pair-id|policy)$',
     caseSensitive: false,
   );
-  static final _opaqueQuery = RegExp(
-    r'''[?&]([A-Za-z0-9_.-]+)=([A-Za-z0-9_+-]{24,}|[A-Fa-f0-9]{16,})=*(?=[&#\s"',}\]]|$)''',
+  static final _queryField = RegExp(r'[?&]([^?&=#;"\s:]+)(?:\s*[:=]([^?&#;"\s]*))?');
+  static final _placeholder = RegExp(
+    r'^(?:\$?\{[A-Za-z_][A-Za-z0-9_]*\}|\{\{[A-Za-z_][A-Za-z0-9_]*\}\})$',
   );
-  static const _semanticKeys = {
-    'category', 'tag', 'sort', 'order', 'type', 'area', 'year', 'page', 'wd', 'keyword',
-  };
-  static final _snakeWords = RegExp(r'^[a-z]+(?:_[a-z]+)+$');
+  static final _queryJwt = RegExp(r'^[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}$');
+  static final _hex = RegExp(r'^[0-9a-fA-F]{32,}$');
+  static final _base64 = RegExp(r'^[A-Za-z0-9+/=_-]{24,}$');
+  static final _words = RegExp(
+    r'^(?:[A-Z]?[a-z]+|[0-9]+)(?:[-_+](?:[A-Z]?[a-z]+|[0-9]+))+$',
+  );
 
-  static bool _descriptiveValue(String value) {
-    if (!_snakeWords.hasMatch(value)) return false;
-    // Underscores alone are weak evidence: reject near-uniform strings
-    // even in descriptive fields (Shannon entropy in bits per character).
+  static bool _isRandomToken(String value) {
+    if (!_base64.hasMatch(value) || _words.hasMatch(value)) return false;
+    var upper = false, lower = false, digit = false, standard = false;
     final counts = <int, int>{};
     for (final unit in value.codeUnits) {
+      upper |= unit >= 65 && unit <= 90;
+      lower |= unit >= 97 && unit <= 122;
+      digit |= unit >= 48 && unit <= 57;
+      standard |= unit == 43 || unit == 47 || unit == 61; // + / =
       counts[unit] = (counts[unit] ?? 0) + 1;
+    }
+    if (!(upper && lower && digit || standard && (upper && lower || digit))) {
+      return false;
     }
     var entropy = 0.0;
     for (final count in counts.values) {
       final p = count / value.length;
       entropy -= p * math.log(p) / math.ln2;
     }
-    return entropy < 4.2;
+    return entropy >= 4.2;
   }
 
-  // Keep the opaque token and hex guards for both rules and persisted URLs.
-  // Only descriptive fields may use a long sequence of lowercase words.
+  static String _decodeQuery(String raw) {
+    try {
+      return Uri.decodeQueryComponent(raw);
+    } on ArgumentError {
+      // Raw Unicode and truncated percent escapes are not encoded components.
+      return raw;
+    } on FormatException {
+      // Percent-decoded bytes need not be valid UTF-8.
+      return raw;
+    }
+  }
+
   static bool hasSensitiveQuery(String text) {
-    if (_sensitiveQuery.hasMatch(text)) return true;
-    for (final match in _opaqueQuery.allMatches(text)) {
-      if (!_semanticKeys.contains(match[1]!.toLowerCase()) ||
-          match[0]!.endsWith('=') || !_descriptiveValue(match[2]!)) {
+    for (final match in _queryField.allMatches(text)) {
+      final key = _decodeQuery(match[1]!);
+      final raw = match[2] ?? '';
+      final value = _decodeQuery(raw);
+      if (_placeholder.hasMatch(value) &&
+          (match.end == text.length || text[match.end] != '?')) {
+        continue;
+      }
+      if (_sensitiveQuery.hasMatch(key) ||
+          value.isNotEmpty && isCookieName(key) ||
+          _queryJwt.hasMatch(value) || _headerBearer.hasMatch(value) ||
+          _hex.hasMatch(value) || _isRandomToken(value)) {
+        return true;
+      }
+      // Form decoding turns '+' into a space. Also check literal Base64 '+'.
+      if (raw.contains('+') &&
+          _isRandomToken(_decodeQuery(raw.replaceAll('+', '%2B')))) {
         return true;
       }
     }
@@ -69,20 +101,19 @@ abstract final class StreamRuleSafety {
     caseSensitive: false,
   );
   static final RegExp _credentialHeader = RegExp(
-    r'(?:^|[?&;\s])(?:token|auth|password|secret|api[_-]?key|authorization)\s*[:=]\s*\S',
+    r'(?:^|;\s*)(?:token|auth|authorization|password|passwd|secret)\s*=|'
+    r'(?:^|[;\s])(?:token|auth|password|secret|api[_-]?key|authorization)\s*[:=]\s*\S',
     caseSensitive: false,
   );
   // Scan each left-hand token independently, including inside quoted JSON.
   static final _assignment = RegExp(
     r'''(?<![a-zA-Z0-9_.!#$%*+^`|~-])([a-zA-Z0-9_.!#$%*+^`|~-]+)["']?\s*([=:])\s*''',
   );
-  static final _querySpan = RegExp(r'''\?[^#;"'\s,\]]*''');
-  static final _valueBoundary = RegExp(r'''[;"'\s,}\]]''');
-  // Consume the closing brace of a placeholder before checking its
-  // boundary. Stop at ':' or '=' to avoid rescanning assignment chains.
-  static final _assignedValue = RegExp(r'''["']?(\$?\{[^{};"'\s,\]:=]*\}|[^;"'\s,}\]:=]+|[:=])''');
-  static final _queryValue = RegExp(r'''["']?(\$?\{[^{};"'\s,\]:=&#]*\}|[^;"'\s,}\]:=&#]+|[:=])''');
-  static final _placeholder = RegExp(r'^\$?\{[^{}]*\}$');
+  static final _querySpan = RegExp(r'\?[^#;"\s]*');
+  // Every cookie-octet accepted by StreamSessionCookieJar is data, including
+  // apostrophes, closing brackets and braces. JSON strings end at a quote.
+  static final _assignedValue = RegExp(r'"?([^;"\s]+)');
+  static final _queryValue = RegExp(r'"?([^;"\s&#]+)');
   static final _escapedAscii = RegExp(r'%([0-7][a-fA-F0-9])');
   static String _decodeAscii(String text) => !text.contains('%') ? text :
       text.replaceAllMapped(_escapedAscii, (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)));
@@ -97,6 +128,14 @@ abstract final class StreamRuleSafety {
     final queries = _querySpan.allMatches(text).iterator;
     var hasQuery = queries.moveNext();
     for (final match in _assignment.allMatches(text)) {
+      final key = match[1]!;
+      final cookie = isCookieName(key);
+      // Scan at most one non-empty custom value per assignment chain.
+      if (!cookie && (custom || match[2] != '=' || const {
+        'path', 'domain', 'samesite', 'max-age', 'expires',
+      }.contains(key.toLowerCase()))) {
+        continue;
+      }
       while (hasQuery && queries.current.end <= match.start) {
         hasQuery = queries.moveNext();
       }
@@ -104,21 +143,9 @@ abstract final class StreamRuleSafety {
       final inQuery = hasQuery && queries.current.start < match.start &&
           (text[match.start - 1] == '?' || text[match.start - 1] == '&');
       final assigned = (inQuery ? _queryValue : _assignedValue).matchAsPrefix(text, match.end);
-      if (assigned == null) continue;
-      if (_placeholder.hasMatch(_decodeAscii(assigned[1]!))) {
-        final end = assigned.end;
-        if (end == text.length || _valueBoundary.hasMatch(text[end]) ||
-            inQuery && (text[end] == '&' || text[end] == '#')) {
-          continue;
-        }
-      }
-      final key = match[1]!;
-      if (isCookieName(key)) return true;
-      if (match[2] == '=' && !const {
-        'path', 'domain', 'samesite', 'max-age', 'expires',
-      }.contains(key.toLowerCase())) {
-        custom = true;
-      }
+      if (assigned == null || _placeholder.hasMatch(_decodeAscii(assigned[1]!))) continue;
+      if (cookie) return true;
+      custom = true;
     }
     if (!custom) return false;
     final attributes = <String>{};
