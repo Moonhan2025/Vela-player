@@ -191,7 +191,10 @@ final class _OpenState {
       probes.matches.remove(candidate.key);
     }
     control.registerClose(() async {
-      if (control.timedOut) probes.report(b, false, 'probeTimeout');
+      if (control.timedOut) {
+        b.sniffCode = null;
+        probes.report(b, false, 'probeTimeout');
+      }
       probes.cancel(b);
     });
     final index = probes.order.indexOf(b);
@@ -217,6 +220,7 @@ final class _OpenState {
     b.watch.start();
     probes.announce(b, '目录');
     StreamProbeResult result;
+    StreamRulePageCaptureResult? capture;
     try {
       final route = b.addressPolicy.ruleRoute;
       if (route != null && route.requiresProxy) {
@@ -236,7 +240,7 @@ final class _OpenState {
             );
       var outcome = b.cached == null ? await discover() : StreamEpisodeProbeOutcome.matched(b.cached!.match);
       if (outcome.match == null) {
-        final failure = b.catalogSource?.captureFailure;
+        final failure = b.catalogSource?.accessCapture ?? outcome.captureFailure;
         final code = failure?.diagnosticCode ?? b.catalogSource?.accessCode ?? route?.accessCode;
         if (await _verify(b, control, code?.split(':').first)) outcome = await discover();
       }
@@ -277,19 +281,22 @@ final class _OpenState {
         }
       }
       result = outcome.probe;
+      capture = outcome.captureFailure;
     } catch (_) {
       result = const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport);
     }
     final accessFailure = control.accessFailure;
-    if (b.match == null && accessFailure != null) result = StreamProbeResult.shard(accessFailure);
+    if (b.match == null && accessFailure != null) {
+      result = StreamProbeResult.shard(accessFailure);
+      capture = b.catalogSource?.accessCapture;
+    }
+    b.sniffCode = capture?.diagnosticCode;
     if (b.match != null) {
       probes.matches[candidate.key] = b.match!;
       request.onProbeMatch?.call(b.match!);
     } else if (!control.cancelled) {
-      final capture = b.catalogSource?.captureFailure;
       final diagnostic = capture?.diagnosticCode;
       if (capture != null && diagnostic != null) {
-        b.sniffCode = diagnostic;
         control.recordProbeFailure(result.shardFailure ?? StreamOpenShardFailure.probeTransport,
             diagnostic, _resolutionFailureHint(capture.status!, diagnosticCode: diagnostic),
             _iframeDepth(diagnostic));

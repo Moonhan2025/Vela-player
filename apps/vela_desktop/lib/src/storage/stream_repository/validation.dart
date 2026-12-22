@@ -333,18 +333,6 @@ bool _streamIsDangerousKey(List<String> tokens, String joined) {
   return tokens.any(_streamDangerousKeyTokens.contains);
 }
 
-final RegExp _streamSensitiveQuery = RegExp(
-  r'[?&](?:token|access_token|refresh_token|id_token|api_?key|apikey|'
-  r'password|passwd|secret|client_secret|signature|sig|auth|authorization|'
-  r'expires|expire|exp|x-amz-signature|'
-  r'x-amz-credential|x-amz-security-token|x-oss-signature|'
-  r'x-oss-credential|x-oss-security-token|ossaccesskeyid|awsaccesskeyid|'
-  r'key-pair-id|policy)(?:=[^&#\s]*)?(?=[&#]|$)',
-  caseSensitive: false,
-);
-final RegExp _streamTokenLikeQueryValue = RegExp(
-  r'[?&][A-Za-z0-9_.-]+=(?:[A-Za-z0-9_-]{24,}|[A-Fa-f0-9]{16,})(?=[&#]|$)',
-);
 final RegExp _streamUserInfoUrl = RegExp(r'://[^/\s@]+@');
 final RegExp _streamJwt = RegExp(
   r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b',
@@ -373,8 +361,7 @@ void _streamRejectUnsafeString(String value, {required bool template}) {
       _streamCredentialLike.hasMatch(value)) {
     throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
   }
-  if (_streamSensitiveQuery.hasMatch(value) ||
-      _streamTokenLikeQueryValue.hasMatch(value)) {
+  if (StreamRuleSafety.hasSensitiveQuery(value)) {
     throw StreamStorageRejected(
       'sensitive_url',
       template ? '规则包含敏感参数，已拒绝保存' : '不保存临时地址或敏感参数',

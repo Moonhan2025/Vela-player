@@ -140,13 +140,14 @@ final class StreamCoverCache {
   Future<File?> resolve(
     String? rawUrl, {
     StreamRequestCancellation? cancellation,
+    bool still = false,
   }) async {
     final url = _normalize(rawUrl);
     if (url == null || (cancellation?.isCancelled ?? false)) return null;
     syncNetwork();
     final job = _inFlight.putIfAbsent(url, () {
       final task = _CoverJob();
-      task.result = _load(url, task.cancellation).whenComplete(() {
+      task.result = _load(url, task.cancellation, still: still).whenComplete(() {
         if (identical(_inFlight[url], task)) _inFlight.remove(url);
       });
       return task;
@@ -165,7 +166,7 @@ final class StreamCoverCache {
     }
   }
 
-  Future<File?> _load(String url, StreamRequestCancellation token) async {
+  Future<File?> _load(String url, StreamRequestCancellation token, {required bool still}) async {
     final file = _memory[url] ?? _fileFor(url);
     if (await file.exists()) return _memory[url] = file;
     _memory.remove(url);
@@ -174,7 +175,9 @@ final class StreamCoverCache {
     if (failedUntil != null && failedUntil.isAfter(DateTime.now())) {
       return null;
     }
-    final result = await _enqueueDownload(url, file, token);
+    final uri = Uri.tryParse(url);
+    final result = await _enqueueDownload(url, file, token,
+        still: still || uri?.host == 'image.tmdb.org' && uri!.path.startsWith('/t/p/w500/'));
     if (token.isCancelled) return null;
     if (result == null) {
       _failedUntil[url] = DateTime.now().add(const Duration(seconds: 15));
@@ -238,11 +241,9 @@ final class StreamCoverCache {
   Future<File?> _enqueueDownload(
     String url,
     File file,
-    StreamRequestCancellation token,
-  ) async {
-    final uri = Uri.tryParse(url);
-    final still = uri?.host == 'image.tmdb.org' && uri!.path.startsWith('/t/p/w500/') ||
-        uri?.host == 'artworks.thetvdb.com' && uri!.path.contains('/episodes/');
+    StreamRequestCancellation token, {
+    required bool still,
+  }) async {
     final waiters = still ? _stillWaiters : _waiters;
     while (still ? _activeStills >= 4 : _activeDownloads >= maxConcurrentDownloads) {
       final waiter = Completer<void>();

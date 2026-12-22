@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import '../remote/auth/safe_redirect_guard.dart';
 import '../remote/auth/stream_transport/transport_types.dart'
@@ -12,9 +13,50 @@ enum RuleFieldDisposition { allow, authRequired, secret, dangerous }
 
 abstract final class StreamRuleSafety {
   static final RegExp _sensitiveQuery = RegExp(
-    r'[?&](?:token|access_token|refresh_token|api_?key|password|passwd|secret|expires|signature|sig|auth)=[^&#\s]+',
+    r'[?&](?:token|access_token|refresh_token|id_token|api_?key|key|'
+    r'password|passwd|secret|client_secret|signature|sig|auth|authorization|cookie|session|'
+    r'expires|expire|exp|x-amz-signature|x-amz-credential|x-amz-security-token|'
+    r'x-oss-signature|x-oss-credential|x-oss-security-token|ossaccesskeyid|'
+    r'awsaccesskeyid|key-pair-id|policy)(?==|[&#]|$)',
     caseSensitive: false,
   );
+  static final _opaqueQuery = RegExp(
+    r'''[?&]([A-Za-z0-9_.-]+)=([A-Za-z0-9_+-]{24,}|[A-Fa-f0-9]{16,})=*(?=[&#\s"',}\]]|$)''',
+  );
+  static const _semanticKeys = {
+    'category', 'tag', 'sort', 'order', 'type', 'area', 'year', 'page', 'wd', 'keyword',
+  };
+  static final _snakeWords = RegExp(r'^[a-z]+(?:_[a-z]+)+$');
+
+  static bool _descriptiveValue(String value) {
+    if (!_snakeWords.hasMatch(value)) return false;
+    // Underscores alone are weak evidence: reject near-uniform strings
+    // even in descriptive fields (Shannon entropy in bits per character).
+    final counts = <int, int>{};
+    for (final unit in value.codeUnits) {
+      counts[unit] = (counts[unit] ?? 0) + 1;
+    }
+    var entropy = 0.0;
+    for (final count in counts.values) {
+      final p = count / value.length;
+      entropy -= p * math.log(p) / math.ln2;
+    }
+    return entropy < 4.2;
+  }
+
+  // Keep the opaque token and hex guards for both rules and persisted URLs.
+  // Only descriptive fields may use a long sequence of lowercase words.
+  static bool hasSensitiveQuery(String text) {
+    if (_sensitiveQuery.hasMatch(text)) return true;
+    for (final match in _opaqueQuery.allMatches(text)) {
+      if (!_semanticKeys.contains(match[1]!.toLowerCase()) ||
+          match[0]!.endsWith('=') || !_descriptiveValue(match[2]!)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static final RegExp _userInfoUrl = RegExp(r'://[^/\s@]+@');
   static final RegExp _jwt = RegExp(
     r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
@@ -34,9 +76,12 @@ abstract final class StreamRuleSafety {
   static final _assignment = RegExp(
     r'''(?<![a-zA-Z0-9_.!#$%*+^`|~-])([a-zA-Z0-9_.!#$%*+^`|~-]+)["']?\s*([=:])\s*''',
   );
-  // Stop at the next assignment delimiter rather than rescanning the
-  // entire remainder for each token in a long chain of assignments.
-  static final _assignedValue = RegExp(r'''["']?([^;"'\s&,:=]+|[:=])''');
+  static final _querySpan = RegExp(r'''\?[^#;"'\s,\]]*''');
+  static final _valueBoundary = RegExp(r'''[;"'\s,}\]]''');
+  // Consume the closing brace of a placeholder before checking its
+  // boundary. Stop at ':' or '=' to avoid rescanning assignment chains.
+  static final _assignedValue = RegExp(r'''["']?(\$?\{[^{};"'\s,\]:=]*\}|[^;"'\s,}\]:=]+|[:=])''');
+  static final _queryValue = RegExp(r'''["']?(\$?\{[^{};"'\s,\]:=&#]*\}|[^;"'\s,}\]:=&#]+|[:=])''');
   static final _placeholder = RegExp(r'^\$?\{[^{}]*\}$');
   static final _escapedAscii = RegExp(r'%([0-7][a-fA-F0-9])');
   static String _decodeAscii(String text) => !text.contains('%') ? text :
@@ -49,13 +94,23 @@ abstract final class StreamRuleSafety {
 
   static bool _hasCookieAssignment(String text) {
     var custom = false;
+    final queries = _querySpan.allMatches(text).iterator;
+    var hasQuery = queries.moveNext();
     for (final match in _assignment.allMatches(text)) {
-      final assigned = _assignedValue.matchAsPrefix(text, match.end);
-      final value = assigned?[1];
-      if (value == null) continue;
-      if (_placeholder.hasMatch(_decodeAscii(value))) {
-        final end = assigned!.end;
-        if (end == text.length || text[end] != '=' && text[end] != ':') continue;
+      while (hasQuery && queries.current.end <= match.start) {
+        hasQuery = queries.moveNext();
+      }
+      // '&' separates query parameters, but is a valid first Cookie octet.
+      final inQuery = hasQuery && queries.current.start < match.start &&
+          (text[match.start - 1] == '?' || text[match.start - 1] == '&');
+      final assigned = (inQuery ? _queryValue : _assignedValue).matchAsPrefix(text, match.end);
+      if (assigned == null) continue;
+      if (_placeholder.hasMatch(_decodeAscii(assigned[1]!))) {
+        final end = assigned.end;
+        if (end == text.length || _valueBoundary.hasMatch(text[end]) ||
+            inQuery && (text[end] == '&' || text[end] == '#')) {
+          continue;
+        }
       }
       final key = match[1]!;
       if (isCookieName(key)) return true;
@@ -549,7 +604,7 @@ abstract final class StreamRuleSafety {
         _credentialAssignment.hasMatch(value) ||
         _jwt.hasMatch(value) ||
         _userInfoUrl.hasMatch(value) ||
-        _sensitiveQuery.hasMatch(value)) {
+        hasSensitiveQuery(value)) {
       return true;
     }
     if (_headerBearer.hasMatch(value) || _credentialHeader.hasMatch(value)) {

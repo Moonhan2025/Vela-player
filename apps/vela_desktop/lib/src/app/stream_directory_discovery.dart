@@ -483,9 +483,15 @@ base class StreamProbeSource {
   late final StreamRuleHttpSession session;
   String? accessCode;
   StreamRulePageCaptureResult? captureFailure;
+  // Access restrictions can win the whole probe even after another HTTP
+  // request. Keep their evidence separate from the current request.
+  StreamRulePageCaptureResult? accessCapture;
   void recordCaptureFailure(StreamRulePageCaptureResult failure) {
-    if (captureFailure?.status != StreamRuleResolutionStatus.challengeDetected) {
-      captureFailure = failure;
+    captureFailure = failure;
+    if (failure.status == StreamRuleResolutionStatus.challengeDetected ||
+        failure.diagnosticCode?.split(':').first == 'challenge_window_closed' ||
+        failure.status == StreamRuleResolutionStatus.siteBlocked && accessCapture == null) {
+      accessCapture = failure;
     }
   }
 
@@ -694,13 +700,15 @@ final class _SelectedWorkMatch {
 }
 
 final class StreamEpisodeProbeOutcome {
-  const StreamEpisodeProbeOutcome._(this.probe, this.match);
+  const StreamEpisodeProbeOutcome._(this.probe, this.match, [this.captureFailure]);
 
-  const StreamEpisodeProbeOutcome.failure(StreamProbeResult result) : this._(result, null);
+  const StreamEpisodeProbeOutcome.failure(StreamProbeResult result, {StreamRulePageCaptureResult? captureFailure})
+      : this._(result, null, captureFailure);
   const StreamEpisodeProbeOutcome.matched(StreamEpisodeProbeMatch match) : this._(const StreamProbeResult.matched(), match);
 
   final StreamProbeResult probe;
   final StreamEpisodeProbeMatch? match;
+  final StreamRulePageCaptureResult? captureFailure;
 }
 
 Set<String> _ruleApprovedHosts(CompiledStreamRule rule) {
@@ -909,7 +917,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
     }
     var webViewCapturesUsed = 0;
-    var best = const StreamProbeResult.wrongWork();
+    var best = const StreamEpisodeProbeOutcome.failure(StreamProbeResult.wrongWork());
     int priority(StreamProbeResult result) {
       if (result.shardFailure != null) return 6;
       return switch (result.businessFailure) {
@@ -922,7 +930,9 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     }
 
     void remember(StreamProbeResult result) {
-      if (priority(result) > priority(best)) best = result;
+      if (priority(result) > priority(best.probe)) {
+        best = StreamEpisodeProbeOutcome.failure(result, captureFailure: binding.captureFailure);
+      }
     }
 
     final search = rule.stages[StreamRuleStageKind.search]!;
@@ -932,6 +942,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     for (final (i, alias) in aliases.take(StreamSourceProbePool.defaultMaxKeywords).indexed) {
       for (var page = 1; page <= (paged && i == 0 ? 2 : 1); page++) {
         if (cancellation.isCancelled || seen.length >= 3) break;
+        binding.captureFailure = null;
         List<StreamRuleSearchItem> items;
         if (preload) {
           items = [lockedItem];
@@ -947,7 +958,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
               () => webViewCapturesUsed++,
             );
           } on StreamProbeResult catch (failure) {
-            return StreamEpisodeProbeOutcome.failure(failure);
+            return StreamEpisodeProbeOutcome.failure(failure, captureFailure: binding.captureFailure);
           } on StreamRuleFormatException {
             return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
           }
@@ -995,6 +1006,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
           binding.search.stop();
           binding.queryTier = aliases is StreamSearchQueryPlan ? aliases.steps[i].tier : -1;
           binding.chapter.start();
+          binding.captureFailure = null;
           final StreamEpisodeProbeOutcome found;
           try {
             found = await _chapters(binding, cancellation, choice, preload, timeout);
@@ -1005,10 +1017,10 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
           if (found.match != null) return found;
           remember(found.probe);
         }
-        if (qualified) return StreamEpisodeProbeOutcome.failure(best);
+        if (qualified) return best;
       }
     }
-    return StreamEpisodeProbeOutcome.failure(best);
+    return best;
   }
 
   Future<List<StreamRuleSearchItem>> _search(
