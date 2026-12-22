@@ -2740,6 +2740,7 @@ class DanmakuSessionCoordinator {
       final effectiveTitle =
           context.aliases.isNotEmpty ? context.aliases.first : mediaTitle;
       final execution = _startMatch(current);
+      final startedWithoutDuration = !_firstMeasured.isCompleted;
       final recovered = await _runSeriesOrTitleDanmakuMatch(
         execution: execution,
         pipeline: pipeline,
@@ -2754,7 +2755,9 @@ class DanmakuSessionCoordinator {
       );
       if (!current() || _danmakuBindingCache.get(bindingKey)?.isManual == true) return;
       if (execution.rateLimited) _rateLimitedGeneration = generation;
-      if (recovered != null && recovered.comments.isNotEmpty) {
+      // A zero-duration probe may have had no eligible film candidate yet.
+      final provisional = recovered != null && recovered.comments.isNotEmpty ? recovered : null;
+      if (provisional != null || (startedWithoutDuration && !execution.rateLimited)) {
         await _applyRecoveredRemoteDanmaku(
           pipeline: pipeline,
           item: item,
@@ -2762,7 +2765,7 @@ class DanmakuSessionCoordinator {
           bindingKey: bindingKey,
           fence: fence,
           fallbackTitle: parsedTitle,
-          matched: recovered,
+          matched: provisional,
           context: context,
           episodeNumber: episodeNumber,
           generation: generation,
@@ -2972,7 +2975,7 @@ class DanmakuSessionCoordinator {
     required String fallbackTitle,
     required DanmuSearchContext context,
     required int? episodeNumber,
-    required DanmuMatchFetchResult matched,
+    required DanmuMatchFetchResult? matched,
     required int generation,
   }) async {
     bool current() => _isCurrentMediaSession(sessionGeneration) &&

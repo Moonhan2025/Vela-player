@@ -143,7 +143,7 @@ class DanmuSearchService {
               .map((m) => int.tryParse(m[2] ?? ''))
               .nonNulls
               .toSet();
-          final evidence = DanmuSearchTerms.episodeEvidence(label);
+          final evidence = episode.ordinalEvidence;
           if (evidence.conflict) continue;
           if (evidence.number != null) explicit.add(evidence.number!);
           if (episode.parsedEpisodeNumber != null) {
@@ -787,6 +787,9 @@ class DanmuSearchService {
       }
       final season = seasonOf[i] ?? 1;
       final rawName = pool[i].anime.animeTitle;
+      // Reject a conflicting cut before it can become even a preview.
+      bool editionAgrees(DanmuEpisodeInfo ep) =>
+          DanmuSearchTerms.episodeEditionAgrees(rawName, ep.episodeTitle);
       final name = DanmuSearchTerms.cleanProviderTitle(rawName);
       final primary = DanmuSearchTerms.cleanProviderTitle(identities.firstOrNull ?? '');
       if (!DanmuSearchTerms.yearCompatible(rawName, requestedYear)) continue;
@@ -821,7 +824,8 @@ class DanmuSearchService {
           complete: context?.complete == true,
           merged: merged,
         );
-        if (ep == null || !addedEpisodes.add('${pool[i].server.url}|${ep.episodeId}')) {
+        if (ep == null || !editionAgrees(ep) ||
+            !addedEpisodes.add('${pool[i].server.url}|${ep.episodeId}')) {
           continue;
         }
         out.add(DanmuEpisodeCandidate(
@@ -913,7 +917,7 @@ class DanmuSearchService {
         local = hits.firstOrNull;
       }
       for (final ep in <DanmuEpisodeInfo?>[direct, local]) {
-        if (ep == null) continue;
+        if (ep == null || !editionAgrees(ep)) continue;
         // Conflicting SxxExx and metadata numbers need an actual mapping,
         // either a verified earlier run or a unique absolute episode label.
         if (requiredLocalOrdinal != null &&

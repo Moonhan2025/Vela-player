@@ -1996,14 +1996,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         _TaggedSubject(candidate, Set.unmodifiable(series), date);
   }
 
-  static const _stillEvidenceVersion = 7;
+  static const _stillEvidenceVersion = 8;
   final BangumiDataFallbackClient? _fallback;
   final EpisodeStillCache? _stillDisk;
-  final _episodeStillsCache = <int, StillMapping>{};
+  final _episodeStillsCache = <int, ({StillMapping mapping, Set<DateTime> duplicates})>{};
   final _stillGenerations = <int, int>{};
 
-  void _rememberStill(int subjectId, StillMapping mapping) {
-    _episodeStillsCache[subjectId] = mapping;
+  void _rememberStill(int subjectId, StillMapping mapping, [Set<DateTime> duplicates = const {}]) {
+    _episodeStillsCache[subjectId] = (mapping: mapping, duplicates: duplicates);
     if (_episodeStillsCache.length > 256) {
       _episodeStillsCache.remove(_episodeStillsCache.keys.first);
     }
@@ -2231,6 +2231,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Map<int, EpisodeStillRow> rows,
     Map<int, DateTime?> dates,
     int? finishedCount, {
+    required Set<DateTime> duplicates,
     required bool continuous,
     required bool sameSeason,
     required int? expected,
@@ -2265,22 +2266,20 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     // Raw API keys can include trailers or placeholders for another season.
     bool inRange(int n) => finishedCount == null || (dates.length == finishedCount
         ? dates.containsKey(n) : n > 0 && n <= finishedCount);
-    final absoluteNumbers = absolute.values.toSet();
-    final localRows = rows.keys.where((n) {
-      final row = rows[n]!;
-      final explicit = row.absoluteEpisodeNumber;
-      return inRange(n) && inRange(row.episodeNumber ?? n) &&
-          (finishedCount == null || explicit == null ||
-              (absoluteNumbers.isEmpty ? inRange(explicit) : absoluteNumbers.contains(explicit))) &&
-          (targetSeason == null || row.seasonNumber == null || row.seasonNumber == targetSeason);
-    }).toSet();
-    final short = finishedCount != null && localRows.length < finishedCount;
     bool compatible(int key, int n) {
       final row = rows[key]!;
       return absoluteAgrees(key, n) && (targetSeason == null || row.seasonNumber == null ||
           row.seasonNumber == targetSeason) &&
           (row.episodeNumber == null || row.episodeNumber == n);
     }
+    final localRows = <int>{
+      for (final entry in rows.entries)
+        if (inRange(entry.key) && compatible(entry.key, entry.key) &&
+            (entry.value.absoluteEpisodeNumber == null ||
+                entry.value.absoluteEpisodeNumber == (absolute[entry.key] ?? entry.key)))
+          entry.key,
+    };
+    final short = finishedCount != null && localRows.length < finishedCount;
     if (dates.isEmpty) {
       if (short) return const {};
       return Map.unmodifiable({for (final n in localRows) if (compatible(n, n)) n: rows[n]!.url});
@@ -2313,6 +2312,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
 
     final source = index(sourceDates);
+    for (final date in duplicates) {
+      source[day(date)] = 0;
+    }
     final target = index(dates);
     // Learn stable web/TV offsets from corresponding episode numbers.
     final votes = <int, int>{};
@@ -2473,7 +2475,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       airDates[1]?.toIso8601String(),
       ],
     ]);
-    Map<int, String> project(StillMapping mapping) {
+    Map<int, String> project(StillMapping mapping, [Set<DateTime> duplicates = const {}]) {
       final snapshot = mapping.snapshot;
       // Direct identifiers bypass AniList. The current target, not the
       // parameters of the first cache fill, decides whether gaps are safe.
@@ -2482,6 +2484,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           : snapshot.finishedCount == airDates.length ? snapshot.finishedCount : null;
       return _alignStills(
         snapshot.rows, airDates, finished,
+        duplicates: duplicates,
         continuous: catalogComplete && mapping.continuous &&
             seasons.length <= 1 && (targetSeason ?? 1) > 0 &&
             (targetSeason == null || mapping.season == null || targetSeason == mapping.season),
@@ -2491,8 +2494,10 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       );
     }
     final cached = _episodeStillsCache[subjectId];
-    if (cached != null && cached.snapshot.evidence == evidence &&
-        _clock().isBefore(cached.snapshot.expires)) { return project(cached); }
+    if (cached != null && cached.mapping.snapshot.evidence == evidence &&
+        _clock().isBefore(cached.mapping.snapshot.expires)) {
+      return project(cached.mapping, cached.duplicates);
+    }
     final disk = await _stillDisk?.read(base, subjectId, evidence, _clock());
     if (!valid()) return const {};
     if (disk != null) {
@@ -2528,6 +2533,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       );
       if (await watcher.settled() || !valid()) return const {};
       final rows = <int, EpisodeStillRow>{};
+      final duplicates = <DateTime>{};
+      var allRowsRetained = true;
       var lastNumber = 0;
       var continuous = true;
       final sourceSeasons = <int?>{};
@@ -2563,7 +2570,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         if (!agrees('mal_id', malId, required: official == null) ||
             !agrees('anidb_id', offline?.aniDbId, required: aniDbId != null) ||
             !agrees('anilist_id', match?.id)) { return const {}; }
-        for (final entry in (body['episodes'] as Map).entries) {
+        // Count every raw date before discarding malformed numbers or missing
+        // images. Even a row that cannot supply a still can disprove uniqueness.
+        final episodes = body['episodes'] as Map;
+        final seenDates = <DateTime>{};
+        for (final value in episodes.values.whereType<Map<Object?, Object?>>()) {
+          final date = _stillDate(value['airDate'] ?? value['airdate']);
+          if (date != null && !seenDates.add(date)) duplicates.add(date);
+        }
+        for (final entry in episodes.entries) {
           final key = entry.key;
           final value = entry.value;
           if (key is! String ||
@@ -2607,9 +2622,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
             absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
           );
         }
-        continuous = continuous && sourceSeasons.length == 1 &&
-            rows.length == (body['episodes'] as Map).length;
-        if (rows.isEmpty && (body['episodes'] as Map).isNotEmpty) return const {};
+        allRowsRetained = rows.length == episodes.length;
+        continuous = continuous && sourceSeasons.length == 1 && allRowsRetained;
+        if (rows.isEmpty && episodes.isNotEmpty) return const {};
       }
       if (!valid()) return const {};
       final expected = episodeCount ?? match?.count;
@@ -2637,14 +2652,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         continuous: continuous,
         season: sourceSeasons.singleOrNull,
       );
-      _rememberStill(subjectId, mapping);
+      _rememberStill(subjectId, mapping, duplicates);
       // Disk rows require a valid URL. Never persist a lossy projection
       // which would drop a conflict when this subject is opened again.
-      if (rows.values.every((row) => row.url.isNotEmpty)) {
+      if ((duplicates.isEmpty || allRowsRetained) && rows.values.every((row) => row.url.isNotEmpty)) {
         await _stillDisk?.write(base, subjectId, mapping,
-            () => valid() && identical(_episodeStillsCache[subjectId], mapping));
+            () => valid() && identical(_episodeStillsCache[subjectId]?.mapping, mapping));
       }
-      return valid() ? project(mapping) : const {};
+      return valid() ? project(mapping, duplicates) : const {};
     } catch (_) {
       return const {};
     }

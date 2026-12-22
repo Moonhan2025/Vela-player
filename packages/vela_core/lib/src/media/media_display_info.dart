@@ -442,11 +442,19 @@ abstract final class MediaTitleSanitizer {
   static final _fraction = RegExp(
     r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\[\]話话集回「])',
   );
-  static final _episodeSubtitle = RegExp(
-    r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|\[(\d{1,3})\s+[^\]]+\]|'
-    r'(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
+  // Only an explicit ordinal can introduce arbitrary subtitle prose.
+  static final _seasonEpisode = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})');
+  static final _explicitEpisode = RegExp(
+    r'(?:BD\s*)?第\s*(\d{1,4}|[零〇一二三四五六七八九十百兩两]+)\s*[集话話回]|'
+    r'(?:^|[\s_-]|(?<=[季期]))(?:episode|ep?\.?)\s*(\d{1,4})'
+    r'(?=$|[\s:：_-]|v(?:er\.?)?\d+)',
     caseSensitive: false,
   );
+  static final _episodeSubtitle = RegExp(
+    r'\[(\d{1,3})\s+[^\]]+\]|(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
+    caseSensitive: false,
+  );
+  static final _seasonEpisodeSeparator = RegExp(r'(?<=[季期])[\s_-]*[-_]\s*$');
   static final _bracketSubtitle = RegExp(
     r'^\d{1,3}(?:\s+\S.*|\.5)$',
   );
@@ -510,8 +518,11 @@ abstract final class MediaTitleSanitizer {
         !_corner.allMatches(text).any((m) => _edition.hasMatch(m[1]!.trim()))) {
       return text;
     }
-    final standalone = outside.isEmpty ||
-        _titleTail.hasMatch(outside.replaceFirstMapped(_seasonCour, (m) => m[1]!));
+    final ordinal = _seasonEpisode.firstMatch(outside) ?? _explicitEpisode.firstMatch(outside);
+    final prefix = ordinal == null ? outside :
+        outside.substring(0, ordinal.start).trim().replaceFirst(_seasonEpisodeSeparator, '');
+    final standalone = prefix.isEmpty ||
+        _titleTail.hasMatch(prefix.replaceFirstMapped(_seasonCour, (m) => m[1]!));
     final candidates = <Match>[];
     for (final m in _corner.allMatches(text)) {
       final value = m[1]!.trim();
@@ -611,14 +622,18 @@ abstract final class MediaTitleSanitizer {
     // Compact season ordinals before the loose "02 subtitle" fallback.
     // Keep the ordinal in the title until the episode suffix is consumed.
     work = work.replaceAllMapped(_seasonOrdinal, (m) => '第${m[1]}${m[2]}');
-    final subtitle = _episodeSubtitle.firstMatch(work);
+    final sxe = _seasonEpisode.firstMatch(work);
+    final subtitle = sxe == null
+        ? _explicitEpisode.firstMatch(work) ?? _episodeSubtitle.firstMatch(work)
+        : null;
     if (subtitle != null) {
-      final token = subtitle[1] ?? subtitle[2] ?? subtitle[3]!;
+      final token = subtitle[1] ?? subtitle[2]!;
       episode = int.tryParse(token) ?? _parseChineseNumber(token);
-      if (episode != null) work = work.substring(0, subtitle.start);
+      if (episode != null) {
+        work = work.substring(0, subtitle.start).trim().replaceFirst(_seasonEpisodeSeparator, '');
+      }
     }
 
-    final sxe = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})').firstMatch(work);
     if (sxe != null) {
       season = int.tryParse(sxe.group(1)!);
       episode = int.tryParse(sxe.group(2)!);
@@ -690,7 +705,7 @@ abstract final class MediaTitleSanitizer {
       }
       if (episode == null) {
         final trailingNum =
-            RegExp(r'\s[-#]\s*(\d{1,4})' '$_revision' r'(?=\s|$)', caseSensitive: false).firstMatch(cleaned);
+            RegExp(r'(?:\s|(?<=[季期]))[-#]\s*(\d{1,4})' '$_revision' r'(?=\s|$)', caseSensitive: false).firstMatch(cleaned);
         if (trailingNum != null) {
           episode = int.tryParse(trailingNum.group(1)!);
           cleaned = cleaned.substring(0, trailingNum.start).trim();

@@ -61,7 +61,10 @@ class DanmuEpisodeInfo {
   // Aggregators may enumerate consecutive mirrors as 1..48 although each
   // mirror labels its episodes 1..24. Never score an ordinal that contradicts
   // its own title. A separately verified cour can still use the title itself.
-  int? get labelledNumber => DanmuSearchTerms.episodeEvidence(episodeTitle).number;
+  ({int? number, bool conflict}) get ordinalEvidence =>
+      DanmuSearchTerms.episodeEvidence(episodeTitle);
+
+  int? get labelledNumber => ordinalEvidence.number;
 
   /// Resolve a structured episode against one independent or merged run.
   /// An offset is evidence only if supplied by the caller or a unique anchor.
@@ -106,7 +109,7 @@ class DanmuEpisodeInfo {
 
   bool matchesOrdinal(int number) {
     if (parsedEpisodeNumber != number) return false;
-    final evidence = DanmuSearchTerms.episodeEvidence(episodeTitle);
+    final evidence = ordinalEvidence;
     return !evidence.conflict && (evidence.number ?? number) == number;
   }
 }
