@@ -18,7 +18,7 @@ import '../stream_rule_binding.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
 
-import 'episodes.dart' show applyStreamEpisodeStills;
+import 'episodes.dart' show applyStreamEpisodeStills, episodeStillTargets;
 import 'playback.dart';
 import 'session.dart';
 
@@ -336,9 +336,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             : detail?.platform.toUpperCase() == 'TV'
             ? 'TV'
             : null,
-        episodeCount: (detail?.eps ?? 0) > 0
-            ? detail!.eps
-            : subject.episodeCount,
+        episodeCount: alignment?.catalogComplete == true
+            ? alignment!.seasonEpisodeNumbers.length
+            : resolveStreamSubject(subject, detail).episodeCount,
         airDates: dates,
         catalogComplete: alignment?.catalogComplete ?? false,
         seasonNumber: alignment?.targetSeasonNumber,
@@ -427,23 +427,16 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         rawRuleSnapshot,
       );
       final ruleSources = _buildRuleSources(ruleSnapshot);
-      final dates = <int, DateTime?>{};
+      Map<int, DateTime?> dates = const {};
       EpisodeAlignment? alignment;
       Future<List<WorkChapterViewData>> loadLocalChapters(
         BangumiSubjectCandidate s,
         List<BangumiEpisodeEntry> catalog,
         Future<void>? abortTrigger,
       ) async {
-        if (catalog is StreamEpisodeCatalog) alignment = catalog.alignment;
-        final numbers = catalog is StreamEpisodeCatalog
-            ? catalog.alignment.seasonEpisodeNumbers
-            : const <int, int>{};
-        for (final entry in catalog) {
-          if (entry.type != 0 || entry.rawSort != entry.rawSort.truncate()) {
-            continue;
-          }
-          final number = numbers[entry.externalId] ?? entry.rawSort.toInt();
-          if (number > 0) dates[number] = entry.airDate;
+        if (catalog is StreamEpisodeCatalog) {
+          alignment = catalog.alignment;
+          dates = episodeStillTargets(catalog, catalog.alignment);
         }
         if (localBinding == null) return const <WorkChapterViewData>[];
         return localBinding.localChaptersLoader(s, catalog, abortTrigger);

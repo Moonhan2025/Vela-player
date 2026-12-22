@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,19 @@ import 'remote/auth/stream_transport/request_context.dart' show RequestContext;
 import 'remote/auth/stream_transport/transport_types.dart'
     show StreamAddressPolicy, TransportFailure;
 import 'stream_episode_match.dart' show stripStreamSeasonBaseAlias;
+
+/// Project dates and absolute ordinals together without changing the loader
+/// signature or applying the catalogue's season offset a second time.
+final class EpisodeStillTargets extends UnmodifiableMapView<int, DateTime?> {
+  EpisodeStillTargets(Map<int, DateTime?> dates, EpisodeAlignment alignment)
+      : absolute = Map.unmodifiable({
+          for (final e in alignment.absoluteEpisodeNumbers.entries)
+            alignment.seasonEpisodeNumbers[e.key] ?? e.value: e.value,
+        }),
+        super(Map<int, DateTime?>.unmodifiable(dates));
+
+  final Map<int, int> absolute;
+}
 
 typedef BangumiSubjectLookup = ({
   BangumiSubjectCandidate? subject,
@@ -2223,13 +2237,27 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     required int? expected,
     required int? targetSeason,
   }) {
+    final absolute = dates is EpisodeStillTargets ? dates.absolute : const <int, int>{};
+    int? previous;
+    for (final key in rows.keys.toList()..sort()) {
+      final number = rows[key]!.absoluteEpisodeNumber;
+      if (number == null) continue;
+      if (previous != null && number <= previous) return const {};
+      previous = number;
+    }
+    bool absoluteAgrees(int key, int n) {
+      final number = rows[key]!.absoluteEpisodeNumber;
+      return number == null || absolute[n] == null || absolute[n] == number;
+    }
+    final short = finishedCount != null && lastNumber > 0 && lastNumber < finishedCount;
     bool compatible(int key, int n) {
       final row = rows[key]!;
-      return (targetSeason == null || row.seasonNumber == null ||
+      return absoluteAgrees(key, n) && (targetSeason == null || row.seasonNumber == null ||
           row.seasonNumber == targetSeason) &&
           (row.episodeNumber == null || row.episodeNumber == n);
     }
     if (dates.isEmpty) {
+      if (short) return const {};
       return Map.unmodifiable({for (final n in rows.keys) if (compatible(n, n)) n: rows[n]!.url});
     }
     final result = <int, String>{};
@@ -2300,7 +2328,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
     }
     // Apply at most one translation to complete, independently anchored runs.
-    if (continuous && shift == 0 && rows.length >= 2 && rows.length == expected &&
+    if (!short && continuous && shift == 0 && rows.length >= 2 && rows.length == expected &&
         dates.length == rows.length && dates.keys.every((n) => n > 0)) {
       final a = rows.keys.toList()..sort();
       final b = dates.keys.toList()..sort();
@@ -2317,7 +2345,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           if (row.episodeNumber case final number?) offsets.add(number - key);
           if (row.absoluteEpisodeNumber case final number?) absoluteOffsets.add(number - key);
         }
-        var conflict = offsets.length > 1 || absoluteOffsets.length > 1 ||
+        var conflict = a.any((key) => !absoluteAgrees(key, key + delta)) ||
+            offsets.length > 1 || absoluteOffsets.length > 1 ||
             (offsets.isNotEmpty && offsets.single != delta &&
                 !(a.first == 1 && offsets.single == 0)) ||
             a.any((key) => targetSeason != null && rows[key]!.seasonNumber != null &&
@@ -2342,8 +2371,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
     // A finished shorter sequence may omit an inserted episode anywhere.
     // Without a date anchor, the numeric suffix cannot identify that cut.
-    if (finishedCount != null && dates.length == finishedCount &&
-        lastNumber > 0 && lastNumber < finishedCount) {
+    if (short) {
       return Map.unmodifiable(result);
     }
     for (final n in dates.keys) {
@@ -2409,8 +2437,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     ]);
     Map<int, String> project(StillMapping mapping) {
       final snapshot = mapping.snapshot;
+      // Direct identifiers bypass AniList. The current target, not the
+      // parameters of the first cache fill, decides whether gaps are safe.
+      final finished = catalogComplete
+          ? episodeCount ?? airDates.length
+          : snapshot.finishedCount == airDates.length ? snapshot.finishedCount : null;
       return _alignStills(
-        snapshot.rows, airDates, snapshot.finishedCount, snapshot.lastNumber,
+        snapshot.rows, airDates, finished, snapshot.lastNumber,
         continuous: catalogComplete && mapping.continuous &&
             seasons.length <= 1 && (targetSeason ?? 1) > 0 &&
             (targetSeason == null || mapping.season == null || targetSeason == mapping.season),

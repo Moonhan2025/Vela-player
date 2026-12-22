@@ -5,7 +5,7 @@ import 'danmu_api_transport.dart';
 import 'danmu_request_policy.dart';
 import 'danmu_search_terms.dart';
 
-typedef DanmuCatalogue = ({List<DanmuEpisodeInfo> rows, String type});
+typedef DanmuCatalogue = ({List<DanmuEpisodeInfo> rows, String type, String title});
 
 class DanmuSearchService {
   DanmuSearchService(this._servers, this._transport, this._policy);
@@ -523,7 +523,10 @@ class DanmuSearchService {
       final hit = pool[i].anime;
       final detail = catalogue.type;
       if (singleMovie) {
-        if (DanmuSearchTerms.incompatibleFilmType(detail)) return;
+        if (DanmuSearchTerms.incompatibleFilmType(detail) ||
+            DanmuSearchTerms.incompatibleFilmType(catalogue.title)) {
+          return;
+        }
         final type = DanmuSearchTerms.filmType(detail) ? detail : hit.typeDescription;
         if (!DanmuSearchTerms.matchesFilm(hit.animeTitle, identities,
             year: movieYear, aliases: hit.aliases, typeDescription: type,
@@ -546,6 +549,7 @@ class DanmuSearchService {
           continue;
         }
         var type = '';
+        var title = '';
         final budget =
             _policy.remainingBudget(startedAt, episodeDeadline, _policy.episodeRequestTimeout);
         if (budget <= Duration.zero) return;
@@ -558,6 +562,7 @@ class DanmuSearchService {
             entry.anime.bangumiId,
             expectedTitle: entry.anime.animeTitle,
             onCatalogueType: (value) => type = value,
+            onCatalogueTitle: (value) => title = value,
             cancelled: run?.cancelled,
             timeout: timeout,
           ),
@@ -565,7 +570,7 @@ class DanmuSearchService {
           run: run,
         );
         if (outcome.value case final episodes?) {
-          accept(i, cache[key] = (rows: episodes, type: type));
+          accept(i, cache[key] = (rows: episodes, type: type, title: title));
         }
       }
     }

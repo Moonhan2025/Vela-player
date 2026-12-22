@@ -1,6 +1,20 @@
 import 'package:vela_core/vela_core.dart';
 
+import '../../../media/bangumi_search_client.dart';
 import '../work_detail_view.dart';
+
+/// Keep each date paired with the absolute ordinal of the same catalogue row.
+EpisodeStillTargets episodeStillTargets(List<BangumiEpisodeEntry> entries,
+    EpisodeAlignment alignment) {
+  final dates = <int, DateTime?>{};
+  for (final entry in entries) {
+    if (entry.type != 0) continue;
+    final id = entry.externalId;
+    final n = alignment.seasonEpisodeNumbers[id] ?? alignment.absoluteEpisodeNumbers[id];
+    if (n != null) dates[n] = entry.airDate;
+  }
+  return EpisodeStillTargets(dates, alignment);
+}
 
 /// Applies remote AniZip episode stills onto main-episode chapters.
 ///

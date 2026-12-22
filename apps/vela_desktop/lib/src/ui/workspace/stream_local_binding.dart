@@ -41,7 +41,16 @@ final class StreamLocalBinding {
   static final _byOwner = Expando<Map<int, StreamEpisodeCatalog>>();
   final Map<int, StreamEpisodeCatalog> _catalogs;
 
-  StreamEpisodeCatalog? cachedCatalog(int subjectId) => _catalogs[subjectId];
+  StreamEpisodeCatalog? cachedCatalog(int subjectId) {
+    final cached = _catalogs[subjectId];
+    return cached?.subject == null || cached?.subject?.id == subjectId ? cached : null;
+  }
+
+  static String? verifiedYear(StreamEpisodeCatalog? catalog, int? subjectId) {
+    if (subjectId == null || subjectId <= 0 || catalog?.subject?.id != subjectId) return null;
+    final year = catalog?.year;
+    return year != null && RegExp(r'^[1-9][0-9]{3}$').hasMatch(year) ? year : null;
+  }
 
   StreamEpisodeCatalog _context(int id, StreamEpisodeCatalog incoming) {
     final saved = _catalogs[id];

@@ -185,7 +185,7 @@ extension _MediaOpen on PlaybackSession {
         }
         void loadDanmaku() {
           if (isCurrent(generation)) {
-            danmakuSessionCoordinator.loadForCurrent(item, generation);
+            danmakuSessionCoordinator.loadForCurrent(item, generation, confirmedUri: _backendOpeningUri);
           }
         }
 
@@ -307,7 +307,7 @@ extension _MediaOpen on PlaybackSession {
     if (localProvider != null) {
       unawaited(tracks.discoverOpeningSubtitles(localProvider, item.locator, generation));
     }
-    danmakuSessionCoordinator.onMediaOpening();
+    danmakuSessionCoordinator.onMediaOpening(generation);
 
     final host = playerBackend.surfaceHost;
     if (host is Win32PlanBSurfaceHost) {

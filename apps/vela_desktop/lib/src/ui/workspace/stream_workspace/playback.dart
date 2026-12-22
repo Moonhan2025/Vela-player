@@ -24,7 +24,10 @@ import 'session.dart';
 
 List<String> subtitleSequelQueries(BangumiSeriesGraph graph, String platform,
     Map<int, BangumiSubjectCandidate> offline) {
-  if (!graph.complete || graph.truncated || platform.toUpperCase() != 'TV') return const [];
+  if (!graph.complete || graph.truncated || graph.rejectedIds.rejectOverflow ||
+      platform.toUpperCase() != 'TV') {
+    return const [];
+  }
   final root = graph.nodes.where((n) => n.subject.id == graph.rootId).singleOrNull;
   if (root == null || seriesSeason(root.subject.name) != null ||
       seriesSeason(root.subject.nameCn) != null) {

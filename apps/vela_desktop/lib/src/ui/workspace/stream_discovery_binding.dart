@@ -15,6 +15,7 @@ import 'work_detail_view.dart';
 final class DiscoverySeriesMembers extends UnmodifiableListView<BangumiSubjectCandidate> {
   DiscoverySeriesMembers(super.items, this.rejectedIds);
 
+  // Keep the original SeriesRejections view, including its overflow flag.
   final Set<int> rejectedIds;
 }
 
@@ -36,7 +37,8 @@ BangumiSubjectCandidate resolveStreamSubject(
     name: hasName ? (original.isEmpty ? chinese : original) : subject.name,
     nameCn: hasName ? chinese : subject.nameCn,
     type: subject.type,
-    episodeCount: detail.eps > 0 ? detail.eps : subject.episodeCount,
+    episodeCount: detail.eps > 1 || (detail.eps == 1 && (subject.episodeCount ?? 0) <= 1)
+        ? detail.eps : subject.episodeCount,
     aliases: List.unmodifiable({...detail.aliases, ...subject.aliases}),
     coverUrl: detail.coverUrl ?? subject.coverUrl,
     score: subject.score,
@@ -583,7 +585,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
           // Retain that evidence for alignment, never as the display name.
           season: streamSubjectSeason(subject, detail, entries, links),
           subject: candidate,
-          year: streamSubjectYear(detail),
+          year: streamSubjectYear(detail) ?? previous?.year,
           relations: links,
         );
   final alignment = episodes.alignment;
@@ -614,7 +616,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     }
   }
 
-  final year = streamSubjectYear(detail);
+  final year = streamSubjectYear(detail) ?? episodes.year;
   final localByKey = <String, WorkChapterViewData>{};
   for (final chapter in localChapters) {
     localByKey.putIfAbsent(chapter.chapterKey, () => chapter);

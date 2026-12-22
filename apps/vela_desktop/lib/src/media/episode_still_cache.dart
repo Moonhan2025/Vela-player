@@ -65,6 +65,7 @@ class EpisodeStillCache {
       final season = map['season'] as int?;
       if (last < 0 || (finished ?? 1) <= 0 || (season ?? 1) <= 0) return null;
       final rows = <int, EpisodeStillRow>{};
+      final absolutes = <int>{};
       for (final entry in (map['rows'] as Map).entries) {
         final number = int.parse(entry.key as String);
         final row = entry.value as Map;
@@ -76,7 +77,7 @@ class EpisodeStillCache {
         final episode = row['episodeNumber'] as int?;
         final absolute = row['absoluteEpisodeNumber'] as int?;
         if ((seasonNumber ?? 1) <= 0 || (episode ?? 1) <= 0 ||
-            (absolute ?? 1) <= 0) { return null; }
+            (absolute != null && (absolute <= 0 || !absolutes.add(absolute)))) { return null; }
         rows[number] = (url: url, date: date, seasonNumber: seasonNumber,
             episodeNumber: episode, absoluteEpisodeNumber: absolute);
       }
