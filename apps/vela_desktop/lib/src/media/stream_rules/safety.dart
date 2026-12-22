@@ -32,7 +32,8 @@ abstract final class StreamRuleSafety {
   static final _longPart = RegExp(r'^[A-Za-z0-9]{16,}$');
   static final _base64Marker = RegExp(r'[+/=]');
   static final _mixedRun = RegExp(r'[a-z0-9][A-Z]|[a-zA-Z][0-9]+[a-zA-Z]');
-  static final _camelWord = RegExp(r'^[A-Z]*[a-z]+(?:[A-Z]+[a-z]{2,})*[A-Z]*[0-9]*$');
+  // Allow short words like No/Of, but keep repeated case alternation (aBcDeFgH) suspect.
+  static final _camelWord = RegExp(r'^(?!.*(?:[a-z][A-Z]){4})[A-Za-z]{1,24}[0-9]{0,4}$');
 
   static bool _highEntropy(String value) {
     var upper = false, lower = false, digit = false, standard = false;
@@ -79,8 +80,8 @@ abstract final class StreamRuleSafety {
     var possibleBase64 = _base64Marker.hasMatch(value) || !value.trim().contains(' ');
     for (final word in value.split(' ')) {
       if (_isRandomToken(word, inPhrase: true)) return true;
-      if (word.length > 20 || word.length >= 8 &&
-          !_camelWord.hasMatch(word) && _mixedRun.allMatches(word).length >= 2) {
+      if (word.length >= 8 && !_camelWord.hasMatch(word) &&
+          (word.length > 20 || _mixedRun.allMatches(word).length >= 2)) {
         possibleBase64 = true;
       }
     }
