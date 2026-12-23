@@ -88,6 +88,20 @@ StreamWorkResumeOverlay withStreamRecent(
 }
 
 abstract class StreamNavigationState extends StreamPlaybackState {
+  // Session projections (favorites, stills, selection) reconstruct the model.
+  // Carry the original scope through every copy within a work generation.
+  @override
+  set workModel(WorkDetailViewModel? next) {
+    if (next != null && next.networkScope == null) {
+      final previous = super.workModel;
+      final origin = previous?.generation == next.generation
+          ? previous?.networkScope
+          : null;
+      next = next.withSeasons(next.seasons, scope: origin ?? store.scope);
+    }
+    super.workModel = next;
+  }
+
   Completer<void>? _graphAbort;
   bool _relationsVisible = false;
   void showRelations() {
@@ -431,7 +445,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         bypassCache,
       );
       final localBinding = widget.localBinding;
-      final previous = localBinding?.cachedCatalog(subject.id);
+      final previous = bypassCache ? null : localBinding?.cachedCatalog(subject.id);
       final relationsReady = localBinding != null && subject.id > 0 &&
               widget.storeFactory == null && previous?.relations == null
           ? loadStreamSeasonRelations(store.client, subject.id, abortTrigger: abort.future)
@@ -488,6 +502,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       Future<void> preview() async {
         if (!current() || workModel?.allChapters.isNotEmpty == true) return;
         final model = await loadStreamWorkDetail(
+          sourceMode: workModel?.sourceMode ?? WorkSourceMode.localFirst,
           store: store,
           subject: subject,
           previewOnly: true,
@@ -546,6 +561,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       }
       final early = _fetchStills(subject, abort, const {}, alignment: previous?.alignment);
       final model = await loadStreamWorkDetail(
+        sourceMode: workModel?.sourceMode ?? WorkSourceMode.localFirst,
         workId: fallback == null || chosenRule == null
             ? null
             : streamRuleWorkId(chosenRule, fallback.item, streamSubjectSeason(subject)),
@@ -806,6 +822,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   void retryWorkLoading() {
     final subject = activeSubject;
     if (subject == null) return;
+    final mode = workModel?.sourceMode ?? WorkSourceMode.localFirst;
+    cancelDirectRead();
+    failedVerification = null;
     store.client.clearEpisodeStillsCache(subject.id);
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     pendingWorkImportRequest = null;
@@ -819,6 +838,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       activeSubjectDetail = null;
       workModel = buildStreamWorkLoadingModel(
         subject: subject,
+        sourceMode: mode,
         isFavorite: favoriteIds.contains(subject.id),
         generation: generation,
       );

@@ -134,8 +134,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     if (mode == VelaProxyMode.custom) {
       final raw = _customProxyController.text.trim();
       final err = VelaNetworkSettings.validateCustomProxyUrl(raw);
-      await _store.update(
-        _store.value.copyWith(proxyMode: mode, customProxyUrl: err == null ? raw : ''),
+      await _store.mutate(
+        (current) => current.copyWith(proxyMode: mode, customProxyUrl: err == null ? raw : ''),
       );
       if (mounted) {
         setState(() => _proxyError = raw.isEmpty ? null : err);
@@ -153,8 +153,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return;
     }
     setState(() => _proxyError = null);
-    await _store.update(
-      _store.value.copyWith(
+    await _store.mutate(
+      (current) => current.copyWith(
         proxyMode: VelaProxyMode.custom,
         customProxyUrl: raw,
       ),
@@ -215,8 +215,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return;
     }
     setState(() => _error = null);
-    await _store.update(
-      _store.value.copyWith(
+    await _store.mutate(
+      (current) => current.copyWith(
         bangumiFallbackBaseUrl: _backup.text,
         bangumiAutoFallback: _auto,
         bangumiImageMirrorBaseUrl: _image.text,
@@ -303,11 +303,11 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   Future<void> _clearDiscoveryCache() async {
     if (_clearingCache) return;
     setState(() => _clearingCache = true);
-    await _cache.clear();
+    final ok = await _cache.clear();
     await _refreshCacheStats();
     if (!mounted) return;
     setState(() => _clearingCache = false);
-    widget.onToast?.call('已清除发现页本地缓存');
+    widget.onToast?.call(ok ? '已清除发现页本地缓存' : '发现页本地缓存未完全清除，请重试');
   }
 
   String _formatProxyStatusBadge(VelaNetworkSettings settings) {
@@ -495,8 +495,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   selected: settings.streamRuleProxyMode == mode,
                   accent: accent,
                   onTap: () => unawaited(
-                    _store.update(
-                      _store.value.copyWith(streamRuleProxyMode: mode),
+                    _store.mutate(
+                      (current) => current.copyWith(streamRuleProxyMode: mode),
                     ),
                   ),
                 ),

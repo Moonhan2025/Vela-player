@@ -229,7 +229,8 @@ abstract final class VelaHttpClientFactory {
   static http.Client create({
     WindowsProxyResolver? resolver,
     bool bypassLoopback = true,
-  }) => _RevisionClient(resolver ?? WindowsProxyResolver(), bypassLoopback);
+    bool bangumi = false,
+  }) => _RevisionClient(resolver ?? WindowsProxyResolver(), bypassLoopback, bangumi);
 
   /// Split DNS, arbitrary LAN names and login secrets in POST bodies make
   /// host or header sniffing insufficient. Keep private servers direct.
@@ -274,7 +275,8 @@ abstract final class VelaHttpClientFactory {
 }
 
 final class _RevisionClient extends http.BaseClient {
-  _RevisionClient(this._resolver, this._bypassLoopback);
+  _RevisionClient(this._resolver, this._bypassLoopback, this._bangumi);
+  final bool _bangumi;
   final bool _bypassLoopback;
   final WindowsProxyResolver _resolver;
   HttpClient? _transport;
@@ -283,7 +285,8 @@ final class _RevisionClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    final revision = VelaNetworkSettingsStore.instance.revision;
+    final store = VelaNetworkSettingsStore.instance;
+    final revision = store.revision;
     final host = request.url.host.toLowerCase();
     final local =
         _bypassLoopback &&
@@ -302,6 +305,12 @@ final class _RevisionClient extends http.BaseClient {
         ? ResolvedProxy.direct
         : await _resolver.resolveFromSettings();
     if (_closed) throw http.ClientException('Closed');
+    if (!identical(store, VelaNetworkSettingsStore.instance) ||
+        store.revision != revision ||
+        _bangumi && (!store.canRequestBangumi || !store.value.allowsBangumiUri(request.url))) {
+      throw http.RequestAbortedException(request.url);
+    }
+    if (_bangumi) request.followRedirects = false;
     final key = (revision, proxy.routeKey);
     if (key != _key) {
       final next = VelaHttpClientFactory.open(proxy);

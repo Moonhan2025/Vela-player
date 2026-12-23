@@ -613,7 +613,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
   final initial = store.scope;
   WorkDetailViewModel stale() => buildStreamWorkLoadingModel(
-    subject: subject, generation: generation, workId: workId,
+    subject: subject, generation: generation, workId: workId, sourceMode: sourceMode,
     loadingStageLabel: '来源或缓存已变更，请重新加载',
   );
   final seasonKey = streamWorkSeasonKey(subject.id);
@@ -812,6 +812,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
           : (orderedChapters.isEmpty ? null : orderedChapters.first.chapterKey));
   return WorkDetailViewModel(
     workId: resolvedWorkId,
+    networkScope: initial,
     title: _displayTitle(candidate),
     originalTitle: _originalTitle(candidate),
     subjectDetail: resolveStreamDetail(candidate, detail),

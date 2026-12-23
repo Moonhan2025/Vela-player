@@ -89,11 +89,24 @@ final class BangumiDiscoveryCache {
   final Directory? _directoryOverride;
   final DateTime Function() _clock;
   final Duration ttl;
-  int _tempSeq = 0;
+  static int _tempSeq = 0;
 
   Directory get directory =>
       _directoryOverride ??
       Directory(VelaDataDir.current().child('bangumi_discovery_cache'));
+
+  static String sourcePolicyHash({String? baseUrl, bool? official}) {
+    final settings = VelaNetworkSettingsStore.instance.value;
+    return deriveThumbnailCacheKey(jsonEncode([
+      'discovery-v2',
+      baseUrl ?? settings.effectiveBangumiBaseUrl,
+      official ?? !settings.usesCustomBangumiBaseUrl,
+      settings.bangumiAutoFallback,
+      settings.bangumiFallbackBaseUrl,
+      settings.bangumiImageFollowApi,
+      settings.bangumiImageMirrorBaseUrl,
+    ]));
+  }
 
   File _fileForKey(String key) {
     final hash = deriveThumbnailCacheKey(key);
@@ -101,9 +114,10 @@ final class BangumiDiscoveryCache {
   }
 
   Future<BangumiDiscoveryCacheEntry<BangumiSubjectPage>?> readSubjectPage(
-    String key,
-  ) async {
-    final envelope = await _readEnvelope(key);
+    String key, {
+    String? policy,
+  }) async {
+    final envelope = await _readFile(_fileForKey(key), key, policy);
     if (envelope == null) return null;
     final payload = envelope.payload;
     if (payload is! Map<Object?, Object?>) return null;
@@ -119,16 +133,17 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  Future<void> writeSubjectPage(String key, BangumiSubjectPage page) async {
+  Future<void> writeSubjectPage(String key, BangumiSubjectPage page, {String? policy}) async {
     if (page.status != BangumiFetchStatus.complete) return;
-    rememberSubjects(page.items);
-    await _writeEnvelope(key, _encodeSubjectPage(page));
+    rememberSubjects(page.items, policy: policy);
+    await _writeEnvelope(key, _encodeSubjectPage(page), policy ?? sourcePolicyHash());
   }
 
   Future<BangumiDiscoveryCacheEntry<BangumiCalendarResult>?> readCalendar(
-    String key,
-  ) async {
-    final envelope = await _readEnvelope(key);
+    String key, {
+    String? policy,
+  }) async {
+    final envelope = await _readFile(_fileForKey(key), key, policy);
     if (envelope == null) return null;
     final payload = envelope.payload;
     if (payload is! Map<Object?, Object?>) return null;
@@ -143,17 +158,17 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  Future<void> writeCalendar(String key, BangumiCalendarResult calendar) async {
+  Future<void> writeCalendar(String key, BangumiCalendarResult calendar, {String? policy}) async {
     if (!calendar.isComplete) return;
-    rememberSubjects(calendar.days.expand((day) => day.items));
-    await _writeEnvelope(key, _encodeCalendar(calendar));
+    rememberSubjects(calendar.days.expand((day) => day.items), policy: policy);
+    await _writeEnvelope(key, _encodeCalendar(calendar), policy ?? sourcePolicyHash());
   }
 
   final _memory = <int, BangumiSubjectCandidate>{};
   Future<Map<int, BangumiSubjectCandidate>>? _diskIndex;
 
-  void rememberSubjects(Iterable<BangumiSubjectCandidate> subjects) {
-    _syncMemory();
+  void rememberSubjects(Iterable<BangumiSubjectCandidate> subjects, {String? policy}) {
+    _syncMemory(policy);
     for (final subject in subjects) {
       if (subject.id > 0 &&
           subject.type == 2 &&
@@ -166,10 +181,16 @@ final class BangumiDiscoveryCache {
 
   /// Warm once per profile, including expired pages for offline display.
   Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (!network.canRequestBangumi) return const {};
     _syncMemory();
     final epoch = generation;
-    final disk = await (_diskIndex ??= _readIndex());
-    if (epoch != generation) return const {};
+    final policy = sourcePolicyHash();
+    final disk = await (_diskIndex ??= _readIndex(policy));
+    if (epoch != generation || policy != sourcePolicyHash() || _memoryEpoch != (epoch, policy)) {
+      return const {};
+    }
     return Map.unmodifiable({
       ...disk,
       for (final e in _memory.entries)
@@ -177,7 +198,7 @@ final class BangumiDiscoveryCache {
     });
   }
 
-  Future<Map<int, BangumiSubjectCandidate>> _readIndex() async {
+  Future<Map<int, BangumiSubjectCandidate>> _readIndex(String policy) async {
     final subjects = <int, BangumiSubjectCandidate>{};
     final dates = <int, DateTime>{};
     try {
@@ -185,7 +206,7 @@ final class BangumiDiscoveryCache {
         if (file is! File || p.basename(file.path).startsWith('ep-v1-') || !file.path.endsWith('.json')) {
           continue;
         }
-        final envelope = await _readFile(file);
+        final envelope = await _readFile(file, null, policy);
         final payload = envelope?.payload;
         if (envelope == null || payload is! Map<Object?, Object?>) continue;
         final items =
@@ -230,27 +251,78 @@ final class BangumiDiscoveryCache {
     }
   }
 
+  static final _changes = ValueNotifier<int>(0);
+  static Listenable get changes => _changes;
   static final _generations = <String, int>{};
   String get _scope => p.canonicalize(directory.absolute.path);
   int get generation => _generations[_scope] ?? 0;
   File get _marker => File(p.join(directory.path, '.generation'));
   static final _stamps = <String, int>{};
+  int _nextStamp() {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final previous = _stamps[_scope] ?? 0;
+    return now > previous ? now : previous + 1;
+  }
+
+  void _replaceMarker(int stamp) {
+    final temp = File('${_marker.path}.$pid.${_tempSeq++}.tmp');
+    try {
+      temp.writeAsStringSync('$stamp', flush: true);
+      temp.renameSync(_marker.path);
+    } finally {
+      try {
+        if (temp.existsSync()) temp.deleteSync();
+      } on FileSystemException {
+        // Orphaned temporary files are ignored by readers.
+      }
+    }
+  }
+
   int get _stamp => _stamps.putIfAbsent(_scope, () {
     try {
-      return int.parse(_marker.readAsStringSync());
+      final stamp = int.parse(_marker.readAsStringSync());
+      if (stamp > 0) return stamp;
     } on PathNotFoundException {
       return 0;
+    } on FormatException {
+      // Never select generation zero after corruption.
+    } on FileSystemException {
+      // Treat an unreadable marker as invalid too.
     }
+    final fresh = _nextStamp();
+    try {
+      _replaceMarker(fresh);
+    } on FileSystemException {
+      // Keep the new generation in memory even on a read-only volume.
+    }
+    return fresh;
   });
   int clearFailures = 0;
-  int? _memoryEpoch;
-  void _syncMemory() {
-    if (_memoryEpoch == generation) return;
-    _memoryEpoch = generation;
+  (int, String)? _memoryEpoch;
+  void _syncMemory([String? policy]) {
+    final scope = (generation, policy ?? sourcePolicyHash());
+    if (_memoryEpoch == scope) return;
+    _memoryEpoch = scope;
     _memory.clear();
     _diskIndex = null;
   }
-  static Future<void> _writes = Future.value();
+  static Future<void>? _writes;
+
+  // Only retain the active tail. Even a completed Future retains its zone
+  // and can otherwise schedule the next operation on an obsolete event loop.
+  static Future<T> _enqueue<T>(
+    Future<T> Function() operation,
+    T Function() onFailure,
+  ) {
+    final previous = _writes ?? Future<void>.value();
+    final result = previous.then((_) => operation()).catchError((Object _) => onFailure());
+    late final Future<void> tail;
+    tail = result.then<void>((_) {
+      if (identical(_writes, tail)) _writes = null;
+    });
+    _writes = tail;
+    return result;
+  }
   static const _episodeLimit = 1024 * 1024;
 
   File _episodeFile(int id, String policy) =>
@@ -340,7 +412,7 @@ final class BangumiDiscoveryCache {
         rows.map((r) => r.externalId).toSet().length != rows.length) {
       return Future.value();
     }
-    return _writes = _writes.then((_) async {
+    return _enqueue<void>(() async {
       if (!current() || epoch != generation) return;
       final file = _episodeFile(id, policy);
       final temp = File('${file.path}.$pid.${_tempSeq++}.tmp');
@@ -404,22 +476,25 @@ final class BangumiDiscoveryCache {
           /* best effort */
         }
       }
-    });
+    }, () {});
   }
 
-  Future<void> clear() {
-    // Invalidate readers before the first await. Persist the stamp before
-    // deleting files so a locked file remains stale even after restart.
+  Future<bool> clear() {
     final scope = _scope;
+    final stamp = _nextStamp();
     _generations[scope] = generation + 1;
-    _syncMemory();
-    final stamp = DateTime.now().microsecondsSinceEpoch;
     _stamps[scope] = stamp;
-    return _writes = _writes.then((_) async {
+    _syncMemory();
+    final result = _enqueue<bool>(() async {
       clearFailures = 0;
       try {
         await directory.create(recursive: true);
-        await _marker.writeAsString('$stamp', flush: true);
+        _replaceMarker(stamp);
+      } on FileSystemException {
+        clearFailures++;
+      }
+      // A failed marker makes physical deletion especially important.
+      try {
         await for (final entity in directory.list(followLinks: false)) {
           if (entity is! File || entity.path == _marker.path) continue;
           try {
@@ -430,27 +505,37 @@ final class BangumiDiscoveryCache {
         }
       } on FileSystemException {
         clearFailures++;
-      } finally {
-        _generations[scope] = generation + 1;
-        _syncMemory();
       }
+      return clearFailures == 0;
+    }, () {
+      clearFailures++;
+      return false;
     });
+    _changes.value++;
+    return result;
   }
-
-  Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?>
-  _readEnvelope(String key) => _readFile(_fileForKey(key), key);
 
   Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?> _readFile(
     File file, [
     String? key,
+    String? policy,
   ]) async {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (!network.canRequestBangumi) return null;
+    final active = sourcePolicyHash();
+    final expected = policy ?? active;
+    final epoch = generation;
     try {
       if (!await file.exists()) return null;
-      final epoch = generation;
       final text = await file.readAsString();
       final decoded = jsonDecode(text);
       if (decoded is! Map<Object?, Object?>) return null;
       if (epoch != generation || (decoded['generation'] ?? 0) != _stamp) return null;
+      if (decoded['sourcePolicyHash'] != expected ||
+          active != sourcePolicyHash()) {
+        return null;
+      }
       if (decoded['version'] != _schemaVersion) return null;
       final actual = decoded['key'];
       if (actual is! String ||
@@ -471,15 +556,21 @@ final class BangumiDiscoveryCache {
     }
   }
 
-  Future<void> _writeEnvelope(String key, Map<String, Object?> payload) async {
-    try {
-      final epoch = generation;
-      final revision = VelaNetworkSettingsStore.instance.revision;
+  Future<void> _writeEnvelope(
+    String key,
+    Map<String, Object?> payload,
+    String policy,
+  ) {
+    final epoch = generation;
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    return _enqueue<void>(() async {
+      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.revision) return;
       await directory.create(recursive: true);
       final now = _clock();
       final doc = <String, Object?>{
         'generation': _stamp,
         'version': _schemaVersion,
+        'sourcePolicyHash': policy,
         'key': key,
         'cachedAtEpochMs': now.millisecondsSinceEpoch,
         'expiresAtEpochMs': now.add(ttl).millisecondsSinceEpoch,
@@ -493,9 +584,7 @@ final class BangumiDiscoveryCache {
         return;
       }
       temp.renameSync(target.path);
-    } catch (_) {
-      // Cache write failure is always fail-open.
-    }
+    }, () {});
   }
 
   static Map<String, Object?> _encodeCandidate(BangumiSubjectCandidate item) =>

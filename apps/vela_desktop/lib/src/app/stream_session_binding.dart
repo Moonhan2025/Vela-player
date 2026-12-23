@@ -446,8 +446,17 @@ final class StreamSessionBinding {
         final latest = await read().timeout(const Duration(seconds: 1));
         if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
         if (latest == null) throw StateError('No snapshot');
+        final manual = intent.manualRuleId;
         intent = _withLatestRules(intent, latest);
         _lastIntent = intent;
+        if (manual != null && intent.manualRuleId == null) {
+          _opening = false;
+          _clearPlayPhase();
+          return const StreamSessionResult(
+            outcome: StreamSessionOutcome.selectionRequired,
+            message: '播放来源规则已更改，请重新选择',
+          );
+        }
       } catch (_) {
         if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
         _opening = false;
@@ -677,7 +686,7 @@ final class StreamSessionBinding {
     return StreamPlayIntent(
       workId: previous.workId, chapters: previous.chapters, selectedEpisode: previous.selectedEpisode,
       rules: rules, sourceMode: previous.sourceMode, initialLocalTarget: previous.initialLocalTarget,
-      autoSelectSource: previous.autoSelectSource, manualRuleId: previous.manualRuleId,
+      autoSelectSource: previous.autoSelectSource, manualRuleId: unchanged ? previous.manualRuleId : null,
       manualRoadName: unchanged ? previous.manualRoadName : null,
       manualRoadIndex: unchanged ? previous.manualRoadIndex : null,
       manualWorkKeyword: unchanged ? previous.manualWorkKeyword : null,

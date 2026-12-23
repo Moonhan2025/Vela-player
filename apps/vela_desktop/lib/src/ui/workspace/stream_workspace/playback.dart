@@ -339,11 +339,12 @@ abstract class StreamPlaybackState extends StreamSessionState {
     await _playWork(request);
   }
 
-  Future<StreamSessionResult?> _playWork(WorkPlayRequest request, {String? verifiedRuleId}) async {
+  Future<StreamSessionResult?> _playWork(WorkPlayRequest request, {CompiledStreamRule? verifiedRule}) async {
+    final verifiedRuleId = verifiedRule?.document.id;
     final subject = activeSubject;
     final model = workModel;
     if (subject == null || model == null) return null;
-    if (request.generation != workGeneration || request.workId != model.workId) {
+    if (model.networkScope != store.scope || request.generation != workGeneration || request.workId != model.workId) {
       armedAutoContinue = null;
       return null;
     }
@@ -354,6 +355,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         mounted &&
         attempt == _playAttempt &&
         request.generation == workGeneration &&
+        model.networkScope == store.scope &&
         workModel?.sourceMode == model.sourceMode &&
         revision == VelaNetworkSettingsStore.instance.revision;
     final autoContinue =
@@ -425,6 +427,12 @@ abstract class StreamPlaybackState extends StreamSessionState {
     );
     if (!current()) return null;
     final playable = stableRules(snapshot);
+    if (verifiedRule != null && !playable.any((r) =>
+        catalogRuleRevision(r) == catalogRuleRevision(verifiedRule))) {
+      StreamRuleRoute.invalidate(verifiedRule.document.id);
+      rejectStaleChoice();
+      return null;
+    }
     final selectedSource = decodeStreamRuleSourceId(sourceId);
     final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
     if ((selectedSource != null && !playable.any((r) =>
@@ -566,10 +574,14 @@ abstract class StreamPlaybackState extends StreamSessionState {
         if (selectedRule == null || !current()) return;
         final latest = playableRulesFromSnapshot(
             StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()));
-        if (!current() || !latest.any((r) => catalogRuleRevision(r) == catalogRuleRevision(selectedRule))) return;
+        if (!current()) return;
+        if (!latest.any((r) => catalogRuleRevision(r) == catalogRuleRevision(selectedRule))) {
+          rejectStaleChoice();
+          return;
+        }
         final ok = await StreamSessionBinding.verifyRule(selectedRule);
         if (ok && current()) {
-          await _playWork(request, verifiedRuleId: selectedRule.document.id);
+          await _playWork(request, verifiedRule: selectedRule);
         }
       }
       if (restricted.isNotEmpty) {

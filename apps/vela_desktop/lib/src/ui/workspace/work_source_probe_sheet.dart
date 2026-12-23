@@ -305,8 +305,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             key: const ValueKey('probe-route-toggle'),
             onPressed: () async {
               try {
-                await _network.update(
-                  _network.value.copyWith(
+                await _network.mutate(
+                  (current) => current.copyWith(
                     streamRuleProxyMode: direct
                         ? StreamRuleProxyMode.followGlobal
                         : StreamRuleProxyMode.direct,

@@ -284,6 +284,7 @@ class WorkDetailViewModel {
     this.resume = const WorkResumeViewData(),
     this.isMovie = false,
     this.generation = 0,
+    this.networkScope,
     this.isLoading = false,
     this.loadingStageLabel,
     this.loadingProgress,
@@ -340,6 +341,7 @@ class WorkDetailViewModel {
   final WorkResumeViewData resume;
   final bool isMovie;
   final int generation;
+  final BangumiDiscoveryScope? networkScope;
   final bool isLoading;
   final String? loadingStageLabel;
   final double? loadingProgress;
@@ -348,7 +350,7 @@ class WorkDetailViewModel {
   final WorkChallengeViewData? challenge;
   final BangumiSubjectDetail? subjectDetail;
 
-  WorkDetailViewModel withSeasons(List<WorkSeasonViewData> seasons) =>
+  WorkDetailViewModel withSeasons(List<WorkSeasonViewData> seasons, {BangumiDiscoveryScope? scope}) =>
       WorkDetailViewModel(
         relatedGroups: relatedGroups,
         relatedLoading: relatedLoading,
@@ -371,6 +373,7 @@ class WorkDetailViewModel {
         resume: resume,
         isMovie: isMovie,
         generation: generation,
+        networkScope: scope ?? networkScope,
         isLoading: isLoading,
         loadingStageLabel: loadingStageLabel,
         loadingProgress: loadingProgress,

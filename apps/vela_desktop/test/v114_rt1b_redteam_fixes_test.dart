@@ -1,6 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+
+import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart'
+    show StreamRuleRoute;
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:vela_desktop/src/quality/vela_http_client_factory.dart';
+import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
+import 'package:vela_desktop/src/ui/control_center/network_settings_pane.dart';
 
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
@@ -81,6 +89,8 @@ class _SearchResults implements VelaPlayerController {
 
 void main() {
   streamCases();
+  rt2WorkspaceCases();
+  rt2Cases();
   late VelaNetworkSettingsStore settings;
   setUp(() {
     final old = VelaNetworkSettingsStore.instance;
@@ -791,4 +801,677 @@ void streamCases() {
     expect(chapter.query.kind.name, 'movie');
     expect(chapter.query.episodeNumber, isNull);
   });
+}
+
+class _DispatchRecorder implements HttpClient {
+  final hits = <Uri>[];
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    hits.add(url);
+    throw const SocketException('recorded dispatch');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.isSetter || invocation.memberName == #close) return null;
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _DelayedResolver extends WindowsProxyResolver {
+  final entered = Completer<void>();
+  final release = Completer<ResolvedProxy>();
+  @override
+  Future<ResolvedProxy> resolveFromSettings([VelaNetworkSettings? settings]) {
+    if (!entered.isCompleted) entered.complete();
+    return release.future;
+  }
+}
+
+Future<bool> _coldFeedExists(String path) => Isolate.run(() async {
+  final disk = BangumiDiscoveryCache(directory: Directory(path));
+  return await disk.readSubjectPage('popular:20:0') != null;
+});
+
+void rt2Cases() {
+  VelaNetworkSettingsStore getSettings() => VelaNetworkSettingsStore.instance;
+  test('RT2-01 switch during proxy resolution prevents dispatch', () async {
+    final resolver = _DelayedResolver();
+    final client = VelaHttpClientFactory.create(
+      resolver: resolver,
+      bangumi: true,
+    );
+    addTearDown(client.close);
+    final recorder = _DispatchRecorder();
+    await HttpOverrides.runZoned(
+      () async {
+        final cache = RecentThumbCache(
+          dataDir: VelaDataDir.resolve({'LOCALAPPDATA': temp().path}),
+          coverClient: client,
+        );
+        addTearDown(cache.close);
+        final pending = cache.ensureRemoteCover(
+          deriveThumbnailCacheKey(historyUrl),
+          historyUrl,
+        );
+        await resolver.entered.future;
+        await getSettings().setBangumiBaseUrl(root);
+        resolver.release.complete(ResolvedProxy.direct);
+        expect(await pending, isNull);
+        expect(recorder.hits, isEmpty);
+        await expectLater(
+          client.get(Uri.parse(historyUrl)),
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        await expectLater(
+          client.get(Uri.parse('$root/control.jpg')),
+          throwsA(isA<SocketException>()),
+        );
+      },
+      createHttpClient: (_) => recorder,
+    );
+    expect(recorder.hits, [Uri.parse('$root/control.jpg')]);
+  });
+  test(
+    'RT2-02 switch aborts first hop and forbids external redirect',
+    () async {
+      final sent = Completer<bool>();
+      final release = Completer<void>();
+      var aborted = false;
+      final hits = <String>[];
+      final cache = RecentThumbCache(
+        dataDir: VelaDataDir.resolve({'LOCALAPPDATA': temp().path}),
+        coverClient: MockClient.streaming((r, _) async {
+          hits.add(r.url.host);
+          (r as http.AbortableRequest).abortTrigger!.then(
+            (_) => aborted = true,
+          );
+          sent.complete(r.followRedirects);
+          await release.future;
+          if (r.followRedirects && !aborted) hits.add('outside.example');
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': 'https://outside.example/cover'},
+          );
+        }),
+      );
+      addTearDown(cache.close);
+      final pending = cache.ensureRemoteCover(
+        deriveThumbnailCacheKey(historyUrl),
+        historyUrl,
+      );
+      final redirects = await sent.future;
+      await getSettings().setBangumiBaseUrl(root);
+      await Future<void>.delayed(Duration.zero);
+      final cancelledBeforeResponse = aborted;
+      release.complete();
+      expect(await pending, isNull);
+      expect(hits, ['lain.bgm.tv']);
+      expect(redirects, isFalse);
+      expect(cancelledBeforeResponse, isTrue);
+    },
+  );
+  for (final bad in [
+    {'proxyMode': 42},
+    {'BangumiBaseUrl': root},
+    {'bangumi_base_url': root},
+    {
+      'streamSourceRoutes': {'rule': 42},
+    },
+  ]) {
+    test('RT2-03 reject malformed partial settings $bad', () async {
+      final f = File('${temp().path}/network.json')
+        ..writeAsStringSync(
+          jsonEncode({'streamRuleProxyMode': 'direct', ...bad}),
+        );
+      final store = VelaNetworkSettingsStore.instance =
+          VelaNetworkSettingsStore(filePath: f.path);
+      var hits = 0;
+      final client = HttpBangumiSearchClient(
+        client: MockClient((_) async {
+          hits++;
+          return page(1);
+        }),
+      );
+      await client.fetchEpisodeCatalog(12);
+      expect(hits, 0);
+      expect(store.loadState, NetworkLoadState.corruptReadError);
+      await store.setProxyMode(VelaProxyMode.direct);
+      expect(store.corrupt, isTrue);
+      final restarted = VelaNetworkSettingsStore(filePath: f.path);
+      await restarted.load();
+      expect(restarted.corrupt, isTrue);
+      await store.resetBangumiBaseUrl();
+      expect(store.corrupt, isFalse);
+    });
+  }
+  testWidgets('RT2-04 change rule route during cold load keeps custom root', (
+    tester,
+  ) async {
+    final f = File('${temp().path}/network.json')
+      ..writeAsStringSync(jsonEncode({'bangumiBaseUrl': root}));
+    final store = VelaNetworkSettingsStore(filePath: f.path);
+    await tester.binding.setSurfaceSize(const Size(1200, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VelaAppearanceScope(
+          tokens: VelaVisualTokens.fromPreferences(
+            AppearancePreferences.defaults,
+          ),
+          child: Scaffold(
+            body: NetworkSettingsPane(
+              settingsStore: store,
+              discoveryCache: BangumiDiscoveryCache(directory: temp()),
+              proxyResolver: WindowsProxyResolver(
+                environment: const {},
+                isWindowsOverride: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(store.loading, isTrue);
+    await tester.tap(find.byKey(const ValueKey('stream-rule-direct')));
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+      if (store.value.streamRuleProxyMode == StreamRuleProxyMode.direct) break;
+    }
+    expect(store.value.streamRuleProxyMode, StreamRuleProxyMode.direct);
+    expect(store.value.bangumiBaseUrl, root);
+    final restarted = VelaNetworkSettingsStore(filePath: f.path);
+    unawaited(restarted.load());
+    for (var i = 0; i < 80 && restarted.loading; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(restarted.loadState, NetworkLoadState.valid);
+    expect(restarted.value.bangumiBaseUrl, root);
+    expect(restarted.value.streamRuleProxyMode, StreamRuleProxyMode.direct);
+  });
+  test('RT2-06 later Legacy cannot truncate concurrent 200 commit', () async {
+    final sent = Completer<void>(), legacy = Completer<void>();
+    final first = Completer<http.Response>(),
+        second = Completer<http.Response>();
+    final rows = List.generate(100, (i) => ep(i + 1));
+    final store = BangumiDiscoveryStore(
+      client: HttpBangumiSearchClient(
+        client: MockClient((r) async {
+          if (!sent.isCompleted) {
+            sent.complete();
+            return first.future;
+          }
+          if (r.url.host == 'next.bgm.tv') return http.Response('{}', 200);
+          if (r.url.path.endsWith('/ep')) {
+            legacy.complete();
+            return second.future;
+          }
+          if (r.url.queryParameters['offset'] == '100') {
+            return http.Response(
+              jsonEncode({
+                'total': 200,
+                'data': List.generate(100, (i) => ep(i + 101)),
+              }),
+              200,
+            );
+          }
+          return http.Response('', 503);
+        }),
+      ),
+    );
+    final old = store.refreshEpisodeCatalog(12, knownCount: 1);
+    await sent.future;
+    final later = store.refreshEpisodeCatalog(12, knownCount: 2);
+    await legacy.future;
+    first.complete(
+      http.Response(jsonEncode({'total': 200, 'data': rows}), 200),
+    );
+    expect((await old).value!.episodes, hasLength(200));
+    second.complete(http.Response(jsonEncode({'id': 12, 'eps': rows}), 200));
+    final result = await later;
+    expect(result.status, BangumiFetchStatus.partial);
+    expect(result.value!.episodes, hasLength(200));
+    expect(store.readEpisodeCatalog(12)!.value.episodes, hasLength(200));
+  });
+  const candidate = BangumiSubjectCandidate(id: 12, name: 'A', nameCn: '');
+  const feed = BangumiSubjectPage(
+    items: [candidate],
+    total: 1,
+    offset: 0,
+    limit: 20,
+    status: BangumiFetchStatus.complete,
+    issue: null,
+  );
+  test(
+    'RT2-07 failed marker still deletes old files and reports failure',
+    () async {
+      final dir = temp();
+      final cache = BangumiDiscoveryCache(directory: dir);
+      await cache.writeSubjectPage('popular:20:0', feed);
+      expect((await cache.stats()).entryCount, 1);
+      expect(await _coldFeedExists(dir.path), isTrue);
+      Directory('${dir.path}/.generation').createSync();
+      expect(await cache.clear(), isFalse);
+      expect(cache.clearFailures, greaterThan(0));
+      expect((await cache.stats()).entryCount, 0);
+      Directory('${dir.path}/.generation').deleteSync();
+      expect(await _coldFeedExists(dir.path), isFalse);
+      expect(await cache.clear(), isTrue);
+    },
+  );
+  testWidgets('RT2-07 settings reports incomplete and successful clears', (
+    tester,
+  ) async {
+    final dir = temp();
+    final disk = BangumiDiscoveryCache(directory: dir);
+    final blocker = Directory('${dir.path}/.generation')..createSync();
+    final messages = <String>[];
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VelaAppearanceScope(
+          tokens: VelaVisualTokens.fromPreferences(
+            AppearancePreferences.defaults,
+          ),
+          child: Scaffold(
+            body: NetworkSettingsPane(
+              discoveryCache: disk,
+              onToast: messages.add,
+              proxyResolver: WindowsProxyResolver(
+                environment: const {},
+                isWindowsOverride: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final success in [false, true]) {
+      if (success) blocker.deleteSync();
+      messages.clear();
+      final button = find.byKey(const ValueKey('network-clear-cache'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      for (var i = 0; i < 80 && messages.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(
+        messages.single,
+        success ? equals('已清除发现页本地缓存') : contains('未完全清除'),
+      );
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+  test(
+    'RT2-10 navigation rejects replacement under the same manual rule ID',
+    () async {
+      final h = await streamFixtures.start();
+      addTearDown(h.close);
+      final a = streamFixtures.rule(name: 'Rule', host: 'alpha');
+      final b = streamFixtures.rule(name: 'Rule', host: 'alpha', webview: true);
+      expect(b.document.id, a.document.id);
+      expect(b.document.version, isNot(a.document.version));
+      final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+      binding.readEnabledRules = () async => [b];
+      final result = await binding.navigate(
+        streamFixtures.intent(
+          rules: [a],
+          manualRuleId: a.document.id,
+          autoSelectSource: false,
+        ),
+      );
+      expect(result.outcome, StreamSessionOutcome.selectionRequired);
+      expect(binding.lastIntent!.manualRuleId, isNull);
+      expect(h.server.requests, isEmpty);
+      expect(h.backend.openRequests, isEmpty);
+    },
+  );
+  test('RT2-11 opaque work query isolates work and provisional episode', () {
+    final rule = streamFixtures.rule(name: 'Rule', host: 'alpha');
+    String work(int n) => streamRuleWorkId(
+      rule,
+      StreamRuleSearchItem(
+        name: 'Show',
+        url: Uri.parse('https://alpha.example.test/watch?work=$n'),
+      ),
+      2,
+    );
+    final a = work(1), b = work(2);
+    expect(a, isNot(b));
+    expect(a, isNot(work(1)));
+    expect(
+      provisionalEpisodeKey(a, 2, 1),
+      isNot(provisionalEpisodeKey(b, 2, 1)),
+    );
+  });
+  test('RT2-14 cold offline reads wait for the saved source', () async {
+    final dir = temp();
+    await BangumiDiscoveryCache(directory: dir).writeSubjectPage('popular:20:0', feed);
+    final file = File('${temp().path}/network.json')
+      ..writeAsStringSync(jsonEncode({'bangumiBaseUrl': root}));
+    final cold = VelaNetworkSettingsStore.instance =
+        VelaNetworkSettingsStore(filePath: file.path);
+    final cache = BangumiDiscoveryCache(directory: dir);
+    final page = cache.readSubjectPage('popular:20:0');
+    expect(await cache.offlineSubjects(), isEmpty);
+    expect(await page, isNull);
+    expect(cold.value.bangumiBaseUrl, root);
+  });
+  test(
+    'RT2-14 isolate season popular and calendar including offline index',
+    () async {
+      final dir = temp();
+      final a = BangumiDiscoveryCache(directory: dir);
+      const keys = ['season:2026-4:20:0', 'popular:20:0'];
+      for (final key in keys) {
+        await a.writeSubjectPage(key, feed);
+      }
+      await a.writeCalendar(
+        'calendar',
+        const BangumiCalendarResult(
+          days: [
+            BangumiCalendarDay(
+              weekdayId: 1,
+              weekdayCn: '',
+              weekdayEn: '',
+              weekdayJa: '',
+              items: [candidate],
+            ),
+          ],
+          status: BangumiFetchStatus.complete,
+          issue: null,
+        ),
+      );
+      expect(await a.offlineSubjects(), contains(12));
+      await getSettings().setBangumiBaseUrl(root);
+      final b = BangumiDiscoveryCache(directory: dir);
+      for (final key in keys) {
+        expect(await b.readSubjectPage(key), isNull);
+      }
+      expect(await b.readCalendar('calendar'), isNull);
+      expect(await b.offlineSubjects(), isEmpty);
+      expect(await a.offlineSubjects(), isEmpty);
+      await getSettings().resetBangumiBaseUrl();
+      for (final f in dir.listSync().whereType<File>()) {
+        final doc = jsonDecode(f.readAsStringSync()) as Map;
+        expect(doc.remove('sourcePolicyHash'), isNotNull);
+        f.writeAsStringSync(jsonEncode(doc));
+      }
+      for (final key in keys) {
+        expect(await b.readSubjectPage(key), isNull);
+      }
+      expect(await b.readCalendar('calendar'), isNull);
+    },
+  );
+  test('RT2-13 failed task cannot poison subsequent writes or clear', () async {
+    final dir = temp();
+    final cache = BangumiDiscoveryCache(directory: dir);
+    final result = await HttpBangumiSearchClient(
+      client: MockClient((_) async => page(1)),
+    ).fetchEpisodeCatalog(12);
+    expect(result.isComplete, isTrue);
+    await cache.writeEpisodes(
+      result,
+      'policy',
+      DateTime.now(),
+      () => throw const FormatException(),
+    );
+    await cache.writeEpisodes(result, 'policy', DateTime.now(), () => true);
+    expect(await cache.readEpisodes(12, 'policy'), isNotNull);
+    expect(await cache.clear(), isTrue);
+    expect((await cache.stats()).entryCount, 0);
+  });
+  for (final raw in ['', 'oops']) {
+    test('RT2-13 repair marker "$raw" and recover queue', () async {
+      final dir = temp();
+      final marker = File('${dir.path}/.generation')..writeAsStringSync(raw);
+      final cache = BangumiDiscoveryCache(directory: dir);
+      final store = BangumiDiscoveryStore(
+        diskCache: cache,
+        client: HttpBangumiSearchClient(
+          client: MockClient((_) async => page(1)),
+        ),
+      );
+      expect((await store.refreshEpisodeCatalog(12)).isComplete, isTrue);
+      expect(store.readEpisodeCatalog(12), isNotNull);
+      expect(int.parse(marker.readAsStringSync()), greaterThan(0));
+      await cache.writeSubjectPage('popular:20:0', feed);
+      expect(await cache.readSubjectPage('popular:20:0'), isNotNull);
+      await cache.clear();
+      expect(cache.clearFailures, 0);
+      expect((await cache.stats()).entryCount, 0);
+    });
+  }
+}
+
+void rt2WorkspaceCases() {
+  for (final scenario in [
+    'RT2-08 switch',
+    'RT2-08 clear',
+    'RT2-08 disk',
+    'RT2-09 localOnly retry',
+    'RT2-10 manual verification',
+  ]) {
+    testWidgets(scenario, (tester) async {
+      final network = VelaNetworkSettingsStore.instance;
+      if (scenario.endsWith('disk')) {
+        final old = BangumiDiscoveryCache.instance;
+        BangumiDiscoveryCache.instance = BangumiDiscoveryCache(
+          directory: temp(),
+        );
+        addTearDown(() => BangumiDiscoveryCache.instance = old);
+      }
+      await network.setProxyMode(VelaProxyMode.direct);
+      final db = directProbeFixtures.store();
+      final rules = StreamRuleBindingController(
+        readSnapshot: db.readRuleSnapshot,
+        writeSnapshot: db.writeRuleSnapshot,
+      );
+      await rules.initialize();
+      rules.previewImport([
+        jsonEncode(
+          directProbeFixtures.rule(name: 'Rule', host: 'alpha', webview: true),
+        ),
+      ]);
+      expect(await rules.confirmImport(), isTrue);
+      rules.dispose();
+      final first = Completer<http.Response>();
+      var catalogs = 0, probes = 0, plays = 0;
+      final store = BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(
+          client: MockClient((r) async {
+            if (r.url.path.endsWith('/episodes')) {
+              return ++catalogs == 1 ? first.future : page(2);
+            }
+            return http.Response(
+              '{"id":12,"type":2,"name":"Test Show","platform":"TV","eps":3}',
+              200,
+            );
+          }),
+        ),
+      );
+      Future<StreamSessionResult?> play(StreamPlayIntent intent) async {
+        plays++;
+        return const StreamSessionResult(
+          outcome: StreamSessionOutcome.failed,
+          message: '需要验证',
+        );
+      }
+
+      final controller = StreamWorkspaceController()
+        ..openSubject(
+          const BangumiSubjectCandidate(id: 12, name: 'Test Show', nameCn: ''),
+        );
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StreamWorkspace(
+              controller: controller,
+              workspaceStore: db,
+              storeFactory: () => store,
+              sourceProbePool: StreamSourceProbePool(
+                httpClient: directProbeFixtures.client((r) async {
+                  probes++;
+                  throw StateError('unexpected probe');
+                }),
+              ),
+              onPlayIntent: play,
+            ),
+          ),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+      }
+
+      await settle();
+      final state = tester.state<StreamNavigationState>(
+        find.byType(StreamWorkspace),
+      );
+      WorkDetailView view() =>
+          tester.widget<WorkDetailView>(find.byType(WorkDetailView));
+      WorkPlayRequest request() {
+        final m = view().model, row = m.allChapters.first;
+        return WorkPlayRequest(
+          workId: m.workId,
+          seasonKey: m.seasonKeyOfChapter(row.chapterKey),
+          chapterKey: row.chapterKey,
+          generation: m.generation,
+          startPositionMs: 0,
+          reason: WorkPlayReason.chapterTap,
+          sourceId: scenario.startsWith('RT2-10')
+              ? null
+              : row.sources.first.sourceId,
+        );
+      }
+
+      final original = view().model;
+      expect(original.allChapters, hasLength(3));
+      if (scenario.startsWith('RT2-08')) {
+        final stale = request();
+        if (scenario.endsWith('switch')) {
+          await network.setBangumiBaseUrl(root);
+        } else if (scenario.endsWith('disk')) {
+          bool? cleared;
+          unawaited(
+            BangumiDiscoveryCache.instance.clear().then((ok) {
+              cleared = ok;
+            }),
+          );
+          expect(state.workModel!.allChapters, isEmpty);
+          for (var i = 0; i < 80 && cleared == null; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump();
+          }
+          expect(cleared, isTrue);
+        } else {
+          store.clearMemoryCache();
+        }
+        expect(state.workGeneration, greaterThan(original.generation));
+        await state.handleWorkPlay(stale);
+        first.complete(page(1));
+        await settle();
+        expect(plays, 0);
+        expect(view().model.generation, greaterThan(original.generation));
+        expect(view().model.allChapters.single.episodeNumber, 2);
+      } else if (scenario.startsWith('RT2-09')) {
+        view().onSourceModeChanged!(WorkSourceMode.localOnly);
+        state.cancelWorkLoading();
+        await settle();
+        expect(view().model.sourceMode, WorkSourceMode.localOnly);
+        state.retryWorkLoading();
+        final retryMode = state.workModel!.sourceMode;
+        first.complete(page(1));
+        await settle();
+        expect(retryMode, WorkSourceMode.localOnly);
+        expect(view().model.allChapters.single.episodeNumber, 2);
+        expect(view().model.sourceMode, WorkSourceMode.localOnly);
+        await state.openWorkSourceProbeSheet();
+        expect(probes, 0);
+      } else {
+        first.complete(page(1));
+        await settle();
+        final gate = Completer<void>();
+        const channel = MethodChannel('vela/webview_sniffer');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        var verifying = false;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'capturePage') return null;
+          verifying = true;
+          await gate.future;
+          return {
+            'status': 'verified',
+            'userAgent': 'agent',
+            'cookies': [
+              {
+                'name': 'a',
+                'value': 'v',
+                'domain': 'alpha.example.test',
+                'path': '/',
+                'secure': true,
+                'httpOnly': true,
+              },
+            ],
+          };
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final id = StreamRuleBindingSnapshot.parseSnapshot(db.ruleSnapshot)
+            .enabledSources
+            .single
+            .ruleId;
+        StreamRuleRoute.restricted[id] = 'manual_verification_required';
+        addTearDown(StreamRuleRoute.clear);
+        await state.handleWorkPlay(request());
+        expect(plays, 1);
+        state.failedVerification!.open();
+        await settle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SimpleDialog),
+            matching: find.text('Rule'),
+          ),
+        );
+        await settle();
+        expect(verifying, isTrue);
+        final before = db.ruleSnapshot!;
+        final changed =
+            jsonDecode(before.replaceAll('VelaFixture', 'OtherFixture')) as Map;
+        (changed['rules'][0]['document'] as Map).remove('version');
+        final after = jsonEncode(changed);
+        expect(after, isNot(before));
+        final old = StreamRuleBindingSnapshot.parseSnapshot(before)
+            .enabledSources
+            .single;
+        final next = StreamRuleBindingSnapshot.parseSnapshot(after)
+            .enabledSources
+            .single;
+        expect(next.ruleId, old.ruleId);
+        expect(next.version, isNot(old.version));
+        db.ruleSnapshot = after;
+        gate.complete();
+        await settle();
+        expect(plays, 1);
+        expect(state.notice, contains('重新选择'));
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 }
