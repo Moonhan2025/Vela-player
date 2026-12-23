@@ -497,12 +497,84 @@ abstract final class MediaTitleSanitizer {
   /// For discovery only. Keep the original title for edition checks.
   static String stripSearchDecorations(String title) {
     if (title.contains('【') && title.contains('】')) {
-      title = _unwrapTitle(stripVideoExtension(title), search: true);
+      final stem = stripVideoExtension(title);
+      final release = _cornerRelease(_normalizeStem(stem));
+      title = release?.title.replaceFirst(_trailingSeason, '') ??
+          _unwrapTitle(stem, search: true);
     }
     return title.replaceAll(_decoration, ' ').trim();
   }
 
   static final _corner = RegExp(r'【([^【】\r\n]*)】');
+  static final _numericTitle = RegExp(r'^[1-9]\d{1,2}$');
+  static final _strongEpisode = RegExp(r'^(?:0\d{1,2}|EP\s*\d{1,4})$', caseSensitive: false);
+  static final _innerEpisode = RegExp(r'\s+EP\s*(\d{1,4})$', caseSensitive: false);
+  static final _dtsChannels = RegExp(r'^DTS[257]\.1$', caseSensitive: false);
+  static final _nonSingle = RegExp(r'^【[^【】]+?\s+EP(\d{1,4}(?:\.\d+|[-~–]\d+))】$', caseSensitive: false);
+
+  static String _normalizeStem(String stem) =>
+      stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
+          .replaceAllMapped(_romanGlyph, _expandRoman)
+          .replaceAll('_', ' ').trim();
+
+  // Resolve only complete releases. Never relax the general bracket ordinals.
+  static ({String title, int episode})? _cornerRelease(String text) {
+    if (!text.contains('【')) return null;
+    String? title;
+    int? episode;
+    var hasLeadingTag = false;
+    var numeric = false;
+    var end = 0;
+    for (final m in _bracketSegment.allMatches(text)) {
+      final gap = text.substring(end, m.start);
+      end = m.end;
+      final value = _bracketContent(m);
+      if (RegExp(r'[\[\]【】()（）［］]').hasMatch(value)) return null;
+      if (title != null && episode == null) {
+        if (m[1] == null || !_strongEpisode.hasMatch(value)) return null;
+        // A separate, explicit title takes precedence over a numeric tag.
+        if (!_segmentSeparators.hasMatch(gap)) {
+          if (!RegExp(r'^[\p{L} ]+$', unicode: true).hasMatch(gap) ||
+              _isOnlyTechnicalNoise(gap) || extractSeasonHint(gap) != null) {
+            return null;
+          }
+          title = gap.trim();
+        }
+        episode = int.parse(_bracketEpisode.firstMatch(value)!.namedGroup('number')!);
+        continue;
+      }
+      if (!_segmentSeparators.hasMatch(gap)) return null;
+      if (_releaseGroup.hasMatch(value) && !numeric) continue;
+      if (_isOnlyTechnicalNoise(value) || _dtsChannels.hasMatch(value) ||
+          (!numeric && _isReleaseOrVersionTag(value))) {
+        if (title == null) hasLeadingTag = true;
+        continue;
+      }
+      if (title != null || m[2] == null) return null;
+      if (_numericTitle.hasMatch(value)) {
+        if (hasLeadingTag) return null;
+        numeric = true;
+        title = value;
+        continue;
+      }
+      final suffix = _innerEpisode.firstMatch(value);
+      if (suffix == null) return null;
+      title = value.substring(0, suffix.start).trim();
+      final base = title.replaceFirst(_trailingSeason, '').trim();
+      if (base.isEmpty || _releaseGroup.hasMatch(base) || _isOnlyTechnicalNoise(base) ||
+          _movie.hasMatch(base) || _featureTokenAtEnd(base) != null ||
+          _explicitEpisode.hasMatch(base) || _seasonEpisode.hasMatch(base) ||
+          RegExp(r'\d\s*[-~–×x]\s*\d').hasMatch(base)) {
+        return null;
+      }
+      episode = int.parse(suffix[1]!);
+    }
+    if (title == null || episode == null || episode <= 0 ||
+        !_segmentSeparators.hasMatch(text.substring(end))) {
+      return null;
+    }
+    return (title: title, episode: episode);
+  }
   static final _edition = RegExp(
     r'^(?:最终季|最終季|第[\d一二三四五六七八九十]+[季期部]|'
     r'(?:part|cour|s|season)[. ]*\d+|剧场版|劇場版|电影版|電影版|movie)$',
@@ -644,10 +716,9 @@ abstract final class MediaTitleSanitizer {
         !input.replaceAll(_bracketSegment, '').contains('/');
     final baseName = hasBracketedSlash ? input : stripDirectory(input);
     final stem = stripVideoExtension(baseName);
-    final original =
-        stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
-            .replaceAllMapped(_romanGlyph, _expandRoman)
-            .replaceAll('_', ' ').trim();
+    final original = _normalizeStem(stem);
+    final release = _cornerRelease(original);
+    final scan = release == null ? original : '${release.title} EP${release.episode}';
     int? season;
     final normalized = _unwrapTitle(original);
 
@@ -655,14 +726,19 @@ abstract final class MediaTitleSanitizer {
     final videoCodec = _matchVideoCodec(normalized);
     final bitDepth = _matchBitDepth(normalized);
     final hdr = _matchHdr(normalized);
-    final audioCodec = _matchAudioCodec(normalized);
+    final audioCodec = _matchAudioCodec(normalized) ??
+        (release != null && _bracketSegment.allMatches(original).any(
+          (m) => _dtsChannels.hasMatch(_bracketContent(m)),
+        ) ? 'DTS' : null);
     final source = _matchSource(normalized);
 
     int? episode;
     final year = _year.firstMatch(normalized);
     final fraction = _fraction.firstMatch(original);
-    final fractionalEpisode = double.tryParse(fraction?[1] ?? '');
-    var work = original.replaceFirst(_releaseTail, '').trim();
+    // Do not accept the integer prefix of an enclosed fraction or range.
+    final nonSingle = _nonSingle.firstMatch(original);
+    final fractionalEpisode = double.tryParse(fraction?[1] ?? nonSingle?[1] ?? '');
+    var work = scan.replaceFirst(_releaseTail, '').trim();
     if (fraction != null) {
       work = work.substring(0, fraction.start);
     }
@@ -671,7 +747,7 @@ abstract final class MediaTitleSanitizer {
     work = work.replaceAllMapped(_seasonOrdinal, (m) => '第${m[1]}${m[2]}');
     // A later SxxExx in subtitle prose must not replace an earlier episode.
     // Loose subtitle digits still rank below all marked episode forms.
-    final marked = _earliestMatch(work, [
+    final marked = nonSingle != null ? null : _earliestMatch(work, [
       _seasonEpisode, _explicitEpisode, _seasonBareEpisode, _numberedBracket,
     ]);
     final sxe = marked?.pattern == _seasonEpisode ? marked : null;
@@ -775,7 +851,7 @@ abstract final class MediaTitleSanitizer {
 
     cleaned = sanitizeForNetworkQuery(cleaned);
     final bracketed = _parseBracketedTitle(
-      normalized,
+      release == null ? normalized : scan,
       allowUnbracketedTags: _segmentSeparators.hasMatch(cleaned),
     );
     if (bracketed != null) {
@@ -812,6 +888,11 @@ abstract final class MediaTitleSanitizer {
       cleaned = cleaned.replaceFirst(_trailingSeason, '').trim();
     }
 
+    // Preserve the original bracket title while retaining special evidence.
+    final corner = _corner.matchAsPrefix(original);
+    final evidence = featureToken ??
+        (fractionalEpisode != null ? (nonSingle?[1]) : null) ??
+        (corner?.end == original.length ? _featureTokenAtEnd(corner![1]!) : null);
     final claims = FilenameMediaClaims(
       rawFileName: baseName,
       cleanSeriesTitle: cleaned,
@@ -820,7 +901,7 @@ abstract final class MediaTitleSanitizer {
       isMovieHint: hasMovieHint(normalized),
       claimedYear: int.tryParse(year?[1] ?? ''),
       fractionalEpisodeNumber: fractionalEpisode,
-      isSpecialOrExtra: featureToken != null,
+      isSpecialOrExtra: evidence != null,
       claimedResolution: resolution,
       claimedVideoCodec: videoCodec,
       claimedBitDepth: bitDepth,
@@ -828,7 +909,7 @@ abstract final class MediaTitleSanitizer {
       claimedAudioCodec: audioCodec,
       claimedSource: source,
     );
-    return (claims: claims, featureToken: featureToken);
+    return (claims: claims, featureToken: evidence);
   }
 
   static String? _findFeatureToken(

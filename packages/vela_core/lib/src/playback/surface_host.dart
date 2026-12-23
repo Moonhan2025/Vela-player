@@ -266,6 +266,7 @@ class WindowStateSnapshot {
     this.isMinimized = false,
     this.isStageVisible = false,
     this.isPip = false,
+    this.isInSizeMove = false,
   });
 
   final bool isFullscreen;
@@ -274,12 +275,16 @@ class WindowStateSnapshot {
   final bool isStageVisible;
   final bool isPip;
 
+  /// Whether the host is in an interactive move or resize loop.
+  final bool isInSizeMove;
+
   WindowStateSnapshot copyWith({
     bool? isFullscreen,
     bool? isMaximized,
     bool? isMinimized,
     bool? isStageVisible,
     bool? isPip,
+    bool? isInSizeMove,
   }) {
     return WindowStateSnapshot(
       isFullscreen: isFullscreen ?? this.isFullscreen,
@@ -287,6 +292,7 @@ class WindowStateSnapshot {
       isMinimized: isMinimized ?? this.isMinimized,
       isStageVisible: isStageVisible ?? this.isStageVisible,
       isPip: isPip ?? this.isPip,
+      isInSizeMove: isInSizeMove ?? this.isInSizeMove,
     );
   }
 
@@ -298,7 +304,8 @@ class WindowStateSnapshot {
             other.isMaximized == isMaximized &&
             other.isMinimized == isMinimized &&
             other.isStageVisible == isStageVisible &&
-            other.isPip == isPip;
+            other.isPip == isPip &&
+            other.isInSizeMove == isInSizeMove;
   }
 
   @override
@@ -308,6 +315,7 @@ class WindowStateSnapshot {
         isMinimized,
         isStageVisible,
         isPip,
+        isInSizeMove,
       );
 }
 
