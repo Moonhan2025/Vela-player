@@ -117,7 +117,7 @@ class RecentThumbCache {
       return null;
     }
     final client = _coverClient ?? await (_sharedClient ??=
-        Future.value(VelaHttpClientFactory.create()));
+        Future.value(VelaHttpClientFactory.create(bangumi: true)));
     if (_closed || generation != BangumiPosterCatalog.generation) return null;
     final url = await _catalog.lookup(client, claims,
         recordEvents: _coverClient == null);
@@ -243,7 +243,7 @@ class RecentThumbCache {
     if (network.allowedCover(coverUrl) == null) return null;
     final revision = network.revision;
     final generation = BangumiPosterCatalog.generation;
-    bool cancelled() => network.revision != revision || _closed || (alternate && (!alternatePostersEnabled ||
+    bool cancelled() => !identical(network, VelaNetworkSettingsStore.instance) || network.revision != revision || _closed || (alternate && (!alternatePostersEnabled ||
         generation != BangumiPosterCatalog.generation));
     if (cancelled()) return null;
     final url = MediaDisplayInfo.normalizeCoverUrl(coverUrl);
@@ -271,7 +271,7 @@ class RecentThumbCache {
         if (cancelled()) return false;
         attempted = true;
         final client = _coverClient ?? await (_sharedClient ??=
-            Future.value(VelaHttpClientFactory.create()));
+            Future.value(VelaHttpClientFactory.create(bangumi: true)));
         final original = Uri.parse(url);
         final routes = [
           original,
@@ -296,14 +296,14 @@ class RecentThumbCache {
           final limit = i == routes.length - 1 ? left : left ~/ 2;
           var accepted = false;
           final abort = Completer<void>();
+          void cancel() {
+            if (!abort.isCompleted) abort.complete();
+          }
           _requests.add(abort);
+          network.revisionChanges.addListener(cancel);
           if (alternate) BangumiPosterCatalog.track(abort);
           final request = http.AbortableRequest('GET', routes[i], abortTrigger: abort.future)
-            ..followRedirects =
-                !settings.usesCustomBangumiBaseUrl &&
-                !alternate &&
-                path == null &&
-                original.host != 'assets.anixplayer.net'
+            ..followRedirects = false
             ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
           try {
             final response = await _readCover(client, request).timeout(limit);
@@ -337,6 +337,7 @@ class RecentThumbCache {
             record(i, 'io', shared: i == 0);
           } finally {
             if (alternate) BangumiPosterCatalog.untrack(abort);
+            network.revisionChanges.removeListener(cancel);
             _requests.remove(abort);
             if (!abort.isCompleted) abort.complete();
             if (i > 0 && !accepted) {

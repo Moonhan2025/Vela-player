@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show Listenable, ValueNotifier, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
@@ -116,8 +116,10 @@ class BangumiEpisodeCatalog {
     required this.issue,
     this.httpStatus,
     this.expectedTotal,
+    this.fromLegacy = false,
   });
 
+  final bool fromLegacy;
   final int subjectId;
   final List<BangumiEpisodeEntry> episodes;
   final BangumiFetchStatus status;
@@ -925,7 +927,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   static Future<http.Client> createProxiedClient() async {
-    return VelaHttpClientFactory.create();
+    return VelaHttpClientFactory.create(bangumi: true);
   }
 
   @override
@@ -1437,6 +1439,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     return BangumiEpisodeCatalog(
       subjectId: subjectId,
       episodes: List<BangumiEpisodeEntry>.unmodifiable(entries),
+      fromLegacy: api == _EpisodeApi.legacy,
       status: BangumiFetchStatus.complete,
       issue: null,
       expectedTotal: expectedTotal,
@@ -3132,6 +3135,8 @@ class BangumiDiscoveryRefresh<T> {
   T? get value => snapshot?.value;
 }
 
+typedef BangumiDiscoveryScope = (int, int, String, int, int);
+
 /// On-demand TTL cache for discovery reads. Nothing is fetched at startup;
 /// expired snapshots stay readable, and partial/failed refreshes never
 /// overwrite a previously stored complete value.
@@ -3161,9 +3166,14 @@ class BangumiDiscoveryStore {
   int _epoch = 0;
   int _nextRefresh = 0;
   final _commits = <String, int>{};
-  (int, int, String, int, int) get scope => (
+  BangumiDiscoveryScope get scope => (
     _epoch, VelaNetworkSettingsStore.instance.revision, _policy,
     diskCache?.generation ?? 0, BangumiDiscoveryCache.instance.generation,
+  );
+
+  String get _feedPolicy => BangumiDiscoveryCache.sourcePolicyHash(
+    baseUrl: client.baseUrl,
+    official: client.officialDefault,
   );
 
   String get _policy =>
@@ -3214,6 +3224,9 @@ class BangumiDiscoveryStore {
     if (keys.length > 256) _cache.remove(keys.first);
   }
 
+  final _memoryChanges = ValueNotifier<int>(0);
+  Listenable get memoryChanges => _memoryChanges;
+
   void clearMemoryCache() {
     _epoch++;
     for (final task in _pending.values) {
@@ -3223,6 +3236,7 @@ class BangumiDiscoveryStore {
     _commits.clear();
     _cache.clear();
     client._episodeStillsCache.clear();
+    _memoryChanges.value++;
   }
 
   BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? readEpisodeCatalog(int subjectId) {
@@ -3288,7 +3302,7 @@ class BangumiDiscoveryStore {
       final previous = readEpisodeCatalog(subjectId) ?? await readCachedEpisodeCatalog(subjectId);
       final prior = previous?.value.episodes ?? const <BangumiEpisodeEntry>[];
       final mains = prior.where((e) => e.type == 0).length;
-      final result = current()
+      var result = current()
           ? await client.fetchEpisodeCatalog(
               subjectId,
               pageSize: pageSize,
@@ -3309,14 +3323,30 @@ class BangumiDiscoveryStore {
       );
       if (!current() || result == null) return cancelled;
       final now = _clock();
-      var snapshot = previous;
+      // Another flight may have committed while Legacy was in progress.
+      final latest = readEpisodeCatalog(subjectId) ?? previous;
+      final trusted = latest?.value.episodes;
+      if (result.fromLegacy && trusted != null &&
+          (result.episodes.length < trusted.length ||
+              result.episodes.where((e) => e.type == 0).length <
+                  trusted.where((e) => e.type == 0).length)) {
+        result = BangumiEpisodeCatalog(
+          subjectId: subjectId,
+          episodes: result.episodes,
+          status: BangumiFetchStatus.partial,
+          issue: BangumiFetchIssue.missingPage,
+          expectedTotal: trusted.length,
+          fromLegacy: true,
+        );
+      }
+      var snapshot = latest;
       final save = result.isComplete && result.episodes.isNotEmpty;
       if (save) {
         _commits[key] = sequence;
         snapshot = BangumiDiscoverySnapshot(value: result, fetchedAt: now, expiresAt: now.add(ttl));
+        _rememberEpisodes(key, snapshot);
         await diskCache?.writeEpisodes(result, _policy, now, current);
         if (!current()) return cancelled;
-        _rememberEpisodes(key, snapshot);
       }
       return BangumiDiscoveryRefresh(
         status: result.status,
@@ -3324,8 +3354,8 @@ class BangumiDiscoveryStore {
         httpStatus: result.httpStatus,
         snapshot: snapshot,
         attemptedValue: result.isFailed ? null : result,
-        preservedPrevious: !save && previous != null,
-        stale: !save && previous?.isExpiredAt(now) == true,
+        preservedPrevious: !save && latest != null,
+        stale: !save && latest?.isExpiredAt(now) == true,
       );
     }
 
@@ -3378,8 +3408,8 @@ class BangumiDiscoveryStore {
     return _refresh<BangumiSubjectPage>(
       key: key,
       forceRefresh: forceRefresh,
-      readDisk: cache == null ? null : () => cache.readSubjectPage(key),
-      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value),
+      readDisk: cache == null ? null : () => cache.readSubjectPage(key, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value, policy: _feedPolicy),
       fetch: () async {
         final result = await client.fetchCurrentSeason(
           limit: limit,
@@ -3408,8 +3438,8 @@ class BangumiDiscoveryStore {
     return _refresh<BangumiSubjectPage>(
       key: key,
       forceRefresh: forceRefresh,
-      readDisk: cache == null ? null : () => cache.readSubjectPage(key),
-      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value),
+      readDisk: cache == null ? null : () => cache.readSubjectPage(key, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value, policy: _feedPolicy),
       fetch: () async {
         final result = await client.fetchPopular(
           limit: limit,
@@ -3435,8 +3465,8 @@ class BangumiDiscoveryStore {
     return _refresh<BangumiCalendarResult>(
       key: key,
       forceRefresh: forceRefresh,
-      readDisk: cache == null ? null : () => cache.readCalendar(key),
-      writeDisk: cache == null ? null : (value) => cache.writeCalendar(key, value),
+      readDisk: cache == null ? null : () => cache.readCalendar(key, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value) => cache.writeCalendar(key, value, policy: _feedPolicy),
       fetch: () async {
         final result = await client.fetchCalendar(abortTrigger: abortTrigger);
         return (

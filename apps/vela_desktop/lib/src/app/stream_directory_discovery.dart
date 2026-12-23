@@ -812,6 +812,15 @@ String _workDiscriminator(StreamRuleSearchItem item) {
     ids.sort();
     final path = uri.path.trim();
     if (ids.isEmpty) {
+      if (uri.hasQuery) {
+        // A numbered resource path remains stable across signature rotation.
+        // Unknown parameters can instead select a different work.
+        const transient = {'token', 'sign', 'signature', 'expires'};
+        if (!RegExp(r'/[0-9]+/?$').hasMatch(path) ||
+            uri.queryParametersAll.keys.any((k) => !transient.contains(k.toLowerCase()))) {
+          return null;
+        }
+      }
       if (const {'', '/', '/detail', '/detail/', '/index', '/index.php'}.contains(path)) return null;
       return path;
     }

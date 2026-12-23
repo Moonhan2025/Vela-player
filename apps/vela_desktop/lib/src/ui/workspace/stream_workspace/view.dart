@@ -9,6 +9,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
+import '../../../media/bangumi_discovery_cache.dart';
+import '../../../quality/network_settings.dart';
 import '../../../media/stream_repository_index.dart';
 import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../media/stream_source_probe_pool.dart';
@@ -151,9 +153,35 @@ class StreamWorkspace extends StatefulWidget {
 }
 
 class _StreamWorkspaceState extends StreamNavigationState {
+  final _network = VelaNetworkSettingsStore.instance;
+
+  @override
+  BangumiDiscoveryStore get store {
+    final first = storeInstance == null;
+    final result = super.store;
+    if (first) result.memoryChanges.addListener(_scopeChanged);
+    return result;
+  }
+
+  void _scopeChanged() {
+    final model = workModel;
+    if (!mounted || model == null || model.networkScope == store.scope) return;
+    selectedWorkChapterKey = null;
+    final old = activeSubject;
+    if (old != null && old.id > 0) {
+      // Keep navigation identity, discard old cover and episode-count evidence.
+      activeSubject = BangumiSubjectCandidate(
+        id: old.id, name: old.name, nameCn: old.nameCn, type: old.type,
+      );
+    }
+    retryWorkLoading();
+  }
+
   @override
   void initState() {
     super.initState();
+    _network.revisionChanges.addListener(_scopeChanged);
+    BangumiDiscoveryCache.changes.addListener(_scopeChanged);
     pane = widget.initialDestination == StreamWorkspaceDestination.rules
         ? StreamPane.rules
         : StreamPane.discovery;
@@ -309,6 +337,9 @@ class _StreamWorkspaceState extends StreamNavigationState {
 
   @override
   void dispose() {
+    _network.revisionChanges.removeListener(_scopeChanged);
+    BangumiDiscoveryCache.changes.removeListener(_scopeChanged);
+    storeInstance?.memoryChanges.removeListener(_scopeChanged);
     _rawCache.dispose();
     snapshotBinding?.cache.dispose();
     unawaited(_diagnosticSniffer.dispose());
@@ -340,6 +371,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
       playPhase: playPhase,
       onCancelPlayPhase: widget.onCancelPlayPhase,
       onPlayChapter: (request) {
+        if (model.networkScope != store.scope || request.generation != workGeneration) return;
         final external = widget.onPlayRequest;
         if (external != null) {
           external(request);

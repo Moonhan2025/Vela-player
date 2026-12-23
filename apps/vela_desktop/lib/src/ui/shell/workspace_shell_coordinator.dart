@@ -377,12 +377,17 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   Future<void> _loadOnlineHeroFallback() async {
     if (_disposed || _onlineHeroLoadStarted) return;
     _onlineHeroLoadStarted = true;
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (_disposed || !network.canRequestBangumi) return;
+    final revision = network.revision;
+    final policy = BangumiDiscoveryCache.sourcePolicyHash();
     final now = (clock ?? DateTime.now)();
     final injected = onlineDiscoveryHeroLoader;
     if (injected != null) {
       try {
         final subjects = await injected();
-        if (!_disposed && subjects.isNotEmpty) {
+        if (!_disposed && network.revision == revision && subjects.isNotEmpty) {
           _applyOnlineHeroSubjects(subjects, now);
         }
       } catch (_) {}
@@ -392,8 +397,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final quarter = ((now.month - 1) ~/ 3) + 1;
     final key = 'season:${now.year}-$quarter:20:0';
     try {
-      final cached = await cache.readSubjectPage(key);
-      if (_disposed) return;
+      final cached = await cache.readSubjectPage(key, policy: policy);
+      if (_disposed || revision != network.revision) return;
       if (cached != null && cached.value.items.isNotEmpty) {
         _applyOnlineHeroSubjects(cached.value.items, now);
         if (!cached.isExpiredAt(now)) return;
@@ -412,7 +417,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         offset: 0,
         now: now,
       );
-      if (_disposed) return;
+      if (_disposed || revision != network.revision) return;
       final items =
           (refresh.attemptedValue ?? refresh.snapshot?.value)?.items ??
           const <BangumiSubjectCandidate>[];
