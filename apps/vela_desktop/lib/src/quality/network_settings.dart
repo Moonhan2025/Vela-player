@@ -86,8 +86,17 @@ final class VelaNetworkSettings {
   final bool bangumiAutoFallback;
   final String bangumiFallbackBaseUrl;
 
-  /// Effective Bangumi API root without trailing slash. Falls back safely to
-  /// [defaultBangumiBaseUrl] whenever empty or invalid.
+  /// Invalid custom settings stay isolated until explicitly repaired.
+  bool allowsBangumiUri(Uri uri) {
+    if (!usesCustomBangumiBaseUrl) return true;
+    final root = Uri.parse(effectiveBangumiBaseUrl);
+    return root.hasAuthority &&
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        uri.origin == root.origin;
+  }
+
   String get effectiveBangumiBaseUrl {
     final trimmed = bangumiBaseUrl.trim();
     if (trimmed.isEmpty) {
@@ -97,7 +106,7 @@ final class VelaNetworkSettings {
     if (!validation.isValid ||
         validation.normalizedUrl == null ||
         validation.normalizedUrl!.isEmpty) {
-      return defaultBangumiBaseUrl;
+      return 'about:invalid';
     }
     return validation.normalizedUrl!;
   }
@@ -183,7 +192,11 @@ final class VelaNetworkSettings {
         ? rawCustomProxy.trim()
         : '';
     final rawBangumi = raw['bangumiBaseUrl'];
-    var bangumi = '';
+    var bangumi = rawBangumi is String
+        ? rawBangumi.trim()
+        : rawBangumi == null
+        ? ''
+        : 'about:invalid';
     if (rawBangumi is String && rawBangumi.trim().isNotEmpty) {
       final validation = validateBangumiBaseUrl(rawBangumi);
       if (validation.isValid && validation.normalizedUrl != null) {

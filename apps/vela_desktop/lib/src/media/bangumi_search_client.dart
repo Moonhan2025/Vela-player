@@ -55,6 +55,7 @@ enum BangumiFetchIssue {
   duplicatePage,
   missingPage,
   pageBudget,
+  timeout,
 }
 
 /// One episode entry from the full typed Bangumi episode catalogue. [rawSort]
@@ -501,6 +502,8 @@ final class _DeadProxyFallbackClient extends http.BaseClient {
     final clone = HttpBangumiSearchClient._cloneRequest(request);
     try {
       return await proxied.send(request);
+    } on http.RequestAbortedException {
+      rethrow;
     } on SocketException {
       if (clone == null) rethrow;
       return (_direct ??= createDirectClient()).send(clone);
@@ -680,6 +683,8 @@ final class ProxyAwareHttpClientProvider {
   }
 }
 
+enum _EpisodeApi { v0, next, legacy, mirror }
+
 class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   HttpBangumiSearchClient({
     BangumiDataFallbackClient? fallback,
@@ -708,8 +713,27 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   /// Effective Bangumi API root; dynamically tracks [VelaNetworkSettingsStore]
   /// unless overridden explicitly for tests.
   String get baseUrl =>
-      _explicitBaseUrl ??
+      _explicitBaseUrl?.trim().replaceFirst(RegExp(r'/+$'), '') ??
       VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl;
+
+  bool get officialDefault =>
+      _explicitBaseUrl == null &&
+      !VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl &&
+      Uri.tryParse(baseUrl)?.origin == VelaNetworkSettings.defaultBangumiBaseUrl &&
+      const ['', '/'].contains(Uri.parse(baseUrl).path);
+
+  bool allowsUri(Uri uri) {
+    if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) return false;
+    if (officialDefault) return true;
+    final root = Uri.tryParse(baseUrl);
+    return root != null &&
+        root.hasAuthority &&
+        root.host.isNotEmpty &&
+        (root.scheme == 'https' || root.scheme == 'http') &&
+        uri.hasAuthority &&
+        uri.userInfo.isEmpty &&
+        uri.origin == root.origin;
+  }
 
   /// Per-request upper bound, defaulting to 15 seconds.
   final Duration timeout;
@@ -726,7 +750,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }) async {
     final watch = Stopwatch()..start();
     final limit = timeout ?? this.timeout;
-    final details = <String>[];
+    final details = List.filled(4, '', growable: true);
+    const labels = ['日历', '当季新番', '分集接口', '封面'];
     final failures = <String>[];
     Uri? cover;
     int? status;
@@ -735,12 +760,16 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       http.Request request,
       void Function(http.Response) check,
     ) async {
+      final slot = labels.indexOf(label);
       final timer = Stopwatch()..start();
       request.followRedirects = false;
       request.headers['User-Agent'] = userAgent;
       try {
         final response = await _ensureClient()
-            .then((client) => client.send(request))
+            .then((client) {
+              if (!allowsUri(request.url)) throw const FormatException();
+              return client.send(request);
+            })
             .then(http.Response.fromStream)
             .timeout(limit);
         if (response.statusCode != 200) {
@@ -748,10 +777,10 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           throw HttpException('HTTP ${response.statusCode}');
         }
         check(response);
-        details.add('$label ✓ 200 · ${timer.elapsedMilliseconds} ms');
+        details[slot] = '$label ✓ 200 · ${timer.elapsedMilliseconds} ms';
       } catch (error) {
         final reason = switch (error) {
-          TimeoutException() => '超时',
+          TimeoutException() => 'Bangumi 服务响应超时',
           TlsException() => 'TLS 握手失败',
           SocketException(:final message) =>
             message.toLowerCase().contains('lookup') ? 'DNS 解析失败' : 'TCP 连接失败',
@@ -761,7 +790,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           _ => '网络连接失败',
         };
         failures.add('$label $reason');
-        details.add(failures.last);
+        details[slot] = '$label ✗ $reason · ${timer.elapsedMilliseconds} ms';
       }
     }
 
@@ -813,8 +842,24 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           validate(data['data'] as List);
         },
       ),
+      probe('分集接口', http.Request('GET', Uri.parse('$baseUrl/v0/episodes?subject_id=12&limit=1&offset=0')), (
+        r,
+      ) {
+        final json = jsonDecode(utf8.decode(r.bodyBytes));
+        if (json is! Map ||
+            json['total'] is! int ||
+            (json['total'] as int) <= 0 ||
+            json['data'] is! List ||
+            json['data'].length != 1 ||
+            _parseEpisodeEntry(json['data'][0], 0) == null ||
+            json['data'][0]['subject_id'] != 12) {
+          throw const FormatException();
+        }
+      }),
     ]);
-    if (cover != null) {
+    if (!officialDefault) {
+      details[3] = '封面未检测（当前仅允许访问自定义源）';
+    } else if (cover != null) {
       await probe('封面', http.Request('GET', cover!), (r) {
         if (r.bodyBytes.isEmpty ||
             !(r.headers['content-type'] ?? '').startsWith('image/')) {
@@ -822,7 +867,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         }
       });
     } else {
-      details.add('封面未检测（无官方图片地址）');
+      details[3] = '封面未检测（无官方图片地址）';
     }
     details.add(
       '离线放送表 · ${await BangumiDataFallbackClient.shared.localStatus()}',
@@ -831,7 +876,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       ok: failures.isEmpty,
       elapsedMs: watch.elapsedMilliseconds,
       statusCode: status ?? (failures.isEmpty ? 200 : null),
-      errorMessage: failures.isEmpty ? null : failures.join('，'),
+      errorMessage: failures.isEmpty
+          ? null
+          : '${details[0].contains('✓') ? '部分接口异常，' : ''}${failures.join('，')}',
       details: details,
     );
   }
@@ -900,19 +947,16 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   Future<Map<int, String>> episodeTitles(int id, {Future<void>? abortTrigger}) async {
-    final request = http.AbortableRequest('GET',
-      Uri.parse('$baseUrl/v0/episodes?subject_id=$id&type=0&limit=100'),
-      abortTrigger: abortTrigger);
-    final response = await _readResponse(request);
-    final data = response.body?['data'];
-    if (data is! List && abortTrigger != null) throw const HttpException('Episode list unavailable');
-    if (data is! List || response.body?['total'] != data.length) return {};
+    final catalog = await fetchEpisodeCatalog(id, mainOnly: true, abortTrigger: abortTrigger);
+    if (!catalog.isComplete) {
+      if (abortTrigger != null) throw const HttpException('Episode list unavailable');
+      return {};
+    }
     final result = <int, String>{};
-    for (final item in data.whereType<Map<Object?, Object?>>()) {
-      final sort = item['sort'];
-      if (sort is! num || sort != sort.toInt() || result.containsKey(sort)) return {};
-      final cn = item['name_cn'];
-      result[sort.toInt()] = cn is String && cn.isNotEmpty ? cn : '${item['name'] ?? ''}';
+    for (final item in catalog.episodes.where((e) => e.type == 0)) {
+      final sort = item.rawSort;
+      if (sort != sort.toInt() || result.containsKey(sort)) return {};
+      result[sort.toInt()] = item.title;
     }
     return result;
   }
@@ -1068,6 +1112,133 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int subjectId, {
     int pageSize = 100,
     int maxPages = 20,
+    int? knownCount,
+    bool mainOnly = false,
+    Future<void>? abortTrigger,
+  }) async {
+    final watcher = _AbortWatcher(abortTrigger);
+    final settings = VelaNetworkSettingsStore.instance;
+    final revision = settings.revision;
+    final root = baseUrl;
+    final hedge = officialDefault;
+    final done = Completer<BangumiEpisodeCatalog>();
+    final stop = Completer<void>();
+    final attempts = <_EpisodeApi, BangumiEpisodeCatalog>{};
+    final started = <_EpisodeApi>{};
+    Timer? timer;
+    void finish(BangumiEpisodeCatalog result) {
+      if (done.isCompleted) return;
+      timer?.cancel();
+      stop.complete();
+      done.complete(result);
+    }
+
+    void cancel() => finish(
+      BangumiEpisodeCatalog(
+        subjectId: subjectId,
+        episodes: const [],
+        status: BangumiFetchStatus.failed,
+        issue: BangumiFetchIssue.cancelled,
+      ),
+    );
+    late final void Function() armHedge;
+    Future<void> start(_EpisodeApi api) async {
+      if (done.isCompleted || !started.add(api)) return;
+      BangumiEpisodeCatalog result;
+      try {
+        result = await _episodePages(
+          subjectId,
+          api,
+          root,
+          pageSize: pageSize,
+          maxPages: maxPages,
+          knownCount: knownCount,
+          abortTrigger: stop.future,
+          mainOnly: mainOnly,
+          onSend: api == _EpisodeApi.v0 && hedge ? armHedge : null,
+        );
+      } catch (_) {
+        result = BangumiEpisodeCatalog(
+          subjectId: subjectId,
+          episodes: const [],
+          status: BangumiFetchStatus.failed,
+          issue: BangumiFetchIssue.invalidPayload,
+        );
+      }
+      if (done.isCompleted) return;
+      if (settings.revision != revision || watcher._cancelled) return cancel();
+      attempts[api] = result;
+      final status = result.httpStatus ?? 0;
+      if (!hedge ||
+          result.isComplete && result.episodes.isNotEmpty ||
+          const [400, 401, 403, 429].contains(status)) {
+        finish(result);
+        return;
+      }
+      if (api == _EpisodeApi.v0) {
+        timer?.cancel();
+        if (status >= 500 ||
+            result.issue == BangumiFetchIssue.timeout ||
+            result.issue == BangumiFetchIssue.offline) {
+          unawaited(start(_EpisodeApi.next));
+        }
+      } else if (api == _EpisodeApi.next) {
+        unawaited(start(_EpisodeApi.legacy));
+      }
+      if (attempts.length != started.length) return;
+      final results = _EpisodeApi.values.map((a) => attempts[a]).nonNulls;
+      if (!started.contains(_EpisodeApi.mirror) &&
+          attempts.containsKey(_EpisodeApi.legacy) &&
+          NetworkAccelerationPolicy(settings.value).backup != null &&
+          results.any(
+            (r) =>
+                r.issue == BangumiFetchIssue.timeout ||
+                r.issue == BangumiFetchIssue.offline ||
+                (r.httpStatus ?? 0) >= 500,
+          )) {
+        unawaited(start(_EpisodeApi.mirror));
+        return;
+      }
+      finish(
+        results.where((r) => r.isPartial).firstOrNull ??
+            results.where((r) => (r.httpStatus ?? 0) >= 500).firstOrNull ??
+            results.where((r) => r.issue == BangumiFetchIssue.httpError).firstOrNull ??
+            results.where((r) => r.issue == BangumiFetchIssue.timeout).firstOrNull ??
+            results.first,
+      );
+    }
+
+    if (await watcher.settled() || revision != settings.revision) {
+      cancel();
+      return done.future;
+    }
+    _episodeCancels.add(cancel);
+    settings.listenable.addListener(cancel);
+    abortTrigger?.then((_) => cancel());
+    try {
+      armHedge = () {
+        if (!done.isCompleted) {
+          timer ??= Timer(const Duration(milliseconds: 4500), () => start(_EpisodeApi.next));
+        }
+      };
+      unawaited(start(_EpisodeApi.v0));
+      return await done.future;
+    } finally {
+      _episodeCancels.remove(cancel);
+      settings.listenable.removeListener(cancel);
+      timer?.cancel();
+    }
+  }
+
+  Future<BangumiEpisodeCatalog> _episodePages(
+    int subjectId,
+    _EpisodeApi api,
+    String root, {
+    required bool mainOnly,
+    void Function()? onSend,
+    int? knownCount,
+    int pageSize = 100,
+    int maxPages = 20,
     Future<void>? abortTrigger,
   }) async {
     BangumiEpisodeCatalog failed(
@@ -1108,15 +1279,29 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
       final request = http.AbortableRequest(
         'GET',
-        Uri.parse('$baseUrl/v0/episodes?subject_id=$subjectId&limit=$pageSize&offset=$offset'),
+        Uri.parse(switch (api) {
+          _EpisodeApi.v0 || _EpisodeApi.mirror =>
+            '$root/v0/episodes?subject_id=$subjectId${mainOnly ? '&type=0' : ''}&limit=$pageSize&offset=$offset',
+          _EpisodeApi.next =>
+            'https://next.bgm.tv/p1/subjects/$subjectId/episodes?limit=$pageSize&offset=$offset',
+          _EpisodeApi.legacy => '$root/subject/$subjectId/ep',
+        }),
         abortTrigger: abortTrigger,
       );
-      final response = await _readJson(request);
+      final response = await _readJson(
+        request,
+        catalog: true,
+        mirror: api == _EpisodeApi.mirror,
+        onSend: onSend,
+      );
       if (await watcher.settled()) {
         return failed(BangumiFetchIssue.cancelled, expectedTotal: expectedTotal);
       }
       if (response.status == 0) {
-        return failed(BangumiFetchIssue.offline, expectedTotal: expectedTotal);
+        return failed(
+          response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+          expectedTotal: expectedTotal,
+        );
       }
       if (response.status != 200) {
         return failed(
@@ -1129,8 +1314,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (body is! Map<Object?, Object?>) {
         return failed(BangumiFetchIssue.invalidPayload, expectedTotal: expectedTotal);
       }
-      final total = body['total'];
-      final data = body['data'];
+      final legacy = api == _EpisodeApi.legacy;
+      final data = body[legacy ? 'eps' : 'data'];
+      if (legacy && (body['id'] is! int || body['id'] != subjectId || data is! List || data.isEmpty)) {
+        return failed(BangumiFetchIssue.invalidPayload);
+      }
+      final total = legacy && data is List ? data.length : body['total'];
       if (total is! int || total < 0 || data is! List<Object?>) {
         return failed(BangumiFetchIssue.invalidPayload, expectedTotal: expectedTotal);
       }
@@ -1145,7 +1334,16 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       pages++;
       final parsedPage = <BangumiEpisodeEntry>[];
       for (var i = 0; i < data.length; i++) {
-        final entry = _parseEpisodeEntry(data[i], entries.length + i);
+        final row = data[i];
+        if (row is! Map ||
+            (api == _EpisodeApi.next && (row['subjectID'] is! int || row['subjectID'] != subjectId)) ||
+            (row.containsKey('subject_id') && row['subject_id'] != subjectId)) {
+          return failed(BangumiFetchIssue.invalidPayload);
+        }
+        final entry = _parseEpisodeEntry(
+          api == _EpisodeApi.next ? {...row, 'name_cn': row['nameCN']} : row,
+          entries.length + i,
+        );
         if (entry == null) {
           return failed(BangumiFetchIssue.invalidPayload, expectedTotal: expectedTotal);
         }
@@ -1158,6 +1356,20 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         return failed(BangumiFetchIssue.totalChanged, expectedTotal: expectedTotal);
       }
       entries.addAll(parsedPage);
+      // A detail request may have completed while V0 and P1 were in flight.
+      final detailCount = _sessionDetailCache[(root, subjectId)]?.$2.eps ?? 0;
+      final minimum = (knownCount ?? 0) > detailCount ? knownCount! : detailCount;
+      if (legacy &&
+          (minimum > entries.where((e) => e.type == 0).length ||
+              (body['total'] is int && (body['total'] as int) > entries.length))) {
+        return BangumiEpisodeCatalog(
+          subjectId: subjectId,
+          episodes: List.unmodifiable(entries),
+          status: BangumiFetchStatus.partial,
+          issue: BangumiFetchIssue.missingPage,
+          expectedTotal: minimum > 0 ? minimum : body['total'] as int?,
+        );
+      }
       offset += data.length;
       if (offset >= expectedTotal) break;
       if (data.length < pageSize) {
@@ -1544,7 +1756,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
     final response = await _readJson(request);
     if (await watcher.settled()) return failed(BangumiFetchIssue.cancelled);
-    if (response.status == 0) return failed(BangumiFetchIssue.offline);
+    if (response.status == 0) {
+      return failed(
+        response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+      );
+    }
     if (response.status != 200) {
       return failed(BangumiFetchIssue.httpError, httpStatus: response.status);
     }
@@ -1619,7 +1835,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       ..body = jsonEncode(<String, Object?>{'keyword': '', ...body});
     final response = await _readJson(request);
     if (await watcher.settled()) return failed(BangumiFetchIssue.cancelled);
-    if (response.status == 0) return failed(BangumiFetchIssue.offline);
+    if (response.status == 0) {
+      return failed(
+        response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+      );
+    }
     if (response.status != 200) {
       return failed(BangumiFetchIssue.httpError, httpStatus: response.status);
     }
@@ -1695,6 +1915,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     ({int status, Object? body}) raw;
     try {
       raw = await _readJson(request, rethrowTransportErrors: true);
+    } on http.RequestAbortedException {
+      return (status: 0, body: null);
     } on SocketException {
       raw = await _retryJsonAfterProxyRefresh(request);
     } on http.ClientException {
@@ -1723,6 +1945,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<({int status, Object? body})> _readJson(
     http.BaseRequest request, {
     bool rethrowTransportErrors = false,
+    bool catalog = false,
+    bool mirror = false,
+    void Function()? onSend,
   }) async {
     final revision = VelaNetworkSettingsStore.instance.revision;
     if (_budgetRevision != revision) {
@@ -1738,7 +1963,31 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     try {
       ({int status, Object? body}) result;
       try {
-        result = await _sendWithFallback(request, budget, abort);
+        if (revision != VelaNetworkSettingsStore.instance.revision || !allowsUri(request.url)) {
+          return (status: 0, body: null);
+        }
+        if (catalog) {
+          final pageAbort = Completer<void>();
+          void cancel() {
+            if (!pageAbort.isCompleted) pageAbort.complete();
+          }
+
+          abort?.then((_) => cancel());
+          final page = http.AbortableRequest('GET', request.url, abortTrigger: pageAbort.future);
+          try {
+            result = await Future.any([
+              if (mirror)
+                _sendWithFallback(page, budget, pageAbort.future, mirrorOnly: true)
+              else
+                _send(page, budget, onSend: onSend),
+              if (abort != null) abort.then((_) => (status: 0, body: null)),
+            ]);
+          } finally {
+            cancel();
+          }
+        } else {
+          result = await _sendWithFallback(request, budget, abort);
+        }
       } on SocketException {
         if (rethrowTransportErrors) rethrow;
         result = (status: 0, body: null);
@@ -1746,7 +1995,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         if (rethrowTransportErrors) rethrow;
         result = (status: 0, body: null);
       }
-      if (revision != VelaNetworkSettingsStore.instance.revision) {
+      if (revision != VelaNetworkSettingsStore.instance.revision ||
+          (catalog && await _AbortWatcher(abort).settled())) {
         return (status: 0, body: null);
       }
       if (_ownsClient) {
@@ -1774,27 +2024,31 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   Future<({int status, Object? body})> _sendWithFallback(
-    http.BaseRequest request, _BangumiBudget budget, Future<void>? abort,
-  ) async {
-    final backup = NetworkAccelerationPolicy(
-      VelaNetworkSettingsStore.instance.value,
-    ).backup;
-    if (backup == null || _explicitBaseUrl != null ||
+    http.BaseRequest request,
+    _BangumiBudget budget,
+    Future<void>? abort, {
+    bool mirrorOnly = false,
+  }) async {
+    final backup = NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).backup;
+    if (backup == null ||
+        _explicitBaseUrl != null ||
         request.url.origin != VelaNetworkSettings.defaultBangumiBaseUrl) {
+      if (mirrorOnly) return (status: 0, body: null);
       return _send(request, budget);
     }
     final watcher = _AbortWatcher(abort);
-    ({int status, Object? body}) primary;
-    try {
-      primary = await _send(request, budget, reportTransport: true);
-      if (primary.status < 500 || primary.status >= 600) return primary;
-    } catch (error) {
-      if (error is http.RequestAbortedException) return (status: 0, body: null);
-      if (error is! TimeoutException && error is! IOException &&
-          error is! http.ClientException) {
-        rethrow;
+    ({int status, Object? body}) primary = (status: 0, body: null);
+    if (!mirrorOnly) {
+      try {
+        primary = await _send(request, budget, reportTransport: true);
+        if (primary.status < 500 || primary.status >= 600) return primary;
+      } catch (error) {
+        if (error is http.RequestAbortedException) return (status: 0, body: null);
+        if (error is! TimeoutException && error is! IOException && error is! http.ClientException) {
+          rethrow;
+        }
+        primary = (status: 0, body: error is TimeoutException ? BangumiFetchIssue.timeout : null);
       }
-      primary = (status: 0, body: null);
     }
     if (await watcher.settled()) return primary;
     final url = Uri.parse('$backup${request.url.path}'
@@ -1823,7 +2077,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         ));
       }
       final result = await _send(retry, budget, clientOverride: pinned);
-      return result.status == 200 ? result : primary;
+      return mirrorOnly || result.status == 200 ? result : primary;
     } on TransportFailure {
       return primary;
     } on IOException {
@@ -1865,6 +2119,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<({int status, Object? body})> _send(
     http.BaseRequest request, _BangumiBudget budget, {
     bool reportTransport = false,
+    void Function()? onSend,
     http.Client? clientOverride,
   }) async {
     request.headers.addAll(const {
@@ -1873,16 +2128,38 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     });
     try {
       final client = clientOverride ?? await _ensureClient();
-      return await client.send(request).then((response) async {
-        if (response.statusCode != 200) {
-          if (response.statusCode == 429) budget.throttle(response.headers['retry-after']);
-          unawaited(response.stream.listen((_) {}).cancel());
-          return (status: response.statusCode, body: null);
-        }
-        final bytes = await response.stream.toBytes();
-        final decoded = jsonDecode(utf8.decode(bytes));
-        return (status: 200, body: decoded);
-      }).timeout(timeout);
+      if (request is http.AbortableRequest && await _AbortWatcher(request.abortTrigger).settled()) {
+        return (status: 0, body: null);
+      }
+      if (!allowsUri(request.url)) return (status: 0, body: null);
+      request.followRedirects = false;
+      onSend?.call();
+      return await client
+          .send(request)
+          .then((response) async {
+            if (response.statusCode != 200) {
+              if (response.statusCode == 429) budget.throttle(response.headers['retry-after']);
+              unawaited(response.stream.listen((_) {}).cancel());
+              return (status: response.statusCode, body: null);
+            }
+            final bytes = await response.stream.toBytes();
+            final decoded = jsonDecode(
+              utf8.decode(bytes),
+              reviver: officialDefault
+                  ? null
+                  : (key, value) {
+                      if (key == 'images' && value is Map) {
+                        value.removeWhere((_, url) {
+                          final target = url is String ? Uri.tryParse(url) : null;
+                          return target == null || !allowsUri(target);
+                        });
+                      }
+                      return value;
+                    },
+            );
+            return (status: 200, body: decoded);
+          })
+          .timeout(timeout);
     } on SocketException {
       rethrow;
     } on http.ClientException {
@@ -1895,6 +2172,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       return (status: 200, body: null);
     } catch (error) {
       if (reportTransport && (error is TimeoutException || error is IOException)) rethrow;
+      if (error is TimeoutException) return (status: 0, body: BangumiFetchIssue.timeout);
       return (status: 0, body: null);
     }
   }
@@ -2441,7 +2719,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int? seasonNumber,
     Future<void>? abortTrigger,
   }) async {
-    if (subjectId <= 0) return const {};
+    if (!officialDefault || subjectId <= 0) return const {};
     final watcher = _AbortWatcher(abortTrigger);
     final base = baseUrl;
     final revision = VelaNetworkSettingsStore.instance.revision;
@@ -2665,8 +2943,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
   }
 
+  final _episodeCancels = <void Function()>{};
+
   /// Releases the client owned by this adapter (no-op for injected clients).
   void close() {
+    for (final cancel in _episodeCancels) {
+      cancel();
+    }
     for (final flight in _seriesFlights.values) {
       if (!flight.stop.isCompleted) flight.stop.complete();
     }
@@ -2805,13 +3088,72 @@ class BangumiDiscoveryStore {
   final BangumiDiscoveryCache? diskCache;
   final Map<String, Object> _cache = <String, Object>{};
 
+  int _epoch = 0;
+  String get _policy =>
+      deriveThumbnailCacheKey('episode-catalog-v1:all:${client.officialDefault}:${client.baseUrl}');
+  String _episodeKey(int id) =>
+      'episodes:${diskCache?.directory.absolute.path}:$_policy:${diskCache?.generation}:$id';
+  final _pending =
+      <
+        String,
+        ({
+          Completer<void> stop,
+          Set<Object> readers,
+          Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> result,
+        })
+      >{};
+
+  Future<BangumiDiscoverySnapshot<BangumiEpisodeCatalog>?> readCachedEpisodeCatalog(int subjectId) async {
+    final key = _episodeKey(subjectId);
+    final memory = readEpisodeCatalog(subjectId);
+    if (memory != null && !memory.isExpiredAt(_clock()) && _clock().difference(memory.fetchedAt) < ttl) {
+      return memory;
+    }
+    final epoch = _epoch;
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    final disk = await diskCache?.readEpisodes(subjectId, _policy);
+    if (epoch != _epoch ||
+        key != _episodeKey(subjectId) ||
+        revision != VelaNetworkSettingsStore.instance.revision) {
+      return null;
+    }
+    final latest = readEpisodeCatalog(subjectId);
+    if (disk == null || (latest != null && latest.fetchedAt.isAfter(disk.cachedAt))) return latest;
+    final value = BangumiDiscoverySnapshot(
+      value: disk.value,
+      fetchedAt: disk.cachedAt,
+      expiresAt: disk.expiresAt,
+    );
+    _rememberEpisodes(key, value);
+    return value;
+  }
+
+  void _rememberEpisodes(String key, BangumiDiscoverySnapshot<BangumiEpisodeCatalog> value) {
+    _cache.remove(key);
+    _cache[key] = value;
+    final keys = _cache.keys.where((k) => k.startsWith('episodes:')).toList();
+    if (keys.length > 256) _cache.remove(keys.first);
+  }
+
   void clearMemoryCache() {
+    _epoch++;
+    for (final task in _pending.values) {
+      if (!task.stop.isCompleted) task.stop.complete();
+    }
+    _pending.clear();
     _cache.clear();
     client._episodeStillsCache.clear();
   }
 
-  BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? readEpisodeCatalog(int subjectId) =>
-      _cache['episodes:$subjectId'] as BangumiDiscoverySnapshot<BangumiEpisodeCatalog>?;
+  BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? readEpisodeCatalog(int subjectId) {
+    final key = _episodeKey(subjectId);
+    final value = _cache[key] as BangumiDiscoverySnapshot<BangumiEpisodeCatalog>?;
+    if (value != null && _clock().difference(value.fetchedAt) >= const Duration(days: 30)) {
+      _cache.remove(key);
+      return null;
+    }
+    return value;
+  }
 
   BangumiDiscoverySnapshot<BangumiSubjectPage>? readCurrentSeason({
     int limit = 20,
@@ -2841,25 +3183,93 @@ class BangumiDiscoveryStore {
     int subjectId, {
     int pageSize = 100,
     int maxPages = 20,
+    int? knownCount,
     Future<void>? abortTrigger,
   }) {
-    return _refresh<BangumiEpisodeCatalog>(
-      key: 'episodes:$subjectId',
-      fetch: () async {
-        final result = await client.fetchEpisodeCatalog(
-          subjectId,
-          pageSize: pageSize,
-          maxPages: maxPages,
-          abortTrigger: abortTrigger,
-        );
-        return (
-          attemptedValue: result.isFailed ? null : result,
-          status: result.status,
-          issue: result.issue,
-          httpStatus: result.httpStatus,
-        );
-      },
+    final key = _episodeKey(subjectId);
+    final epoch = _epoch;
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    final flight = '$key:$revision:$pageSize:$maxPages:$knownCount';
+    final stop = Completer<void>();
+    bool current() =>
+        !stop.isCompleted &&
+        epoch == _epoch &&
+        key == _episodeKey(subjectId) &&
+        revision == VelaNetworkSettingsStore.instance.revision;
+    Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> run() async {
+      final previous = readEpisodeCatalog(subjectId) ?? await readCachedEpisodeCatalog(subjectId);
+      final result = current()
+          ? await client.fetchEpisodeCatalog(
+              subjectId,
+              pageSize: pageSize,
+              maxPages: maxPages,
+              knownCount: knownCount,
+              abortTrigger: stop.future,
+            )
+          : null;
+      const cancelled = BangumiDiscoveryRefresh<BangumiEpisodeCatalog>(
+        status: BangumiFetchStatus.failed,
+        issue: BangumiFetchIssue.cancelled,
+        httpStatus: null,
+        snapshot: null,
+        attemptedValue: null,
+        preservedPrevious: false,
+        stale: false,
+      );
+      if (!current() || result == null) return cancelled;
+      final now = _clock();
+      var snapshot = previous;
+      final save = result.isComplete && result.episodes.isNotEmpty;
+      if (save) {
+        snapshot = BangumiDiscoverySnapshot(value: result, fetchedAt: now, expiresAt: now.add(ttl));
+        await diskCache?.writeEpisodes(result, _policy, now, current);
+        if (!current()) return cancelled;
+        _rememberEpisodes(key, snapshot);
+      }
+      return BangumiDiscoveryRefresh(
+        status: result.status,
+        issue: result.issue,
+        httpStatus: result.httpStatus,
+        snapshot: snapshot,
+        attemptedValue: result.isFailed ? null : result,
+        preservedPrevious: !save && previous != null,
+        stale: !save && previous?.isExpiredAt(now) == true,
+      );
+    }
+
+    final task = _pending.putIfAbsent(
+      flight,
+      () => (
+        stop: stop,
+        readers: <Object>{},
+        result: run().whenComplete(() {
+          if (identical(_pending[flight]?.stop, stop)) _pending.remove(flight);
+        }),
+      ),
     );
+    final reader = Object();
+    task.readers.add(reader);
+    if (abortTrigger == null) return task.result;
+    return Future.any([
+      task.result,
+      abortTrigger.then((_) {
+        task.readers.remove(reader);
+        if (task.readers.isEmpty && identical(_pending[flight]?.stop, task.stop)) {
+          _pending.remove(flight);
+          if (!task.stop.isCompleted) task.stop.complete();
+        }
+        final prior = readEpisodeCatalog(subjectId);
+        return BangumiDiscoveryRefresh<BangumiEpisodeCatalog>(
+          status: BangumiFetchStatus.failed,
+          issue: BangumiFetchIssue.cancelled,
+          httpStatus: null,
+          snapshot: prior,
+          attemptedValue: null,
+          preservedPrevious: prior != null,
+          stale: prior?.isExpiredAt(_clock()) ?? false,
+        );
+      }),
+    ]);
   }
 
   Future<BangumiDiscoveryRefresh<BangumiSubjectPage>> refreshCurrentSeason({

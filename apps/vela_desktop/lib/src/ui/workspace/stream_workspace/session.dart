@@ -438,6 +438,9 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   WorkDetailViewModel copyWorkModel(
     WorkDetailViewModel model, {
     bool? isFavorite,
+    String? workId,
+    String? selectedChapterKey,
+    List<WorkSeasonViewData>? seasons,
     WorkSourceMode? sourceMode,
     bool? isLoading,
     String? failureMessage,
@@ -459,7 +462,7 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
         : null;
     final title = resolved == null ? model.title : subjectLabel(resolved);
     return WorkDetailViewModel(
-      workId: model.workId,
+      workId: workId ?? model.workId,
       relatedGroups: relatedGroups ?? model.relatedGroups,
       relatedLoading: relatedLoading ?? model.relatedLoading,
       relatedFailed: relatedFailed ?? model.relatedFailed,
@@ -475,9 +478,9 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
       gradientPlaceholder: model.gradientPlaceholder,
       isFavorite: isFavorite ?? model.isFavorite,
       sourceMode: sourceMode ?? model.sourceMode,
-      seasons: _applyEpisodeStills(model.seasons, episodeStills),
-      selectedSeasonKey: model.selectedSeasonKey,
-      selectedChapterKey: model.selectedChapterKey,
+      seasons: seasons ?? _applyEpisodeStills(model.seasons, episodeStills),
+      selectedSeasonKey: seasons?.firstOrNull?.seasonKey ?? model.selectedSeasonKey,
+      selectedChapterKey: selectedChapterKey ?? model.selectedChapterKey,
       initialScrollOffset: model.initialScrollOffset,
       resume: model.resume,
       isMovie: model.isMovie,

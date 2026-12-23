@@ -70,7 +70,9 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     VelaVisualTokens tokens,
   ) {
     final String text;
-    if (state.offline && state.stale) {
+    if (state.offline && state.outage?.startsWith('Bangumi') == true) {
+      text = state.stale ? '正在显示缓存内容' : '可继续搜索播放来源和本地番剧库';
+    } else if (state.offline && state.stale) {
       text = '离线中 · 显示已过期的缓存内容';
     } else if (state.offline) {
       text = '离线中 · 显示缓存内容';

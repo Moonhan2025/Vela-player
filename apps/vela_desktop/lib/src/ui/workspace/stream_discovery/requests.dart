@@ -23,6 +23,7 @@ class SectionState {
   bool loadingMore = false;
   bool stale = false;
   bool offline = false;
+  String? outage;
   bool partial = false;
   String? notice;
   bool errorIsCancelled = false;
@@ -259,6 +260,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     }
     state.abort = null;
     state.offline = result.offline;
+    state.outage = result.offline ? result.message : null;
     final more = request.page > 0;
     final hasPayload =
         result.items.isNotEmpty || result.calendarDays.isNotEmpty;

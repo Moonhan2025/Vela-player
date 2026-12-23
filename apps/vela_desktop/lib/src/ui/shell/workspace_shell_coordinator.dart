@@ -12,6 +12,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../app/appearance_store.dart';
 import '../../app/stream_discovery/history_titles.dart';
+import '../../quality/network_settings.dart';
 import '../../media/bangumi_data_fallback_client.dart';
 import '../../app/stream_session_binding.dart';
 import '../../app/vela_player_controller.dart';
@@ -1965,11 +1966,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
   }
 
-  static String _bangumiSubjectLargeCoverUrl(int subjectId) => Uri.https(
-        'api.bgm.tv',
-        '/v0/subjects/$subjectId/image',
-        const <String, String>{'type': 'large'},
-      ).toString();
+  static String _bangumiSubjectLargeCoverUrl(int subjectId) =>
+      '${VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl}/v0/subjects/$subjectId/image?type=large';
 
   static bool _isHttpCoverUrl(String? raw) {
     final trimmed = raw?.trim();
@@ -2241,9 +2239,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           recent?.bangumiCoverUrl?.trim();
       final coverUrl = (rawCoverUrl != null && rawCoverUrl.isNotEmpty)
           ? rawCoverUrl
-          : (subjectId != null && subjectId > 0
-                ? 'https://api.bgm.tv/v0/subjects/$subjectId/image?type=large'
-                : null);
+          : (subjectId != null && subjectId > 0 ? _bangumiSubjectLargeCoverUrl(subjectId) : null);
       final candidate = BangumiSubjectCandidate(
         id: subjectId ?? 0,
         name: streamWorkTitle(resolved?.name) ?? title ?? '',
@@ -3315,6 +3311,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final known = staleSeason ? null : int.tryParse(series.externalIds['bangumi'] ?? '');
     final cached = known == null || hint.bangumiId == known ? hint.coverUrl : null;
     Future<File?> fetch(String? uri, String? poster) async {
+      final settings = VelaNetworkSettingsStore.instance.value;
+      bool allowed(String raw) {
+        final url = Uri.tryParse(raw);
+        return url != null && settings.allowsBangumiUri(url);
+      }
+
+      if (uri != null && !allowed(uri)) uri = null;
+      if (poster != null && !allowed(poster)) poster = null;
       if (uri != null && LibraryCoverResolver.posterVariants(uri).length > 1) {
         final variants = LibraryCoverResolver.posterVariants(uri);
         final original = await resolver.thumbCache.lookupUsableCover(

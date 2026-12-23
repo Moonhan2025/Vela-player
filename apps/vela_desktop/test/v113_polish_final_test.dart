@@ -28,6 +28,9 @@ void main() {
     const items = '[{"id":1,"name":"Show"}]';
     final httpClient = MockClient((request) async {
       await Future<void>.delayed(const Duration(seconds: 6));
+      if (request.url.path == '/v0/episodes') {
+        return http.Response('{"total":1,"data":[{"id":1,"subject_id":12,"type":0,"sort":1,"name":"Show"}]}', 200);
+      }
       return http.Response(request.method == 'POST'
           ? '{"total":1,"data":$items}'
           : '[{"weekday":{"id":1},"items":$items}]', 200);

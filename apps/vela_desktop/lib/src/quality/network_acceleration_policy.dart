@@ -76,6 +76,10 @@ final class NetworkAccelerationPolicy {
   }
 
   String? cover(String? url) {
+    if (settings.usesCustomBangumiBaseUrl) {
+      final target = Uri.tryParse(url ?? '');
+      return target != null && settings.allowsBangumiUri(target) ? url : null;
+    }
     if (url == null) return null;
     final uri = Uri.tryParse(url);
     if (uri == null || uri.originOrEmpty != 'https://lain.bgm.tv') return url;

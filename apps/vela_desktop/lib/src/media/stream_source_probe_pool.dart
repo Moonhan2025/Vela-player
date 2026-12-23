@@ -99,8 +99,8 @@ final class StreamSourceProbePool {
     this.resolveHostForTesting,
   });
 
-  static const int defaultMaxConcurrency = 4;
-  static const Duration defaultRequestTimeout = Duration(seconds: 6);
+  static const int defaultMaxConcurrency = 6;
+  static const Duration defaultRequestTimeout = Duration(seconds: 12);
   static const int defaultMaxKeywords = StreamSearchQueryPlanner.keywordLimit;
 
   final int maxConcurrency;

@@ -15,6 +15,7 @@ import '../media/stream_source_collection/validation.dart';
 import '../quality/network_settings.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_open_budget.dart';
+import 'stream_partition_binding.dart';
 import 'stream_play_request.dart';
 import 'stream_play/probe_coordinator.dart' show StreamCatalogPreheat, catalogRuleRevision, catalogRulesRevision;
 import 'stream_next_episode_prefetcher.dart' show StreamPlayChapter;
@@ -1060,6 +1061,28 @@ final class StreamSessionBinding {
     final currentPhase = _activePlayPhase;
     if (currentPhase != null && attempt == _attemptSeq) {
       _publishPlayPhase(currentPhase.copyWith(phase: StreamPlayPhase.openingStream));
+    }
+    final number = chapter.episodeNumber;
+    if (chapter.catalogComplete &&
+        !chapter.isNonMainFeature &&
+        chapter.query.kind == StreamEpisodeKind.episode &&
+        number != null &&
+        number > 0 &&
+        chapter.query.episodeNumber == number &&
+        (chapter.seasonEpisodeNumber ?? number) == number &&
+        (chapter.absoluteEpisodeNumber ?? number) == number &&
+        chapter.query.segmentPart == StreamSegmentPart.none &&
+        chapter.query.segmentNumber == null &&
+        intent.chapters
+                .where(
+                  (c) =>
+                      c.seasonNumber == chapter.seasonNumber &&
+                      c.episodeNumber == number &&
+                      !c.isNonMainFeature,
+                )
+                .singleOrNull ==
+            chapter) {
+      StreamPartitionBinding.attachProvisional(identity, season: chapter.seasonNumber, number: number);
     }
     final queue = _buildQueue(intent, chapter, handoff.source, local);
     MultiSourcePlaybackResult result;

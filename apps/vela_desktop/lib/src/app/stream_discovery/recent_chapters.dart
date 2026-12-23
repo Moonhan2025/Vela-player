@@ -47,7 +47,10 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     ...official, ...?detail?.aliases, ...?metadata?.aliases,
     if (official.isEmpty) ...storedTitles,
   ].map(streamWorkTitle));
-  final season = (subject == null ? null : streamSubjectSeason(subject)) ??
+  final provisional = provisionalEpisode(selected.resolvedSeriesId, selected.episodeKey);
+  final season =
+      provisional?.season ??
+      (subject == null ? null : streamSubjectSeason(subject)) ??
       metadata?.season ??
       (official.isEmpty ? storedTitles.map(MediaTitleSanitizer.extractSeasonHint)
           .whereType<int>().firstOrNull : null);
@@ -78,7 +81,9 @@ List<StreamPlayChapter> buildStreamRecentChapters(
         detail?.isMovie == true && (authoritative ?? 1) == 1 ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
     final absolute = alignment.absoluteEpisodeNumbers[row?.externalId];
     final ordinal = alignment.seasonEpisodeNumbers[row?.externalId];
-    final episodeNumber = kind == StreamEpisodeKind.movie ? null : absolute ?? candidate?.episodeNumber;
+    final episodeNumber = kind == StreamEpisodeKind.movie
+        ? null
+        : absolute ?? provisional?.number ?? candidate?.episodeNumber;
     chapters.add(
       StreamPlayChapter(
         episode: episode,

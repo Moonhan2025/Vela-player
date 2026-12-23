@@ -90,6 +90,14 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       initialScrollOffset: widget.model.initialScrollOffset,
     )..addListener(_onScroll);
     _syncSelectionFromModel();
+  }
+
+  bool _visible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
     _syncPlayPhaseTimer();
   }
 
@@ -167,7 +175,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
 
   void _syncPlayPhaseTimer() {
     final phase = activePlayPhaseForWork;
-    if (phase == null) {
+    if (!_visible || phase == null) {
       _phaseTimer?.cancel();
       _phaseTimer = null;
       _phaseElapsedSeconds.value = 0;

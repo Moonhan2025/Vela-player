@@ -765,6 +765,24 @@ bool _isValidHost(String host) {
   return host.split('.').every(labelPattern.hasMatch);
 }
 
+/// Bind a rule-only series to a stable work, without persisting signed URLs.
+String streamRuleWorkId(CompiledStreamRule rule, StreamRuleSearchItem item, int? season) {
+  final stable = [
+    _stablePathFromRaw(item.id),
+    _stablePath(item.url),
+    _stablePathFromRaw(item.source),
+  ].where((s) => s.isNotEmpty && s != '/').firstOrNull;
+  final seed = [
+    rule.document.id,
+    rule.document.version,
+    stable,
+    item.name.trim(),
+    season,
+    RegExp(r'\b(?:19|20)\d{2}\b').firstMatch(item.name)?[0],
+  ];
+  return 'stream:v1:${streamIdentityDigest(seed.join('\u0000'))}';
+}
+
 String _stableWorkIdentity(StreamRuleSearchItem item) {
   final parts = <String>[
     (item.id ?? '').trim(),
@@ -1091,6 +1109,11 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final rule = binding.rule;
     const adapter = StreamRuleAdapter();
     final selected = workMatch.item;
+    final owner = request.episode.resolvedSeriesId;
+    if (owner.startsWith('stream:v1:') &&
+        owner != streamRuleWorkId(rule, selected, request.work.seasonNumber)) {
+      return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.wrongWork());
+    }
     final StreamRuleTransportRequest chapterRequest;
     try {
       chapterRequest = adapter.buildChapterRequest(

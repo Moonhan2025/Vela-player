@@ -78,8 +78,9 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                               (state.items.isNotEmpty ||
                                   state.calendarDays.isNotEmpty),
                         )
-                        ? '暂时无法连接 Bangumi，已切换到离线放送表 · bangumi-data'
-                        : '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
+                        ? '${sections.values.where((s) => s.offline).firstOrNull?.outage ?? '暂时无法连接 Bangumi'}，已切换到离线放送表 · bangumi-data'
+                        : sections.values.where((s) => s.offline).firstOrNull?.outage ??
+                              '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
                   ),
                 ),
                 TextButton(
