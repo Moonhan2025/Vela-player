@@ -154,6 +154,7 @@ function Assert-InstallTarget {
 
 function Test-ManagedAccess {
     $result = 'writable'
+    $scanIncomplete = $false
     $folders = [Collections.Generic.Stack[string]]::new()
     $folders.Push($target)
     while ($folders.Count) {
@@ -163,7 +164,7 @@ function Test-ManagedAccess {
             $entries = [IO.DirectoryInfo]::new($folder).GetFileSystemInfos()
         } catch {
             $code = $_.Exception.GetBaseException().HResult -band 0xffff
-            if ($code -eq 5) { $result = 'permissionDenied'; continue }
+            if ($code -eq 5) { $scanIncomplete = $true; continue }
             if ($code -in 32,33) { return 'fileInUse' }
             return 'unsafeTarget'
         }
@@ -218,6 +219,28 @@ function Test-ManagedAccess {
                 return 'probeFailed'
             }
         }
+    }
+    if ($scanIncomplete) {
+        # FILE_LIST_DIRECTORY can be denied while direct file access still works.
+        # A successful subset cannot authorize shutdown, even with UAC approval.
+        foreach ($name in @($application, 'uninstall.exe', 'vela_runtime.json', 'flutter_windows.dll',
+                'data\app.so', 'data\icudtl.dat', 'data\flutter_assets\NativeAssetsManifest.json',
+                'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\FontManifest.json')) {
+            $path = $target
+            try {
+                foreach ($part in $name.Split('\')) {
+                    $path = [IO.Path]::Combine($path, $part)
+                    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+                        return 'unsafeTarget'
+                    }
+                }
+                $reader = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+                $reader.Dispose()
+            } catch {
+                if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32,33) { return 'fileInUse' }
+            }
+        }
+        return 'scanIncomplete'
     }
     return $result
 }
@@ -477,7 +500,7 @@ try {
     }
 } catch {
     switch ($_.Exception.Message) {
-        { $_ -in 'permissionDenied','fileInUse','readOnlyVolume','targetMissing','targetChanged',
+        { $_ -in 'permissionDenied','fileInUse','scanIncomplete','readOnlyVolume','targetMissing','targetChanged',
             'unsafeTarget','diskFull','probeConflict','probeCleanupFailed','probeFailed',
             'uacCancelled','uacUnavailable' } { $failureCode = $_ }
         'ownerTimeout' { $failureCode = 'ownerTimeout' }

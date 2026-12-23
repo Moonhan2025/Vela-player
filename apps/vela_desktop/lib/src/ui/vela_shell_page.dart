@@ -2212,6 +2212,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       context: context,
       builder: (_) => WorkSourceProbeSheet(
         workTitle: chapter.seriesTitle,
+        target: chapter.query,
         rules: intent.rules,
         keywords: chapter.query.aliases,
         probePool: const StreamSourceProbePool(),
@@ -2254,6 +2255,7 @@ class _VelaShellPageState extends State<VelaShellPage>
               manualWorkKeyword: choice.keyword,
               manualWorkIndex: choice.workIndex,
               ruleNetworkRevision: choice.ruleNetworkRevision,
+              readEnabledRules: binding.readEnabledRules ?? intent.readEnabledRules,
               manualWorkItem: choice.item,
               recentResumeGuard: intent.recentResumeGuard,
               onVerifiedPlayback: intent.onVerifiedPlayback,

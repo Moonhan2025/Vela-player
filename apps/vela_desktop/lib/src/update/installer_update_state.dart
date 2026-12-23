@@ -11,6 +11,7 @@ import '../startup/startup_env_probe.dart';
   'tokenUnknown' => ('tokenUnknown', '无法确认当前进程权限，已停止自动更新'),
   '20' || 'permissionDenied' => ('installPermissionDenied', '当前安装目录需要管理员权限'),
   '21' || 'fileInUse' => ('installFileInUse', '程序文件被占用，请关闭相关进程后重试'),
+  'scanIncomplete' => ('installScanIncomplete', '无法完整检查程序文件占用，请检查安装目录读取权限后重试'),
   '22' || 'writeFailed' => ('installWriteFailed', '安装文件写入失败'),
   '23' || 'targetChanged' => ('installTargetChanged', '安装目录、账户或登记位置已变更'),
   'targetMissing' => ('installTargetChanged', '安装目录不存在，请重新安装'),

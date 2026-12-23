@@ -264,7 +264,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
-    final generation = ++workGeneration;
+    final generation = advanceWorkGeneration();
     selectedWorkChapterKey = null;
     cancelDirectRead();
     cancelGraph();
@@ -788,7 +788,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     armedAutoContinue = null;
     setState(() {
       clearFrameTargets();
-      workGeneration++;
+      advanceWorkGeneration();
       cancelDirectRead();
       workBuilt = false;
       activeSubject = null;
@@ -829,7 +829,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
-    final generation = ++workGeneration;
+    final generation = advanceWorkGeneration();
     cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();

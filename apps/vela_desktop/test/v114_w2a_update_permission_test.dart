@@ -114,6 +114,64 @@ VelaSelfUpdateController _controller(_Bridge bridge) {
 }
 
 void main() {
+  test('RT5-02 denied enumeration checks the manifest before shutdown', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final target = await Directory(p.join(root.path, 'app')).create();
+    final app = await File(p.join(target.path, 'vela_desktop.exe')).create();
+    await File(p.join(target.path, 'uninstall.exe')).create();
+    final assets = await Directory(p.join(target.path, 'data', 'flutter_assets')).create(recursive: true);
+    final manifest = await File(p.join(assets.path, 'NativeAssetsManifest.json')).writeAsString('{}');
+    final bridge = WindowsUpdateHandoff(
+      dataRoot: p.join(root.path, 'data'),
+      executablePath: app.path,
+      readInstallLocations: () async => [target.path],
+    );
+    final work = await (await bridge.openWorkspaceRoot()).createTemp('work-');
+    final package = await File(p.join(work.path, 'update.exe')).writeAsBytes([42]);
+    Future<WindowsUpdatePlan> prepare() => bridge.prepare(
+      mode: UpdateInstallMode.installer,
+      work: work,
+      payloadPath: package.path,
+      expectedSha256: _digest,
+    );
+    final acl = await Process.run('icacls.exe', [assets.path, '/deny', '*S-1-1-0:(RD)']);
+    expect(acl.exitCode, 0, reason: acl.stderr.toString());
+    addTearDown(() => Process.run('icacls.exe', [assets.path, '/remove:d', '*S-1-1-0']));
+    await expectLater(assets.list().toList(), throwsA(isA<FileSystemException>()));
+    expect(await manifest.readAsString(), '{}');
+    final writer = await Process.start(
+      'pwsh.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        r"$ErrorActionPreference='Stop';"
+            r"$h=[IO.File]::Open($env:TEST_FILE,'Open','Write','ReadWrite');"
+            r"[Console]::WriteLine('ready'); [void][Console]::ReadLine(); $h.Dispose()",
+      ],
+      environment: {'TEST_FILE': manifest.path},
+    );
+    try {
+      expect(
+        String.fromCharCodes(await writer.stdout.first.timeout(const Duration(seconds: 8))).trim(),
+        'ready',
+      );
+      await expectLater(
+        prepare(),
+        throwsA(isA<InstallerPreflightFailure>().having((e) => e.reason, 'reason', 'fileInUse')),
+      );
+    } finally {
+      await writer.stdin.close();
+      await writer.exitCode;
+    }
+    await expectLater(
+      prepare(),
+      throwsA(isA<InstallerPreflightFailure>().having((e) => e.reason, 'reason', 'scanIncomplete')),
+    );
+    expect(await manifest.readAsString(), '{}');
+  });
+
   for (final denied in [false, true]) {
     test(
       'RT3-02 manifest writer blocks shutdown with directory write denied=$denied',

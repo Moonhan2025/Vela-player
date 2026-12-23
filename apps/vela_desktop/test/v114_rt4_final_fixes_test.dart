@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -9,11 +10,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' show VelaDesktopApp;
 import 'package:vela_desktop/src/app/stream_play/probe_coordinator.dart'
     show catalogRuleRevision;
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
 import 'package:vela_desktop/src/media/bangumi_discovery_cache.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart'
     show StreamRuleRoute;
 import 'package:vela_desktop/src/media/stream_repository_index.dart';
@@ -21,8 +24,10 @@ import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
 import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart' show StreamRuleSnapshotSaveOutcome;
 import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace/navigation.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
@@ -31,6 +36,20 @@ import 'package:vela_desktop/src/ui/workspace/work_source_probe_sheet.dart';
 import 'stream_session_binding_test.dart' show streamFixtures;
 import 'v114_rt1b_redteam_fixes_test.dart' show temp, ep, page, root;
 import 'v114_stream_direct_episode_play_test.dart' show directProbeFixtures;
+
+Future<void> _commitNewGeneration(String path, BangumiEpisodeCatalog catalog) => Isolate.run(() async {
+  final a = BangumiDiscoveryCache(directory: Directory(path));
+  if (!await a.clear()) throw StateError('clear failed');
+  await a.writeEpisodes(catalog, 'policy', DateTime.now(), () => true);
+  if ((await a.readEpisodes(12, 'policy'))?.value.episodes.length != 200) {
+    throw StateError('missing G1');
+  }
+});
+
+Future<int?> _coldCount(String path) => Isolate.run(() async {
+  final c = BangumiDiscoveryCache(directory: Directory(path));
+  return (await c.readEpisodes(12, 'policy'))?.value.episodes.length;
+});
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -44,6 +63,120 @@ void main() {
       VelaNetworkSettingsStore.instance = old;
     });
   });
+  test('RT5-06 stale G0 Legacy cannot replace G1 after another isolate clears', () async {
+    final dir = temp();
+    final b = BangumiDiscoveryCache(directory: dir);
+    BangumiEpisodeCatalog catalog(int count) => BangumiEpisodeCatalog(
+      subjectId: 12,
+      status: BangumiFetchStatus.complete,
+      issue: null,
+      expectedTotal: count,
+      fromLegacy: count == 100,
+      episodes: [
+        for (var i = 1; i <= count; i++)
+          BangumiEpisodeEntry(
+            externalId: i,
+            type: 0,
+            rawSort: i,
+            displayNumber: '$i',
+            title: 'ep$i',
+            order: i - 1,
+          ),
+      ],
+    );
+    final legacy = catalog(100);
+    await b.writeEpisodes(legacy, 'policy', DateTime.now(), () => true);
+    expect((await b.readEpisodes(12, 'policy'))!.value.episodes, hasLength(100));
+    await _commitNewGeneration(dir.path, catalog(200));
+    final file = dir.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.json'));
+    final before = await file.readAsString();
+    await b.writeEpisodes(legacy, 'policy', DateTime.now(), () => true);
+    expect(await _coldCount(dir.path), 200);
+    expect(await file.readAsString(), before);
+    expect((await b.readEpisodes(12, 'policy'))!.value.episodes, hasLength(200));
+  });
+
+  testWidgets('RT5-R4-01 rejected navigation keeps EP02 as the source picker and retry target', (tester) async {
+    final f = streamFixtures;
+    final h = (await tester.runAsync(() => f.start()))!;
+    try {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      final rule = f.rule(name: 'locked', host: 'alpha');
+      final base = f.intent(rules: [rule]);
+      final first = StreamPlayIntent(
+        workId: base.workId,
+        chapters: base.chapters,
+        selectedEpisode: base.selectedEpisode,
+        rules: [rule],
+        autoSelectSource: false,
+        manualRuleId: rule.document.id,
+        manualWorkIndex: 0,
+        manualWorkKeyword: 'Target Work',
+      );
+      expect((await tester.runAsync(() => f.open(h, first)))!.opened, isTrue);
+      final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+      await tester.pumpWidget(VelaDesktopApp(controller: h.controller, disposeController: false));
+      await VelaNetworkSettingsStore.instance.mutate(
+        (s) => s.copyWith(streamRuleProxyMode: StreamRuleProxyMode.direct),
+      );
+      final next = first.chapters.last.episode;
+      await binding.openLogicalEpisode(next, automatic: false);
+      expect(binding.navigationResult.value?.outcome, StreamSessionOutcome.selectionRequired);
+      expect(binding.confirmedIntent?.selectedEpisode, first.selectedEpisode);
+      expect(binding.lastIntent?.selectedEpisode, next);
+      expect((await binding.retryLast()).outcome, StreamSessionOutcome.selectionRequired);
+      expect(binding.lastIntent?.selectedEpisode, next);
+      expect(h.backend.openRequests, hasLength(1));
+      expect(h.leases.released, isEmpty);
+      await tester.pump();
+      await tester.tap(find.text('确认季集 / 换源'));
+      await tester.pump();
+      final picker = tester.widget<WorkSourceProbeSheet>(find.byType(WorkSourceProbeSheet));
+      expect(picker.target?.episodeNumber, 2);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      // Drain SQLite callbacks queued in the widget zone while closing.
+      var closed = false;
+      late final Future<void> close;
+      await tester.runAsync(() async {
+        close = h.close().whenComplete(() => closed = true);
+      });
+      for (var i = 0; i < 200 && !closed; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(closed, isTrue);
+      await tester.runAsync(() => close);
+      await tester.binding.setSurfaceSize(null);
+    }
+  }, timeout: const Timeout(Duration(seconds: 15)));
+
+  test('RT5-R4-02 automatic source loses its lease on a rule-only route change', () async {
+    final f = streamFixtures;
+    final h = await f.start();
+    addTearDown(h.close);
+    final gate = Completer<LogicalEpisodeKey?>();
+    final intent = f.intent(
+      rules: [f.rule(name: 'auto', host: 'alpha')],
+      chapters: [
+        f.chapter(catalogId: 801, episodeNumber: 1, title: '第二季 第1集', resolveLocal: () => gate.future),
+      ],
+    );
+    final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+    final task = h.controller.openStreamPlay(intent);
+    await f.wait(() => h.leases.issued == 1);
+    await VelaNetworkSettingsStore.instance.mutate(
+      (s) => s.copyWith(streamRuleProxyMode: StreamRuleProxyMode.direct),
+    );
+    final stillPending = binding.hasPendingOpen;
+    gate.complete(null);
+    expect((await task).opened, isFalse);
+    expect(h.backend.openRequests, isEmpty);
+    expect(stillPending, isFalse);
+    await f.wait(() => h.leases.releaseCalls == 1);
+    expect(h.leases.released, [1]);
+  });
+
   testWidgets(
     'RT3-01 installed source mutates only its route during cold load',
     (tester) async {
@@ -239,6 +372,124 @@ void main() {
       },
     );
   }
+  for (final cold in [true, false]) {
+    test(
+      'RT5-12 reject verification with ${cold ? "replaced SQLite rule after recent resume" : "no reader"}',
+      () async {
+        final f = streamFixtures;
+        await VelaNetworkSettingsStore.instance.setProxyMode(VelaProxyMode.direct);
+        final h = await f.start();
+        addTearDown(h.close);
+        final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+        final rule = f.rule(name: 'manual', host: 'beta');
+        final first = f.rule(name: 'first', host: 'alpha');
+        final repository = StreamSourceSnapshotBinding(repositoryResolver: () async => h.repo);
+        Future<void> save(CompiledStreamRule manual) async {
+          final snapshot = StreamRuleBindingSnapshot(
+            rules: [
+              for (final r in [first, manual])
+                StreamRuleStoredRule(document: r.document, enabled: true, compiled: r),
+            ],
+          );
+          // Recent playback may commit its verified timestamp during the edit.
+          for (var attempt = 0; attempt < 3; attempt++) {
+            final preview = await repository.preview((a) => a.copyWith(ruleBinding: snapshot));
+            final saved = await repository.confirm(preview!);
+            if (saved.outcome == StreamRuleSnapshotSaveOutcome.added) return;
+            expect(saved.outcome, StreamRuleSnapshotSaveOutcome.conflict);
+          }
+          fail('Could not commit the fixture rules');
+        }
+
+        if (cold) {
+          await save(rule);
+          final key = f.intent(rules: [first]).selectedEpisode;
+          final entry = RecentWatchEntry(
+            locator: encodeStreamRecentLocator(key),
+            displayTitle: 'Target Work 第二季 第1集',
+            episodeKey: key.episodeKey,
+            duration: const Duration(minutes: 24),
+            lastPosition: Duration.zero,
+            lastOpenedAt: DateTime.now(),
+            bangumiSubjectId: 8,
+            seriesKey: key.resolvedSeriesId,
+            episodeNumber: 1,
+            bangumiChineseTitle: 'Target Work 第二季',
+          );
+          await h.controller.historyStore.upsert(entry);
+          final opening = h.controller.openRecentEntry(entry);
+          await f.wait(() => h.backend.openRequests.isNotEmpty);
+          h.backend.emitState(f.video(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+          await opening;
+          expect(binding.confirmedIntent?.selectedEpisode, key);
+        } else {
+          binding.readEnabledRules = null;
+        }
+        const channel = MethodChannel('vela/webview_sniffer');
+        final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        var verified = false;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'capturePage' || call.arguments['mode'] != 'manual_verify') {
+            return {'errorCode': 'navigation_failed'};
+          }
+          verified = true;
+          h.server.playPageOverride = null;
+          return {
+            'status': 'verified',
+            'userAgent': 'fixture-browser',
+            'cookies': [
+              {
+                'name': 'session',
+                'value': 'pass',
+                'domain': rule.baseUri!.host,
+                'path': '/',
+                'secure': true,
+                'httpOnly': true,
+              },
+            ],
+          };
+        });
+        h.server.playPageOverride = '<form id="challenge-form">Verify you are human</form>';
+        final base = binding.confirmedIntent ?? f.intent(rules: [rule]);
+        final task = binding.navigate(
+          StreamPlayIntent(
+            workId: base.workId,
+            chapters: base.chapters,
+            selectedEpisode: base.selectedEpisode,
+            rules: base.rules,
+            manualRuleId: rule.document.id,
+          ),
+        );
+        await f.wait(() => binding.challenge.value != null);
+        if (cold) {
+          final d = rule.document;
+          await save(
+            streamRuleCompiler
+                .compile(
+                  StreamRuleDocument(
+                    id: d.id,
+                    version: d.version,
+                    name: d.name,
+                    enabled: true,
+                    baseUrl: d.baseUrl,
+                    payload: {...d.payload, 'userAgent': 'replacement'},
+                  ),
+                )
+                .compiled!,
+          );
+        }
+        final before = h.server.requests.length;
+        await binding.openWebViewChallengeWindow();
+        final result = await task;
+        expect(verified, isTrue);
+        expect(h.server.requests, hasLength(before));
+        expect(h.backend.openRequests, hasLength(cold ? 1 : 0));
+        expect(result.message, contains('重新选择'));
+        if (cold) expect(binding.readEnabledRules, isNotNull);
+      },
+    );
+  }
   for (final disabled in [false, true]) {
     test(
       'RT3-05 manual verification rejects ${disabled ? "disabled rule" : "same-version replacement"}',
@@ -357,6 +608,8 @@ void main() {
     expect(store.readEpisodeCatalog(12), isNull);
   });
   for (final scenario in [
+    'RT3-04 RT5-08 back',
+    'RT3-04 RT5-08 switch',
     'RT3-04 pending session',
     'RT3-06 route',
     'RT3-06 policy',
@@ -471,6 +724,55 @@ void main() {
         );
         await settle();
         expect(opened, hasLength(1));
+        if (scenario.contains('RT5-08')) {
+          await tester.runAsync(() async {
+            final f = streamFixtures;
+            final h = await f.start();
+            try {
+              final gate = Completer<LogicalEpisodeKey?>();
+              final original = opened.single;
+              final row = original.chapters.first;
+              final intent = StreamPlayIntent(
+                detailScope: original.detailScope,
+                workId: original.workId,
+                selectedEpisode: row.episode,
+                chapters: [
+                  StreamPlayChapter(
+                    episode: row.episode,
+                    displayTitle: row.displayTitle,
+                    seriesTitle: row.seriesTitle,
+                    query: row.query,
+                    resolveLocalEpisode: () => gate.future,
+                  ),
+                ],
+                rules: original.rules,
+              );
+              h.server
+                ..searchTitle = 'Test Show'
+                ..episodeName = '第1集';
+              final task = h.controller.openStreamPlay(intent);
+              await f.wait(() => h.leases.issued == 1);
+              expect(h.backend.openRequests, isEmpty);
+              if (scenario.endsWith('back')) {
+                state.backFromWork();
+              } else {
+                controller.openSubject(const BangumiSubjectCandidate(id: 13, name: 'Other', nameCn: ''));
+              }
+              final pending = h.controller.streamPlaybackSession.streamSessionBinding.hasPendingOpen;
+              gate.complete(null);
+              expect((await task).opened, isFalse);
+              expect(h.backend.openRequests, isEmpty);
+              expect(pending, isFalse);
+              await f.wait(() => h.leases.releaseCalls == 1);
+              expect(h.leases.released, [1]);
+            } finally {
+              await h.close();
+            }
+          });
+          await settle();
+          await tester.pumpWidget(const SizedBox());
+          return;
+        }
         await tester.runAsync(() async {
           final h = await streamFixtures.start();
           try {

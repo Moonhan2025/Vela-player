@@ -280,23 +280,42 @@ final class BangumiDiscoveryCache {
 
   int get _stamp => _stamps.putIfAbsent(_scope, () {
     try {
+      return _diskStamp() ?? -1;
+    } on FileSystemException {
+      return -1;
+    }
+  });
+
+  int? _diskStamp() {
+    try {
       final stamp = int.parse(_marker.readAsStringSync());
       if (stamp > 0) return stamp;
     } on PathNotFoundException {
       return 0;
     } on FormatException {
       // Never select generation zero after corruption.
-    } on FileSystemException {
-      // Treat an unreadable marker as invalid too.
     }
-    final fresh = _nextStamp();
-    try {
+    return null;
+  }
+
+  // Only repair a corrupt marker while holding the same lock as clear().
+  // A different valid stamp invalidates all outstanding work in this isolate.
+  bool _checkStamp(int captured) {
+    final disk = _diskStamp();
+    if (disk == null) {
+      if (captured != -1) return false;
+      final fresh = _nextStamp();
       _replaceMarker(fresh);
-    } on FileSystemException {
-      // Keep the new generation in memory even on a read-only volume.
+      _stamps[_scope] = fresh;
+      return true;
     }
-    return fresh;
-  });
+    if (disk == captured) return true;
+    _stamps[_scope] = disk;
+    _generations[_scope] = generation + 1;
+    _syncMemory();
+    _changes.value++;
+    return false;
+  }
   int clearFailures = 0;
   (int, String)? _memoryEpoch;
   void _syncMemory([String? policy]) {
@@ -330,12 +349,15 @@ final class BangumiDiscoveryCache {
 
   Future<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?> readEpisodes(int id, String policy) async {
     final epoch = generation;
+    // Capture even a cold miss before the caller starts its network request.
+    final stamp = _stamp;
+    if (stamp < 0) return null;
     try {
       final file = _episodeFile(id, policy);
       if (!await file.exists() || await file.length() > _episodeLimit) return null;
       final data = jsonDecode(await file.readAsString()) as Map;
       if (epoch != generation ||
-          (data['generation'] ?? 0) != _stamp ||
+          (data['generation'] ?? 0) != stamp ||
           data['schema'] != 'episode-catalog-v1' ||
           data['subjectId'] != id ||
           data['sourcePolicyHash'] != policy) {
@@ -396,7 +418,7 @@ final class BangumiDiscoveryCache {
 
   // Keep the lock name stable across renames and cache clears. Removing it
   // while a waiter holds an open handle can create two independent locks.
-  Future<RandomAccessFile?> _lockEpisodes(File file) async {
+  Future<RandomAccessFile?> _lockCache(File file) async {
     final locks = await Directory(p.join(directory.path, '.locks')).create(recursive: true);
     final handle = await File(p.join(locks.path, '${p.basename(file.path)}.lock'))
         .open(mode: FileMode.append);
@@ -435,15 +457,22 @@ final class BangumiDiscoveryCache {
         rows.map((r) => r.externalId).toSet().length != rows.length) {
       return Future.value();
     }
+    final captured = _stamp;
     return _enqueue<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?>(() async {
       if (!current() || epoch != generation) return null;
+      // A write started during a local clear is queued behind its marker.
+      final expected = captured < 0 ? _stamp : captured;
       final file = _episodeFile(id, policy);
       final temp = File('${file.path}.$pid.${_tempSeq++}.tmp');
       RandomAccessFile? lock;
+      RandomAccessFile? generationLock;
       try {
-        lock = await _lockEpisodes(file);
+        lock = await _lockCache(file);
         if (lock == null || !current() || epoch != generation) return null;
+        generationLock = await _lockCache(_marker);
+        if (generationLock == null || !current() || epoch != generation || !_checkStamp(expected)) return null;
         final committed = await readEpisodes(id, policy);
+        if (!current() || epoch != generation) return null;
         if (committed != null && catalog.weakerThan(committed.value)) {
           return committed;
         }
@@ -500,7 +529,11 @@ final class BangumiDiscoveryCache {
         // Disk cache is optional.
       } finally {
         // Closing releases the OS lock even on failed writes.
-        await lock?.close();
+        try {
+          await generationLock?.close();
+        } finally {
+          await lock?.close();
+        }
         try {
           if (await temp.exists()) await temp.delete();
         } on FileSystemException {
@@ -513,30 +546,42 @@ final class BangumiDiscoveryCache {
 
   Future<bool> clear() {
     final scope = _scope;
-    final stamp = _nextStamp();
-    _generations[scope] = generation + 1;
-    _stamps[scope] = stamp;
+    final epoch = _generations[scope] = generation + 1;
+    // Block reads immediately, including while we wait for a remote writer.
+    _stamps[scope] = -1;
     _syncMemory();
     final result = _enqueue<bool>(() async {
       clearFailures = 0;
-      try {
-        await directory.create(recursive: true);
-        _replaceMarker(stamp);
-      } on FileSystemException {
+      final lock = await _lockCache(_marker);
+      if (lock == null) {
         clearFailures++;
+        return false;
       }
-      // A failed marker makes physical deletion especially important.
       try {
-        await for (final entity in directory.list(followLinks: false)) {
-          if (entity is! File || entity.path == _marker.path) continue;
-          try {
-            await entity.delete();
-          } on FileSystemException {
-            clearFailures++;
-          }
+        try {
+          final previous = _diskStamp() ?? 0;
+          final next = _nextStamp();
+          final stamp = next > previous ? next : previous + 1;
+          _replaceMarker(stamp);
+          if (epoch == generation) _stamps[scope] = stamp;
+        } on FileSystemException {
+          clearFailures++;
         }
-      } on FileSystemException {
-        clearFailures++;
+        // A failed marker makes physical deletion especially important.
+        try {
+          await for (final entity in directory.list(followLinks: false)) {
+            if (entity is! File || entity.path == _marker.path) continue;
+            try {
+              await entity.delete();
+            } on FileSystemException {
+              clearFailures++;
+            }
+          }
+        } on FileSystemException {
+          clearFailures++;
+        }
+      } finally {
+        await lock.close();
       }
       return clearFailures == 0;
     }, () {
@@ -563,7 +608,7 @@ final class BangumiDiscoveryCache {
       final text = await file.readAsString();
       final decoded = jsonDecode(text);
       if (decoded is! Map<Object?, Object?>) return null;
-      if (epoch != generation || (decoded['generation'] ?? 0) != _stamp) return null;
+      if (epoch != generation || _stamp < 0 || (decoded['generation'] ?? 0) != _stamp) return null;
       if (decoded['sourcePolicyHash'] != expected ||
           active != sourcePolicyHash()) {
         return null;
@@ -595,27 +640,35 @@ final class BangumiDiscoveryCache {
   ) {
     final epoch = generation;
     final revision = VelaNetworkSettingsStore.instance.bangumiScopeRevision;
+    final captured = _stamp;
     return _enqueue<void>(() async {
       if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) return;
-      await directory.create(recursive: true);
-      final now = _clock();
-      final doc = <String, Object?>{
-        'generation': _stamp,
-        'version': _schemaVersion,
-        'sourcePolicyHash': policy,
-        'key': key,
-        'cachedAtEpochMs': now.millisecondsSinceEpoch,
-        'expiresAtEpochMs': now.add(ttl).millisecondsSinceEpoch,
-        'payload': payload,
-      };
-      final target = _fileForKey(key);
-      final temp = File('${target.path}.tmp.${++_tempSeq}');
-      await temp.writeAsString(jsonEncode(doc), flush: true);
-      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) {
-        await temp.delete();
-        return;
+      final expected = captured < 0 ? _stamp : captured;
+      final lock = await _lockCache(_marker);
+      if (lock == null) return;
+      try {
+        if (epoch != generation || !_checkStamp(expected)) return;
+        final now = _clock();
+        final doc = <String, Object?>{
+          'generation': _stamp,
+          'version': _schemaVersion,
+          'sourcePolicyHash': policy,
+          'key': key,
+          'cachedAtEpochMs': now.millisecondsSinceEpoch,
+          'expiresAtEpochMs': now.add(ttl).millisecondsSinceEpoch,
+          'payload': payload,
+        };
+        final target = _fileForKey(key);
+        final temp = File('${target.path}.tmp.$pid.${++_tempSeq}');
+        await temp.writeAsString(jsonEncode(doc), flush: true);
+        if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) {
+          await temp.delete();
+          return;
+        }
+        temp.renameSync(target.path);
+      } finally {
+        await lock.close();
       }
-      temp.renameSync(target.path);
     }, () {});
   }
 

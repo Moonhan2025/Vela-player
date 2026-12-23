@@ -90,8 +90,19 @@ abstract class StreamPlaybackState extends StreamSessionState {
   final _lastRoad = <(String, String), int>{};
 
   StreamRequestCancellation? _directRead;
+  // Notify only the pending handoffs that subscribed to this workspace.
+  final _workChanges = ValueNotifier<int>(0);
+
+  int advanceWorkGeneration() {
+    final next = ++workGeneration;
+    _workChanges.value = next;
+    return next;
+  }
+
   @override
   void dispose() {
+    advanceWorkGeneration();
+    _workChanges.dispose();
     cancelDirectRead();
     super.dispose();
   }
@@ -405,13 +416,14 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     final origin = store;
     final scope = origin.scope;
+    final originWorkGeneration = workGeneration;
     final detailScope = (
       scope: scope,
       changes: Listenable.merge([
-        origin.memoryChanges, BangumiDiscoveryCache.changes,
+        _workChanges, origin.memoryChanges, BangumiDiscoveryCache.changes,
         VelaNetworkSettingsStore.instance.bangumiChanges,
       ]),
-      isScopeStillValid: () => origin.scope == scope,
+      isScopeStillValid: () => mounted && workGeneration == originWorkGeneration && origin.scope == scope,
     );
     final attempt = ++_playAttempt;
     final revision = VelaNetworkSettingsStore.instance.revision;

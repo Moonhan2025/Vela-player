@@ -42,6 +42,7 @@ final class StreamSessionBinding {
     required void Function(String message) onFeedback,
     this.prefetcher,
     this.preferredRuleForWork,
+    this.readEnabledRules,
     this.skipNonMainFeatureOnAutoNext,
     this._lookupLocalEpisode,
     this._discardDanmakuPreload,
@@ -156,13 +157,17 @@ final class StreamSessionBinding {
   _PendingStreamHandoff? _terminatingHandoff;
   _ActiveStreamPlayback? _activePlayback;
   StreamPlayIntent? _lastIntent;
-  StreamPlayIntent? _contextIntent;
+  StreamPlayIntent? _lastConfirmedIntent;
+  StreamPlayIntent? _recoveryIntent;
   int? _localAttempt;
   String? _currentRuleId;
   final navigationResult = ValueNotifier<StreamSessionResult?>(null);
   final challenge = ValueNotifier<WebViewChallengeEvent?>(null);
 
-  void dismissNavigationResult() => navigationResult.value = null;
+  void dismissNavigationResult() {
+    _recoveryIntent = null;
+    navigationResult.value = null;
+  }
 
   void _notifyChallenge(WebViewChallengeEvent? event) {
     if (!_disposed) challenge.value = event;
@@ -177,8 +182,8 @@ final class StreamSessionBinding {
   static const int _maxStartupDiagnosticEntries = 20;
   final List<StreamStartupTimingRecord> _startupDiagnostics = <StreamStartupTimingRecord>[];
 
-  StreamPlayIntent? get lastIntent => _lastIntent;
-  StreamPlayIntent? get confirmedIntent => _contextIntent;
+  StreamPlayIntent? get lastIntent => _recoveryIntent ?? _lastIntent;
+  StreamPlayIntent? get confirmedIntent => _lastConfirmedIntent;
   bool get hasPendingOpen => _pendingHandoff != null || _opening;
   bool get hasActivePlayback => _activePlayback != null;
   int get attempt => _attemptSeq;
@@ -233,10 +238,9 @@ final class StreamSessionBinding {
       final verified = await pending.done.future.timeout(_webViewTimeout, onTimeout: () => false);
       if (!verified || _disposed || attempt != _attemptSeq || !route.current) return false;
       final read = readEnabledRules ?? _lastIntent?.readEnabledRules;
-      if (read == null) return true;
       List<CompiledStreamRule>? latest;
       try {
-        latest = await read().timeout(const Duration(seconds: 1));
+        if (read != null) latest = await read().timeout(const Duration(seconds: 1));
       } catch (_) {
         // An unreadable snapshot cannot authorize retrying the old rule.
       }
@@ -346,29 +350,41 @@ final class StreamSessionBinding {
   Future<StreamSessionResult>? _settling;
   int _navigationSeq = 0;
 
-  bool _validIntent(StreamPlayIntent intent) =>
+  bool _tryLocalFirst(StreamPlayIntent intent, bool navigating) =>
+      intent.sourceMode == StreamSourceMode.localOnly ||
+      (intent.sourceMode == StreamSourceMode.localFirst &&
+          (intent.initialLocalTarget != null || (navigating && intent.manualRuleId == null)));
+
+  bool _validIntent(StreamPlayIntent intent, {bool online = true}) =>
       (intent.detailScope?.isScopeStillValid() ?? true) &&
-      (intent.manualWorkItem == null && intent.manualWorkIndex == null ||
-          intent.ruleNetworkRevision == _network.ruleNetworkRevision);
+      (!online || intent.ruleNetworkRevision == _network.ruleNetworkRevision);
 
   Future<StreamSessionResult> _play(StreamPlayIntent intent, {bool navigating = false}) {
-    if (!_validIntent(intent)) {
-      return Future.value(const StreamSessionResult(
+    var online = !_tryLocalFirst(intent, navigating);
+    if (!_validIntent(intent, online: online)) {
+      final result = StreamSessionResult(
         outcome: StreamSessionOutcome.selectionRequired, message: '播放来源已更改，请重新选择',
-      ));
+      );
+      // Rejection starts no attempt. Publish the target synchronously so a
+      // later attempt cannot inherit this failure when the Future completes.
+      if (navigating && !_disposed) {
+        _recoveryIntent = intent;
+        navigationResult.value = result;
+      }
+      return Future.value(result);
     }
     final attempt = _attemptSeq + 1;
     final changes = Listenable.merge([
       intent.detailScope?.changes,
-      if (intent.manualWorkItem != null || intent.manualWorkIndex != null) _network.revisionChanges,
+      if (intent.sourceMode != StreamSourceMode.localOnly) _network.revisionChanges,
     ]);
     void invalidate() {
-      if (_disposed || attempt != _attemptSeq || !_opening || _validIntent(intent)) return;
+      if (_disposed || attempt != _attemptSeq || !_opening || _validIntent(intent, online: online)) return;
       if (_activePlayback?.attempt == attempt && _activePlayback!.confirmed) return;
       cancelPending();
     }
     changes.addListener(invalidate);
-    final operation = _runPlay(intent, navigating: navigating);
+    final operation = _runPlay(intent, navigating: navigating, onOnline: () => online = true);
     _settling = operation;
     return operation.whenComplete(() {
       changes.removeListener(invalidate);
@@ -376,13 +392,18 @@ final class StreamSessionBinding {
     });
   }
 
-  Future<StreamSessionResult> _runPlay(StreamPlayIntent intent, {required bool navigating}) async {
+  Future<StreamSessionResult> _runPlay(
+    StreamPlayIntent intent, {
+    required bool navigating,
+    required VoidCallback onOnline,
+  }) async {
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
     // Revoke the outgoing request before waiting for its lease. Another tap
     // during release owns the newer attempt even if this await finishes last.
     final attempt = _advanceAttempt();
+    _recoveryIntent = null;
     navigationResult.value = null;
     if (_opening || _pendingHandoff != null) {
       _lifecycle?.cancel();
@@ -444,9 +465,7 @@ final class StreamSessionBinding {
 
     final projection = projectLocal();
     final chapterCount = _mainCount(intent);
-    if (intent.sourceMode == StreamSourceMode.localOnly ||
-        (intent.initialLocalTarget != null && intent.sourceMode == StreamSourceMode.localFirst) ||
-        (navigating && intent.sourceMode == StreamSourceMode.localFirst && intent.manualRuleId == null)) {
+    if (_tryLocalFirst(intent, navigating)) {
       final local = await projection;
       if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
       if (local != null) {
@@ -473,7 +492,7 @@ final class StreamSessionBinding {
           _clearPlayPhase();
           if (!opened!.succeeded) return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled);
           if (!navigating) _currentRuleId = null;
-          _contextIntent = intent;
+          _lastConfirmedIntent = intent;
           return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: opened.activeSource);
         }
       }
@@ -484,6 +503,14 @@ final class StreamSessionBinding {
       }
     }
     _roads.clear();
+    onOnline();
+    if (!_validIntent(intent)) {
+      _opening = false;
+      _clearPlayPhase();
+      return const StreamSessionResult(
+        outcome: StreamSessionOutcome.selectionRequired, message: '播放来源已更改，请重新选择',
+      );
+    }
     final read = readEnabledRules ?? intent.readEnabledRules;
     if (navigating && read != null) {
       try {
@@ -717,7 +744,7 @@ final class StreamSessionBinding {
         stats: result.stats,
       );
     }
-    _contextIntent = intent;
+    _lastConfirmedIntent = intent;
     _currentRuleId = _ruleForSource(rules, result.openedSource!)?.document.id;
     return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: result.openedSource, stats: result.stats);
   }
@@ -750,7 +777,7 @@ final class StreamSessionBinding {
   }
 
   Future<StreamSessionResult> retryLast() {
-    final intent = _lastIntent;
+    final intent = lastIntent;
     if (intent == null) {
       return Future<StreamSessionResult>.value(
         const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '没有可重试的在线播放'),
@@ -803,7 +830,8 @@ final class StreamSessionBinding {
       _opening = false;
       _lastFeedbackPhase = null;
       _clearPlayPhase();
-      _contextIntent = null;
+      _lastConfirmedIntent = null;
+      _recoveryIntent = null;
     }
   }
 
@@ -938,7 +966,8 @@ final class StreamSessionBinding {
     if (clearContext) {
       navigationResult.value = null;
       _currentRuleId = null;
-      _contextIntent = null;
+      _lastConfirmedIntent = null;
+      _recoveryIntent = null;
       _lastIntent = null;
     }
   }
@@ -953,7 +982,7 @@ final class StreamSessionBinding {
       await settling;
       if (_disposed || _attemptSeq != active.attempt || navigation != _navigationSeq) return true;
     }
-    final context = _contextIntent;
+    final context = _lastConfirmedIntent;
     if (_disposed || context == null) return false;
     final chapter = _chapterFor(context, episode);
     if (chapter == null) return false;
@@ -978,7 +1007,7 @@ final class StreamSessionBinding {
       manualWorkKeyword: keepWork ? context.manualWorkKeyword : null,
       manualWorkIndex: keepWork ? context.manualWorkIndex : null,
       readEnabledRules: context.readEnabledRules,
-      ruleNetworkRevision: context.ruleNetworkRevision,
+      ruleNetworkRevision: keepWork ? context.ruleNetworkRevision : null,
       manualWorkItem: keepWork ? context.manualWorkItem : null,
       explicitNearbyAttempt: false,
       automatic: automatic,
@@ -995,15 +1024,16 @@ final class StreamSessionBinding {
   // outcome separately so HUD, drawer and EOF all observe the same result.
   Future<StreamSessionResult> navigate(StreamPlayIntent intent) async {
     final expected = _attemptSeq + 1;
-    final result = await _play(intent, navigating: true);
+    final operation = _play(intent, navigating: true);
+    if (_attemptSeq < expected) return operation;
+    final result = await operation;
     if (_disposed) return result;
     if (_cancelledAttempt == expected && _attemptSeq == expected + 1) {
       const cancelled = StreamSessionResult(outcome: StreamSessionOutcome.cancelled);
       navigationResult.value = cancelled;
       return cancelled;
     }
-    if ((_attemptSeq == expected || (_attemptSeq == expected - 1 && !_validIntent(intent))) &&
-        result.outcome != StreamSessionOutcome.superseded) {
+    if (_attemptSeq == expected && result.outcome != StreamSessionOutcome.superseded) {
       navigationResult.value = result;
     }
     return result;
@@ -1041,7 +1071,8 @@ final class StreamSessionBinding {
       active.invalidated = true;
       unawaited(active.releaseOnce());
     }
-    _contextIntent = null;
+    _lastConfirmedIntent = null;
+    _recoveryIntent = null;
     _lastIntent = null;
     _opening = false;
     _lastFeedbackPhase = null;

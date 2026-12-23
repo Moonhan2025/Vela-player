@@ -370,6 +370,27 @@ class PlaybackSession {
     _streamWebViewChallenge = ValueNotifier<WebViewChallengeEvent?>(null);
     _streamPlayPhase = ValueNotifier<StreamPlayPhaseState?>(null);
     streamSessionBinding = StreamSessionBinding(
+      readEnabledRules: () async {
+        final repo = await _resolveStreamRecentRepository();
+        if (repo == null) return null;
+        final latest = await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
+        if (latest == null) {
+          // Only injected Flutter fixtures can supply rules without a saved workspace.
+          if (kDebugMode && Platform.environment.containsKey('FLUTTER_TEST') &&
+              streamHttpClient != null && streamLeaseFactory != null) {
+            final intent = streamSessionBinding.lastIntent;
+            final read = intent?.readEnabledRules;
+            if (read != null) return read();
+            return intent?.rules;
+          }
+          return null;
+        }
+        return [
+          for (final source in StreamRuleBindingSnapshot.parseMap(latest.rules).enabledSources)
+            if (source.compiled.compatible && (source.compiled.playReady || source.compiled.requiresWebview))
+              source.compiled,
+        ];
+      },
       preferredRuleForWork: (id) async {
         final repo = await _resolveStreamRecentRepository();
         final snapshot = await repo?.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
