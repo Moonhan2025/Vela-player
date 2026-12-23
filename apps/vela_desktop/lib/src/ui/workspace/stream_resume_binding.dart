@@ -347,11 +347,12 @@ final class StreamResumeBinding {
     if (id != null && progressByEpisode.isNotEmpty) {
       final counts = <(int?, int?), int>{};
       for (final c in chapters.where((c) => c.kind == WorkChapterKind.main)) {
-        final key = (c.seasonNumber, c.episodeNumber);
+        final key = (c.seasonNumber, c.seasonEpisodeNumber ?? c.episodeNumber);
         counts[key] = (counts[key] ?? 0) + 1;
       }
       for (final c in chapters) {
-        final n = c.episodeNumber;
+        final n = provisionalResumeNumber(
+          c.seasonNumber, c.episodeNumber, c.absoluteEpisodeNumber, c.seasonEpisodeNumber);
         final key = (trimmedWorkId, c.chapterKey);
         if (!c.catalogComplete ||
             c.kind != WorkChapterKind.main ||
@@ -359,8 +360,6 @@ final class StreamResumeBinding {
             n == null ||
             n <= 0 ||
             counts[(c.seasonNumber, n)] != 1 ||
-            (c.absoluteEpisodeNumber ?? n) != n ||
-            (c.seasonEpisodeNumber ?? n) != n ||
             progressByEpisode.containsKey(key)) {
           continue;
         }
@@ -370,7 +369,11 @@ final class StreamResumeBinding {
               (r) =>
                   r.continuable &&
                   r.partKey == 'part:null' &&
-                  r.sourceEndpointId?.startsWith('stream-rule:') == true,
+                  r.sourceEndpointId?.startsWith('stream-rule:') == true &&
+                  c.sources.any((s) {
+                    final source = decodeStreamRuleSourceId(s.sourceId);
+                    return source != null && r.sourceEndpointId == 'stream-rule:${source.ruleId}';
+                  }),
             )
             .singleOrNull;
         if (prior != null) progressByEpisode[key] = [prior];
@@ -419,13 +422,18 @@ final class StreamResumeBinding {
     }
 
     final preferred = chosen.preferred!;
+    // A provisional projection is a display hint only. Never pass its
+    // milliseconds as an explicit seek before the handoff checks the partition.
+    final chosenKey = chosen.projectedChapter.chapterKey;
+    final alias = progressByEpisode[(trimmedWorkId, chosenKey)]
+        ?.any((row) => row.chapterKey != chosenKey) == true;
     final ready = chosen.state == StreamResumeState.ready;
     final resume = ready
         ? WorkResumeViewData(
             chapterKey: chosen.projectedChapter.chapterKey,
             positionMs: preferred.positionMs,
             durationMs: preferred.durationMs > 0 ? preferred.durationMs : null,
-            knownCut: true,
+            knownCut: !alias,
           )
         : WorkResumeViewData(
             chapterKey: chosen.projectedChapter.chapterKey,

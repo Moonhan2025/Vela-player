@@ -2237,9 +2237,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final rawCoverUrl =
           resolved?.coverUrl?.trim() ??
           recent?.bangumiCoverUrl?.trim();
-      final coverUrl = (rawCoverUrl != null && rawCoverUrl.isNotEmpty)
+      final coverUrl = VelaNetworkSettingsStore.instance.allowedCover((rawCoverUrl != null && rawCoverUrl.isNotEmpty)
           ? rawCoverUrl
-          : (subjectId != null && subjectId > 0 ? _bangumiSubjectLargeCoverUrl(subjectId) : null);
+          : (subjectId != null && subjectId > 0 ? _bangumiSubjectLargeCoverUrl(subjectId) : null));
       final candidate = BangumiSubjectCandidate(
         id: subjectId ?? 0,
         name: streamWorkTitle(resolved?.name) ?? title ?? '',

@@ -93,6 +93,20 @@ abstract class StreamPlaybackState extends StreamSessionState {
     super.dispose();
   }
 
+  @override
+  void onSourceModeChanged() => cancelDirectRead();
+
+  bool get onlineAllowed => workModel?.sourceMode != WorkSourceMode.localOnly;
+
+  void rejectStaleChoice() {
+    if (mounted) setState(() => notice = '播放来源规则已更改，请重新选择');
+  }
+
+  Future<bool> choiceCurrent(WorkSourceProbePlaySelection choice) async {
+    final snapshot = StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
+    return playableRulesFromSnapshot(snapshot).any(choice.matches);
+  }
+
   void cancelDirectRead() {
     _directRead?.cancel();
     _directRead = null;
@@ -106,6 +120,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     WorkSourceProbePlaySelection? choice, [
     StreamRequestCancellation? cancellation,
   ]) async {
+    if (!onlineAllowed || choice != null && !choice.matches(rule)) return [];
+    final intent = playAttempt;
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
     var roads = <StreamRuleChapterRoad>[];
     final input = StreamEpisodeProbeInput(
@@ -131,7 +147,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final timer = Timer(pool.requestTimeout * 2, cancel.cancel);
     try {
       final result = await discoverCatalog(StreamEpisodeProbe(input, null), rule, cancel, catalogFor(input));
-      return cancel.isCancelled ? [] : result.match?.chapterRoads ?? roads;
+      return !onlineAllowed || intent != playAttempt || cancel.isCancelled ? [] : result.match?.chapterRoads ?? roads;
     } catch (_) {
       return [];
     } finally {
@@ -149,7 +165,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     int? target,
   }) async {
     final rule = rules.where((r) => r.document.id == choice.ruleId).firstOrNull;
-    if (rule == null) return [];
+    if (!onlineAllowed || rule == null || !choice.matches(rule)) return [];
     final season = streamSubjectSeason(subject, activeSubjectDetail);
     final id = subject.id > 0 ? 'bangumi:${subject.id}' : streamRuleWorkId(rule, choice.item, season);
     final selectedSeason = streamNamedSeason([choice.item.name]);
@@ -165,7 +181,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     );
     final roads = await _roads(
       rule,
-      LogicalEpisodeKey(id, provisionalEpisodeKey(id, season, target ?? 1)),
+      LogicalEpisodeKey(id, provisionalEpisodeKey(id, season, single ? 1 : target ?? 1, movie: single)),
       query,
       choice,
       cancellation,
@@ -216,9 +232,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
     return [
       for (final n in ordered)
         WorkChapterViewData(
-          chapterKey: subject.id <= 0 && choice.openDetail
+          chapterKey: !single && subject.id <= 0 && choice.openDetail
               ? widget.fallbackDetailEpisodeKey?.call(id, season, n) ?? 'ep$n'
-              : provisionalEpisodeKey(id, season, n),
+              : provisionalEpisodeKey(id, season, n, movie: single),
           title: single ? '正片' : '第 ${n.toString().padLeft(2, '0')} 集',
           episodeNumber: single ? null : n,
           seasonNumber: season,
@@ -243,7 +259,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final model = workModel;
     final subject = activeSubject;
     final source = decodeStreamRuleSourceId(sourceId);
-    if (model == null || subject == null || source == null) return [];
+    if (!onlineAllowed || model == null || subject == null || source == null) return [];
+    final attempt = playAttempt;
     final rules = playableRulesFromSnapshot(
       StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
     );
@@ -254,7 +271,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
               r.document.version == source.version,
         )
         .firstOrNull;
-    if (rule == null || !mounted || model.generation != workGeneration) {
+    if (rule == null || !mounted || !onlineAllowed || attempt != playAttempt || model.generation != workGeneration) {
       return [];
     }
     final chapter = _buildPlayChapters(
@@ -265,6 +282,10 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final choice =
         _confirmed[model.workId] ??
         (subject.id <= 0 ? fallbackSelection : null);
+    if (choice != null && choice.ruleId == source.ruleId && !choice.matches(rule)) {
+      rejectStaleChoice();
+      return [];
+    }
     final session = context
         .findAncestorWidgetOfExactType<VelaShellPage>()
         ?.controller
@@ -277,7 +298,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
             previous.rules.any(
               (r) =>
                   r.document.id == source.ruleId &&
-                  r.document.version == source.version,
+                  catalogRuleRevision(r) == catalogRuleRevision(rule),
             ) &&
             (choice == null || identical(previous.manualWorkItem, choice.item))
         ? session?.roads[source.ruleId]
@@ -290,6 +311,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           chapter.query,
           choice?.ruleId == source.ruleId ? choice : null,
         );
+    if (!onlineAllowed || attempt != playAttempt || !mounted) return [];
     return roadRoutes(list, _lastRoad[(model.workId, source.ruleId)]);
   }
 
@@ -332,6 +354,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         mounted &&
         attempt == _playAttempt &&
         request.generation == workGeneration &&
+        workModel?.sourceMode == model.sourceMode &&
         revision == VelaNetworkSettingsStore.instance.revision;
     final autoContinue =
         request.reason == WorkPlayReason.autoContinueAfterImport;
@@ -362,7 +385,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         sourceId: sourceId,
         routeId: request.routeId,
       );
-      if (!mounted) return null;
+      if (!mounted || !current()) return null;
       if (target == null) {
         setState(() => notice = '本地来源不可用，请重新扫描或选择在线来源');
         return null;
@@ -378,7 +401,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       final snapshot = model.sourceMode == WorkSourceMode.localOnly
           ? StreamRuleBindingSnapshot.empty()
           : StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
-      if (!mounted || request.generation != workGeneration) return null;
+      if (!current()) return null;
       await shell.controller.openStreamPlay(
         StreamPlayIntent(
           workId: model.workId,
@@ -402,6 +425,15 @@ abstract class StreamPlaybackState extends StreamSessionState {
     );
     if (!current()) return null;
     final playable = stableRules(snapshot);
+    final selectedSource = decodeStreamRuleSourceId(sourceId);
+    final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
+    if ((selectedSource != null && !playable.any((r) =>
+        r.document.id == selectedSource.ruleId && r.document.version == selectedSource.version)) ||
+        (remembered != null && (subject.id <= 0 || remembered.ruleId == (verifiedRuleId ?? selectedSource?.ruleId)) &&
+          !playable.any(remembered.matches))) {
+      rejectStaleChoice();
+      return null;
+    }
     if (playable.isEmpty) {
       if (mounted) {
         setState(() => notice = '尚未配置可用的在线播放来源，请先在播放来源设置中导入并启用规则');
@@ -432,14 +464,21 @@ abstract class StreamPlaybackState extends StreamSessionState {
       return null;
     }
     if (!current()) return null;
-    final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
     final choice =
         remembered != null &&
             manualRuleId == remembered.ruleId &&
-            playable.any((r) => r.document.id == remembered.ruleId)
+            playable.any(remembered.matches)
         ? remembered
         : null;
-    final chapters = _buildPlayChapters(subject, model, ruleId: manualRuleId, choice: choice);
+    final projected = _buildPlayChapters(subject, model, ruleId: manualRuleId, choice: choice);
+    // Keep unverified placeholders visible in the detail, never queue them
+    // as chapters of the selected rule item.
+    final chapters = choice != null && request.chapterKey.startsWith('provisional:')
+        ? projected.where((c) => c.episode.episodeKey == request.chapterKey ||
+            model.chapterByKey(c.episode.episodeKey)?.sources.any((s) =>
+              decodeStreamRuleSourceId(s.sourceId)?.ruleId == choice.ruleId &&
+              s.routes.any((route) => route.routeId.startsWith('stream-index:'))) == true).toList()
+        : projected;
     StreamPlayChapter? selected;
     for (final chapter in chapters) {
       if (chapter.episode.episodeKey == request.chapterKey) {
@@ -639,13 +678,16 @@ abstract class StreamPlaybackState extends StreamSessionState {
   }
 
   Future<void> openWorkSourceProbeSheet() async {
+    if (!onlineAllowed) return;
+    cancelDirectRead();
+    final attempt = playAttempt;
     final subject = activeSubject;
     final model = workModel;
     if (subject == null || model == null) return;
     final rawSnapshot = await readRuleSnapshotString();
     final snapshot = StreamRuleBindingSnapshot.parseSnapshot(rawSnapshot);
     final playable = playableRulesFromSnapshot(snapshot);
-    if (!mounted) return;
+    if (!mounted || !onlineAllowed || attempt != playAttempt) return;
     if (enabledOnlineSourceCount != playable.length) {
       setState(() => enabledOnlineSourceCount = playable.length);
     }
@@ -663,8 +705,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
       target?.year,
       target?.kind,
       target?.seasonNumber,
-      for (final rule in playable) (rule.document.id, rule.document.version, rule.baseUri),
+      for (final rule in playable) catalogRuleRevision(rule),
     ].join('\u0000');
+    final probeStamp = stamp();
     final cached = _probeContext[model.workId];
     final valid =
         cached != null &&
@@ -676,6 +719,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       barrierColor: const Color(0x88000000),
       builder: (_) => WorkSourceProbeSheet(
         workTitle: model.title,
+        allowProbe: () => mounted && attempt == playAttempt && onlineAllowed && model.generation == workGeneration,
         rules: playable,
         keywords: keywords,
         probePool: pool,
@@ -683,14 +727,18 @@ abstract class StreamPlaybackState extends StreamSessionState {
         initialCachedResults: valid ? workProbeCache[model.workId] : null,
         preferredRuleId: workPreferredRuleIds[model.workId],
         onResultsUpdated: (results) {
-          if (!mounted || model.generation != workGeneration) return;
-          _probeContext[model.workId] = (stamp(), (widget.clock ?? DateTime.now)());
+          if (!mounted || !onlineAllowed || attempt != playAttempt ||
+              model.generation != workGeneration || stamp() != probeStamp) {
+            return;
+          }
+          _probeContext[model.workId] = (probeStamp, (widget.clock ?? DateTime.now)());
           workProbeCache[model.workId] = results;
         },
         onSetPreferredRule: (ruleId, ruleName) async {
           await _setWorkPreferredRule(model.workId, ruleId, ruleName);
         },
         onPlayItem: (selection) {
+          if (!mounted || !onlineAllowed || selected != selectedWorkChapterKey) return;
           unawaited(
             _handleDirectProbePlay(
               subject: subject,
@@ -752,8 +800,26 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final settings = VelaNetworkSettingsStore.instance;
     final revision = settings.revision;
     final rule = playable.where((r) => r.document.id == selection.ruleId).singleOrNull;
-    if (rule == null) return null;
+    if (!onlineAllowed || rule == null) return null;
+    selection = selection.bind(rule);
+    final matches = selection.matches(rule) && await choiceCurrent(selection);
+    if (!mounted || attempt != playAttempt || !onlineAllowed || pane != StreamPane.work ||
+        settings.revision != revision || workGeneration != model.generation) {
+      return null;
+    }
+    if (!matches) {
+      rejectStaleChoice();
+      return null;
+    }
     var active = workModel ?? model;
+    if (selection.openDetail) {
+      _confirmed[active.workId] = selection;
+      setState(() {
+        workPreferredRuleIds[active.workId] = selection.ruleId;
+        notice = '已选择「${selection.ruleName}」的「${selection.item.name}」';
+      });
+      return null;
+    }
     // The sheet can outlive a provisional -> real catalogue replacement.
     // Resolve the row the user saw before considering the new default.
     final current = active.chapterByKey(requestedKey) ??
@@ -773,6 +839,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       bool valid() =>
           mounted &&
           attempt == _playAttempt &&
+          onlineAllowed &&
           !cancel.isCancelled &&
           settings.revision == revision &&
           workGeneration == model.generation &&
@@ -790,7 +857,11 @@ abstract class StreamPlaybackState extends StreamSessionState {
         final latest = playableRulesFromSnapshot(
           StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
         );
-        if (!valid() || !latest.any((r) => catalogRuleRevision(r) == catalogRuleRevision(rule))) return null;
+        if (!valid()) return null;
+        if (!latest.any(selection.matches)) {
+          rejectStaleChoice();
+          return null;
+        }
         final selected = rows.where((c) => c.episodeNumber == target).singleOrNull;
         final row = selected ?? (explicitTarget && target != null ? null : rows.firstOrNull);
         if (row == null) {
@@ -805,19 +876,33 @@ abstract class StreamPlaybackState extends StreamSessionState {
               (c) =>
                   c.catalogComplete &&
                   c.kind == WorkChapterKind.main &&
-                  c.episodeNumber == row.episodeNumber &&
+                  (row.episodeNumber == null
+                      ? c.episodeNumber == null
+                      : provisionalResumeNumber(c.seasonNumber, c.episodeNumber,
+                          c.absoluteEpisodeNumber, c.seasonEpisodeNumber) == row.episodeNumber) &&
                   (c.seasonNumber == row.seasonNumber ||
                       (row.seasonNumber == null && c.seasonNumber == 1 &&
                           streamSubjectSeason(subject, activeSubjectDetail) == null)),
             )
             .singleOrNull;
+        final latestModel = workModel ?? active;
+        if (real == null && latestModel.allChapters.any((c) => c.catalogComplete)) {
+          setState(() => notice = '目录已更新，请重新选择章节');
+          return null;
+        }
         key = real?.chapterKey ?? row.chapterKey;
         routeId = row.sources.single.routes.first.routeId;
         final id = subject.id > 0 ? active.workId : streamRuleWorkId(rule, selection.item, row.seasonNumber);
         final season = WorkSeasonViewData(
           seasonKey: streamWorkSeasonKey(subject.id),
           label: '播放来源',
-          chapters: rows,
+          chapters: latestModel.allChapters.isEmpty || latestModel.workId != id
+              ? rows
+              : [
+                  for (final existing in latestModel.allChapters)
+                    if (existing.chapterKey != row.chapterKey) existing else row,
+                  if (latestModel.chapterByKey(row.chapterKey) == null) row,
+                ],
         );
         active = copyWorkModel(
           workModel ?? active,
@@ -873,6 +958,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         resolveStreamSubject(subject, detail);
     final authoritative = (resolved.episodeCount ?? 0) > 0 ? resolved.episodeCount : null;
     final movie = model.isMovie ||
+        model.allChapters.any((c) => provisionalEpisode(model.workId, c.chapterKey)?.movie == true) ||
         detail?.isMovie == true ||
         MediaTitleSanitizer.hasMovieHint(seriesTitle) ||
         MediaTitleSanitizer.hasMovieHint(subject.name);

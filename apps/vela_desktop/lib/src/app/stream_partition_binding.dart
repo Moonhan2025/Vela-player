@@ -31,7 +31,9 @@ final class StreamPartitionBinding {
     final episode = identity.episode;
     final work = episode.resolvedSeriesId;
     final subject = streamWorkSubjectId(work);
-    if (subject == null ||
+    if (number <= 0 || season != null && season <= 0 ||
+        !identity.sourceKey.endpointId.startsWith('stream-rule:') ||
+        subject == null ||
         identity.isolated ||
         identity.assetRevision == null ||
         identity.bindingRevision == null ||

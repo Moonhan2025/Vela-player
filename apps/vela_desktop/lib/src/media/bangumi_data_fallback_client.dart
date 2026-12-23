@@ -129,6 +129,8 @@ final class BangumiDataFallbackClient {
   }
 
   Future<List<BroadcastEntry>> load({DateTime? now}) {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) return network.ensureLoaded().then((_) => load(now: now));
     final date = now ?? DateTime.now();
     final key = (
       VelaNetworkSettingsStore.instance.revision,

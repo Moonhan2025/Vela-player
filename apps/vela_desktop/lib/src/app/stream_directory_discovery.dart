@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -291,8 +292,9 @@ final class StreamEpisodeProbe {
     required StreamRuleChapter chapter,
     required int chapterIndex,
   }) {
+    // Preserve existing partitions for plain, unambiguous detail paths.
     final workIdentity = _stableWorkIdentity(selected);
-    final sourceItemId = (selected.source ?? selected.id ?? '').trim();
+    final sourceItemId = _stableItemField(selected.source ?? selected.id);
     final roadIdentity = _stableRoadIdentity(road, roadIndex);
     final chapterIdentity = _stableChapterIdentity(chapter, chapterIndex);
     final seed = <String>['v1', rule.document.id, workIdentity, sourceItemId, roadIdentity, chapterIdentity].join('\u0000');
@@ -767,11 +769,7 @@ bool _isValidHost(String host) {
 
 /// Bind a rule-only series to a stable work, without persisting signed URLs.
 String streamRuleWorkId(CompiledStreamRule rule, StreamRuleSearchItem item, int? season) {
-  final stable = [
-    _stablePathFromRaw(item.id),
-    _stablePath(item.url),
-    _stablePathFromRaw(item.source),
-  ].where((s) => s.isNotEmpty && s != '/').firstOrNull;
+  final stable = _workDiscriminator(item);
   final seed = [
     rule.document.id,
     rule.document.version,
@@ -783,14 +781,62 @@ String streamRuleWorkId(CompiledStreamRule rule, StreamRuleSearchItem item, int?
   return 'stream:v1:${streamIdentityDigest(seed.join('\u0000'))}';
 }
 
+// Opaque, ambiguous results are scoped to their selection. Never persist a
+// credential or infer equality from a generic endpoint and a display title.
+final _unidentified = Expando<String>();
+
+String _stableItemField(String? raw) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty || value.contains('@')) return '';
+  if (!value.contains('?') && !value.contains('#')) return value;
+  final uri = Uri.tryParse(value);
+  return uri == null ? '' : _stablePath(uri);
+}
+
+String _workDiscriminator(StreamRuleSearchItem item) {
+  const idKeys = {'id','vid','vod_id','vodid','mid','sid','aid','workid','work_id',
+    'subject_id','series_id','item_id','itemid','anime_id','book_id','slug','code'};
+  String? identifier(String? raw) {
+    final text = raw?.trim() ?? '';
+    return RegExp(r'^[a-zA-Z0-9_.:-]{1,128}$').hasMatch(text) ? text : null;
+  }
+  String? stableUrl(Uri? uri) {
+    if (uri == null || uri.userInfo.isNotEmpty) return null;
+    final ids = <String>[];
+    for (final e in uri.queryParametersAll.entries) {
+      final key = e.key.toLowerCase();
+      if (!idKeys.contains(key) || e.value.length != 1) continue;
+      final value = identifier(e.value.single);
+      if (value != null) ids.add('$key=$value');
+    }
+    ids.sort();
+    final path = uri.path.trim();
+    if (ids.isEmpty) {
+      if (const {'', '/', '/detail', '/detail/', '/index', '/index.php'}.contains(path)) return null;
+      return path;
+    }
+    return jsonEncode([uri.host, path, ids]);
+  }
+
+  final primary = identifier(item.id);
+  if (primary != null) return primary;
+  final reference = stableUrl(Uri.tryParse(item.id ?? ''));
+  final source = identifier(item.source) ?? stableUrl(Uri.tryParse(item.source ?? ''));
+  final url = stableUrl(item.url) ?? reference;
+  if (source != null && source != url) return jsonEncode([source, url]);
+  if (url != null) return url;
+  return _unidentified[item] ??= 'selection:${Random.secure().nextInt(1 << 32)}:${Random.secure().nextInt(1 << 32)}';
+}
+
 String _stableWorkIdentity(StreamRuleSearchItem item) {
-  final parts = <String>[
-    (item.id ?? '').trim(),
-    (item.source ?? '').trim(),
+  final stable = _workDiscriminator(item);
+  return [
+    _stableItemField(item.id),
+    _stableItemField(item.source),
     _stablePath(item.url),
+    if (stable != item.id && stable != item.source && stable != _stablePath(item.url)) stable,
     item.name.trim(),
-  ].where((part) => part.isNotEmpty).toList(growable: false);
-  return parts.join('|');
+  ].where((part) => part.isNotEmpty).join('|');
 }
 
 String _stableRoadIdentity(StreamRuleChapterRoad road, int roadIndex) {

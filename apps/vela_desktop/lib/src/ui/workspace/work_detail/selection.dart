@@ -240,6 +240,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   }
 
   void selectSeason(WorkSeasonViewData season) {
+    context.findAncestorStateOfType<StreamPlaybackState>()?.cancelDirectRead();
     final currentStillInSeason =
         widget.model.seasonKeyOfChapter(_selectedChapterKey) ==
         season.seasonKey;
@@ -253,6 +254,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   }
 
   void _selectChapter(WorkChapterViewData chapter) {
+    context.findAncestorStateOfType<StreamPlaybackState>()?.cancelDirectRead();
     final seasonKey = widget.model.seasonKeyOfChapter(chapter.chapterKey);
     setState(() {
       _selectedChapterKey = chapter.chapterKey;
@@ -479,6 +481,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     final current = resolveSelection(chapter);
     final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
     final generation = widget.model.generation;
+    final attempt = workspace?.playAttempt;
     final result = await showControlCenterDialog<SourcePickerResult>(
       context: context,
       builder: (_) => SourcePickerDialog(
@@ -492,7 +495,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
             : WorkSourcePickScope.thisTime,
       ),
     );
-    if (!mounted || result == null || generation != widget.model.generation) {
+    if (!mounted || result == null || generation != widget.model.generation || workspace?.playAttempt != attempt) {
       return;
     }
     if (result.addSource) {

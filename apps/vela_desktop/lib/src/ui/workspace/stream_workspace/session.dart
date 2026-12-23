@@ -60,7 +60,16 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
 
   BangumiSubjectCandidate? activeSubject;
   BangumiSubjectDetail? activeSubjectDetail;
-  WorkDetailViewModel? workModel;
+  WorkDetailViewModel? _workModel;
+  WorkDetailViewModel? get workModel => _workModel;
+  set workModel(WorkDetailViewModel? next) {
+    if (_workModel != null && _workModel!.sourceMode != next?.sourceMode) {
+      onSourceModeChanged();
+    }
+    _workModel = next;
+  }
+
+  void onSourceModeChanged() {}
 
   void clearRelatedLoading(int generation) {
     final model = workModel;

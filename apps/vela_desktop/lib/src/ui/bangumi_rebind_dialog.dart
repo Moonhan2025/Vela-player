@@ -9,6 +9,7 @@ import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_overlay_transition.dart';
+import 'workspace/stream_cover_image.dart';
 
 /// Lightweight search-and-rebind modal for correcting a series's Bangumi
 /// metadata binding from a home poster card's right-click menu.
@@ -569,11 +570,10 @@ class _CandidatePosterThumb extends StatelessWidget {
         height: 62,
         child: coverUrl == null
             ? placeholder
-            : Image.network(
-                coverUrl!,
-                fit: BoxFit.cover,
-                alignment: Alignment.topCenter,
-                errorBuilder: (_, _, _) => placeholder,
+            : StreamCoverImage(
+                url: coverUrl,
+                borderRadius: BorderRadius.zero,
+                placeholder: placeholder,
               ),
       ),
     );

@@ -1062,22 +1062,23 @@ final class StreamSessionBinding {
     if (currentPhase != null && attempt == _attemptSeq) {
       _publishPlayPhase(currentPhase.copyWith(phase: StreamPlayPhase.openingStream));
     }
-    final number = chapter.episodeNumber;
+    final number = provisionalResumeNumber(chapter.seasonNumber, chapter.episodeNumber,
+        chapter.absoluteEpisodeNumber, chapter.seasonEpisodeNumber);
     if (chapter.catalogComplete &&
         !chapter.isNonMainFeature &&
         chapter.query.kind == StreamEpisodeKind.episode &&
         number != null &&
         number > 0 &&
-        chapter.query.episodeNumber == number &&
-        (chapter.seasonEpisodeNumber ?? number) == number &&
-        (chapter.absoluteEpisodeNumber ?? number) == number &&
+        chapter.query.episodeNumber == chapter.episodeNumber &&
+        (chapter.query.seasonNumber == null || chapter.query.seasonNumber == chapter.seasonNumber) &&
+        (chapter.query.seasonEpisodeNumber == null || chapter.query.seasonEpisodeNumber == number) &&
         chapter.query.segmentPart == StreamSegmentPart.none &&
         chapter.query.segmentNumber == null &&
         intent.chapters
                 .where(
                   (c) =>
                       c.seasonNumber == chapter.seasonNumber &&
-                      c.episodeNumber == number &&
+                      (c.seasonEpisodeNumber ?? c.episodeNumber) == number &&
                       !c.isNonMainFeature,
                 )
                 .singleOrNull ==
@@ -1294,7 +1295,7 @@ final class StreamSessionBinding {
           movie: target.query.kind == StreamEpisodeKind.movie,
           special: target.query.kind == StreamEpisodeKind.special,
           single: mainCount <= 1 && target.query.singleFeature,
-          mainCount: target.catalogComplete || mainCount > 1 ? mainCount : null,
+          mainCount: target.catalogComplete || mainCount > 1 || target.query.singleFeature ? mainCount : null,
         ),
         if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year
         else if (target.subjectYear case final cached? when cached >= 1000 && cached <= 9999)

@@ -34,7 +34,7 @@ final class StreamLocalBinding {
 
   final Future<LibraryCatalogRepository?> Function() _repositoryResolver;
 
-  StreamWorkLocalChaptersLoader get localChaptersLoader => _loadLocalChapters;
+  StreamWorkLocalChaptersLoader get localChaptersLoader => projectLocalChapters;
 
   // Keep only the catalogue evidence. Binding, overrides and availability
   // must be read again at playback time.
@@ -43,6 +43,7 @@ final class StreamLocalBinding {
   static final _byOwner = Expando<Map<int, ((String, int), StreamEpisodeCatalog)>>();
   final Map<int, ((String, int), StreamEpisodeCatalog)> _catalogs;
   (String, int) get _scope => (
+    '${VelaNetworkSettingsStore.instance.revision}:'
     '${VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl}:'
     '${VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl}',
     BangumiDiscoveryCache.instance.generation,
@@ -89,11 +90,13 @@ final class StreamLocalBinding {
     );
   }
 
-  Future<List<WorkChapterViewData>> _loadLocalChapters(
+  Future<List<WorkChapterViewData>> projectLocalChapters(
     BangumiSubjectCandidate subject,
     List<BangumiEpisodeEntry> catalog,
-    Future<void>? abortTrigger,
-  ) async {
+    Future<void>? abortTrigger, {
+    bool Function()? current,
+  }) async {
+    if (current?.call() == false) return const [];
     final incoming = catalog is StreamEpisodeCatalog
         ? catalog
         : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject));
@@ -108,7 +111,7 @@ final class StreamLocalBinding {
     );
     if (projection == null) return const [];
     // Recheck after the async snapshot in case a richer load won the race.
-    if (scope != _scope) return const [];
+    if (scope != _scope || current?.call() == false) return const [];
     _catalogs[subject.id] = (scope, _context(subject.id, incoming, subject));
     return projection.chapters;
   }

@@ -9,6 +9,7 @@ import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';
 import 'workspace_models.dart';
+import 'stream_cover_image.dart';
 
 Future<void> confirmWorkspaceReset(BuildContext context, Future<void> Function() reset) async {
   final proceed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
@@ -750,12 +751,11 @@ class _LibraryListRow extends StatelessWidget {
                           gaplessPlayback: true,
                         )
                       : (item.remoteCoverUrl?.trim().isNotEmpty == true
-                            ? Image.network(
-                                item.remoteCoverUrl!.trim(),
-                                fit: BoxFit.cover,
-                                gaplessPlayback: true,
-                                filterQuality: FilterQuality.medium,
-                                errorBuilder: (_, _, _) => DecoratedBox(
+                            ? StreamCoverImage(
+                                url: item.remoteCoverUrl,
+                                borderRadius: BorderRadius.zero,
+                                alignment: Alignment.center,
+                                placeholder: DecoratedBox(
                                   decoration: BoxDecoration(
                                     color: tokens.insetSurfaceColor,
                                   ),
