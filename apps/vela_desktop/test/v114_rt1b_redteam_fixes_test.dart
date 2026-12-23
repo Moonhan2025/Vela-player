@@ -485,8 +485,10 @@ void main() {
 
 void streamCases() {
   for (final scenario in [
-    'RT-13 row',
-    'RT-13 play',
+    'RT-13 discovery row',
+    'RT-13 discovery play',
+    'RT-13 detail row',
+    'RT-13 detail play',
     'RT-14 localOnly',
     'RT-14 change mode',
     'RT-14 chapter',
@@ -527,10 +529,13 @@ void streamCases() {
           ),
         );
       });
-      final controller = StreamWorkspaceController()
-        ..openSubject(
+      final discovery = scenario.startsWith('RT-13 discovery');
+      final controller = StreamWorkspaceController();
+      if (!discovery) {
+        controller.openSubject(
           const BangumiSubjectCandidate(id: 12, name: 'Test Show', nameCn: ''),
         );
+      }
       final opened = <StreamPlayIntent>[];
       final late = Completer<http.Response>();
       if (scenario == 'RT-15 rule') {
@@ -590,12 +595,16 @@ void streamCases() {
           .tapChapter(
             view().model.allChapters.firstWhere((c) => c.episodeNumber == n),
           );
-      if (!movie) select(7);
+      if (!movie && !discovery) select(7);
       if (scenario.endsWith('localOnly')) {
         view().onSourceModeChanged!(WorkSourceMode.localOnly);
       }
       await settle();
-      unawaited(state.openWorkSourceProbeSheet());
+      unawaited(
+        discovery
+            ? state.searchSources('Test Show')
+            : state.openWorkSourceProbeSheet(),
+      );
       await settle();
       if (scenario.endsWith('localOnly')) {
         expect(paths, isEmpty);
@@ -634,7 +643,11 @@ void streamCases() {
         }
         wait.complete();
         await settle();
-        expect(opened, hasLength(movie || scenario == 'RT-13 play' ? 1 : 0));
+        if (discovery) expect(find.byType(WorkDetailView), findsOneWidget);
+        final shouldPlay = movie ||
+            scenario.startsWith('RT-13 detail') ||
+            scenario == 'RT-13 discovery play';
+        expect(opened, hasLength(shouldPlay ? 1 : 0));
         if (movie) {
           final chapter = opened.single.chapters.single;
           expect(chapter.query.kind.name, 'movie');

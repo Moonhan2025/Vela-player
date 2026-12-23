@@ -29,7 +29,8 @@ void main(List<String> args) {
   StartupTimingRecorder.instance.startMain();
   WidgetsFlutterBinding.ensureInitialized();
   PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
-  unawaited(VelaNetworkSettingsStore.instance.ensureLoaded());
+  VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore();
+  unawaited(VelaNetworkSettingsStore.instance.load());
   StreamCoverCache.instance = StreamCoverCache();
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;

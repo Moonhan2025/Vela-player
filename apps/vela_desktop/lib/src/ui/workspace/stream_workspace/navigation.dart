@@ -184,6 +184,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       context: context,
       builder: (_) => WorkSourceProbeSheet(
         workTitle: query,
+        allowOpenDetail: true,
         rules: rules,
         keywords: [query],
         probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),

@@ -395,11 +395,13 @@ final class VelaNetworkSettingsStore {
     String? filePath,
     this.persistToDisk = true,
     VelaNetworkSettings initial = VelaNetworkSettings.defaults,
-  }) : _fileStore = VersionedFileStore(
-         file: File(filePath ?? defaultFilePath()),
-         fileName: 'vela_network_settings.json',
-         schemaVersion: 1,
-       ),
+  }) : _fileStore = persistToDisk
+           ? VersionedFileStore(
+               file: File(filePath ?? defaultFilePath()),
+               fileName: 'vela_network_settings.json',
+               schemaVersion: 1,
+             )
+           : null,
        _notifier = ValueNotifier<VelaNetworkSettings>(initial),
        _state = persistToDisk ? NetworkLoadState.loading : NetworkLoadState.valid;
 
@@ -414,13 +416,16 @@ final class VelaNetworkSettingsStore {
     return uri.toString();
   }
 
-  static VelaNetworkSettingsStore instance = VelaNetworkSettingsStore();
+  // main binds the disk-backed store before creating any network clients.
+  static VelaNetworkSettingsStore instance = VelaNetworkSettingsStore(
+    persistToDisk: false,
+  );
 
   static String defaultFilePath() {
     return VelaDataDir.current().child('vela_network_settings.json');
   }
 
-  final VersionedFileStore _fileStore;
+  final VersionedFileStore? _fileStore;
   final bool persistToDisk;
   final ValueNotifier<VelaNetworkSettings> _notifier;
   Future<void>? _loadFuture;
@@ -438,7 +443,7 @@ final class VelaNetworkSettingsStore {
   Future<void> ensureLoaded() => _loadFuture ??= _load();
 
   Future<void> _load() async {
-    if (!persistToDisk) return;
+    if (_fileStore == null) return;
     try {
       if (_fileStore.missingOnFirstRead) {
         _state = NetworkLoadState.missingFirstRun;
@@ -515,8 +520,7 @@ final class VelaNetworkSettingsStore {
     _state = NetworkLoadState.valid;
     _revision++;
     _notifier.value = next;
-    if (!persistToDisk) return;
-    await _fileStore.write(next.toJson());
+    await _fileStore?.write(next.toJson());
   }
 
   Future<void> setProxyMode(VelaProxyMode mode) async {

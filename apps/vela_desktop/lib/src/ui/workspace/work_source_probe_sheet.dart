@@ -68,6 +68,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
     required this.onPlayItem,
     this.initialCachedResults,
     this.allowProbe,
+    this.allowOpenDetail = false,
     this.onResultsUpdated,
     this.onSetPreferredRule,
     this.preferredRuleId,
@@ -84,6 +85,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
   final WorkSourceProbePlayCallback onPlayItem;
   final Map<String, StreamSourceProbeUpdate>? initialCachedResults;
   final bool Function()? allowProbe;
+  final bool allowOpenDetail;
   final ValueChanged<Map<String, StreamSourceProbeUpdate>>? onResultsUpdated;
   final WorkSourceProbeSetPreferredCallback? onSetPreferredRule;
   final String? preferredRuleId;
@@ -1006,7 +1008,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
           key: ValueKey<String>(
             'work-source-probe-item-${update.ruleId}-$workIndex',
           ),
-          onTap: () => _handleSelectPlayItem(update, workIndex, item, openDetail: true),
+          onTap: () => _handleSelectPlayItem(update, workIndex, item, openDetail: widget.allowOpenDetail),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(

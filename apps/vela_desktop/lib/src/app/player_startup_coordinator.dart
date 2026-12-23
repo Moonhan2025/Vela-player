@@ -84,7 +84,13 @@ class PlayerStartupCoordinator {
   Future<void>? _initialHistoryLoadFuture;
   Future<void>? _startupSetup;
   Future<void>? _backendWarmup;
+  Win32PlanBSurfaceHost? _probeHost;
   Future<List<GpuAdapterInfo>>? _startupAdapters;
+
+  Future<List<GpuAdapterInfo>> _probeAdapters(Win32PlanBSurfaceHost host) {
+    _probeHost = host;
+    return _startupAdapters ??= host.queryGpuAdapters();
+  }
   Future<void>? _startupOpen;
   bool Function()? _dismissEmptyStartup;
   String? _initError;
@@ -111,8 +117,7 @@ class PlayerStartupCoordinator {
     if (_cancelled.isCompleted) return;
     _cancelled.complete();
     _cancelIdle();
-    final host = playerBackend.surfaceHost;
-    if (host is Win32PlanBSurfaceHost) host.cancelGpuProbe();
+    _probeHost?.cancelGpuProbe();
   }
 
   void _cancelIdle() {
@@ -202,7 +207,7 @@ class PlayerStartupCoordinator {
       // Native initialization still waits for the first unmasked home frame.
       final host = playerBackend.surfaceHost;
       if (host is Win32PlanBSurfaceHost) {
-        _startupAdapters ??= host.queryGpuAdapters();
+        unawaited(_probeAdapters(host));
       }
       unawaited(audioCoordinator.load().catchError(_reportInitializationError));
       return _startupSetup ??= _prepareStartup();
@@ -337,7 +342,7 @@ class PlayerStartupCoordinator {
       preferences.value = settings.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
       if (host is Win32PlanBSurfaceHost) {
-        final adapters = await (_startupAdapters ?? host.queryGpuAdapters());
+        final adapters = await _probeAdapters(host);
         if (_stopping) return;
         policy.configureAdapters(adapters);
       }
