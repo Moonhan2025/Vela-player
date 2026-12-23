@@ -66,6 +66,8 @@ class _Bridge extends WindowsUpdateHandoff {
   final events = <String>[];
   String failure = 'permissionDenied';
   @override
+  bool processElevated = false;
+  @override
   Future<UpdateInstallMode> detectMode() async => UpdateInstallMode.installer;
   @override
   Future<WindowsUpdatePlan> prepare({
@@ -112,6 +114,136 @@ VelaSelfUpdateController _controller(_Bridge bridge) {
 }
 
 void main() {
+  test('RT-01 reject elevated token before helper dispatch, even with same SID', () {
+    final script = windowsUpdateHandoffScript;
+    expect(script.indexOf('IsInRole'), inInclusiveRange(0, script.indexOf(r'if ($Launch)')));
+    expect(installerIssue('playerElevated')?.$2, contains('普通用户权限'));
+    expect(File('lib/src/update/windows_update_handoff.dart').readAsStringSync(),
+        contains('TokenElevation'));
+  });
+  test('RT-01 inherited elevation blocks local and remote handoff before shutdown', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final bridge = _Bridge(root.path)..processElevated = true;
+    final update = _controller(bridge);
+    await update.check();
+    await update.download();
+    await update.apply();
+    expect(update.progress.value.errorCode, 'playerElevated');
+    final setup = await File(p.join(root.path, 'setup.exe')).writeAsBytes([42]);
+    await File(p.join(root.path, 'SHA256SUMS.txt')).writeAsString('$_digest  setup.exe');
+    await update.importPackage(setup.path);
+    await update.apply();
+    expect(update.progress.value.errorCode, 'playerElevated');
+    expect(update.progress.value.canRetry, isFalse);
+    expect(bridge.events, isEmpty);
+  });
+  test('RT-01 helper refuses simulated admin before opening even a missing plan', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final script = await File(p.join(root.path, 'helper.ps1')).writeAsString(
+      windowsUpdateHandoffScript.replaceFirst(
+        r'$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+        r'$true',
+      ),
+    );
+    for (final args in [['-Validate'], ['-Launch'], <String>[]]) {
+      final result = await Process.run('pwsh.exe', [
+        '-NoProfile', '-NonInteractive', '-File', script.path, ...args,
+      ]);
+      expect(result.exitCode, 1);
+      expect(result.stderr.toString().trim(), 'playerElevated');
+    }
+  });
+  test('P2-01 seek failure cannot fall through to log write', () {
+    final source = File('../../packaging/vela_installer.nsi').readAsStringSync();
+    final lines = source.split('\n').map((line) => line.trim()).toList();
+    final seek = lines.indexOf(r'FileSeek $9 0 END');
+    expect(lines[seek - 1], 'ClearErrors');
+    expect(lines[seek + 1], r'${IfNot} ${Errors}');
+    expect(lines[seek + 3], r'${EndIf}');
+    expect(lines[seek + 4], r'FileClose $9');
+  });
+  test('RT-07 managed DLL ACL denied while directory writable', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final target = await Directory(p.join(root.path, 'app')).create();
+    final app = await File(p.join(target.path, 'vela_desktop.exe')).create();
+    await File(p.join(target.path, 'uninstall.exe')).create();
+    final dll = await File(p.join(target.path, 'flutter_windows.dll')).writeAsBytes([1,2,3]);
+    final bridge = WindowsUpdateHandoff(
+      dataRoot: p.join(root.path, 'data'), executablePath: app.path,
+      readInstallLocations: () async => [target.path],
+    );
+    final work = await (await bridge.openWorkspaceRoot()).createTemp('work-');
+    final package = await File(p.join(work.path, 'update.exe')).writeAsBytes([42]);
+    Future<WindowsUpdatePlan> prepare() => bridge.prepare(
+      mode: UpdateInstallMode.installer, work: work,
+      payloadPath: package.path, expectedSha256: _digest,
+    );
+    final acl = await Process.run('icacls.exe', [dll.path, '/deny', '*S-1-1-0:(W)']);
+    expect(acl.exitCode, 0, reason: acl.stderr.toString());
+    try {
+      await expectLater(prepare(), throwsA(isA<InstallerPreflightFailure>()
+        .having((e) => e.reason, 'reason', 'permissionDenied')));
+    } finally {
+      await Process.run('icacls.exe', [dll.path, '/remove:d', '*S-1-1-0']);
+    }
+    expect(await dll.readAsBytes(), [1,2,3]);
+    await prepare();
+    expect(await dll.readAsBytes(), [1,2,3]);
+    // A read handle denying shared writes is a lock, not an ACL failure.
+    final locker = await Process.start('pwsh.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      r"$h=[IO.File]::Open($env:TEST_DLL,'Open','Read','Read');"
+      r"[Console]::WriteLine('ready'); [void][Console]::ReadLine(); $h.Dispose()",
+    ], environment: {'TEST_DLL': dll.path});
+    try {
+      await locker.stdout.first.timeout(const Duration(seconds: 8));
+      await expectLater(prepare(), throwsA(isA<InstallerPreflightFailure>()
+        .having((e) => e.reason, 'reason', 'fileInUse')));
+    } finally {
+      await locker.stdin.close();
+      await locker.exitCode;
+    }
+  });
+  test('RT-07 recovery replaces retained bytes and still requires a separate UAC click', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final bridge = _Bridge(root.path);
+    final work = await (await bridge.openWorkspaceRoot()).createTemp('work-');
+    final old = await File(p.join(work.path, 'update.exe')).writeAsBytes([0]);
+    await InstallerUpdateState(bridge.updates).begin(work);
+    await File(p.join(work.path, 'installer.result')).writeAsString('20');
+    final update = _controller(bridge);
+    await update.load();
+    await update.recoverInstallation(update.installerFailure!);
+    expect(bridge.events, ['elevated']);
+    expect(await old.readAsBytes(), [0]);
+    final attempt = update.progress.value;
+    expect(attempt.errorCode, 'installPermissionDenied');
+    expect(attempt.origin, UpdatePackageOrigin.remoteRelease);
+    expect(attempt.actualSha256, _digest);
+    await update.applyElevated(attempt);
+    expect(bridge.events, ['elevated', 'elevated', 'before', 'release', 'start']);
+  });
+  testWidgets('RT-07 exit 20 offers fresh official verification', (tester) async {
+    late VelaSelfUpdateController update;
+    await tester.runAsync(() async {
+      final root = await Directory.systemTemp.createTemp();
+      addTearDown(() => root.delete(recursive: true));
+      final bridge = _Bridge(root.path);
+      final work = await (await bridge.openWorkspaceRoot()).createTemp('work-');
+      await File(p.join(work.path, 'update.exe')).writeAsBytes([0]);
+      await InstallerUpdateState(bridge.updates).begin(work);
+      await File(p.join(work.path, 'installer.result')).writeAsString('20');
+      update = _controller(bridge);
+      await update.load();
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GeneralUpdatePane(controller: update))));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('general-recover-install')), findsOneWidget);
+  });
   test(
     'actual probe handles collision, injected write faults and failed cleanup',
     () async {

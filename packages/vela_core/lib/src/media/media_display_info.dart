@@ -510,7 +510,10 @@ abstract final class MediaTitleSanitizer {
   static final _strongEpisode = RegExp(r'^(?:0\d{1,2}|EP\s*\d{1,4})$', caseSensitive: false);
   static final _innerEpisode = RegExp(r'\s+EP\s*(\d{1,4})$', caseSensitive: false);
   static final _dtsChannels = RegExp(r'^DTS[257]\.1$', caseSensitive: false);
-  static final _nonSingle = RegExp(r'^【[^【】]+?\s+EP(\d{1,4}(?:\.\d+|[-~–]\d+))】$', caseSensitive: false);
+  static final _nonSingle = RegExp(
+    r'【[^【】]+?\s+EP\s*(\d{1,4}(?:\.\d+|\s*[-~–～]\s*\d+))\s*】',
+    caseSensitive: false,
+  );
 
   static String _normalizeStem(String stem) =>
       stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
@@ -562,7 +565,8 @@ abstract final class MediaTitleSanitizer {
       title = value.substring(0, suffix.start).trim();
       final base = title.replaceFirst(_trailingSeason, '').trim();
       if (base.isEmpty || _releaseGroup.hasMatch(base) || _isOnlyTechnicalNoise(base) ||
-          _movie.hasMatch(base) || _featureTokenAtEnd(base) != null ||
+          _fraction.hasMatch(base) || _movie.hasMatch(base) ||
+          _featureTokenAtEnd(base) != null ||
           _explicitEpisode.hasMatch(base) || _seasonEpisode.hasMatch(base) ||
           RegExp(r'\d\s*[-~–×x]\s*\d').hasMatch(base)) {
         return null;
@@ -734,11 +738,11 @@ abstract final class MediaTitleSanitizer {
 
     int? episode;
     final year = _year.firstMatch(normalized);
-    final fraction = _fraction.firstMatch(original);
+    var work = scan.replaceFirst(_releaseTail, '').trim();
+    final fraction = _fraction.firstMatch(work);
     // Do not accept the integer prefix of an enclosed fraction or range.
     final nonSingle = _nonSingle.firstMatch(original);
     final fractionalEpisode = double.tryParse(fraction?[1] ?? nonSingle?[1] ?? '');
-    var work = scan.replaceFirst(_releaseTail, '').trim();
     if (fraction != null) {
       work = work.substring(0, fraction.start);
     }
@@ -889,10 +893,11 @@ abstract final class MediaTitleSanitizer {
     }
 
     // Preserve the original bracket title while retaining special evidence.
-    final corner = _corner.matchAsPrefix(original);
+    final cornerFeatures = _corner.allMatches(original)
+        .map((m) => _featureTokenAtEnd(m[1]!)).whereType<String>();
     final evidence = featureToken ??
         (fractionalEpisode != null ? (nonSingle?[1]) : null) ??
-        (corner?.end == original.length ? _featureTokenAtEnd(corner![1]!) : null);
+        cornerFeatures.firstOrNull;
     final claims = FilenameMediaClaims(
       rawFileName: baseName,
       cleanSeriesTitle: cleaned,

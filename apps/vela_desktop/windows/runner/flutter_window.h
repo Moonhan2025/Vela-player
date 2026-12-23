@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <unordered_map>
+#include <thread>
 #include <vector>
 
 #include "video_host_window.h"
@@ -130,11 +130,15 @@ class FlutterWindow : public Win32Window {
     std::shared_ptr<std::atomic<bool>> alive_;
     HWND target = nullptr;
     uint64_t generation = 0;
-    std::unordered_map<uint64_t, ProbeReply> completed;
+    std::optional<ProbeReply> completed;
   };
   using ProbeRequests = std::vector<
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>;
   std::shared_ptr<ProbeDispatchState> dispatch_;
+  // UI thread owns the physical worker even after logical cancellation.
+  std::thread probe_worker_;
+  ULONGLONG probe_deadline_ = 0;
+  bool probe_rerun_ = false;
   uint64_t next_probe_id_ = 0;
   uint64_t gpu_job_ = 0;
   uint64_t environment_job_ = 0;

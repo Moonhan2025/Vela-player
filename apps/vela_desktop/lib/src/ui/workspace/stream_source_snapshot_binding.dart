@@ -400,8 +400,8 @@ final class StreamSourceSnapshotBinding {
     version: latest.ruleVersion,
   );
   int _sequence = 0;
-  String? _legacyBaseSnapshotId;
-  String? _legacyBaseStructure;
+  // Unscoped legacy callers may pin their first read, never a passive refresh.
+  RuleEditorBase? _legacyBase;
 
   Future<StreamSourceSnapshotDocument?> read() async {
     final repo = await _resolveRepository();
@@ -467,6 +467,13 @@ final class StreamSourceSnapshotBinding {
     if (repo == null) {
       throw StateError('Source snapshot repository unavailable');
     }
+    return _confirm(repo, preview);
+  }
+
+  Future<StreamRuleSnapshotSaveResult> _confirm(
+    SqliteLibraryRepository repo,
+    StreamSourceSnapshotPreview preview,
+  ) async {
     final encoded = StreamSourceSnapshotCodec.encodeMap(preview.aggregate);
     final canonical = _canonicalJson(encoded);
     final digest = _sha256Hex(canonical);
@@ -548,25 +555,45 @@ final class StreamSourceSnapshotBinding {
   }
 
   Future<String?> readRuleSnapshot() async {
-    final repo = await _resolveRepository();
+    final editor = currentRuleEditor;
     final token = ++_readToken;
-    if (repo == null) return null;
     try {
-      final latest =
-          await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
-      if (latest == null) return null;
-      final loaded = await _load(latest);
-      if (!identical(repo, _repository)) return null;
-      if (token != _readToken) return loaded.encoded;
-      _legacyBaseSnapshotId = latest.snapshotId;
-      _legacyBaseStructure = _structureSignature(loaded.top);
-      return loaded.encoded;
+      final repo = await _resolveRepository();
+      if (repo == null) throw StateError('Repository unavailable');
+      var current = token;
+      StreamRuleSnapshot? latest;
+      RuleSnapshotResult? loaded;
+      for (var retries = 0; ; retries++) {
+        latest = await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
+        loaded = latest == null ? null : await _load(latest);
+        if (!identical(repo, _repository)) throw StateError('Repository changed');
+        if (current == _readToken) break;
+        if (retries >= 2) throw StateError('Superseded snapshot read');
+        // Re-read without invalidating the newer reader. Never publish the
+        // superseded parse or advance its base to a different version.
+        current = _readToken;
+      }
+      final RuleEditorBase base = (
+        repository: repo,
+        snapshotId: latest?.snapshotId,
+        digest: loaded?.structureDigest ?? ruleStructureDigest(StreamRuleBindingSnapshot.empty()),
+      );
+      if (editor != null) {
+        editor.capture(base);
+      } else {
+        _legacyBase ??= base;
+      }
+      return loaded?.encoded;
     } catch (_) {
+      if (editor != null) rethrow;
       return null;
     }
   }
 
   Future<bool> writeRuleSnapshot(String rawJson) async {
+    final editor = currentRuleEditor;
+    final base = editor == null ? _legacyBase : editor.base;
+    if (editor != null && base == null) return false;
     Object? raw;
     try {
       raw = jsonDecode(rawJson);
@@ -586,31 +613,41 @@ final class StreamSourceSnapshotBinding {
     try {
       final latest =
           await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
-      final latestId = latest?.snapshotId;
-      final latestAggregate = latest == null
-          ? StreamSourceSnapshotAggregate.empty()
-          : StreamSourceSnapshotCodec.decodeMap(latest.rules);
-      final baseId = _legacyBaseSnapshotId;
-      final stale = baseId != null && baseId != latestId;
-      if (stale) {
-        final baseStructure = _legacyBaseStructure;
-        if (baseStructure == null ||
-            _structureSignature(incoming) != baseStructure) {
+      if (!identical(repo, _repository) ||
+          (base != null && !identical(base.repository, repo))) {
+        return false;
+      }
+      if (base?.snapshotId != latest?.snapshotId) {
+        // Only the legacy playback path may merge timestamps onto newer data.
+        if (editor != null || base == null ||
+            ruleStructureDigest(incoming) != base.digest) {
           return false;
         }
         return await _writePlaybackOnly(repo, incoming);
       }
+      final latestAggregate = latest == null
+          ? StreamSourceSnapshotAggregate.empty()
+          : StreamSourceSnapshotCodec.decodeMap(latest.rules);
       final candidate = _mergeLegacyU2Update(latestAggregate, incoming);
-      final result = await confirm(
+      final result = await _confirm(
+        repo,
         StreamSourceSnapshotPreview(
-          baseSnapshotId: latestId,
+          baseSnapshotId: base?.snapshotId,
           aggregate: candidate,
         ),
       );
       if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
         _readToken++;
-        _legacyBaseSnapshotId = result.snapshot!.snapshotId;
-        _legacyBaseStructure = _structureSignature(incoming);
+        final RuleEditorBase committed = (
+          repository: repo,
+          snapshotId: result.snapshot!.snapshotId,
+          digest: ruleStructureDigest(incoming),
+        );
+        if (editor != null) {
+          editor.capture(committed);
+        } else {
+          _legacyBase = committed;
+        }
         return true;
       }
       return false;
@@ -651,7 +688,8 @@ final class StreamSourceSnapshotBinding {
       if (!changed) return false;
       final StreamRuleSnapshotSaveResult result;
       try {
-        result = await confirm(
+        result = await _confirm(
+          repo,
           StreamSourceSnapshotPreview(
             baseSnapshotId: latest.snapshotId,
             aggregate: candidate,
@@ -661,8 +699,7 @@ final class StreamSourceSnapshotBinding {
         return false;
       }
       if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
-        _legacyBaseSnapshotId = result.snapshot!.snapshotId;
-        _legacyBaseStructure = _structureSignature(incoming);
+        _readToken++;
         return true;
       }
       if (result.outcome != StreamRuleSnapshotSaveOutcome.conflict) {
@@ -878,8 +915,7 @@ final class StreamSourceSnapshotBinding {
       final repo = await repositoryResolver();
       if (!identical(repo, _repository)) {
         cache.clear();
-        _legacyBaseSnapshotId = null;
-        _legacyBaseStructure = null;
+        _legacyBase = null;
         _repository = repo;
       }
       return repo;
@@ -892,8 +928,8 @@ final class StreamSourceSnapshotBinding {
 String _projectedRuleId(String namespace) =>
     '$_projectedRulePrefix${_sha256Hex(namespace).substring(0, 24)}';
 
-String _structureSignature(StreamRuleBindingSnapshot binding) =>
-    _canonicalJson(<String, Object?>{
+String ruleStructureDigest(StreamRuleBindingSnapshot binding) =>
+    _sha256Hex(_canonicalJson(<String, Object?>{
       'autoSelectSource': binding.autoSelectSource,
       'rules': <Object?>[
         for (final rule in binding.rules)
@@ -909,7 +945,7 @@ String _structureSignature(StreamRuleBindingSnapshot binding) =>
             ],
           },
       ],
-    });
+    }));
 
 bool _crossesRevocation(
   StreamSourceCollectionSnapshot latest,

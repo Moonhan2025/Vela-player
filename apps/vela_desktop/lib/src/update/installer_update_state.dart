@@ -7,6 +7,8 @@ import '../startup/startup_env_probe.dart';
 
 /// Only known helper outcomes may become user-facing installation actions.
 (String, String)? installerIssue(String reason) => switch (reason) {
+  'playerElevated' => ('playerElevated', '当前 Vela 以管理员身份运行，请以普通用户权限重新启动后再执行自动更新'),
+  'tokenUnknown' => ('tokenUnknown', '无法确认当前进程权限，已停止自动更新'),
   '20' || 'permissionDenied' => ('installPermissionDenied', '当前安装目录需要管理员权限'),
   '21' || 'fileInUse' => ('installFileInUse', '程序文件被占用，请关闭相关进程后重试'),
   '22' || 'writeFailed' => ('installWriteFailed', '安装文件写入失败'),
@@ -29,6 +31,7 @@ class InstallerUpdateFailure {
   const InstallerUpdateFailure({
     required this.summary,
     required this.directory,
+    this.permissionDenied = false,
   });
 
   /// Safe to display or include in a diagnostic report.
@@ -36,6 +39,7 @@ class InstallerUpdateFailure {
 
   /// Local directory handle for opening the retained installer location.
   final Directory directory;
+  final bool permissionDenied;
 }
 
 /// Uses the existing versioned store for the current installer attempt. The
@@ -77,8 +81,10 @@ class InstallerUpdateState {
       }
       final result = File(p.join(work.path, 'installer.result'));
       String? message;
+      var permissionDenied = false;
       if (await result.exists()) {
         final code = (await result.readAsString()).trim();
+        permissionDenied = code == '20' || code == 'permissionDenied';
         message = installerIssue(code)?.$2 ?? switch (code) {
           '0' => null,
           '1' => '安装已取消',
@@ -102,6 +108,7 @@ class InstallerUpdateState {
       return InstallerUpdateFailure(
         summary: '$message。安装包目录：updates/$name',
         directory: work,
+        permissionDenied: permissionDenied,
       );
     } on FileSystemException {
       return null;

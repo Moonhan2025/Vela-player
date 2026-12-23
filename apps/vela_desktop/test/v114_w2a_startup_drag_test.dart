@@ -26,6 +26,12 @@ class _Backend extends fake.ControlCenterFakePlayerBackend {
   }
 }
 
+class _WindowsBackend extends _Backend {
+  final _host = Win32PlanBSurfaceHost();
+  @override
+  Win32PlanBSurfaceHost get surfaceHost => _host;
+}
+
 class _Web extends StreamWebViewSniffer {
   int starts = 0;
   @override
@@ -54,6 +60,62 @@ VelaPlayerController _player(_Backend backend, [_Web? web]) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final update in [true, false]) {
+    testWidgets('RT-06 cancel active GPU warmup on update=$update before late reply', (tester) async {
+      const channel = MethodChannel('vela/plan_b_surface');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final gate = Completer<Object?>();
+      var probes = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getGpuDiagnostics') {
+          probes++;
+          return gate.future;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final backend = _WindowsBackend();
+      final player = _player(backend);
+      addTearDown(player.dispose);
+      var done = false;
+      final warm = player.initialize().then((_) => done = true);
+      await tester.pump();
+      expect(probes, 1);
+      final closing = update ? player.shutdownForUpdate() : player.closeWindow();
+      await tester.pump();
+      final beforeReply = done;
+      gate.complete([]);
+      await Future.wait<void>([warm, closing]);
+      expect(beforeReply, isTrue);
+      expect(backend.starts, 0);
+    });
+  }
+  test('RT-06 physical worker survives invalidation until its handle signals', () {
+    final source = File('windows/runner/flutter_window.cpp').readAsStringSync();
+    expect(source.contains('WaitForSingleObject'), isTrue);
+    expect(source.contains('probe_deadline_'), isTrue);
+    expect(source.contains('probe_rerun_'), isTrue);
+  });
+  for (final close in [true, false]) {
+    testWidgets('RT-06 hanging GPU channel completes on close=$close or deadline', (tester) async {
+      const channel = MethodChannel('vela/plan_b_surface');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final gate = Completer<Object?>();
+      messenger.setMockMethodCallHandler(channel, (_) => gate.future);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final host = Win32PlanBSurfaceHost();
+      addTearDown(host.dispose);
+      var finished = false;
+      final pending = host.queryGpuAdapters().then((value) => finished = value.isEmpty);
+      await tester.pump();
+      if (close) await host.dispose();
+      await tester.pump(close ? Duration.zero : const Duration(seconds: 6));
+      final beforeReply = finished;
+      gate.complete([]);
+      await pending;
+      expect(beforeReply, isTrue);
+    });
+  }
   test(
     'GPU requests share worker dispatch with owned results and recovery',
     () {

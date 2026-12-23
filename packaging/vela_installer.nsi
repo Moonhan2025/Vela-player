@@ -135,8 +135,11 @@ VIAddVersionKey "LegalCopyright" "MIT License"
   ClearErrors
   FileOpen $9 "$TEMP\vela_setup_precheck.log" a
   ${IfNot} ${Errors}
+    ClearErrors
     FileSeek $9 0 END
-    FileWriteUTF16LE /BOM $9 "${MESSAGE}$\r$\n"
+    ${IfNot} ${Errors}
+      FileWriteUTF16LE /BOM $9 "${MESSAGE}$\r$\n"
+    ${EndIf}
     FileClose $9
   ${EndIf}
   ${If} $UpdateProtocol == 2

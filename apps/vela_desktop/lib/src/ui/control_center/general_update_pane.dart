@@ -429,6 +429,14 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     style: controlCenterSecondaryText,
                   ),
                   const SizedBox(height: 10),
+                  if (installerFailure.permissionDenied && !busy &&
+                      progress.errorCode != 'installPermissionDenied')
+                    ControlCenterActionButton(
+                      buttonKey: const ValueKey('general-recover-install'),
+                      variant: ControlCenterActionVariant.primary,
+                      label: '重新验证官方安装包和目录，准备管理员安装',
+                      onPressed: () => unawaited(_update.recoverInstallation(installerFailure)),
+                    ),
                   ControlCenterActionButton(
                     buttonKey: const ValueKey<String>(
                       'general-open-installer-directory',

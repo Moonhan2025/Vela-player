@@ -2,6 +2,28 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  test('RT-19 ambiguous fraction before an explicit episode', () {
+    const name = '[Lilith-Raws]【番名 7.5 EP07】.mkv';
+    final claims = MediaTitleSanitizer.parseFilename(name);
+    expect(claims.rawFileName, name);
+    expect(claims.cleanSeriesTitle, contains('番名'));
+    expect(claims.episodeNumber, isNull);
+    expect(claims.fractionalEpisodeNumber, 7.5);
+  });
+  for (final suffix in ['EP07.5', 'EP01-12', 'SP07']) {
+    for (final prefix in ['', '[Sub]', '【字幕组】']) {
+      test('RT-20 $prefix $suffix', () {
+        final claims = MediaTitleSanitizer.parseFilename(
+          '$prefix【番名 $suffix】[1080p].mkv',
+        );
+        expect(claims.episodeNumber, isNull);
+        expect(claims.cleanSeriesTitle, contains('番名'));
+        if (suffix == 'EP07.5') expect(claims.fractionalEpisodeNumber, 7.5);
+        if (suffix == 'SP07') expect(claims.isSpecialOrExtra, isTrue);
+      });
+    }
+  }
+
   const cases = <String, (String, int?, int?)>{
     '【我推的孩子 第三季 EP07】.mkv': ('我推的孩子', 3, 7),
     '【我推的孩子 EP07】.mkv': ('我推的孩子', null, 7),

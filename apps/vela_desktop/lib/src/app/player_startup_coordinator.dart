@@ -101,16 +101,18 @@ class PlayerStartupCoordinator {
   _IdleAdmission? _webIdle;
   Future<void>? _webWarmup;
 
-  bool get _stopping => _disposed || shuttingDown();
+  final _cancelled = Completer<void>();
+  bool get _stopping => _disposed || _cancelled.isCompleted || shuttingDown();
   bool get _busy => _moving || _quiet != null || _syncing;
 
-  Future<void>? get warmup {
-    // The shutdown coordinator assigns its shutdown future immediately after
-    // entering the async release path, which reads this getter before yielding.
-    scheduleMicrotask(() {
-      if (_stopping) _cancelIdle();
-    });
-    return _backendWarmup;
+  Future<void>? get warmup => _backendWarmup;
+
+  void cancelWarmup() {
+    if (_cancelled.isCompleted) return;
+    _cancelled.complete();
+    _cancelIdle();
+    final host = playerBackend.surfaceHost;
+    if (host is Win32PlanBSurfaceHost) host.cancelGpuProbe();
   }
 
   void _cancelIdle() {
@@ -154,7 +156,10 @@ class PlayerStartupCoordinator {
   Future<void> prewarmWebView(Future<void> Function() run, Future<void>? cancelled) {
     if (_stopping) return Future<void>.value();
     _watchWindow();
-    return _webWarmup ??= _runWebWarmup(run, cancelled);
+    return _webWarmup ??= Future.any([
+      _runWebWarmup(run, cancelled),
+      _cancelled.future,
+    ]);
   }
 
   Future<void> _runWebWarmup(Future<void> Function() run, Future<void>? cancelled) async {
@@ -181,7 +186,7 @@ class PlayerStartupCoordinator {
     List<String> startupArgs = const <String>[],
     bool Function()? dismissEmptyStartup,
   }) {
-    if (_disposed) return Future<void>.value();
+    if (_stopping) return Future<void>.value();
     final service = _startupService;
     if (service is LocalStartupService) service.startAccepting();
     if (startupArgs.isNotEmpty) {
@@ -249,7 +254,14 @@ class PlayerStartupCoordinator {
     if (idle) _backendIdle = _IdleAdmission();
     final ready = Completer<void>();
     _backendWarmup = ready.future;
-    ready.complete(_warmUpBackend().whenComplete(_finishAdmission));
+    final attempt = _warmUpBackend().whenComplete(_finishAdmission);
+    ready.complete(Future.any([
+      attempt,
+      _cancelled.future.then((_) async {
+        // Give an already entered native initialization a bounded drain.
+        await attempt.timeout(const Duration(seconds: 2), onTimeout: () {});
+      }),
+    ]));
     return ready.future;
   }
 
@@ -312,7 +324,7 @@ class PlayerStartupCoordinator {
       }
       if (_stopping) return;
       if (!_startupPrepared) await (_startupSetup ??= _prepareStartup());
-      if (_disposed) return;
+      if (_stopping) return;
 
       await Future.wait([settings.load(), danmaku.danmakuBlockRuleStore.load()]);
       while (_waiting) {
@@ -321,12 +333,12 @@ class PlayerStartupCoordinator {
       if (_stopping) return;
       calibrate();
       await audioCoordinator.load();
-      if (_disposed) return;
+      if (_stopping) return;
       preferences.value = settings.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
       if (host is Win32PlanBSurfaceHost) {
         final adapters = await (_startupAdapters ?? host.queryGpuAdapters());
-        if (_disposed) return;
+        if (_stopping) return;
         policy.configureAdapters(adapters);
       }
       final hwdec = policy.resolveHwdecPolicy().effectiveMpvHwdec;
@@ -343,35 +355,35 @@ class PlayerStartupCoordinator {
       if (_stopping) return;
       _finishAdmission();
       await playerBackend.initialize(backendConfig);
-      if (_disposed) return;
+      if (_stopping) return;
       policy.onBackendReady(hwdec);
       backendReady = true;
       await audioCoordinator.applyOnBackendReady();
-      if (_disposed) return;
+      if (_stopping) return;
       _nativeWid = await host.acquireNativeHandle();
-      if (_disposed) return;
+      if (_stopping) return;
       stage.refreshWindowState();
 
       await enhancementCoordinator.initialize(
         runtimeConfig.toQualityRuntimeConfig(),
         policy.adapters,
       );
-      if (_disposed) return;
+      if (_stopping) return;
 
       _initialized = true;
       await policy.applyHwdecPolicyIfAvailable();
-      if (_disposed) return;
+      if (_stopping) return;
       setStatus('Plan B 就绪 · Vulkan wid=${_nativeWid ?? 0}');
       notifyListeners();
     } catch (error) {
       // Optional quality setup can fail after libmpv is ready to play at S0.
-      _initialized = backendReady && !_disposed;
+      _initialized = backendReady && !_stopping;
       _reportInitializationError(error);
     }
   }
 
   void _reportInitializationError(Object error) {
-    if (_disposed) return;
+    if (_stopping) return;
     _initError = '$error';
     setStatus('初始化异常：$error');
     notifyListeners();
@@ -380,7 +392,7 @@ class PlayerStartupCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _cancelIdle();
+    cancelWarmup();
     unawaited(_windowEvents?.cancel());
     final startupService = _startupService;
     if (startupService is LocalStartupService) startupService.dispose();

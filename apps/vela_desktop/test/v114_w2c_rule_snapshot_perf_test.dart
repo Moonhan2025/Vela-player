@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 
 import 'package:vela_desktop/src/ui/workspace/stream_rule_snapshot_worker.dart';
 
@@ -46,6 +51,81 @@ Map<String, Object?> _rule({
 };
 
 void main() {
+  test('RT-05 passive read B cannot authorize late editor A to remove R', () async {
+    final root = await Directory.systemTemp.createTemp();
+    final repo = await SqliteLibraryRepository.open(
+      VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+    );
+    final binding = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+    addTearDown(() async {
+      binding.cache.dispose();
+      await repo.close();
+      await root.delete(recursive: true);
+    });
+    final empty = StreamSourceSnapshotAggregate.empty();
+    await binding.confirm(binding.previewFrom(null, empty));
+    final a = await binding.read();
+    final captured = Completer<void>();
+    final resume = Completer<void>();
+    final editor = StreamRuleBindingController(
+      readSnapshot: () async {
+        final raw = await binding.readRuleSnapshot();
+        if (!captured.isCompleted) captured.complete();
+        await resume.future;
+        return raw;
+      },
+      writeSnapshot: binding.writeRuleSnapshot,
+    );
+    addTearDown(editor.dispose);
+    final loading = editor.initialize();
+    await captured.future;
+    final rules = StreamRuleBindingSnapshot.parseMap({
+      'rules': [
+        {'document': {'rule': _rule(id: 'rule-r')}},
+      ],
+    });
+    await binding.confirm(binding.previewFrom(a!, empty.copyWith(ruleBinding: rules)));
+    expect(await binding.readRuleSnapshot(), contains('rule-r'));
+    resume.complete();
+    await loading;
+    final saved = await editor.setAutoSelectSource(false);
+    expect((await binding.read())!.top!.rules.single.ruleId, 'rule-r');
+    expect(saved, isFalse);
+    expect(editor.errorMessage, isNotNull);
+    await editor.initialize();
+    expect(await editor.setAutoSelectSource(false), isTrue);
+    expect(await editor.setAutoSelectSource(true), isTrue);
+  });
+  test('RT-05 empty snapshots from two repositories are not interchangeable', () async {
+    final root = await Directory.systemTemp.createTemp();
+    Future<SqliteLibraryRepository> open(String name) => SqliteLibraryRepository.open(
+      VelaDataDir.resolve({'LOCALAPPDATA': '${root.path}/$name'}),
+    );
+    final first = await open('first');
+    final second = await open('second');
+    var active = first;
+    final binding = StreamSourceSnapshotBinding(repositoryResolver: () async => active);
+    final editor = StreamRuleBindingController(
+      readSnapshot: binding.readRuleSnapshot,
+      writeSnapshot: binding.writeRuleSnapshot,
+    );
+    addTearDown(() async {
+      editor.dispose();
+      binding.cache.dispose();
+      await first.close();
+      await second.close();
+      await root.delete(recursive: true);
+    });
+    await editor.initialize();
+    active = second;
+    expect(await binding.readRuleSnapshot(), isNull);
+    expect(await editor.setAutoSelectSource(false), isFalse);
+    expect(await binding.read(), isNull);
+    await editor.initialize();
+    expect(await editor.setAutoSelectSource(false), isTrue);
+    expect((await binding.read())!.top!.autoSelectSource, isFalse);
+  });
+
   test('stale read cannot overwrite a later successful load', () async {
     final gate = Completer<String?>();
     int calls = 0;

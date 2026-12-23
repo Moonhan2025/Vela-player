@@ -13,6 +13,7 @@ typedef RuleSnapshotResult = ({
   StreamSourceSnapshotAggregate aggregate,
   StreamRuleBindingSnapshot top,
   String encoded,
+  String structureDigest,
 });
 typedef _Entries = Map<String, StreamRuleImportBatch>;
 typedef _Key = ({
@@ -98,6 +99,7 @@ _Output _parse(String? raw, Map<String, Object?>? stored, _Entries previous) {
       result: (
         aggregate: aggregate,
         top: top,
+        structureDigest: ruleStructureDigest(top),
         encoded: raw ?? jsonEncode(projected),
       ),
       entries: previous,

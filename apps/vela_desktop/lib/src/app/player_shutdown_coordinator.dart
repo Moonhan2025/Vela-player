@@ -82,6 +82,7 @@ class PlayerShutdownCoordinator {
   Future<void> closeWindow() => _windowClose ??= _closeWindow();
 
   Future<void> _closeWindow() async {
+    startup.cancelWarmup();
     systemWatchAidsCoordinator.onUpdateShutdown();
     final coverShutdown = readDrain()?.call();
     policy.cancelHoldCompareForMediaEnd();
@@ -153,6 +154,7 @@ class PlayerShutdownCoordinator {
     policy.cancelHoldCompareForMediaEnd();
     stage.cancelReassert();
     chapters.reset();
+    startup.cancelWarmup();
     await startup.warmup;
     await readTransition();
     advance();

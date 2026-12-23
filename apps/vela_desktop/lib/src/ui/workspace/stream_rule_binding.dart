@@ -19,6 +19,16 @@ import 'stream_source_snapshot_binding.dart';
 
 const String streamRuleBindingSnapshotSchema = 'vela.stream_rule_binding.v1';
 
+// Keep the existing string-only store callbacks, including wrappers. The
+// scope is per operation, never attached to shared cache entries or JSON.
+typedef RuleEditorBase = ({Object repository, String? snapshotId, String digest});
+typedef RuleEditorOperation = ({
+  RuleEditorBase? base,
+  void Function(RuleEditorBase) capture,
+});
+RuleEditorOperation? get currentRuleEditor =>
+    Zone.current[#velaRuleEditor] as RuleEditorOperation?;
+
 typedef StreamRuleSnapshotReader = Future<String?> Function();
 typedef StreamRuleSnapshotWriter = Future<bool> Function(String snapshotJson);
 
@@ -521,6 +531,7 @@ class StreamRuleBindingController extends ChangeNotifier {
   bool _saving = false;
   bool _disposed = false;
   int _loadToken = 0;
+  RuleEditorBase? _editorBase;
 
   StreamRuleBindingSnapshot get snapshot => _snapshot;
   String? get errorMessage => _errorMessage;
@@ -573,7 +584,7 @@ class StreamRuleBindingController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    if (_disposed) return;
+    if (_disposed || _saving) return;
     final token = ++_loadToken;
     _isLoading = true;
     _loadingStageLabel = '正在读取播放来源配置…';
@@ -581,7 +592,12 @@ class StreamRuleBindingController extends ChangeNotifier {
     _errorMessage = null;
     _notify();
     try {
-      final raw = await readSnapshot();
+      RuleEditorBase? captured;
+      final RuleEditorOperation operation = (
+        base: null,
+        capture: (base) => captured = base,
+      );
+      final raw = await runZoned(readSnapshot, zoneValues: {#velaRuleEditor: operation});
       if (_disposed || token != _loadToken) return;
       final cache = workspaceCache ?? snapshotCache;
       final loaded = raw == null || raw.trim().isEmpty
@@ -589,6 +605,11 @@ class StreamRuleBindingController extends ChangeNotifier {
           : cache.lookup(raw) ??
                 await cache.load(raw, virtualTime: usesVirtualTime);
       if (_disposed || token != _loadToken) return;
+      if (captured case final base?) {
+        final digest = loaded?.structureDigest ??
+            ruleStructureDigest(StreamRuleBindingSnapshot.empty());
+        if (base.digest != digest) throw StateError('Editor snapshot changed');
+      }
       final collection =
           (loaded?.aggregate ?? StreamSourceSnapshotAggregate.empty())
               .collection;
@@ -610,6 +631,7 @@ class StreamRuleBindingController extends ChangeNotifier {
             '',
           ),
       };
+      _editorBase = captured;
       _snapshot = loaded?.top ?? StreamRuleBindingSnapshot.empty();
       _pendingImport = null;
       _isLoading = false;
@@ -906,20 +928,31 @@ class StreamRuleBindingController extends ChangeNotifier {
     required bool importResult,
     required bool clearPreview,
   }) async {
-    if (_saving || _disposed) return false;
+    if (_saving || _disposed || _isLoading) return false;
     _saving = true;
     _notify();
     final previousSignature = _enabledSnapshotSignature(_snapshot);
     var ok = false;
     try {
-      ok = await writeSnapshot(next.toJsonString());
+      RuleEditorBase? committed;
+      final RuleEditorOperation operation = (
+        base: _editorBase,
+        capture: (base) => committed = base,
+      );
+      ok = await runZoned(
+        () => writeSnapshot(next.toJsonString()),
+        zoneValues: {#velaRuleEditor: operation},
+      );
+      if (ok && committed != null) _editorBase = committed;
     } catch (_) {
       ok = false;
     }
     _saving = false;
     if (_disposed) return false;
     if (!ok) {
-      _errorMessage = '保存播放来源配置失败，已保留原配置。';
+      _errorMessage = _editorBase == null
+          ? '保存播放来源配置失败，已保留原配置。'
+          : '播放来源配置可能已变化，已保留原配置，请刷新后重试。';
       _notify();
       return false;
     }

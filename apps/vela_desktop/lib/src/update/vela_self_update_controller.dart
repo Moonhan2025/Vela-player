@@ -364,13 +364,7 @@ class VelaSelfUpdateController {
       return Future<void>.value();
     }
     // A local SHA256SUMS file alone cannot establish publisher identity.
-    final release = _release;
-    final expected = attempt.expectedSha256;
-    if (attempt.origin != UpdatePackageOrigin.remoteRelease ||
-        release == null || release.tagName != attempt.targetVersion ||
-        release.installer == null || expected == null ||
-        expected != attempt.actualSha256 ||
-        (release.installer!.sha256 != expected && release.checksums?.sha256 == null)) {
+    if (!_verifiedInstaller(attempt)) {
       _emit(attempt.copyWith(
         errorCode: 'installUacUnavailable',
         errorMessage: '无法确认安装包的官方来源，请重新检查更新并下载官方安装包。',
@@ -379,6 +373,62 @@ class VelaSelfUpdateController {
       return Future<void>.value();
     }
     return _apply(elevated: true);
+  }
+
+  bool _verifiedInstaller(UpdateProgressSnapshot attempt) {
+    final release = _release;
+    final expected = attempt.expectedSha256;
+    return attempt.origin == UpdatePackageOrigin.remoteRelease &&
+        attempt.installMode == UpdateInstallMode.installer &&
+        release != null && release.tagName == attempt.targetVersion &&
+        release.installer != null && expected != null &&
+        expected == attempt.actualSha256 &&
+        (release.installer!.sha256 == expected || release.checksums?.sha256 != null);
+  }
+
+  // A detached result is a hint only. Never reuse its executable or plan.
+  Future<void> recoverInstallation(InstallerUpdateFailure failure) async {
+    if (!failure.permissionDenied || !identical(failure, installerFailure)) return;
+    await _run(
+      retry: () => recoverInstallation(failure),
+      action: () async {
+        _windows.requireNormalToken();
+        final token = _cancelToken = DownloadCancelToken();
+        token.addListener(_checker.cancel);
+        _release = null;
+        _emit(const UpdateProgressSnapshot(phase: UpdatePhase.checking));
+        await _releaseWorkspace();
+        await load();
+        _checkCancelled(token);
+        final release = await _checker.checkChannel(_channel.value);
+        _checkCancelled(token);
+        if (release == null || release.installer == null ||
+            await _windows.detectMode() != UpdateInstallMode.installer) {
+          throw const _UpdateFailure('installUacUnavailable', '未找到适用于当前安装目录的官方更新');
+        }
+        _checkCancelled(token);
+        _release = release;
+        await _downloadRelease(release);
+        final ready = _progress.value;
+        if (!_verifiedInstaller(ready)) {
+          throw const _UpdateFailure('installUacUnavailable', '无法确认安装包的官方来源');
+        }
+        _phase(UpdatePhase.verifying);
+        await _windows.prepare(
+          mode: UpdateInstallMode.installer, work: _work!, payloadPath: _payloadPath!,
+          expectedSha256: ready.expectedSha256!, elevated: true,
+        );
+        _checkCancelled(_cancelToken!);
+        // Require a separate click. applyElevated revalidates before shutdown.
+        _retry = null;
+        _emit(ready.copyWith(
+          phase: UpdatePhase.failed,
+          errorCode: 'installPermissionDenied',
+          errorMessage: '已重新验证官方安装包和当前目录，请确认是否以管理员权限安装。',
+          canRetry: false,
+        ));
+      },
+    );
   }
 
   Future<void> _apply({bool Function()? mayRestart, bool elevated = false}) {
@@ -392,6 +442,7 @@ class VelaSelfUpdateController {
     return _run(
       retry: () => apply(mayRestart: mayRestart),
       action: () async {
+        _windows.requireNormalToken();
         final digest = snapshot.expectedSha256;
         if (digest == null) {
           throw const _UpdateFailure('missingDigest', '应用更新前必须提供包含此更新包的 SHA256SUMS.txt');
@@ -455,6 +506,7 @@ class VelaSelfUpdateController {
       final cancelled = _cancelToken?.isCancelled ?? false;
       final (code, message) = _describeFailure(error);
       final canRetry = code != 'installPermissionDenied' &&
+          code != 'playerElevated' && code != 'tokenUnknown' &&
           code != 'installUacUnavailable' && code != 'installUacCancelled' &&
           code != 'installUnsafeTarget' && code != 'installTargetChanged' &&
           code != 'protected' && code != 'installProbeCleanupFailed';

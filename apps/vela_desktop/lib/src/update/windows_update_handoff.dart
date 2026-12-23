@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -65,6 +66,38 @@ class WindowsUpdateHandoff {
 
   Directory get updates => Directory(p.join(dataRoot, 'updates'));
 
+  // TokenElevation (20) on the process token, independent of account SID.
+  bool get processElevated {
+    if (!Platform.isWindows) return false;
+    final kernel = ffi.DynamicLibrary.open('kernel32.dll');
+    final alloc = kernel.lookupFunction<
+        ffi.Pointer<ffi.Uint32> Function(ffi.Uint32, ffi.IntPtr),
+        ffi.Pointer<ffi.Uint32> Function(int, int)>('LocalAlloc');
+    final free = kernel.lookupFunction<
+        ffi.Pointer<ffi.Void> Function(ffi.Pointer<ffi.Void>),
+        ffi.Pointer<ffi.Void> Function(ffi.Pointer<ffi.Void>)>('LocalFree');
+    final query = ffi.DynamicLibrary.open('advapi32.dll').lookupFunction<
+        ffi.Int32 Function(ffi.IntPtr, ffi.Int32, ffi.Pointer<ffi.Uint32>,
+            ffi.Uint32, ffi.Pointer<ffi.Uint32>),
+        int Function(int, int, ffi.Pointer<ffi.Uint32>, int,
+            ffi.Pointer<ffi.Uint32>)>('GetTokenInformation');
+    final buffer = alloc(0, 8);
+    if (buffer == ffi.nullptr) throw const InstallerPreflightFailure('tokenUnknown');
+    try {
+      // GetCurrentProcessToken() is the pseudo-handle -4, never CloseHandle.
+      if (query(-4, 20, buffer, 4, buffer + 1) == 0 || buffer[1] != 4) {
+        throw const InstallerPreflightFailure('tokenUnknown');
+      }
+      return buffer.value != 0;
+    } finally {
+      free(buffer.cast());
+    }
+  }
+
+  void requireNormalToken() {
+    if (processElevated) throw const InstallerPreflightFailure('playerElevated');
+  }
+
   Future<UpdateInstallMode> detectMode() async {
     final target = await _applicationDirectory();
     final data = await _canonical(dataRoot);
@@ -118,6 +151,7 @@ class WindowsUpdateHandoff {
 
   /// Extraction processes an archive only inside its private workspace.
   Future<Directory> stageZip(File zip, Directory work) async {
+    requireNormalToken();
     final staging = await Directory(p.join(work.path, 'stage')).create();
     final script = await File(p.join(work.path, 'extract.ps1'))
         .writeAsString('\uFEFF$extractUpdateZipScript', flush: true);
@@ -166,6 +200,7 @@ class WindowsUpdateHandoff {
     required String expectedSha256,
     bool elevated = false,
   }) async {
+    requireNormalToken();
     final installer = mode == UpdateInstallMode.installer;
     if (elevated && (!installer ||
         !p.equals(payloadPath, p.join(work.path, 'update.exe')) ||
@@ -232,7 +267,8 @@ class WindowsUpdateHandoff {
   Future<Process> start(
     WindowsUpdatePlan plan, {
     ProcessStartMode mode = ProcessStartMode.detached,
-  }) {
+  }) async {
+    requireNormalToken();
     if (mode == ProcessStartMode.detached) {
       return _runChecked(
         plan.script, [..._arguments(plan), '-Launch'], '无法启动独立更新助手',
@@ -264,7 +300,8 @@ class WindowsUpdateHandoff {
     await stdout;
     final detail = (await stderr).trim();
     if (exitCode != 0) {
-      if (arguments.contains('-Installer') && installerIssue(detail) != null) {
+      if (detail == 'playerElevated' || detail == 'tokenUnknown' ||
+          (arguments.contains('-Installer') && installerIssue(detail) != null)) {
         throw InstallerPreflightFailure(detail);
       }
       final reason = switch (detail) {

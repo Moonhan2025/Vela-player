@@ -319,10 +319,35 @@ class Win32PlanBSurfaceHost
     }
   }
 
+  Completer<List<GpuAdapterInfo>>? _gpuRequest;
+  Timer? _gpuDeadline;
+
+  void cancelGpuProbe() {
+    _gpuDeadline?.cancel();
+    _gpuDeadline = null;
+    _gpuRequest?.complete(const <GpuAdapterInfo>[]);
+    _gpuRequest = null;
+  }
+
   /// Reads display adapters (name, vendor/device ids, driver version) from the
   /// native runner. Used for the legacy-driver hwdec guard and diagnostics.
-  Future<List<GpuAdapterInfo>> queryGpuAdapters() async {
-    if (_disposed) return const <GpuAdapterInfo>[];
+  Future<List<GpuAdapterInfo>> queryGpuAdapters() {
+    if (_disposed) return Future.value(const <GpuAdapterInfo>[]);
+    final active = _gpuRequest;
+    if (active != null) return active.future;
+    final request = _gpuRequest = Completer<List<GpuAdapterInfo>>();
+    _gpuDeadline = Timer(const Duration(seconds: 5), cancelGpuProbe);
+    unawaited(_readAdapters().then((adapters) {
+      if (!identical(_gpuRequest, request)) return;
+      _gpuDeadline?.cancel();
+      _gpuDeadline = null;
+      _gpuRequest = null;
+      request.complete(adapters);
+    }));
+    return request.future;
+  }
+
+  Future<List<GpuAdapterInfo>> _readAdapters() async {
     try {
       final raw =
           await _channel.invokeMethod<List<Object?>>('getGpuDiagnostics');
@@ -426,6 +451,7 @@ class Win32PlanBSurfaceHost
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    cancelGpuProbe();
     _channel.setMethodCallHandler(null);
     _fileDragHover.dispose();
     await _displayChanges.close();

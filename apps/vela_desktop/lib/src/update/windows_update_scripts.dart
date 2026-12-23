@@ -52,6 +52,20 @@ try {
 const windowsUpdateHandoffScript = r'''
 param([string]$Plan, [switch]$Validate, [switch]$Installer, [switch]$Launch, [string]$Approval)
 $ErrorActionPreference = 'Stop'
+# Check each helper process before reading the plan or starting another host.
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            [Console]::Error.WriteLine('playerElevated')
+            exit 1
+        }
+    } finally { $identity.Dispose() }
+} catch {
+    [Console]::Error.WriteLine('tokenUnknown')
+    exit 1
+}
 $work = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Plan))
 $log = [IO.Path]::Combine([IO.Path]::GetDirectoryName($work), 'handoff.log')
 $application = 'vela_desktop.exe'
@@ -136,6 +150,43 @@ function Assert-InstallTarget {
         if ($_.Exception.Message -eq 'targetChanged') { throw 'targetChanged' }
         throw 'unsafeTarget'
     }
+}
+
+function Test-ManagedAccess {
+    # Only packaged core files. Do not probe unrelated user DLLs.
+    foreach ($name in @($application, 'uninstall.exe', 'flutter_windows.dll',
+            'libmpv-2.dll', 'sqlite3.dll', 'vela_runtime.json', 'data\app.so',
+            'data\icudtl.dat', 'file_selector_windows_plugin.dll')) {
+        $path = [IO.Path]::Combine($target, $name)
+        try {
+            $attributes = [IO.File]::GetAttributes($path)
+            if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+                return 'unsafeTarget'
+            }
+            Assert-Unlinked ([IO.Path]::GetDirectoryName($path))
+            $handle = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Write,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            $handle.Dispose()
+        } catch {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -in 2,3) { continue }
+            if ($code -eq 5) { return 'permissionDenied' }
+            if ($code -eq 19) { return 'readOnlyVolume' }
+            if ($code -in 32,33) {
+                # The running player may map these files until shutdown.
+                # Defer only its own modules to NSIS CheckManagedAccess.
+                $owner = Get-Process -Id $planData.ownerPid -ErrorAction SilentlyContinue
+                if ($owner) {
+                    try {
+                        if ($owner.Modules.FileName -contains $path) { continue }
+                    } finally { $owner.Dispose() }
+                }
+                return 'fileInUse'
+            }
+            return 'probeFailed'
+        }
+    }
+    return 'writable'
 }
 
 function Test-InstallWrite {
@@ -295,6 +346,7 @@ try {
         }
         if ($Validate) {
             $probe = Test-InstallWrite
+            if ($probe -eq 'writable') { $probe = Test-ManagedAccess }
             if ($probe -ne 'writable' -and !($Approval -and $probe -eq 'permissionDenied')) {
                 throw $probe
             }
@@ -389,7 +441,7 @@ try {
     }
 } catch {
     switch ($_.Exception.Message) {
-        { $_ -in 'permissionDenied','readOnlyVolume','targetMissing','targetChanged',
+        { $_ -in 'permissionDenied','fileInUse','readOnlyVolume','targetMissing','targetChanged',
             'unsafeTarget','diskFull','probeConflict','probeCleanupFailed','probeFailed',
             'uacCancelled','uacUnavailable' } { $failureCode = $_ }
         'ownerTimeout' { $failureCode = 'ownerTimeout' }
