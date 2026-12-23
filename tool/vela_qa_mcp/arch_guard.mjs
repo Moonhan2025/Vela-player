@@ -1,61 +1,16 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { parseDart } from './arch_dart.mjs';
+import { checkSources, checkTests, compareBudget } from './arch_rules.mjs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const core = 'packages/vela_core', desktop = 'apps/vela_desktop/lib';
 const controller = desktop + '/src/app/vela_player_controller.dart';
-const forbidden = /^(?:dart:(?:io|ffi|html)$|package:(?:flutter\/|http\/|media_kit|sqlite3))/;
+const forbidden = /^(?:dart:(?:io|ffi|html)$|package:(?:flutter\/|http\/|vela_desktop\/|media_kit|sqlite3))/;
 const jargon = /VelaDataDir|\bBYOR\b|Plan\s+B\b|侧车|conf\s+overlay|DPAPI|\brehost\b|\bM5b\b|backend=TensorRT|（Reduce Motion）|（Pre-release \/ RC \/ Beta）/i;
 const secret = /(?<!\w)(?:[a-z]:[\\/]|[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b)/gi;
-
-// Keep original offsets. Interpolations re-enter code, including nested quotes.
-function dartTokens(src, code, literal) {
-  let i = 0;
-  const token = /\/\/[^\n]*|\/\*|r?(?:'''|"""|['"])|[A-Za-z_$][\w$]*|[{};]/g;
-  function expression() {
-    let depth = 0;
-    while (i < src.length) {
-      token.lastIndex = i;
-      const match = token.exec(src);
-      if (!match) { i = src.length; return; }
-      const word = match[0];
-      i = token.lastIndex;
-      if (word.startsWith('//')) continue;
-      if (word === '/*') {
-        let level = 1;
-        while (level && i < src.length) {
-          if (src.startsWith('/*', i)) { level++; i += 2; }
-          else if (src.startsWith('*/', i)) { level--; i += 2; }
-          else i++;
-        }
-      } else if (/['"]/.test(word)) {
-        const raw = word.startsWith('r'), quote = word.slice(+raw);
-        let start = i;
-        while (i < src.length && !src.startsWith(quote, i)) {
-          if (!raw && src[i] === '\\') i += 2;
-          else if (!raw && src.startsWith('$' + '{', i)) {
-            literal(src.slice(start, i), start);
-            i += 2;
-            expression();
-            start = i;
-          } else if (!raw && src[i] === '$' && /[a-z_]/i.test(src[i+1])) {
-            literal(src.slice(start, i), start);
-            i++;
-            while (i < src.length && /\w/.test(src[i])) i++;
-            start = i;
-          } else i++;
-        }
-        literal(src.slice(start, i), start);
-        i += quote.length;
-      } else {
-        if (word === '{') depth++;
-        if (word === '}' && depth-- === 0) return;
-        code(word, match.index);
-      }
-    }
-  }
-  expression();
-}
 
 function dependencies(lines, report) {
   let active = false, indent;
@@ -75,12 +30,79 @@ function dependencies(lines, report) {
   }
 }
 
-export function runArchGuard({ repoRoot = resolve(import.meta.dirname, '../..') } = {}) {
+const defaultRoot = resolve(import.meta.dirname, '../..');
+const budgetFile = 'tool/vela_qa_mcp/arch_guard_budget.json';
+const sourceRoot = desktop + '/src/';
+
+function frozenLock(root, budget, ref, reason, summary, fail, files) {
+  const reject = (file, message) => fail('frozenPathLock', file, message);
+  function git(...args) {
+    // The MCP stdio environment strips inherited Git config. Trust only the
+    // checkout executing this script, never arbitrary caller-supplied roots.
+    if (root === defaultRoot) args.unshift('-c', 'safe.directory=' + root.replaceAll('\\','/'));
+    return execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe'],
+      windowsHide:true, maxBuffer:8 * 1024 * 1024});
+  }
+  try {
+    const hash = git('rev-parse','--verify','--end-of-options', ref + '^{commit}').trim();
+    if (hash !== budget.baseline.commit || (root === defaultRoot &&
+        hash !== '11e907f151583911ea3996d8495433611c74a210')) {
+      reject('', 'Unexpected baseline commit');
+      return;
+    }
+    const paths = budget.frozenPaths;
+    if (root === defaultRoot && git('ls-tree','--name-only','HEAD','--',budgetFile).trim()) {
+      // A reviewed reduction becomes the ceiling for the next working tree.
+      compareBudget(JSON.parse(git('show', 'HEAD:' + budgetFile)), budget, fail);
+    }
+    const tracked = git('ls-tree','-r','--name-only','-z',hash,'--',...paths).split('\0').filter(Boolean);
+    summary.frozenRunnerFiles = tracked.filter(f => f.startsWith(paths[0])).length;
+    summary.frozenTrackedFiles = tracked.length;
+    const changed = new Set();
+    // The extra staged comparison catches an index edit undone only in the working tree.
+    for (const options of [[], ['--cached']]) {
+      const diff = git('diff','--no-ext-diff','--no-renames','--name-status','-z',
+        ...options,hash,'--',...paths).split('\0');
+      for (let i=1; i<diff.length; i+=2) changed.add(diff[i]);
+    }
+    for (const file of git('ls-files','--others','--exclude-standard','-z','--',...paths).split('\0'))
+      if (file) changed.add(file);
+    summary.frozenChanges = [...changed].sort();
+    if (reason?.trim()) summary.frozenOverride = reason.trim();
+    else for (const file of changed) reject(file, 'Changed frozen path');
+
+    const {file, ranges} = budget.shellProtection;
+    if (files.has(file) && ranges?.length) {
+      const base = git('show', hash + ':' + sourceRoot + file).replace(/\r\n?/g,'\n').split('\n');
+      const shell = files.get(file).text;
+      let offset = 0;
+      for (const [start,end] of ranges) {
+        const section = base.slice(start-1,end).join('\n');
+        const index = shell.indexOf(section,offset);
+        if (index < 0) { reject(sourceRoot + file, 'Protected OSD block at baseline line ' + start); break; }
+        offset = index + section.length;
+      }
+    }
+  } catch {
+    reject('', 'Cannot resolve or inspect Git baseline ' + ref);
+  }
+}
+
+export function runArchGuard({ repoRoot = defaultRoot, diffBase, allowFrozenReason, wave } = {}) {
+  repoRoot = resolve(repoRoot);
+  const files = new Map(), summary = {}, warnings = [];
+  const path = join(repoRoot, budgetFile);
+  // Older API consumers use tiny, pre-budget, non-repository fixtures.
+  const budget = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : null;
   const violations = [];
   const checks = { corePurity: 'PASS', noBackdropFilter: 'PASS', noUiJargon: 'PASS',
     noHardcodedSecretsOrDrives: 'PASS', controllerLineGuard: { lines: null, warnThreshold: 1200, failThreshold: 1350 } };
   function scan(file) {
     const src = readFileSync(join(repoRoot, file), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    if (file.endsWith('.dart') && src.includes('\0')) {
+      fail('domainBoundaries', file, 'Invalid Dart text');
+      return;
+    }
     if (src.includes('\0')) return;
     const lines = src.split('\n');
     if (!lines.at(-1)) lines.pop();
@@ -116,7 +138,8 @@ export function runArchGuard({ repoRoot = resolve(import.meta.dirname, '../..') 
     const labels = ui && !/\/(?:diagnostics_pane|(?:redacted|sanitized)_diagnostics?_export)\.dart$/.test(file);
     let directive = false;
     const lineAt = offset => src.slice(0, offset).split('\n').length;
-    dartTokens(src, (word, offset) => {
+    const from = file.slice(sourceRoot.length);
+    const info = parseDart(src, from, (word, offset) => {
       if (word === 'import' || word === 'export') directive = true;
       if (word === ';') directive = false;
       if (ui && word === 'BackdropFilter') report('noBackdropFilter', lineAt(offset));
@@ -136,7 +159,15 @@ export function runArchGuard({ repoRoot = resolve(import.meta.dirname, '../..') 
         if (!windowsFallback) secrets(s, start+i, regex);
         if (labels && !internal && jargon.test(s)) report('noUiJargon', start+i);
       });
-    });
+    }, !!budget?.constDataAllowlist[from]);
+    if (file.startsWith(sourceRoot)) files.set(from, { ...info, lines:lines.length,
+      text:from === budget?.shellProtection.file ? src : undefined });
+    else if (budget) {
+      for (const edge of info.edges.filter(e => e.directive.startsWith('part'))) {
+        if (!budget.coreParts.some(e => e.file === file && e.directive === edge.directive && e.uri === edge.uri))
+          fail('fileLineRatchet', file, 'New ' + edge.directive, edge.line);
+      }
+    }
   }
   function walk(dir) {
     for (const entry of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
@@ -150,11 +181,47 @@ export function runArchGuard({ repoRoot = resolve(import.meta.dirname, '../..') 
   if (checks.controllerLineGuard.lines === null) {
     violations.push({ rule: 'controllerLineGuard', file: controller, line: 1, snippet: 'Missing controller' });
   }
-  return { status: violations.length ? 'FAIL' : 'PASS', checks, violations };
+  function fail(rule, file, snippet, line = 1, details = {}) {
+    checks[rule] = 'FAIL';
+    if (file && !/^(apps|packages|tool)\//.test(file)) file = sourceRoot + file;
+    violations.push({rule, file, line, snippet, ...details});
+  }
+  if (budget) {
+    for (const name of ['domainBoundaries','fileLineRatchet','testNamingGuard','frozenPathLock'])
+      checks[name] ??= 'PASS';
+    if (wave) budget.wave = wave;
+    if (repoRoot !== defaultRoot && !existsSync(join(repoRoot,'.git')) && diffBase === undefined)
+      checks.frozenPathLock = 'NOT_RUN';
+    checkSources(files, budget, summary, fail, warnings);
+    const tests = [];
+    for (const dir of ['apps/vela_desktop/test', core + '/test']) {
+      if (!existsSync(join(repoRoot, dir))) continue;
+      for (const name of readdirSync(join(repoRoot,dir), {recursive:true}))
+        if (name.endsWith('_test.dart')) tests.push(dir + '/' + name.replaceAll('\\','/'));
+    }
+    checkTests(tests, budget, summary, fail);
+  } else if (repoRoot === defaultRoot || existsSync(join(repoRoot,'.git')) || diffBase) {
+    fail('domainBoundaries', budgetFile, 'Missing architecture budget');
+  }
+  if (budget && (diffBase !== undefined || repoRoot === defaultRoot || existsSync(join(repoRoot,'.git'))))
+    frozenLock(repoRoot, budget, diffBase ?? budget.baseline.ref, allowFrozenReason, summary, fail, files);
+  return { status: violations.length ? 'FAIL' : 'PASS', checks, violations, summary, warnings };
+}
+
+export function guardOptions(args) {
+  const {values} = parseArgs({args, options:{
+    'diff-base': {type:'string'}, 'allow-frozen-reason': {type:'string'}, wave: {type:'string'}
+  }});
+  return {diffBase:values['diff-base'], allowFrozenReason:values['allow-frozen-reason'], wave:values.wave};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = runArchGuard();
-  console.log(JSON.stringify(result));
-  if (result.status === 'FAIL') process.exitCode = 1;
+  try {
+    const result = runArchGuard(guardOptions(process.argv.slice(2)));
+    console.log(JSON.stringify(result));
+    if (result.status === 'FAIL') process.exitCode = 1;
+  } catch (error) {
+    console.log(JSON.stringify({status:'FAIL', checks:{}, violations:[{rule:'archGuard', snippet:error.message}]}));
+    process.exitCode = 1;
+  }
 }

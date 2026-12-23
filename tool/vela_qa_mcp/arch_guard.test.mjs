@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { compareBudget } from './arch_rules.mjs';
+import { guardOptions, runArchGuard } from './arch_guard.mjs';
+
+const src = 'apps/vela_desktop/lib/src/', tests = 'apps/vela_desktop/test/';
+const controller = 'app/vela_player_controller.dart';
+const lines = n => '// x\n'.repeat(n);
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'vela-arch-'));
+  t.after(() => rmSync(root, {force:true, recursive:true}));
+  const budget = JSON.parse(readFileSync(new URL('./arch_guard_budget.json', import.meta.url)));
+  budget.fileBudgets = {[controller]:budget.fileBudgets[controller]};
+  budget.aggregateBudgets = {};
+  budget.legacyParts = [];
+  budget.legacyEdges = [];
+  budget.hostImports = [];
+  budget.uiLeakAllowlist = [];
+  budget.legacyExports = {};
+  budget.uiCapabilities = {};
+  function put(path, content = '') {
+    const file = join(root,path);
+    mkdirSync(dirname(file),{recursive:true});
+    writeFileSync(file,content);
+  }
+  const dart = (file, content) => put(src + file, content);
+  put('packages/vela_core/pubspec.yaml','dependencies:\n  meta: any\n');
+  put('packages/vela_core/lib/contract.dart');
+  put('packaging/example.ps1');
+  dart(controller);
+  function run(options) {
+    put('tool/vela_qa_mcp/arch_guard_budget.json',JSON.stringify(budget));
+    return runArchGuard({repoRoot:root, ...options});
+  }
+  return {root, budget, put, dart, run};
+}
+
+function passes(result) {
+  assert.deepEqual(result.violations, []);
+  assert.equal(result.status, 'PASS');
+}
+function rejects(result, rule, part) {
+  assert.equal(result.status,'FAIL');
+  assert.equal(result.checks[rule],'FAIL');
+  assert.ok(result.violations.some(v => v.rule === rule && (v.file + ' ' + v.snippet).includes(part)),
+    JSON.stringify(result.violations));
+}
+
+test('physical and aggregate ratchets, dictionaries, real part directives and Rule of Two', t => {
+  const {budget,dart,run} = fixture(t);
+  const owner = 'storage/main.dart', part = 'storage/item.dart';
+  const data = 'media/stream_rules/public_suffix_data.dart';
+  budget.legacyParts.push({owner,part});
+  budget.aggregateBudgets[owner] = 3;
+  budget.fileBudgets[owner] = {baselineLines:2,maxLines:2};
+  budget.fileBudgets[part] = {baselineLines:1,maxLines:1};
+  dart(owner, "part 'item.dart';\nfinal part = 2;");
+  dart(part, "part of 'main.dart';");
+  dart(data, "// class Allowed {}\nconst streamPublicSuffixData = r'''abc\nxyz''';");
+  dart('ui/panel.dart', '\uFEFF' + '//x\r\n'.repeat(599) + 'final text = "part of";');
+  dart('storage/save.dart', lines(699) + 'void f() { call(part: 1); } /* part "x"; */');
+  dart(controller,lines(1194));
+  const shell = budget.shellProtection.file;
+  budget.fileBudgets[shell] = {mode:'shellException',baselineLines:2611,maxLines:2611};
+  dart(shell,lines(2611));
+  dart('storage/pair.dart', 'abstract class IStore {} class One implements IStore {} class Two implements IStore {}');
+  const ok = run();
+  passes(ok);
+  assert.equal(ok.warnings.length,2);
+  dart(part,"part of 'main.dart';\nfinal a = 1;");
+  dart(controller,lines(1195));
+  dart(shell,lines(2612));
+  budget.fileBudgets['storage/split.dart'] = {mode:'split',baselineLines:835,maxLines:650};
+  dart('storage/split.dart',lines(651));
+  dart('ui/panel.dart',lines(601));
+  dart('storage/save.dart',lines(701));
+  dart('storage/new.dart',lines(649) + "part 'new_part.dart';");
+  dart('storage/new_part.dart',"part of 'new.dart';\n" + lines(99));
+  dart('storage/more_helpers.dart','abstract interface class IFoo {} class Foo implements IFoo {}');
+  dart('ui/foo_utils.dart');
+  dart('storage/foo_misc.dart');
+  dart(data,'const streamPublicSuffixData = 1; void run() {}');
+  const bad = run();
+  for (const term of ['2 lines > 1','Aggregate 4','2612','651 lines > 650','1195','601','701','Aggregate 750','New or invalid part',
+    'more_helpers','foo_utils','foo_misc','constant data']) rejects(bad,'fileLineRatchet',term);
+  assert.equal(bad.warnings.find(w => w.name === 'IFoo').implementations.length,1);
+  dart(controller,lines(1351));
+  assert.ok(run().violations.some(v=>v.rule==='controllerLineGuard' && v.line===1351));
+});
+
+test('DAG, conditional package URI, orphan, ambiguity and exact single-use history', t => {
+  const {budget,dart,run} = fixture(t);
+  const from = 'danmaku/load.dart', to = 'ui/panel.dart', uri = '../ui/panel.dart';
+  budget.legacyEdges.push({from,to,directive:'import',uri,disposition:'migrate',removeBy:'W4A'});
+  dart(to);
+  dart('danmaku/model.dart');
+  dart('media/stream_internal.dart');
+  dart(from, "/* /* nested */ import 'missing.dart'; */\nimport '../ui/panel.dart';\n" +
+    "import 'model.dart' deferred as m\n show DTO hide Secret;\nfinal s = \"export 'a.dart';\";");
+  passes(run());
+  rejects(run({wave:'W4A'}),'domainBoundaries','Expired');
+  dart(from, "import '../ui/panel.dart';\nimport '../ui/panel.dart';\nimport 'model.dart'\n" +
+    " if (dart.library.io == 'true') 'package:vela_desktop/src/media/stream_internal.dart' as s;\n" +
+    "export '../../escape.dart';");
+  dart('unknown/new.dart');
+  dart('storage/conflict.dart');
+  budget.domainRules.push({domain:'workspace_ui', priority:8, kind:'prefix', pattern:'storage/'});
+  const bad = run();
+  for (const term of ['Orphan','Ambiguous','escaping URI','Forbidden DAG']) rejects(bad,'domainBoundaries',term);
+  assert.ok(bad.violations.some(v=>v.line===4 && v.target==='stream_engine'));
+  assert.ok(bad.violations.some(v=>v.line===2 && v.target==='workspace_ui'));
+  const previous = structuredClone(budget);
+  previous.legacyEdges = [];
+  const violations = [];
+  compareBudget(previous,budget,(...v) => violations.push(v));
+  assert.equal(violations.length,1);
+  assert.equal(violations[0][0],'domainBoundaries');
+  budget.legacyEdges = [];
+  dart(from, "import '../ui/./panel.dart';");
+  assert.ok(run().violations.some(v=>v.to===to));
+});
+
+test('enforced barrels, all six UI entries, explicit exports and transitive bypasses', t => {
+  const {budget,dart,run} = fixture(t);
+  const panel = 'ui/panel.dart', management = 'app/stream_play/management_index.dart';
+  const search = 'app/danmaku_session/search_index.dart';
+  const imports = paths => paths.map(p => "import '../" + p + "';").join('\n');
+  for (const [file,entry] of Object.entries(budget.barrels)) {
+    dart(file);
+    entry.barrelEnforced = true;
+  }
+  dart(panel,imports(budget.uiAllowedBarrels));
+  dart('app/stream_play/model.dart','class DTO {}');
+  dart(management,"export 'model.dart' show DTO;");
+  passes(run());
+  dart('storage/sqlite_library_repository.dart');
+  dart('app/stream_play/launch.dart');
+  dart('app/danmaku_session/session.dart');
+  dart('app/stream_play/bridge.dart',"export 'launch.dart' show openStreamPlayRequest;");
+  dart(management,"export 'bridge.dart' show DTO;");
+  dart(search,"export 'session.dart' show DanmakuSessionCoordinator;");
+  dart(panel,imports([management,search,'app/stream_play/launch.dart','storage/sqlite_library_repository.dart',
+    'storage/index.dart','app/stream_play/index.dart','app/danmaku_session/index.dart']) +
+    '\nvoid f() { controller.streamPlaybackSession.streamSessionBinding.open(); }');
+  const bad = run();
+  for (const term of ['Barrel required','Forbidden barrel consumer','UI re-export','Unauthorized barrel export',
+    'UI capability']) rejects(bad,'domainBoundaries',term);
+  for (const n of [3,4,5,6,7]) assert.ok(bad.violations.some(v=>v.file===src+panel && v.line===n));
+  dart(management, "export 'launch.dart' show openStreamPlayRequest;");
+  assert.ok(run().violations.some(v=>v.file===src+management));
+});
+
+test('diff base includes committed, index-only, dirty, renamed and untracked frozen paths', t => {
+  const {root,put,budget,run} = fixture(t);
+  const git = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
+    '-c','commit.gpgsign=false','commit','-qm','fixture');
+  const runner = 'apps/vela_desktop/windows/runner/';
+  git('init','-q');
+  for (const f of ['old','dirty','index','moved']) put(runner+f,'initial\n');
+  git('add','.');
+  commit();
+  const diffBase = git('rev-parse','HEAD');
+  budget.baseline = {ref:diffBase,commit:diffBase};
+  passes(run());
+  put(runner+'old','changed');
+  git('add',runner+'old');
+  commit();
+  put(runner+'index','staged');
+  git('add',runner+'index');
+  put(runner+'index','initial\n');
+  put(runner+'dirty',' ');
+  renameSync(join(root,runner+'moved'),join(root,'outside'));
+  put(runner+'new file.cpp');
+  const bad = run(guardOptions(['--diff-base',diffBase]));
+  for (const f of ['old','dirty','index','moved','new file.cpp']) rejects(bad,'frozenPathLock',runner+f);
+  passes(run(guardOptions(['--diff-base',diffBase,'--allow-frozen-reason','TICKET-123'])));
+  rejects(run({diffBase:'no-such-ref',allowFrozenReason:'TICKET-123'}),'frozenPathLock','Cannot resolve');
+  rejects(run({diffBase:'HEAD'}),'frozenPathLock','Unexpected baseline');
+});
+
+test('test naming is exact by package and path, business names stay valid', t => {
+  const {put,budget,run} = fixture(t);
+  put(budget.legacyTestAllowlist[0]);
+  put(Object.keys(budget.pendingMigrationTests)[0]);
+  put(tests+'domains/stream_engine/transport_test.dart');
+  put(tests+'stream_v113_recovery_test.dart');
+  put(tests+'stream_fix1_v112_test.dart');
+  put('packages/vela_core/test/clock_fixture_test.dart');
+  passes(run());
+  rejects(run({wave:'W7'}),'testNamingGuard','overdue');
+  put(tests+'domains/v115_fix_test.dart');
+  put('packages/vela_core/test/rt7_hotfix_test.dart');
+  put(tests+'transport_w2_test.dart');
+  put(tests+'model_rt3_test.dart');
+  put(tests+'queue_fix_test.dart');
+  put(tests+'queue_fix9a_test.dart');
+  const bad = run();
+  for (const term of ['v115_fix','rt7_hotfix','transport_w2','model_rt3','queue_fix','queue_fix9a'])
+    rejects(bad,'testNamingGuard',term);
+});
