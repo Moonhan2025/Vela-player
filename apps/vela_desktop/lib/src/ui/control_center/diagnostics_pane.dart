@@ -113,6 +113,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     );
     if (!mounted) return '';
     final extra = StringBuffer()
+      ..writeln('installer = ${widget.controller.selfUpdate.installerFailure?.summary ?? 'none'}')
       ..writeln('display = ${widget.controller.displayDiagnostics}')
       ..writeln('thumbnail = ${widget.controller.readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln(
@@ -294,6 +295,16 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                         ControlCenterKeyValue(
                           label: '进度条缩略图',
                           value: ctrl.readThumbnailDiagnostics?.call() ?? '未启用',
+                        ),
+                        ValueListenableBuilder(
+                          valueListenable: ctrl.selfUpdate.installerFailureListenable,
+                          builder: (_, failure, _) => failure == null
+                              ? const SizedBox.shrink()
+                              : ControlCenterKeyValue(
+                                  label: '安装异常',
+                                  value: StartupDiagnosticsSummary.redact(failure.summary),
+                                  highlight: true,
+                                ),
                         ),
                         ControlCenterKeyValue(
                           label: '数据目录',

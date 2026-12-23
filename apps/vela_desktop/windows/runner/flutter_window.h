@@ -8,6 +8,7 @@
 #include <shellapi.h>
 
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -105,6 +106,7 @@ class FlutterWindow : public Win32Window {
   bool is_pip_ = false;
   bool is_window_dragging_ = false;
   bool in_size_move_ = false;
+  bool last_emitted_in_size_move_ = false;
   bool last_emitted_fullscreen_ = false;
   bool last_emitted_maximized_ = false;
   bool last_emitted_minimized_ = false;
@@ -117,13 +119,33 @@ class FlutterWindow : public Win32Window {
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
   WINDOWPLACEMENT pip_saved_placement_{sizeof(WINDOWPLACEMENT)};
 
-  std::shared_ptr<std::atomic<bool>> alive_ =
-      std::make_shared<std::atomic<bool>>(true);
-  uint64_t next_startup_probe_id_ = 0;
-  std::unordered_map<
-      uint64_t,
-      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>
-      pending_startup_probes_;
+  struct ProbeReply {
+    uint64_t generation;
+    int gpu_ms = 0;
+    bool failed = false;
+    flutter::EncodableValue value;
+  };
+  struct ProbeDispatchState {
+    std::mutex mutex;
+    std::shared_ptr<std::atomic<bool>> alive_;
+    HWND target = nullptr;
+    uint64_t generation = 0;
+    std::unordered_map<uint64_t, ProbeReply> completed;
+  };
+  using ProbeRequests = std::vector<
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>;
+  std::shared_ptr<ProbeDispatchState> dispatch_;
+  uint64_t next_probe_id_ = 0;
+  uint64_t gpu_job_ = 0;
+  uint64_t environment_job_ = 0;
+  ProbeRequests gpu_requests_;
+  ProbeRequests environment_requests_;
+  flutter::EncodableList gpu_snapshot_;
+
+  void StartProbe(bool environment, flutter::EncodableList adapters = {},
+                  int gpu_ms = 0);
+  void DrainProbes(uint64_t requested_id = 0);
+  void ResetProbes(bool destroying);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

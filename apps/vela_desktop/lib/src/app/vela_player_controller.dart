@@ -784,12 +784,15 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
   void dispatchForwardedLaunch(SingleInstanceLaunchPayload payload) =>
       _startup.dispatchForwardedLaunch(payload);
 
-  Future<void> ensureBackendWarmedUp() => _startup.ensureBackendWarmedUp();
+  Future<void> ensureBackendWarmedUp() => _startup.ensureBackendWarmedUp(idle: true);
 
   Future<void> ensureHistoryLoaded() => _startup.ensureHistoryLoaded();
 
   bool get webViewPrewarmAllowed => !_disposed && !kVelaTestBridgeEnabled;
-  Future<void> prewarmWebView() => _session.streamWebViewSniffer.prewarm();
+  Future<void> prewarmWebView([Future<void>? cancelled]) =>
+      webViewPrewarmAllowed
+          ? _startup.prewarmWebView(_session.streamWebViewSniffer.prewarm, cancelled)
+          : Future<void>.value();
 
   void pushToast(
     String title, {

@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
+import 'installer_update_state.dart';
 import 'windows_update_scripts.dart';
 
 const _applicationName = 'vela_desktop.exe';
@@ -32,7 +34,12 @@ UpdateInstallMode detectWindowsInstallMode({
   return registered ? UpdateInstallMode.installer : UpdateInstallMode.portable;
 }
 
-typedef WindowsUpdatePlan = ({String script, String path, bool installer});
+class InstallerPreflightFailure extends FormatException {
+  const InstallerPreflightFailure(this.reason) : super(reason);
+  final String reason;
+}
+
+typedef WindowsUpdatePlan = ({String script, String path, bool installer, String? approval});
 
 class WindowsUpdateHandoff {
   WindowsUpdateHandoff({
@@ -62,7 +69,7 @@ class WindowsUpdateHandoff {
     final target = await _applicationDirectory();
     final data = await _canonical(dataRoot);
     if (p.equals(target, data) || p.isWithin(target, data) || p.isWithin(data, target)) {
-      throw const FormatException('应用目录与 VelaDataDir 重叠，无法执行应用内更新');
+      throw const InstallerPreflightFailure('protected');
     }
     final uninstaller = await Directory(target).list(followLinks: false).any(
       (entry) => entry is File &&
@@ -157,8 +164,30 @@ class WindowsUpdateHandoff {
     required Directory work,
     required String payloadPath,
     required String expectedSha256,
+    bool elevated = false,
   }) async {
-    if (await detectMode() != mode) {
+    final installer = mode == UpdateInstallMode.installer;
+    if (elevated && (!installer ||
+        !p.equals(payloadPath, p.join(work.path, 'update.exe')) ||
+        !p.equals(await _canonical(payloadPath), p.absolute(payloadPath)) ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(expectedSha256))) {
+      throw const InstallerPreflightFailure('unsafeTarget');
+    }
+    if (installer) {
+      if (!await File(executablePath).exists()) {
+        throw const InstallerPreflightFailure('targetMissing');
+      }
+      if (!p.equals(p.dirname(p.normalize(p.absolute(executablePath))), await _applicationDirectory())) {
+        throw const InstallerPreflightFailure('unsafeTarget');
+      }
+      try {
+        if (await detectMode() != mode) throw const InstallerPreflightFailure('targetChanged');
+      } on InstallerPreflightFailure {
+        rethrow;
+      } on FormatException {
+        throw const InstallerPreflightFailure('targetChanged');
+      }
+    } else if (await detectMode() != mode) {
       throw const FormatException('当前安装形态已变更，请重新选择更新包');
     }
     final target = await _applicationDirectory();
@@ -168,9 +197,10 @@ class WindowsUpdateHandoff {
       await File(p.join(work.path, 'extract.ps1'))
           .writeAsString('\uFEFF$extractUpdateZipScript', flush: true);
     }
-    final plan = await File(p.join(work.path, 'handoff.json')).writeAsString(
-      jsonEncode({
+    final encoded = jsonEncode({
         'mode': mode.name,
+        if (elevated)
+          'previousSha256': (await sha256.bind(File(executablePath).openRead()).first).toString(),
         'target': target,
         'data': data,
         'work': await work.resolveSymbolicLinks(),
@@ -183,15 +213,16 @@ class WindowsUpdateHandoff {
           for (final path in protected)
             if (path.trim().isNotEmpty) await _canonical(path),
         }.toList(),
-      }),
-      flush: true,
-    );
+      });
+    final plan = await File(p.join(work.path, 'handoff.json')).writeAsString(encoded, flush: true);
     final script = await File(p.join(work.path, 'handoff.ps1'))
         .writeAsString('\uFEFF$windowsUpdateHandoffScript', flush: true);
     final prepared = (
       script: await script.resolveSymbolicLinks(),
       path: await plan.resolveSymbolicLinks(),
-      installer: mode == UpdateInstallMode.installer,
+      installer: installer,
+      // Never enable runas based on a mutable workspace flag.
+      approval: elevated ? sha256.convert(utf8.encode(encoded)).toString() : null,
     );
     await _runChecked(prepared.script, [..._arguments(prepared), '-Validate'],
         '更新交接预检失败', timeout: const Duration(seconds: 30));
@@ -213,6 +244,7 @@ class WindowsUpdateHandoff {
 
   static List<String> _arguments(WindowsUpdatePlan plan) => [
     '-Plan', plan.path, if (plan.installer) '-Installer',
+    if (plan.approval case final digest?) ...['-Approval', digest],
   ];
 
   Future<Process> _runChecked(
@@ -232,6 +264,9 @@ class WindowsUpdateHandoff {
     await stdout;
     final detail = (await stderr).trim();
     if (exitCode != 0) {
+      if (arguments.contains('-Installer') && installerIssue(detail) != null) {
+        throw InstallerPreflightFailure(detail);
+      }
       final reason = switch (detail) {
         'checksum' => 'SHA-256 校验失败',
         'protected' => '应用目录与受保护的数据目录重叠',

@@ -983,6 +983,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
 final class WebViewPrewarmScheduler {
   Timer? _timer;
   bool _scheduled = false;
+  final _cancelled = Completer<void>();
 
   void schedule(
     Future<void> Function() prewarm, {
@@ -993,11 +994,16 @@ final class WebViewPrewarmScheduler {
     _scheduled = true;
     _timer = Timer(delay, () {
       _timer = null;
-      unawaited(prewarm());
+      if (prewarm is Future<void> Function([Future<void>?])) {
+        unawaited(prewarm(_cancelled.future));
+      } else {
+        unawaited(prewarm());
+      }
     });
   }
 
   void cancel() {
+    if (!_cancelled.isCompleted) _cancelled.complete();
     _timer?.cancel();
     _timer = null;
   }

@@ -93,7 +93,87 @@ class PlayerStartupCoordinator {
   int? get nativeWid => _nativeWid;
   bool get initialized => _initialized;
   String? get initError => _initError;
-  Future<void>? get warmup => _backendWarmup;
+  StreamSubscription<WindowStateSnapshot>? _windowEvents;
+  bool _moving = false;
+  bool _syncing = false;
+  Timer? _quiet;
+  _IdleAdmission? _backendIdle;
+  _IdleAdmission? _webIdle;
+  Future<void>? _webWarmup;
+
+  bool get _stopping => _disposed || shuttingDown();
+  bool get _busy => _moving || _quiet != null || _syncing;
+
+  Future<void>? get warmup {
+    // The shutdown coordinator assigns its shutdown future immediately after
+    // entering the async release path, which reads this getter before yielding.
+    scheduleMicrotask(() {
+      if (_stopping) _cancelIdle();
+    });
+    return _backendWarmup;
+  }
+
+  void _cancelIdle() {
+    _backendIdle?.release();
+    _webIdle?.release();
+    _quiet?.cancel();
+    _quiet = null;
+  }
+
+  void _watchWindow() {
+    if (_windowEvents != null || _stopping) return;
+    final host = playerBackend.surfaceHost;
+    _windowEvents = host.windowStateStream.listen(_windowChanged);
+    _windowChanged(host.currentWindowState);
+    if (host is Win32PlanBSurfaceHost) {
+      _syncing = true;
+      unawaited(host.syncWindowState().whenComplete(() {
+        _syncing = false;
+        _wakeIfQuiet();
+      }));
+    }
+  }
+
+  void _windowChanged(WindowStateSnapshot state) {
+    if (_stopping) return _cancelIdle();
+    if (_moving == state.isInSizeMove) return;
+    _moving = state.isInSizeMove;
+    _quiet?.cancel();
+    _quiet = _moving ? null : Timer(const Duration(milliseconds: 250), () {
+      _quiet = null;
+      _wakeIfQuiet();
+    });
+  }
+
+  void _wakeIfQuiet() {
+    if (_busy) return;
+    _backendIdle?.wake();
+    _webIdle?.wake();
+  }
+
+  Future<void> prewarmWebView(Future<void> Function() run, Future<void>? cancelled) {
+    if (_stopping) return Future<void>.value();
+    _watchWindow();
+    return _webWarmup ??= _runWebWarmup(run, cancelled);
+  }
+
+  Future<void> _runWebWarmup(Future<void> Function() run, Future<void>? cancelled) async {
+    final idle = _webIdle = _IdleAdmission();
+    var skip = false;
+    unawaited(cancelled?.then((_) {
+      skip = true;
+      idle.release();
+    }));
+    try {
+      while (!_stopping && _busy && !idle.released) {
+        await idle.wait();
+      }
+      if (!skip && !_stopping) await run();
+    } finally {
+      idle.release();
+      _webIdle = null;
+    }
+  }
 
   /// [dismissEmptyStartup] defers native initialization for an empty shell.
   /// It returns true if it removed a startup overlay that was still visible.
@@ -126,11 +206,11 @@ class PlayerStartupCoordinator {
   }
 
   void dispatchForwardedLaunch(SingleInstanceLaunchPayload payload) {
-    if (_disposed) return;
+    if (_stopping) return;
     // Yield on receipt, before the 250 ms batch and any folder expansion.
     // A launch can also arrive before the startup gate mounts the shell.
     MediaOpeningState? pending;
-    if (_backendWarmup == null && _startupOpen == null &&
+    if ((_backendWarmup == null || _backendIdle != null) && _startupOpen == null &&
         !opening.value.isOpening && !stage.mediaVisible) {
       for (final path in payload.arguments) {
         if (!LocalFileMediaSourceProvider.isSupportedVideoPath(path.trim())) continue;
@@ -141,7 +221,9 @@ class PlayerStartupCoordinator {
           phaseLabel: '正在打开',
         );
         publishOpening(pending);
-        if (_dismissEmptyStartup != null) unawaited(ensureBackendWarmedUp());
+        if (_dismissEmptyStartup != null || _backendIdle != null) {
+          unawaited(ensureBackendWarmedUp());
+        }
         break;
       }
     }
@@ -155,10 +237,28 @@ class PlayerStartupCoordinator {
   }
 
   /// Shares backend and initial filter setup between idle warm-up and opens.
-  Future<void> ensureBackendWarmedUp() {
-    if (_disposed || shuttingDown()) return Future<void>.value();
-    return _backendWarmup ??= _warmUpBackend();
+  Future<void> ensureBackendWarmedUp({bool idle = false}) {
+    if (_stopping) {
+      _cancelIdle();
+      return Future<void>.value();
+    }
+    if (!idle) _backendIdle?.release();
+    final active = _backendWarmup;
+    if (active != null) return active;
+    _watchWindow();
+    if (idle) _backendIdle = _IdleAdmission();
+    final ready = Completer<void>();
+    _backendWarmup = ready.future;
+    ready.complete(_warmUpBackend().whenComplete(_finishAdmission));
+    return ready.future;
   }
+
+  void _finishAdmission() {
+    _backendIdle?.release();
+    _backendIdle = null;
+  }
+
+  bool get _waiting => !_stopping && _busy && _backendIdle?.released == false;
 
   Future<void> _openStartupPaths(SingleInstanceLaunchPayload payload) async {
     try {
@@ -185,6 +285,7 @@ class PlayerStartupCoordinator {
   }
 
   void _subscribeForStartup() {
+    _watchWindow();
     danmaku.attach();
     stage.attach();
     events.attach();
@@ -206,14 +307,20 @@ class PlayerStartupCoordinator {
 
     var backendReady = false;
     try {
+      while (_waiting) {
+        await _backendIdle!.wait();
+      }
+      if (_stopping) return;
       if (!_startupPrepared) await (_startupSetup ??= _prepareStartup());
       if (_disposed) return;
 
-      final blockRulesFuture = danmaku.danmakuBlockRuleStore.load();
-      await settings.load();
-      if (_disposed) return;
+      await Future.wait([settings.load(), danmaku.danmakuBlockRuleStore.load()]);
+      while (_waiting) {
+        await _backendIdle!.wait();
+      }
+      if (_stopping) return;
       calibrate();
-      await Future.wait([audioCoordinator.load(), blockRulesFuture]);
+      await audioCoordinator.load();
       if (_disposed) return;
       preferences.value = settings.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
@@ -230,6 +337,11 @@ class PlayerStartupCoordinator {
         logLevel: runtimeConfig.mpvLogLevel,
       );
 
+      while (_waiting) {
+        await _backendIdle!.wait();
+      }
+      if (_stopping) return;
+      _finishAdmission();
       await playerBackend.initialize(backendConfig);
       if (_disposed) return;
       policy.onBackendReady(hwdec);
@@ -268,8 +380,37 @@ class PlayerStartupCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _cancelIdle();
+    unawaited(_windowEvents?.cancel());
     final startupService = _startupService;
     if (startupService is LocalStartupService) startupService.dispose();
     _dismissEmptyStartup = null;
+  }
+}
+
+/// One deadline per eligible request, including time spent loading settings.
+class _IdleAdmission {
+  _IdleAdmission() {
+    _deadline = Timer(const Duration(seconds: 5), () {
+      debugPrint('Startup idle admission: deadline');
+      release();
+    });
+  }
+
+  late final Timer _deadline;
+  bool released = false;
+  Completer<void>? _pending;
+
+  Future<void> wait() => (_pending ??= Completer<void>()).future;
+
+  void wake() {
+    _pending?.complete();
+    _pending = null;
+  }
+
+  void release() {
+    released = true;
+    _deadline.cancel();
+    wake();
   }
 }

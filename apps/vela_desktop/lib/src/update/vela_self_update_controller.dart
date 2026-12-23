@@ -350,6 +350,38 @@ class VelaSelfUpdateController {
   Future<void> retry() => _retry?.call() ?? Future<void>.value();
 
   Future<void> apply({bool Function()? mayRestart}) {
+    if (_progress.value.errorCode == 'installPermissionDenied') {
+      return Future<void>.value();
+    }
+    return _apply(mayRestart: mayRestart);
+  }
+
+  Future<void> applyElevated(UpdateProgressSnapshot attempt) {
+    if (_disposed || _running || _handedOff || !identical(attempt, _progress.value) ||
+        attempt.phase != UpdatePhase.failed ||
+        attempt.errorCode != 'installPermissionDenied' ||
+        attempt.installMode != UpdateInstallMode.installer) {
+      return Future<void>.value();
+    }
+    // A local SHA256SUMS file alone cannot establish publisher identity.
+    final release = _release;
+    final expected = attempt.expectedSha256;
+    if (attempt.origin != UpdatePackageOrigin.remoteRelease ||
+        release == null || release.tagName != attempt.targetVersion ||
+        release.installer == null || expected == null ||
+        expected != attempt.actualSha256 ||
+        (release.installer!.sha256 != expected && release.checksums?.sha256 == null)) {
+      _emit(attempt.copyWith(
+        errorCode: 'installUacUnavailable',
+        errorMessage: '无法确认安装包的官方来源，请重新检查更新并下载官方安装包。',
+        canRetry: false,
+      ));
+      return Future<void>.value();
+    }
+    return _apply(elevated: true);
+  }
+
+  Future<void> _apply({bool Function()? mayRestart, bool elevated = false}) {
     final work = _work;
     final payload = _payloadPath;
     final snapshot = _progress.value;
@@ -379,6 +411,7 @@ class VelaSelfUpdateController {
         try {
           final plan = await _windows.prepare(
             mode: mode, work: work, payloadPath: payload, expectedSha256: digest,
+            elevated: elevated,
           );
           bool shouldDefer() {
             if (mayRestart == null || mayRestart()) return false;
@@ -421,12 +454,17 @@ class VelaSelfUpdateController {
       if (_payloadPath == null) await _releaseWorkspace();
       final cancelled = _cancelToken?.isCancelled ?? false;
       final (code, message) = _describeFailure(error);
+      final canRetry = code != 'installPermissionDenied' &&
+          code != 'installUacUnavailable' && code != 'installUacCancelled' &&
+          code != 'installUnsafeTarget' && code != 'installTargetChanged' &&
+          code != 'protected' && code != 'installProbeCleanupFailed';
+      if (!canRetry) _retry = null;
       _emit(_progress.value.copyWith(
         phase: UpdatePhase.failed,
         bytesPerSecond: null,
         errorCode: cancelled ? 'cancelled' : code,
         errorMessage: cancelled ? '更新已取消，可以重试' : message,
-        canRetry: true,
+        canRetry: canRetry,
       ));
     } finally {
       _cancelToken = null;
@@ -437,6 +475,8 @@ class VelaSelfUpdateController {
 
   static (String, String) _describeFailure(Object error) {
     final (code, message) = switch (error) {
+      InstallerPreflightFailure() => installerIssue(error.reason) ??
+          ('installProbeFailed', '无法确认安装目录可写'),
       _UpdateFailure() => (error.code, error.message),
       EnhancementInstallerException() => (
         error.errorCode.name,

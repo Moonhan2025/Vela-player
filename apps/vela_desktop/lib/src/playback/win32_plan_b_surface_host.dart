@@ -131,15 +131,8 @@ class Win32PlanBSurfaceHost
     if (call.method == 'onWindowStateChanged') {
       final raw = call.arguments;
       if (raw is Map<Object?, Object?>) {
-        _updateWindowState(
-          WindowStateSnapshot(
-            isFullscreen: raw['isFullscreen'] == true,
-            isMaximized: raw['isMaximized'] == true,
-            isMinimized: raw['isMinimized'] == true,
-            isStageVisible: raw['isStageVisible'] == true,
-            isPip: raw['isPip'] == true,
-          ),
-        );
+        ++_stateRevision;
+        _decodeWindowState(raw);
       }
     } else if (call.method == 'onFilesDropped') {
       _fileDragHover.value = FileDragHoverState.idle;
@@ -156,6 +149,34 @@ class Win32PlanBSurfaceHost
       }
     }
     return null;
+  }
+
+  int _stateRevision = 0;
+
+  void _decodeWindowState(Map<Object?, Object?> raw) {
+    _updateWindowState(WindowStateSnapshot(
+      isFullscreen: raw['isFullscreen'] == true,
+      isMaximized: raw['isMaximized'] == true,
+      isMinimized: raw['isMinimized'] == true,
+      isStageVisible: raw['isStageVisible'] == true,
+      isPip: raw['isPip'] == true,
+      isInSizeMove: raw['isInSizeMove'] == true,
+    ));
+  }
+
+  Future<void> syncWindowState() async {
+    if (_disposed) return;
+    final revision = ++_stateRevision;
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'getWindowState',
+      ).timeout(const Duration(milliseconds: 250));
+      if (!_disposed && revision == _stateRevision && raw != null) {
+        _decodeWindowState(raw);
+      }
+    } catch (_) {
+      // Older runners may only push state changes.
+    }
   }
 
   void _updateWindowState(WindowStateSnapshot next) {
@@ -177,20 +198,7 @@ class Win32PlanBSurfaceHost
       if (wid != null && wid > 0) {
         _cachedWid = wid;
       }
-      final stateMap = await _channel.invokeMethod<Map<Object?, Object?>>(
-        'getWindowState',
-      );
-      if (stateMap != null) {
-        _updateWindowState(
-          WindowStateSnapshot(
-            isFullscreen: stateMap['isFullscreen'] == true,
-            isMaximized: stateMap['isMaximized'] == true,
-            isMinimized: stateMap['isMinimized'] == true,
-            isStageVisible: stateMap['isStageVisible'] == true,
-            isPip: stateMap['isPip'] == true,
-          ),
-        );
-      }
+      await syncWindowState();
       return wid;
     } on MissingPluginException {
       return null;

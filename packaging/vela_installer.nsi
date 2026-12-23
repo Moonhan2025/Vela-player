@@ -64,6 +64,9 @@ SetCompressor /SOLID lzma
 !define PENDING_KEY "Software\Vela\PendingInstall"
 
 Var UpdateTarget
+Var UpdateProtocol
+Var UpdateFailure
+Var UpdateSid
 
 Name "${APP_NAME}"
 OutFile "${OUTPUT_FILE}"
@@ -77,6 +80,7 @@ ShowInstDetails show
 ShowUninstDetails show
 
 VIProductVersion "${APP_VERSION_QUAD}"
+VIAddVersionKey "Comments" "VELAUPDATE2"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "Vela 安装程序"
@@ -119,6 +123,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !ifdef VELA_UI_DIR
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW VelaShowFinish
 !endif
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipControlledFinish
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -127,9 +132,20 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 !macro PrecheckFail MESSAGE
+  ClearErrors
   FileOpen $9 "$TEMP\vela_setup_precheck.log" a
-  FileWriteUTF16LE /BOM $9 "${MESSAGE}$\r$\n"
-  FileClose $9
+  ${IfNot} ${Errors}
+    FileSeek $9 0 END
+    FileWriteUTF16LE /BOM $9 "${MESSAGE}$\r$\n"
+    FileClose $9
+  ${EndIf}
+  ${If} $UpdateProtocol == 2
+    SetErrorLevel $UpdateFailure
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "${MESSAGE}"
+    ${EndIf}
+    Quit
+  ${EndIf}
   ${If} ${Silent}
     SetErrorLevel 2
     Quit
@@ -139,6 +155,37 @@ VIAddVersionKey "LegalCopyright" "MIT License"
     Abort
   ${EndIf}
 !macroend
+
+Function SkipControlledFinish
+  ; The original non-elevated helper is the only relaunch owner.
+  ${If} $UpdateProtocol == 2
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function CheckUpdateAccount
+  ; Compare the actual token user with the original non-elevated account.
+  StrCpy $0 ""
+  System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .r1) i.r2'
+  StrCmp $2 0 accountDone
+  System::Alloc 256
+  Pop $3
+  System::Call 'advapi32::GetTokenInformation(p r1, i 1, p r3, i 256, *i .r4) i.r2'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  StrCmp $2 0 releaseToken
+  System::Call '*$3(p .r4)'
+  System::Call 'advapi32::ConvertSidToStringSidW(p r4, *p .r1) i.r2'
+  StrCmp $2 0 releaseToken
+  System::Call '*$1(&w128 .r0)'
+  System::Call 'kernel32::LocalFree(p r1)'
+  releaseToken:
+  System::Free $3
+  accountDone:
+  ${If} $0 == ""
+  ${OrIf} $0 != $UpdateSid
+    !insertmacro PrecheckFail "更新账户已变更，请使用原安装账户。"
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   SetShellVarContext current
@@ -158,11 +205,23 @@ Function .onInit
 
 vulkan_ok:
   ${EnableX64FSRedirection}
-  ReadEnvStr $UpdateTarget "VELA_UPDATE_TARGET"
-  ${If} $UpdateTarget != ""
-    System::Call 'kernel32::SetEnvironmentVariableW(w "VELA_UPDATE_TARGET", p 0)'
-    StrCpy $INSTDIR $UpdateTarget
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/VELAUPDATE2" $1
+  ${IfNot} ${Errors}
+    StrCpy $UpdateProtocol 2
+    StrCpy $UpdateFailure 23
+    StrCpy $UpdateTarget "$INSTDIR"
+    ${GetOptions} $0 "/SID=" $UpdateSid
+    Call CheckUpdateAccount
     Call CheckUpdateTarget
+  ${Else}
+    ReadEnvStr $UpdateTarget "VELA_UPDATE_TARGET"
+    ${If} $UpdateTarget != ""
+      System::Call 'kernel32::SetEnvironmentVariableW(w "VELA_UPDATE_TARGET", p 0)'
+      StrCpy $INSTDIR $UpdateTarget
+      Call CheckUpdateTarget
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -176,6 +235,13 @@ Function SkipUpdateDirectoryPage
 FunctionEnd
 
 Function CheckUpdateTarget
+  ${If} $UpdateProtocol == 2
+    StrCpy $UpdateFailure 23
+    ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXE}"
+      !insertmacro PrecheckFail "安装目标已变更。"
+    ${EndIf}
+  ${EndIf}
   ${If} $UpdateTarget != ""
     ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
     ${If} $0 != ""
@@ -190,12 +256,38 @@ Function CheckUpdateTarget
   ; Recheck when the interactive wizard enters the write section too.
   FindWindow $0 "VELA_RUNNER_WIN32_WINDOW"
   ${If} $0 != 0
+    StrCpy $UpdateFailure 21
     !insertmacro PrecheckFail "预检失败：请先关闭正在运行的 Vela，再继续安装。"
   ${EndIf}
 FunctionEnd
 
 Function .onInstFailed
-  SetErrorLevel 2
+  ${If} $UpdateProtocol == 2
+    SetErrorLevel $UpdateFailure
+  ${Else}
+    SetErrorLevel 2
+  ${EndIf}
+FunctionEnd
+
+Function CheckManagedAccess
+  ; OPEN_EXISTING with GENERIC_WRITE, shared reads only. Never truncate.
+  System::Call 'kernel32::CreateFileW(w r5, i 0x40000000, i 1, p 0, i 3, i 0x00200000, p 0) p.r7 ?e'
+  Pop $8
+  ${If} $7 != -1
+    System::Call 'kernel32::CloseHandle(p r7)'
+    Return
+  ${EndIf}
+  ${If} $8 == 5
+    StrCpy $UpdateFailure 20
+    !insertmacro PrecheckFail "程序文件访问权限不足。"
+  ${ElseIf} $8 == 32
+  ${OrIf} $8 == 33
+    StrCpy $UpdateFailure 21
+    !insertmacro PrecheckFail "程序文件被占用。"
+  ${Else}
+    StrCpy $UpdateFailure 22
+    !insertmacro PrecheckFail "无法写入程序文件。"
+  ${EndIf}
 FunctionEnd
 
 ; Both wizards, /D= and /S converge in SecInstall. A copied uninstaller
@@ -209,6 +301,14 @@ Function ${PREFIX}CheckPayloadEntry
     StrCmp $8 3 allowed
   ${Else}
     IntOp $7 $7 & 0x410
+    !if "${PREFIX}" == ""
+      ${If} $UpdateProtocol == 2
+      ${AndIf} $7 == 0
+      ${AndIf} $6 == 0
+        Call CheckManagedAccess
+        Goto allowed
+      ${EndIf}
+    !endif
     StrCmp $7 $6 allowed
   ${EndIf}
   !insertmacro PrecheckFail "目录保护：路径存在重解析点、类型不匹配或不可访问。"
@@ -319,6 +419,7 @@ Section "Vela" SecInstall
   SectionIn RO
   Call CheckUpdateTarget
   Call CheckOwnedDirectory
+  StrCpy $UpdateFailure 22
   ClearErrors
   SetOutPath "$INSTDIR"
   ${If} ${Errors}

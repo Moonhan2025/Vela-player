@@ -25,6 +25,7 @@
 #include "window_bounds_guard.h"
 
 namespace {
+constexpr UINT_PTR kProbeRecoveryTimerId = 0xB19;
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
 constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
 constexpr UINT kFileDragLeaveMessage = WM_APP + 0x119;
@@ -97,10 +98,6 @@ std::optional<int> ReadAdvancedColor(HWND window) {
   return space;
 }
 
-struct StartupEnvProbePayload {
-  uint64_t request_id = 0;
-  flutter::EncodableMap env_map;
-};
 }  // namespace
 
 namespace {
@@ -220,6 +217,136 @@ unsigned ParseHexToken(const std::wstring& text, const wchar_t* token) {
       std::wcstoul(text.c_str() + position + std::wcslen(token), nullptr, 16));
 }
 
+flutter::EncodableList BuildGpuDiagnostics();
+}  // namespace
+
+void FlutterWindow::StartProbe(bool environment,
+                               flutter::EncodableList adapters, int gpu_ms) {
+  const auto id = ++next_probe_id_;
+  (environment ? environment_job_ : gpu_job_) = id;
+  const auto generation = dispatch_->generation;
+  std::weak_ptr<ProbeDispatchState> weak = dispatch_;
+  // Arm recovery before launching. No worker ever owns a Flutter callback.
+  if (::SetTimer(GetHandle(), kProbeRecoveryTimerId, 200, nullptr)) {
+    try {
+      std::thread([weak, alive = dispatch_->alive_, id, generation,
+                   environment, gpu_ms,
+                   adapters = std::move(adapters)]() {
+        if (!alive->load(std::memory_order_acquire)) return;
+        ProbeReply reply{generation};
+        try {
+          if (environment) {
+            reply.value = flutter::EncodableValue(
+                vela::BuildStartupEnvironmentMap(adapters, gpu_ms, L"worker"));
+          } else {
+            const auto start = ::GetTickCount64();
+            reply.value = flutter::EncodableValue(BuildGpuDiagnostics());
+            reply.gpu_ms = static_cast<int>(::GetTickCount64() - start);
+          }
+        } catch (...) {
+          reply.failed = true;
+        }
+        const auto state = weak.lock();
+        if (!state) return;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->alive_->load() || state->generation != generation) return;
+        state->completed.emplace(id, std::move(reply));
+        if (!::PostMessageW(state->target, kStartupEnvProbeCompleteMessage,
+                            static_cast<WPARAM>(id), 0)) {
+          // The platform timer consumes this failure even if the queue was full.
+          state->completed.at(id).failed = true;
+          PlanBLog(L"startup-env: PostMessageW failed err=%lu", ::GetLastError());
+        }
+      }).detach();
+      return;
+    } catch (...) {
+      // Thread creation failed. Complete on the platform thread below.
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(dispatch_->mutex);
+    dispatch_->completed.emplace(id, ProbeReply{generation, 0, true, {}});
+  }
+  DrainProbes(id);
+}
+
+void FlutterWindow::DrainProbes(uint64_t requested_id) {
+  const auto state = dispatch_;
+  if (!state || !surface_channel_ || !flutter_controller_) return;
+  while (dispatch_ == state) {
+    std::optional<ProbeReply> reply;
+    uint64_t id;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      auto& completed = state->completed;
+      auto it = requested_id ? completed.find(requested_id) : completed.begin();
+      if (it == completed.end()) break;
+      id = it->first;
+      reply.emplace(std::move(it->second));
+      completed.erase(it);
+      if (!state->alive_->load() || reply->generation != state->generation) continue;
+    }
+    if (id != gpu_job_ && id != environment_job_) continue;
+    const bool full = id == environment_job_;
+    (full ? environment_job_ : gpu_job_) = 0;
+    ProbeRequests ready;
+    ready.swap(full ? environment_requests_ : gpu_requests_);
+    if (!full) {
+      if (!reply->failed) {
+        gpu_snapshot_ = std::get<flutter::EncodableList>(reply->value);
+      }
+      if (!environment_job_ && !environment_requests_.empty()) {
+        // A failed GPU query must not bypass the independent startup gate.
+        StartProbe(true, reply->failed ? flutter::EncodableList{} : gpu_snapshot_,
+                   reply->gpu_ms);
+      }
+    }
+    for (auto& result : ready) {
+      if (dispatch_ != state || !surface_channel_ || !flutter_controller_) break;
+      if (reply->failed) {
+        result->Error("PROBE_FAILED", "Native probe unavailable");
+      } else {
+        result->Success(reply->value);
+      }
+    }
+  }
+  if (dispatch_ == state && !gpu_job_ && !environment_job_) {
+    ::KillTimer(state->target, kProbeRecoveryTimerId);
+  }
+}
+
+void FlutterWindow::ResetProbes(bool destroying) {
+  const auto state = dispatch_;
+  if (!state) return;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (destroying) {
+      state->alive_->store(false, std::memory_order_release);
+      state->target = nullptr;
+    } else {
+      ++state->generation;
+    }
+    state->completed.clear();
+  }
+  gpu_snapshot_.clear();
+  gpu_job_ = environment_job_ = 0;
+  if (!destroying) {
+    if (!gpu_requests_.empty() || !environment_requests_.empty()) StartProbe(false);
+    return;
+  }
+  dispatch_.reset();
+  for (auto* requests : {&gpu_requests_, &environment_requests_}) {
+    ProbeRequests cancelled;
+    cancelled.swap(*requests);
+    for (auto& result : cancelled) {
+      if (surface_channel_ && flutter_controller_) {
+        result->Error("WINDOW_UNAVAILABLE", "Probe cancelled");
+      }
+    }
+  }
+}
+
+namespace {
 flutter::EncodableList BuildGpuDiagnostics() {
   flutter::EncodableList adapters;
   std::vector<std::wstring> seen;
@@ -391,7 +518,11 @@ bool FlutterWindow::OnCreate() {
   // Win32Window::Create() invokes Destroy() -> OnDestroy() before creating
   // the HWND; issue a fresh lifetime token for this window instance so
   // previous detached workers stay invalidated while new probes can proceed.
-  alive_ = std::make_shared<std::atomic<bool>>(true);
+  dispatch_ = std::make_shared<ProbeDispatchState>();
+  dispatch_->alive_ = std::make_shared<std::atomic<bool>>(true);
+  dispatch_->target = GetHandle();
+  in_size_move_ = false;
+  has_emitted_state_ = false;
 
   // Win32Window::Create accepts unsigned DPI-scaled coordinates. Set exact
   // signed physical placement while hidden, before either surface is created.
@@ -579,57 +710,28 @@ void FlutterWindow::SetupSurfaceChannel() {
           result->Success();
           return;
         }
-        if (call.method_name() == "getGpuDiagnostics") {
-          const flutter::EncodableList adapters = BuildGpuDiagnostics();
-          PlanBLog(L"gpu adapters=%zu", adapters.size());
-          result->Success(flutter::EncodableValue(adapters));
-          return;
-        }
         if (call.method_name() == "getStartupEnvironmentSignature") {
           result->Success(flutter::EncodableValue(
               vela::ProbeStartupEnvironmentSignature()));
           return;
         }
-        if (call.method_name() == "getStartupEnvironment") {
-          // Read-only startup pre-flight: OS build, GPU adapters and Vulkan
-          // loader/ICD/instance/device checks. Runs on a worker thread so the
-          // UI thread never blocks on DXGI/Vulkan initialization.
-          HWND hwnd = GetHandle();
-          if (hwnd == nullptr || !alive_ ||
-              !alive_->load(std::memory_order_acquire)) {
-            PlanBLog(
-                L"startup-env: rejected WINDOW_UNAVAILABLE hwnd=%p alive=%d",
-                hwnd,
-                (alive_ && alive_->load(std::memory_order_acquire)) ? 1 : 0);
-            result->Error("WINDOW_UNAVAILABLE",
-                          "Flutter window handle is unavailable");
+        if (call.method_name() == "getStartupEnvironment" ||
+            call.method_name() == "getGpuDiagnostics") {
+          const bool full = call.method_name() == "getStartupEnvironment";
+          if (!dispatch_ || !GetHandle()) {
+            PlanBLog(L"startup-env: rejected WINDOW_UNAVAILABLE");
+            result->Error("WINDOW_UNAVAILABLE", "Probe window closed");
             return;
           }
-          const uint64_t request_id = ++next_startup_probe_id_;
-          pending_startup_probes_.emplace(request_id, std::move(result));
-          std::shared_ptr<std::atomic<bool>> alive = alive_;
-          std::thread([hwnd, alive, request_id]() {
-            if (!alive->load(std::memory_order_acquire)) {
-              return;
-            }
-            const ULONGLONG dxgi_started_at = ::GetTickCount64();
-            const flutter::EncodableList adapters = BuildGpuDiagnostics();
-            const int dxgi_ms =
-                static_cast<int>(::GetTickCount64() - dxgi_started_at);
-            flutter::EncodableMap env_map = vela::BuildStartupEnvironmentMap(
-                adapters, dxgi_ms, L"worker");
-            if (!alive->load(std::memory_order_acquire)) {
-              return;
-            }
-            auto* payload =
-                new StartupEnvProbePayload{request_id, std::move(env_map)};
-            if (!::PostMessageW(hwnd, kStartupEnvProbeCompleteMessage, 0,
-                                reinterpret_cast<LPARAM>(payload))) {
-              PlanBLog(L"startup-env: PostMessageW failed err=%lu",
-                       static_cast<unsigned long>(::GetLastError()));
-              delete payload;
-            }
-          }).detach();
+          if (!full && !gpu_snapshot_.empty()) {
+            result->Success(flutter::EncodableValue(gpu_snapshot_));
+            return;
+          }
+          (full ? environment_requests_ : gpu_requests_)
+              .push_back(std::move(result));
+          // A full recheck collects fresh driver data. Its GPU phase also
+          // serves independent queries without waiting for Vulkan.
+          if (!gpu_job_ && (!full || !environment_job_)) StartProbe(false);
           return;
         }
         if (call.method_name() == "toggleFullscreen") {
@@ -985,6 +1087,8 @@ flutter::EncodableMap FlutterWindow::BuildWindowStateMap() const {
        flutter::EncodableValue(is_minimized)},
       {flutter::EncodableValue("isStageVisible"),
        flutter::EncodableValue(stage_effective)},
+      {flutter::EncodableValue("isInSizeMove"),
+       flutter::EncodableValue(in_size_move_)},
       {flutter::EncodableValue("isPip"),
        flutter::EncodableValue(is_pip_)},
   };
@@ -1005,6 +1109,7 @@ void FlutterWindow::EmitWindowStateIfChanged(bool force) {
       is_fullscreen_ == last_emitted_fullscreen_ &&
       is_maximized == last_emitted_maximized_ &&
       is_minimized == last_emitted_minimized_ &&
+      in_size_move_ == last_emitted_in_size_move_ &&
       is_pip_ == last_emitted_pip_ &&
       stage_effective == last_emitted_stage_visible_) {
     return;
@@ -1014,6 +1119,7 @@ void FlutterWindow::EmitWindowStateIfChanged(bool force) {
   last_emitted_fullscreen_ = is_fullscreen_;
   last_emitted_maximized_ = is_maximized;
   last_emitted_minimized_ = is_minimized;
+  last_emitted_in_size_move_ = in_size_move_;
   last_emitted_pip_ = is_pip_;
   last_emitted_stage_visible_ = stage_effective;
 
@@ -1254,17 +1360,7 @@ bool FlutterWindow::ToggleFullscreen() {
 }
 
 void FlutterWindow::OnDestroy() {
-  if (alive_) {
-    alive_->store(false, std::memory_order_release);
-  }
-  if (HWND hwnd = GetHandle()) {
-    MSG msg{};
-    while (::PeekMessageW(&msg, hwnd, kStartupEnvProbeCompleteMessage,
-                          kStartupEnvProbeCompleteMessage, PM_REMOVE)) {
-      delete reinterpret_cast<StartupEnvProbePayload*>(msg.lParam);
-    }
-  }
-  pending_startup_probes_.clear();
+  ResetProbes(true);
   if (repaint_timer_active_) {
     if (HWND hwnd = GetHandle()) {
       KillTimer(hwnd, kVideoRepaintTimerId);
@@ -1291,6 +1387,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DISPLAYCHANGE && dispatch_) ResetProbes(false);
   if (surface_channel_ && (message == WM_WINDOWPOSCHANGED ||
                            message == WM_DISPLAYCHANGE)) {
     const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1308,20 +1405,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
   if (message == kStartupEnvProbeCompleteMessage) {
-    std::unique_ptr<StartupEnvProbePayload> payload(
-        reinterpret_cast<StartupEnvProbePayload*>(lparam));
-    if (payload) {
-      const auto it = pending_startup_probes_.find(payload->request_id);
-      if (it != pending_startup_probes_.end()) {
-        auto pending_result = std::move(it->second);
-        pending_startup_probes_.erase(it);
-        if (pending_result && alive_ &&
-            alive_->load(std::memory_order_acquire) && surface_channel_) {
-          pending_result->Success(
-              flutter::EncodableValue(std::move(payload->env_map)));
-        }
-      }
-    }
+    if (wparam) DrainProbes(static_cast<uint64_t>(wparam));
     return 0;
   }
   if (flutter_controller_) {
@@ -1338,6 +1422,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_TIMER:
+      if (wparam == kProbeRecoveryTimerId) {
+        DrainProbes();
+        return 0;
+      }
       if (wparam == kWindowGeometryTimerId) {
         KillTimer(hwnd, kWindowGeometryTimerId);
         if (surface_channel_ && !in_size_move_) {
@@ -1443,6 +1531,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
     case WM_ENTERSIZEMOVE:
       in_size_move_ = true;
+      EmitWindowStateIfChanged();
       KillTimer(hwnd, kWindowGeometryTimerId);
       break;
     case WM_EXITSIZEMOVE:

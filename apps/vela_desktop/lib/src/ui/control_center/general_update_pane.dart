@@ -69,6 +69,22 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
     super.dispose();
   }
 
+  Future<void> _migrationGuide() => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('迁回当前用户目录'),
+      content: const SelectableText(
+        '先打开安装包目录，再关闭 Vela。保留原目录和用户配置、弹幕及观看数据。\n\n'
+        '使用当前用户权限运行安装包，将安装位置设为：\n'
+        r'%LOCALAPPDATA%\Programs\Vela'
+        '\n\n确认新版从该目录启动，且安装登记已指向新目录后，再按支持的方式处理旧安装。请勿直接移动或删除旧目录。',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('知道了')),
+      ],
+    ),
+  );
+
   Future<void> _import() async {
     final pick = widget.pickPackage;
     final path = pick == null
@@ -320,6 +336,32 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     ),
                   ],
                   _UpdateStatus(progress: progress),
+                  if (progress.phase == UpdatePhase.failed &&
+                      progress.installMode == UpdateInstallMode.installer &&
+                      progress.errorCode == 'installPermissionDenied') ...[
+                    const SizedBox(height: 8),
+                    const Text('Vela 无法以当前用户权限更新此目录。播放器尚未关闭，已下载的安装包已保留。'
+                        '你可以使用管理员权限完成本次更新，或将 Vela 重新安装到当前用户目录，以便后续自动更新。'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-update-uac'),
+                          variant: ControlCenterActionVariant.primary,
+                          label: '以管理员权限启动安装器（UAC）',
+                          onPressed: () => unawaited(_update.applyElevated(progress)),
+                        ),
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-update-migrate'),
+                          variant: ControlCenterActionVariant.secondary,
+                          label: '迁回当前用户目录',
+                          onPressed: _migrationGuide,
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,

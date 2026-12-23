@@ -50,7 +50,7 @@ try {
 ''';
 
 const windowsUpdateHandoffScript = r'''
-param([string]$Plan, [switch]$Validate, [switch]$Installer, [switch]$Launch)
+param([string]$Plan, [switch]$Validate, [switch]$Installer, [switch]$Launch, [string]$Approval)
 $ErrorActionPreference = 'Stop'
 $work = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Plan))
 $log = [IO.Path]::Combine([IO.Path]::GetDirectoryName($work), 'handoff.log')
@@ -64,6 +64,8 @@ $ownsIncoming = $false
 $package = $null
 $failureCode = 'handoff'
 
+if ($Approval -and (!$Installer -or $Approval -notmatch '^[0-9a-f]{64}$')) { exit 1 }
+
 if ($Launch) {
     # The inbox PowerShell host can exit before executing -File when launched
     # with DETACHED_PROCESS. Give the helper its own hidden process instead.
@@ -71,6 +73,7 @@ if ($Launch) {
     try {
         $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Plan "{1}"' -f $PSCommandPath, $Plan
         if ($Installer) { $arguments += ' -Installer' }
+        if ($Approval) { $arguments += ' -Approval ' + $Approval }
         # The launcher already starts outside the application directory.
         $helper = Start-Process -FilePath $launcher.Path -ArgumentList $arguments -WindowStyle Hidden -PassThru
         $helper.Dispose()
@@ -110,6 +113,69 @@ function Assert-Unlinked([string]$Path, [switch]$Tree) {
             Select-Object -First 1
         if ($link) { throw 'Reparse point in update tree' }
     }
+}
+
+function Assert-InstallTarget {
+    if ($target -cne $planData.target -or $target -notmatch '^[a-zA-Z]:\\' -or
+        $target.Substring(2) -match '[<>:"|?*\x00-\x1f]' -or
+        $target -match '[. ](\\|$)' -or $target.Length -gt 800) { throw 'unsafeTarget' }
+    if (![IO.Directory]::Exists($target)) { throw 'targetMissing' }
+    foreach ($special in @('Windows','System','ProgramFiles','ProgramFilesX86',
+        'UserProfile','MyDocuments','DesktopDirectory','ApplicationData','LocalApplicationData')) {
+        if ($target -ieq [Environment]::GetFolderPath($special)) { throw 'unsafeTarget' }
+    }
+    if ($target -ieq [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs')) { throw 'unsafeTarget' }
+    try {
+        Assert-Unlinked $target
+        foreach ($name in @($application, 'uninstall.exe')) {
+            $path = [IO.Path]::Combine($target, $name)
+            if (![IO.File]::Exists($path)) { throw 'targetChanged' }
+            Assert-Unlinked $path
+        }
+    } catch {
+        if ($_.Exception.Message -eq 'targetChanged') { throw 'targetChanged' }
+        throw 'unsafeTarget'
+    }
+}
+
+function Test-InstallWrite {
+    for ($i = 0; $i -lt 3; ++$i) {
+        $name = '.vela-update-probe-{0}-{1}.tmp' -f $planData.ownerPid, [Guid]::NewGuid().ToString('N')
+        $path = [IO.Path]::Combine($target, $name)
+        $stream = $null
+        try {
+            $stream = [IO.FileStream]::new($path, [IO.FileMode]::CreateNew,
+                [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+            $stream.WriteByte(1)
+            $stream.Flush($true)
+        } catch {
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if (!$stream -and $errorCode -in 80,183) { continue }
+            switch ($errorCode) {
+                5 { return 'permissionDenied' }
+                19 { return 'readOnlyVolume' }
+                { $_ -in 2,3 } { return 'targetMissing' }
+                { $_ -in 39,112 } { return 'diskFull' }
+                { $_ -in 32,33 } { return 'probeConflict' }
+                default { return 'probeFailed' }
+            }
+        } finally {
+            if ($stream) {
+                try { $stream.Dispose() } catch { throw 'probeCleanupFailed' }
+                # Exists alone also reports false on access errors.
+                try {
+                    [void][IO.File]::GetAttributes($path)
+                    throw 'probeCleanupFailed'
+                } catch {
+                    if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+                        throw 'probeCleanupFailed'
+                    }
+                }
+            }
+        }
+        return 'writable'
+    }
+    return 'probeConflict'
 }
 
 function Assert-Application([string]$Root) {
@@ -166,7 +232,16 @@ function Start-UpdateProgram([string]$Path, [string]$WorkingDirectory, [string]$
 }
 
 try {
-    $planData = Get-Content -LiteralPath $Plan -Raw -Encoding UTF8 | ConvertFrom-Json
+    $bytes = [IO.File]::ReadAllBytes($Plan)
+    if ($Approval) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            if ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') -ine $Approval) {
+                throw 'targetChanged'
+            }
+        } finally { $sha.Dispose() }
+    }
+    $planData = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $target = [IO.Path]::GetFullPath($planData.target)
     $parent = [IO.Directory]::GetParent($target)
     if (!$parent -or !(Test-Within $planData.data $work) -or
@@ -182,7 +257,7 @@ try {
         }
     }
     Assert-Unlinked $work
-    Assert-Unlinked $target
+    if ($Installer) { Assert-InstallTarget } else { Assert-Unlinked $target }
     $payload = [IO.Path]::GetFullPath($planData.payload)
     if (!(Test-Within $work $payload) -or ![IO.File]::Exists($payload)) {
         throw 'Invalid update payload'
@@ -212,12 +287,48 @@ try {
         $hash = [BitConverter]::ToString($sha.ComputeHash($package)).Replace('-', '')
     } finally { $sha.Dispose() }
     if ($hash -ine $planData.sha256) { throw 'checksum' }
+    if ($Installer) {
+        Assert-InstallTarget
+        $v2 = [Diagnostics.FileVersionInfo]::GetVersionInfo($payload).Comments -ceq 'VELAUPDATE2'
+        if ($Approval -and (!$v2 -or $payload -ine [IO.Path]::Combine($work, 'update.exe'))) {
+            throw 'uacUnavailable'
+        }
+        if ($Validate) {
+            $probe = Test-InstallWrite
+            if ($probe -ne 'writable' -and !($Approval -and $probe -eq 'permissionDenied')) {
+                throw $probe
+            }
+        }
+    }
     if ($Validate) { exit 0 }
 
     if ($installer) {
         if (Test-UpdateProcesses) { throw 'ownerTimeout' }
-        $env:VELA_UPDATE_TARGET = $target
-        $setup = Start-UpdateProgram $payload $work '/S'
+        if ($v2) {
+            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            if ($sid -notmatch '^S-1-[0-9-]+$') { throw 'targetChanged' }
+            $options = "/VELAUPDATE2 /SID=$sid /D=$target"
+        }
+        if ($Approval) {
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $payload
+            $info.WorkingDirectory = $work
+            $info.UseShellExecute = $true
+            $info.Verb = 'runas'
+            $info.Arguments = $options
+            try {
+                $setup = [Diagnostics.Process]::Start($info)
+                if (!$setup) { throw 'uacUnavailable' }
+            } catch {
+                if ($_.Exception.GetBaseException().NativeErrorCode -eq 1223) { throw 'uacCancelled' }
+                throw 'uacUnavailable'
+            }
+        } elseif ($v2) {
+            $setup = Start-UpdateProgram $payload $work "/S $options"
+        } else {
+            $env:VELA_UPDATE_TARGET = $target
+            $setup = Start-UpdateProgram $payload $work '/S'
+        }
         try {
             Write-UpdateLog "Installer started (PID $($setup.Id))"
             $setup.WaitForExit()
@@ -278,6 +389,9 @@ try {
     }
 } catch {
     switch ($_.Exception.Message) {
+        { $_ -in 'permissionDenied','readOnlyVolume','targetMissing','targetChanged',
+            'unsafeTarget','diskFull','probeConflict','probeCleanupFailed','probeFailed',
+            'uacCancelled','uacUnavailable' } { $failureCode = $_ }
         'ownerTimeout' { $failureCode = 'ownerTimeout' }
         'checksum' { $failureCode = 'checksum' }
         'protected' { $failureCode = 'protected' }
@@ -294,6 +408,25 @@ try {
         if ($installer) {
             try { Write-InstallerResult $failureCode } catch { Write-UpdateLog 'Cannot save installer outcome' }
         }
+    }
+    # Consent was declined before setup started. Only resume the original,
+    # still-identical player after persisting the cancellation result.
+    if ($Approval -and !$Validate -and $failureCode -eq 'uacCancelled') {
+        try {
+            Assert-InstallTarget
+            if (Test-UpdateProcesses) { throw 'ownerTimeout' }
+            $previous = [IO.Path]::Combine($target, $application)
+            $original = [IO.File]::Open($previous, 'Open', 'Read', 'Read')
+            try {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $digest = [BitConverter]::ToString($sha.ComputeHash($original)).Replace('-', '')
+                } finally { $sha.Dispose() }
+                if ($digest -ine $planData.previousSha256) { throw 'targetChanged' }
+                $resumed = Start-UpdateProgram $previous $target
+                $resumed.Dispose()
+            } finally { $original.Dispose() }
+        } catch { Write-UpdateLog 'Cancelled update: previous player not resumed' }
     }
     if ($mayRestart -and $failureCode -ne 'ownerTimeout') {
         try {
