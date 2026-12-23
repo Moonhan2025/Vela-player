@@ -483,6 +483,23 @@ class StreamRuleBindingController extends ChangeNotifier {
     this.onImportResult,
   });
 
+  static bool get usesVirtualTime {
+    var virtualTime = false;
+    assert(() {
+      if (BindingBase.debugBindingType() != null) {
+        try {
+          virtualTime =
+              WidgetsBinding.instance.samplingClock.runtimeType !=
+              SamplingClock;
+        } on AssertionError {
+          // The binding exists but no widget test is running.
+        }
+      }
+      return true;
+    }());
+    return virtualTime;
+  }
+
   final snapshotCache = RuleSnapshotCache();
   final RuleSnapshotCache? workspaceCache;
   final StreamRuleSnapshotReader readSnapshot;
@@ -566,24 +583,11 @@ class StreamRuleBindingController extends ChangeNotifier {
     try {
       final raw = await readSnapshot();
       if (_disposed || token != _loadToken) return;
-      var virtualTime = false;
-      assert(() {
-        if (BindingBase.debugBindingType() != null) {
-          try {
-            virtualTime =
-                WidgetsBinding.instance.samplingClock.runtimeType !=
-                SamplingClock;
-          } on AssertionError {
-            // The binding exists but no widget test is running.
-          }
-        }
-        return true;
-      }());
       final cache = workspaceCache ?? snapshotCache;
       final loaded = raw == null || raw.trim().isEmpty
           ? null
           : cache.lookup(raw) ??
-                await cache.load(raw, virtualTime: virtualTime);
+                await cache.load(raw, virtualTime: usesVirtualTime);
       if (_disposed || token != _loadToken) return;
       final collection =
           (loaded?.aggregate ?? StreamSourceSnapshotAggregate.empty())

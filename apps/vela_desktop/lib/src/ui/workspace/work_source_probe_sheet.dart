@@ -22,6 +22,7 @@ final class WorkSourceProbePlaySelection {
     required this.keyword,
     required this.workIndex,
     required this.item,
+    this.openDetail = false,
   });
 
   final String ruleId;
@@ -29,6 +30,7 @@ final class WorkSourceProbePlaySelection {
   final String keyword;
   final int workIndex;
   final StreamRuleSearchItem item;
+  final bool openDetail;
 }
 
 typedef WorkSourceProbePlayCallback = void Function(
@@ -434,8 +436,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   void _handleSelectPlayItem(
     StreamSourceProbeUpdate update,
     int workIndex,
-    StreamRuleSearchItem item,
-  ) {
+    StreamRuleSearchItem item, {
+    bool openDetail = false,
+  }) {
     final keyword = update.matchedKeyword?.trim();
     final fallbackKeyword = _activeKeywords.isNotEmpty
         ? _activeKeywords.first.trim()
@@ -452,6 +455,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
         keyword: effectiveKeyword,
         workIndex: workIndex,
         item: item,
+        openDetail: openDetail,
       ),
     );
   }
@@ -982,7 +986,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
           key: ValueKey<String>(
             'work-source-probe-item-${update.ruleId}-$workIndex',
           ),
-          onTap: () => _handleSelectPlayItem(update, workIndex, item),
+          onTap: () => _handleSelectPlayItem(update, workIndex, item, openDetail: true),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
@@ -1017,20 +1021,23 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                Container(
-                  key: ValueKey<String>(
-                    'work-source-probe-play-${update.ruleId}-$workIndex',
-                  ),
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: tokens.accentColor,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    size: 17,
-                    color: tokens.onAccentColor,
+                GestureDetector(
+                  onTap: () => _handleSelectPlayItem(update, workIndex, item),
+                  child: Container(
+                    key: ValueKey<String>(
+                      'work-source-probe-play-${update.ruleId}-$workIndex',
+                    ),
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: tokens.accentColor,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.play_arrow_rounded,
+                      size: 17,
+                      color: tokens.onAccentColor,
+                    ),
                   ),
                 ),
               ],

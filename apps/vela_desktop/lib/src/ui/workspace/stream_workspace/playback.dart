@@ -216,7 +216,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
     return [
       for (final n in ordered)
         WorkChapterViewData(
-          chapterKey: provisionalEpisodeKey(id, season, n),
+          chapterKey: subject.id <= 0 && choice.openDetail
+              ? widget.fallbackDetailEpisodeKey?.call(id, season, n) ?? 'ep$n'
+              : provisionalEpisodeKey(id, season, n),
           title: single ? '正片' : '第 ${n.toString().padLeft(2, '0')} 集',
           episodeNumber: single ? null : n,
           seasonNumber: season,
@@ -456,7 +458,12 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     final explicitStartMs = switch (request.reason) {
       WorkPlayReason.startFromBeginning => 0,
-      WorkPlayReason.continueWatching => request.startPositionMs > 0 ? request.startPositionMs : null,
+      // A saved zero is authoritative. Without a matching resume entry,
+      // leave the source partition free to supply its own breakpoint.
+      WorkPlayReason.continueWatching =>
+        request.startPositionMs > 0 || (model.resume.chapterKey == request.chapterKey && model.resume.positionMs == 0)
+            ? request.startPositionMs
+            : null,
       WorkPlayReason.explicitNearby =>
         request.startPositionMs > 0 ? request.startPositionMs : null,
       WorkPlayReason.chapterTap =>

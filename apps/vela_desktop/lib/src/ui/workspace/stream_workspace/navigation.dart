@@ -193,7 +193,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             aliases: [query],
           );
           rememberFallback(subject, choice);
-          openSubject(subject, playFallback: true);
+          openSubject(subject, playFallback: !choice.openDetail);
         },
       ),
     );

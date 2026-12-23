@@ -88,6 +88,7 @@ class StreamWorkspace extends StatefulWidget {
     this.pickRuleJsonFiles,
     this.onPlayRequest,
     this.localBinding,
+    this.fallbackDetailEpisodeKey,
     this.onPlayIntent,
     this.onPlayLocalTarget,
     this.onPlaybackVerified,
@@ -121,6 +122,9 @@ class StreamWorkspace extends StatefulWidget {
   final Future<List<String>?> Function()? pickRuleJsonFiles;
   final ValueChanged<WorkPlayRequest>? onPlayRequest;
   final StreamLocalBinding? localBinding;
+  /// Standalone offline detail consumers use epN links. The player shell
+  /// supplies its work-scoped key so browsing and direct play share history.
+  final String Function(String workId, int? season, int number)? fallbackDetailEpisodeKey;
   final Future<void> Function(StreamPlayIntent intent)? onPlayIntent;
   final Future<void> Function(StreamLocalPlaybackTarget target)?
   onPlayLocalTarget;
@@ -407,7 +411,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   Future<String?> readRuleSnapshotString() async {
     final raw = await super.readRuleSnapshotString();
     if (raw != null && mounted && _cache.lookup(raw) == null) {
-      await _cache.load(raw);
+      await _cache.load(raw, virtualTime: StreamRuleBindingController.usesVirtualTime);
     }
     return raw;
   }

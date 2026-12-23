@@ -859,7 +859,14 @@ final class StreamTransport {
         allowShorterRange: allowShorterRange,
         allowSensitiveQuery: allowSensitiveQuery,
       );
-      return await execution.timeout(
+      // DNS resolution may outlive its reader. End the deadline as soon as
+      // the request is aborted, even when the resolver cannot be cancelled.
+      return await Future.any<StreamFetchResult>([
+        execution,
+        context.whenAborted.then(
+          (_) => const StreamFetchResult.failure(StreamFetchStatus.cancelled),
+        ),
+      ]).timeout(
         effectiveTimeout,
         onTimeout: () {
           context.abort();
