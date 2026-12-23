@@ -107,6 +107,7 @@ final class StreamCoverCache {
   File? peek(String? rawUrl) {
     final url = _normalize(rawUrl);
     if (url == null) return null;
+    if (VelaNetworkSettingsStore.instance.allowedCover(url) == null) return null;
     return _memory[url];
   }
 
@@ -144,6 +145,9 @@ final class StreamCoverCache {
   }) async {
     final url = _normalize(rawUrl);
     if (url == null || (cancellation?.isCancelled ?? false)) return null;
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (network.allowedCover(url) == null) return null;
     syncNetwork();
     final job = _inFlight.putIfAbsent(url, () {
       final task = _CoverJob();
@@ -330,6 +334,7 @@ final class StreamCoverCache {
       'User-Agent': HttpBangumiSearchClient.userAgent,
       'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     };
+    final revision = VelaNetworkSettingsStore.instance.revision;
     final original = Uri.parse(url);
     if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(original)) throw const Cancelled();
     _policy.validateUri(original, headers);
@@ -341,7 +346,7 @@ final class StreamCoverCache {
       if (abort.isCompleted) throw const Cancelled();
       final target = await _hops.resolveHopTarget(uri, context);
       if (abort.isCompleted) throw const Cancelled();
-      if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
+      if (revision != VelaNetworkSettingsStore.instance.revision || !VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
       String? location;
       if (clientFactory == null && _proxyProvider == null) {
         // Use the verified IP for both direct sockets and CONNECT. A second
@@ -363,7 +368,7 @@ final class StreamCoverCache {
       } else {
         // Injected clients exercise cache cancellation and retry behavior.
         final client = await _ensureClient();
-        if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
+        if (revision != VelaNetworkSettingsStore.instance.revision || !VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
         if (abort.isCompleted) throw const Cancelled();
         final request =
             http.AbortableRequest('GET', uri, abortTrigger: abort.future)
@@ -376,7 +381,7 @@ final class StreamCoverCache {
         await response.stream.listen(null).cancel();
         location = response.headers['location'];
       }
-      if (location == null) break;
+      if (settings.usesCustomBangumiBaseUrl || location == null) break;
       uri = _policy.resolveRedirect(uri, location);
     }
     throw const FormatException();

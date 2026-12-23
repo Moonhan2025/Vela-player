@@ -78,7 +78,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     final title = streamWorkTitle(row?.title) ?? candidate?.episodeTitle ??
         row?.displayNumber ?? key;
     final kind = row != null && row.type != 0 ? StreamEpisodeKind.special :
-        detail?.isMovie == true && (authoritative ?? 1) == 1 ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
+        provisional?.movie == true || detail?.isMovie == true && (authoritative ?? 1) == 1 ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
     final absolute = alignment.absoluteEpisodeNumbers[row?.externalId];
     final ordinal = alignment.seasonEpisodeNumbers[row?.externalId];
     final episodeNumber = kind == StreamEpisodeKind.movie
@@ -88,7 +88,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
       StreamPlayChapter(
         episode: episode,
         subjectId: subjectId,
-        subjectEpisodeCount: authoritative,
+        subjectEpisodeCount: provisional?.movie == true ? 1 : authoritative,
         catalogComplete: row != null && alignment.catalogComplete,
         year: year,
         originalTitle: streamWorkTitle(detail?.name),
@@ -99,7 +99,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
           aliases: aliases,
           seasonNumber: season,
           kind: kind,
-          singleFeature: trusted && row?.type == 0 &&
+          singleFeature: provisional?.movie == true || trusted && row?.type == 0 &&
               rows.where((e) => e.type == 0).length == 1 && authoritative == 1,
           episodeNumber: episodeNumber,
           seasonEpisodeNumber: ordinal == episodeNumber ? null : ordinal,
@@ -111,7 +111,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
         seriesTitle: seriesTitle,
         seasonNumber: season,
         episodeNumber: episodeNumber,
-        isNonMainFeature: kind != StreamEpisodeKind.episode,
+        isNonMainFeature: kind == StreamEpisodeKind.special,
         duration: candidate != null && candidate.duration > Duration.zero ? candidate.duration : null,
       ),
     );

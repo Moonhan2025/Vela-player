@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../app/stream_discovery/session_models.dart';
 import '../../media/bangumi_search_client.dart';
+import '../../quality/network_settings.dart';
 import '../../media/bangumi_data_fallback_client.dart';
 import 'stream_discovery_view.dart';
 import '../../media/stream_episode_match.dart';
@@ -87,6 +88,9 @@ Future<StreamSeasonRelations?> loadStreamSeasonRelations(
   http.Client? transport,
 }) async {
   if (subjectId <= 0) return null;
+  final network = VelaNetworkSettingsStore.instance;
+  if (network.loading) await network.ensureLoaded();
+  final revision = network.revision;
   http.Client? owned;
   try {
     final connection = transport ?? (owned = await HttpBangumiSearchClient.createProxiedClient());
@@ -98,11 +102,11 @@ Future<StreamSeasonRelations?> loadStreamSeasonRelations(
           )
           ..followRedirects = false
           ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
-    if (!client.allowsUri(request.url)) return null;
+    if (network.revision != revision || !client.allowsUri(request.url)) return null;
     final response = await connection.send(request)
         .then(http.Response.fromStream)
         .timeout(client.timeout);
-    if (response.statusCode != 200) return null;
+    if (revision != network.revision || response.statusCode != 200) return null;
     final rows = jsonDecode(utf8.decode(response.bodyBytes));
     if (rows is! List) return null;
     final ids = <int>{};
@@ -534,6 +538,7 @@ String _discoveryFailureMessage(BangumiFetchIssue? issue, {int? status, required
         hasCached ? 'Bangumi 服务暂时不可用，正在显示本地缓存' : 'Bangumi 服务暂时不可用（HTTP $status）',
       BangumiFetchIssue.httpError when status != null =>
         hasCached ? 'Bangumi 请求失败，正在显示本地缓存' : 'Bangumi 请求失败（HTTP $status）',
+      BangumiFetchIssue.configuration => 'Bangumi 配置损坏，请在网络设置中重新设置',
       BangumiFetchIssue.cancelled => '已取消加载',
       BangumiFetchIssue.timeout => hasCached ? 'Bangumi 服务响应超时，正在显示本地缓存' : 'Bangumi 服务响应超时，请稍后重试',
       BangumiFetchIssue.offline => hasCached ? '当前离线，展示本地缓存（可重试）' : '网络不可用，请检查连接',
@@ -605,6 +610,12 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   List<WorkPlaySourceViewData> sharedSources = const [],
   StreamWorkResumeLoader? resumeLoader,
 }) async {
+  if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
+  final initial = store.scope;
+  WorkDetailViewModel stale() => buildStreamWorkLoadingModel(
+    subject: subject, generation: generation, workId: workId,
+    loadingStageLabel: '来源或缓存已变更，请重新加载',
+  );
   final seasonKey = streamWorkSeasonKey(subject.id);
   BangumiDiscoveryRefresh<BangumiEpisodeCatalog>? refresh;
   if (!previewOnly && subject.id > 0) {
@@ -622,6 +633,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       // Keep local chapters and title-based source search available offline.
     }
   }
+  if (initial != store.scope) return stale();
   final cancelled = refresh?.issue == BangumiFetchIssue.cancelled;
   final cachedCatalog = refresh?.snapshot?.value;
   final attemptedCatalog = refresh?.attemptedValue;
@@ -682,6 +694,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     }
   }
 
+  if (initial != store.scope) return stale();
   // Keep the requested year on the chapter so the binding guard can
   // compare it with the independently confirmed catalogue year.
   final year = streamSubjectYear(detail) ?? episodes.year;
@@ -701,7 +714,9 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     var sources = local?.sources ?? const <WorkPlaySourceViewData>[];
     if (!cancelled && sourcesLoader != null) {
       try {
+        if (initial != store.scope) return stale();
         final loaded = await sourcesLoader(candidate, entry, abortTrigger);
+        if (initial != store.scope) return stale();
         if (loaded.isNotEmpty) sources = loaded;
       } catch (_) {
         failure ??= '部分来源加载失败';
@@ -764,6 +779,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       failure = '${failure == null ? '' : '$failure · '}暂按集数显示，可从播放来源选集';
     }
   }
+  if (initial != store.scope) return stale();
   var appliedChapters = List<WorkChapterViewData>.unmodifiable(chapters);
   var appliedResume = resume;
   if (!cancelled && resumeLoader != null) {
@@ -779,6 +795,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       failure ??= '继续观看信息加载失败';
     }
   }
+  if (initial != store.scope) return stale();
   final orderedChapters = appliedChapters;
   final season = WorkSeasonViewData(
     seasonKey: seasonKey,
@@ -865,6 +882,7 @@ String _detailFailureMessage(BangumiFetchIssue? issue, {int? status, required bo
         hasCached ? 'Bangumi 服务暂时不可用，正在显示本地缓存' : 'Bangumi 服务暂时不可用（HTTP $status）',
       BangumiFetchIssue.httpError when status != null =>
         hasCached ? 'Bangumi 请求失败，正在显示本地缓存' : 'Bangumi 请求失败（HTTP $status）',
+      BangumiFetchIssue.configuration => 'Bangumi 配置损坏，请在网络设置中重新设置',
       BangumiFetchIssue.cancelled => '已取消加载',
       BangumiFetchIssue.timeout => hasCached ? 'Bangumi 服务响应超时，正在显示本地缓存' : 'Bangumi 服务响应超时，请稍后重试',
       BangumiFetchIssue.offline => hasCached ? '网络不可用，显示已缓存章节' : '网络不可用，请检查连接',

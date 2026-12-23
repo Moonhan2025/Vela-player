@@ -102,29 +102,40 @@ String encodeStreamRecentLocator(LogicalEpisodeKey episode) =>
   }
 }
 
-String provisionalEpisodeKey(String workId, int? season, int episode) {
+/// A complete alignment supplies the season ordinal for cumulative numbering.
+/// An unknown season cannot be used to infer an offset.
+int? provisionalResumeNumber(int? season, int? number, int? absolute, int? ordinal) {
+  if (number == null || number <= 0 || (absolute ?? number) != number) return null;
+  if (ordinal == null || ordinal == number) return number;
+  if (season == null || season < 2 || absolute == null || ordinal <= 0 || ordinal > number) return null;
+  return ordinal;
+}
+
+String provisionalEpisodeKey(String workId, int? season, int episode, {bool movie = false}) {
   final subject = streamWorkSubjectId(workId);
-  if (episode <= 0 ||
+  if (episode <= 0 || movie && episode != 1 ||
       (season != null && season <= 0) ||
       (subject == null && !RegExp(r'^stream:v1:[a-f0-9]{24}$').hasMatch(workId))) {
     throw ArgumentError('Invalid provisional episode');
   }
   final work = subject != null ? 'b$subject' : 'w${workId.substring('stream:v1:'.length)}';
-  return 'provisional:v1:$work:s${season ?? 'u'}:main:$episode';
+  return 'provisional:v1:$work:s${season ?? 'u'}:${movie ? 'movie' : 'main'}:$episode';
 }
 
-({int? season, int number})? provisionalEpisode(String series, String key) {
-  final match = RegExp(r'^provisional:v1:(b[1-9]\d*|w[0-9a-f]{24}):s(u|[1-9]\d*):main:([1-9]\d*)$')
+({int? season, int number, bool movie})? provisionalEpisode(String series, String key) {
+  final match = RegExp(r'^provisional:v1:(b[1-9]\d*|w[0-9a-f]{24}):s(u|[1-9]\d*):(main|movie):([1-9]\d*)$')
       .firstMatch(key);
   if (match == null) return null;
   final owner = match[1]!;
   final expected = owner.startsWith('b')
       ? 'bangumi:${owner.substring(1)}'
       : 'stream:v1:${owner.substring(1)}';
-  final n = int.tryParse(match[3]!);
+  final movie = match[3] == 'movie';
+  final n = int.tryParse(match[4]!);
+  if (movie && n != 1) return null;
   final season = int.tryParse(match[2]!);
   if (series != expected || n == null || (season == null && match[2] != 'u')) return null;
-  return (season: season, number: n);
+  return (season: season, number: n, movie: movie);
 }
 
 int? streamWorkSubjectId(String workId) {

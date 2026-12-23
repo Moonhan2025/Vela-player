@@ -27,6 +27,20 @@ final class VersionedFileStore {
   bool _unarchivedCorruption = false;
   static final _pendingWrite = <String, Future<void>>{};
 
+  // A negative exists() can also mean access denied. Only a confirmed
+  // missing path may use the first-run fast path.
+  bool get missingOnFirstRead {
+    if (_file.existsSync() || _pendingWrite.isNotEmpty) return false;
+    try {
+      _file.openSync().closeSync();
+    } on PathNotFoundException {
+      return FileSystemEntity.typeSync(_file.path, followLinks: false) == FileSystemEntityType.notFound;
+    } on FileSystemException {
+      return false;
+    }
+    return false;
+  }
+
   File get _temp => File('${_file.path}.tmp');
   File get _backupTemp => File('${_file.path}.corrupt.bak.tmp');
 
@@ -42,25 +56,30 @@ final class VersionedFileStore {
     });
   }
 
-  Future<Map<String, Object?>?> read({bool sweepTemp = true}) => _serial(() async {
+  Future<Map<String, Object?>?> read({bool sweepTemp = true}) async =>
+      (await readChecked(sweepTemp: sweepTemp)).payload;
+
+  Future<({Map<String, Object?>? payload, bool missing})> readChecked({bool sweepTemp = true}) => _serial(() async {
     if (sweepTemp) await _deleteTemp(_temp);
     await _deleteTemp(_backupTemp);
     try {
-      if (!await _file.exists()) return null;
       final raw = await _file.readAsBytes();
       final decoded = decodeVersionedJsonEnvelope(
         utf8.decode(raw),
         currentSchemaVersion: schemaVersion,
       );
-      if (decoded.isUsable) return decoded.payload;
+      if (decoded.isUsable) return (payload: decoded.payload, missing: false);
       _unarchivedCorruption = !await _backupCorruptFile();
+    } on PathNotFoundException {
+      final type = await FileSystemEntity.type(_file.path, followLinks: false);
+      return (payload: null, missing: type == FileSystemEntityType.notFound);
     } on FormatException {
       // Invalid UTF-8 needs the same byte-for-byte evidence as malformed JSON.
       _unarchivedCorruption = !await _backupCorruptFile();
     } on FileSystemException {
       // An unreadable config must not block startup.
     }
-    return null;
+    return (payload: null, missing: false);
   });
 
   Future<void> write(Map<String, Object?> payload) => _serial(() async {

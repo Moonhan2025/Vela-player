@@ -357,6 +357,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
 
     return ControlCenterPanelBody(
       children: <Widget>[
+        if (_store.corrupt)
+          const Text('网络配置损坏或读取失败。已暂停 Bangumi 请求，请重新设置地址或明确恢复默认。'),
         Row(
           children: <Widget>[
             const Expanded(child: ControlCenterSectionTitle(title: '全局网络代理')),

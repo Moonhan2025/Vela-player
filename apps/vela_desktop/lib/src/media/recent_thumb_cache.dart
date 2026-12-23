@@ -238,8 +238,12 @@ class RecentThumbCache {
       _downloadCover(key, coverUrl);
 
   Future<File?> _downloadCover(String key, String coverUrl, {bool alternate = false}) async {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (network.allowedCover(coverUrl) == null) return null;
+    final revision = network.revision;
     final generation = BangumiPosterCatalog.generation;
-    bool cancelled() => _closed || (alternate && (!alternatePostersEnabled ||
+    bool cancelled() => network.revision != revision || _closed || (alternate && (!alternatePostersEnabled ||
         generation != BangumiPosterCatalog.generation));
     if (cancelled()) return null;
     final url = MediaDisplayInfo.normalizeCoverUrl(coverUrl);
@@ -308,6 +312,7 @@ class RecentThumbCache {
               SessionEvents.network(alternate || i > 0
                   ? NetworkStage.alternatePoster : NetworkStage.poster, response.status);
             }
+            if (settings.usesCustomBangumiBaseUrl && response.status ~/ 100 == 3) return false;
             final bytes = response.bytes;
             if (bytes == null || bytes.isEmpty) {
               final status = response.status;

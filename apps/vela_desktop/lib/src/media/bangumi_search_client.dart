@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
@@ -46,6 +47,7 @@ typedef BangumiSubjectLookup = ({
 enum BangumiFetchStatus { complete, partial, failed }
 
 enum BangumiFetchIssue {
+  configuration,
   cancelled,
   offline,
   httpError,
@@ -499,16 +501,22 @@ final class _DeadProxyFallbackClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final settings = VelaNetworkSettingsStore.instance;
+    if (settings.loading) await settings.ensureLoaded();
+    final revision = settings.revision;
+    final watcher = _AbortWatcher(request is http.AbortableRequest ? request.abortTrigger : null);
+    if (!settings.value.allowsBangumiUri(request.url)) throw http.RequestAbortedException(request.url);
     final clone = HttpBangumiSearchClient._cloneRequest(request);
     try {
       return await proxied.send(request);
     } on http.RequestAbortedException {
       rethrow;
-    } on SocketException {
-      if (clone == null) rethrow;
-      return (_direct ??= createDirectClient()).send(clone);
-    } on http.ClientException {
-      if (clone == null) rethrow;
+    } catch (e) {
+      if (clone == null || (e is! SocketException && e is! http.ClientException)) rethrow;
+      if (await watcher.settled() || revision != settings.revision ||
+          settings != VelaNetworkSettingsStore.instance || !settings.value.allowsBangumiUri(clone.url)) {
+        throw http.RequestAbortedException(clone.url);
+      }
       return (_direct ??= createDirectClient()).send(clone);
     }
   }
@@ -553,6 +561,10 @@ final class ProxyAwareHttpClientProvider {
     final signature = _signature;
     return signature != null && signature != directSignature;
   }
+
+  @visibleForTesting
+  static http.Client withDeadProxyFallback(http.Client proxy, http.Client Function() direct) =>
+      _DeadProxyFallbackClient(proxied: proxy, createDirectClient: direct);
 
   static http.Client _defaultCreateDirectClient() {
     return IOClient(VelaHttpClientFactory.open(ResolvedProxy.direct));
@@ -726,13 +738,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) return false;
     if (officialDefault) return true;
     final root = Uri.tryParse(baseUrl);
-    return root != null &&
-        root.hasAuthority &&
-        root.host.isNotEmpty &&
-        (root.scheme == 'https' || root.scheme == 'http') &&
-        uri.hasAuthority &&
-        uri.userInfo.isEmpty &&
-        uri.origin == root.origin;
+    return root != null && VelaNetworkSettings.withinBangumiRoot(root, uri);
   }
 
   /// Per-request upper bound, defaulting to 15 seconds.
@@ -748,6 +754,26 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<BangumiConnectivityResult> testConnectivity({
     Duration? timeout,
   }) async {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (network.corrupt) {
+      return const BangumiConnectivityResult(ok: false, elapsedMs: 0, errorMessage: 'Bangumi 配置损坏，请重新设置');
+    }
+    final stop = Completer<void>();
+    void cancel() { if (!stop.isCompleted) stop.complete(); }
+    network.listenable.addListener(cancel);
+    try {
+      return await Future.any([
+        _probeConnectivity(stop, timeout),
+        stop.future.then((_) => const BangumiConnectivityResult(ok: false, elapsedMs: 0, errorMessage: '网络设置已变更')),
+      ]);
+    } finally {
+      network.listenable.removeListener(cancel);
+      cancel();
+    }
+  }
+
+  Future<BangumiConnectivityResult> _probeConnectivity(Completer<void> stop, Duration? timeout) async {
     final watch = Stopwatch()..start();
     final limit = timeout ?? this.timeout;
     final details = List.filled(4, '', growable: true);
@@ -767,8 +793,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       try {
         final response = await _ensureClient()
             .then((client) {
-              if (!allowsUri(request.url)) throw const FormatException();
-              return client.send(request);
+              if (stop.isCompleted || !allowsUri(request.url)) throw const FormatException();
+              return client.send(http.AbortableRequest(request.method, request.url, abortTrigger: stop.future)
+                ..followRedirects = false
+                ..headers.addAll(request.headers)
+                ..bodyBytes = request.bodyBytes);
             })
             .then(http.Response.fromStream)
             .timeout(limit);
@@ -905,6 +934,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Future<void>? abortTrigger,
     bool bypassCache = false,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty) return const <BangumiSubjectCandidate>[];
     final key = (baseUrl, keyword, 10, -1);
@@ -963,6 +993,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   /// Redirects are evidence of an obsolete binding. Never follow Location.
   Future<BangumiSubjectLookup> lookupAnimeSubject(int id, {Future<void>? abortTrigger}) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final rich = _detailFlights[(baseUrl, VelaNetworkSettingsStore.instance.revision, id)];
     if (rich != null) {
       final detail = await (abortTrigger == null
@@ -1038,7 +1069,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int id, {
     Future<void>? abortTrigger,
     bool bypassCache = false,
-  }) {
+  }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final key = (baseUrl, VelaNetworkSettingsStore.instance.revision, id);
     if (bypassCache) _detailFlights.remove(key);
     final flight = _detailFlights.putIfAbsent(key, () {
@@ -1066,6 +1098,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Future<void>? abortTrigger,
     bool bypassCache = false,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     if (subjectId <= 0) return null;
     final key = (baseUrl, subjectId);
     final cached = _sessionDetailCache[key];
@@ -1113,11 +1146,17 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int pageSize = 100,
     int maxPages = 20,
     int? knownCount,
+    int trustedTotal = 0,
     bool mainOnly = false,
     Future<void>? abortTrigger,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final watcher = _AbortWatcher(abortTrigger);
     final settings = VelaNetworkSettingsStore.instance;
+    if (settings.corrupt) {
+      return BangumiEpisodeCatalog(subjectId: subjectId, episodes: const [],
+          status: BangumiFetchStatus.failed, issue: BangumiFetchIssue.configuration);
+    }
     final revision = settings.revision;
     final root = baseUrl;
     final hedge = officialDefault;
@@ -1125,6 +1164,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     final stop = Completer<void>();
     final attempts = <_EpisodeApi, BangumiEpisodeCatalog>{};
     final started = <_EpisodeApi>{};
+    BangumiEpisodeCatalog? denied;
+    var observedTotal = trustedTotal;
     Timer? timer;
     void finish(BangumiEpisodeCatalog result) {
       if (done.isCompleted) return;
@@ -1143,7 +1184,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
     late final void Function() armHedge;
     Future<void> start(_EpisodeApi api) async {
-      if (done.isCompleted || !started.add(api)) return;
+      if (done.isCompleted || denied != null || !started.add(api)) return;
       BangumiEpisodeCatalog result;
       try {
         result = await _episodePages(
@@ -1155,6 +1196,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           knownCount: knownCount,
           abortTrigger: stop.future,
           mainOnly: mainOnly,
+          observedTotal: () => observedTotal,
+          observe: (count) { if (count > observedTotal) observedTotal = count; },
           onSend: api == _EpisodeApi.v0 && hedge ? armHedge : null,
         );
       } catch (_) {
@@ -1169,10 +1212,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (settings.revision != revision || watcher._cancelled) return cancel();
       attempts[api] = result;
       final status = result.httpStatus ?? 0;
-      if (!hedge ||
-          result.isComplete && result.episodes.isNotEmpty ||
-          const [400, 401, 403, 429].contains(status)) {
+      if (!hedge || result.isComplete && result.episodes.isNotEmpty) {
         finish(result);
+        return;
+      }
+      if (const [400, 401, 403, 429].contains(status)) denied ??= result;
+      if (denied != null) {
+        timer?.cancel();
+        if (attempts.length == started.length) finish(denied!);
         return;
       }
       if (api == _EpisodeApi.v0) {
@@ -1235,6 +1282,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     _EpisodeApi api,
     String root, {
     required bool mainOnly,
+    required int Function() observedTotal,
+    required void Function(int) observe,
     void Function()? onSend,
     int? knownCount,
     int pageSize = 100,
@@ -1299,7 +1348,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       }
       if (response.status == 0) {
         return failed(
-          response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+          response.body is BangumiFetchIssue ? response.body as BangumiFetchIssue : BangumiFetchIssue.offline,
           expectedTotal: expectedTotal,
         );
       }
@@ -1323,6 +1372,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       if (total is! int || total < 0 || data is! List<Object?>) {
         return failed(BangumiFetchIssue.invalidPayload, expectedTotal: expectedTotal);
       }
+      // A declared count is a lower bound for Legacy even if a row in
+      // this page later fails decoding. Never reuse the malformed rows.
+      if (!legacy) observe(total);
       if (expectedTotal == null) {
         expectedTotal = total;
       } else if (total != expectedTotal) {
@@ -1360,14 +1412,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final detailCount = _sessionDetailCache[(root, subjectId)]?.$2.eps ?? 0;
       final minimum = (knownCount ?? 0) > detailCount ? knownCount! : detailCount;
       if (legacy &&
-          (minimum > entries.where((e) => e.type == 0).length ||
+          (observedTotal() > entries.length || minimum > entries.where((e) => e.type == 0).length ||
               (body['total'] is int && (body['total'] as int) > entries.length))) {
         return BangumiEpisodeCatalog(
           subjectId: subjectId,
           episodes: List.unmodifiable(entries),
           status: BangumiFetchStatus.partial,
           issue: BangumiFetchIssue.missingPage,
-          expectedTotal: minimum > 0 ? minimum : body['total'] as int?,
+          expectedTotal: [minimum, observedTotal(), if (body['total'] is int) body['total'] as int].reduce((a,b) => a > b ? a : b),
         );
       }
       offset += data.length;
@@ -1438,7 +1490,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     required int limit,
     required int offset,
     Future<void>? abortTrigger,
-  }) {
+  }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty || limit < 1 || limit > 100 || offset < 0) {
       return Future<BangumiSubjectPage>.value(BangumiSubjectPage(
@@ -1529,6 +1582,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     bool bypassCache = false,
     Future<void>? abortTrigger,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     if (await _AbortWatcher(abortTrigger).settled()) return null;
     if (root.id <= 0 || root.type != 2 ||
         (root.name.trim().isEmpty && root.nameCn.trim().isEmpty)) {
@@ -1660,6 +1714,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     DateTime? now,
     Future<void>? abortTrigger,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     if (limit < 1 || limit > 100 || offset < 0) {
       return BangumiSubjectPage(
         items: const <BangumiSubjectCandidate>[],
@@ -1713,7 +1768,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int limit = 20,
     int offset = 0,
     Future<void>? abortTrigger,
-  }) {
+  }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     if (limit < 1 || limit > 100 || offset < 0) {
       return Future<BangumiSubjectPage>.value(BangumiSubjectPage(
         items: const <BangumiSubjectCandidate>[],
@@ -1740,6 +1796,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<BangumiCalendarResult> fetchCalendar({
     Future<void>? abortTrigger,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     BangumiCalendarResult failed(BangumiFetchIssue issue, {int? httpStatus}) =>
         BangumiCalendarResult(
           days: const <BangumiCalendarDay>[],
@@ -1758,7 +1815,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (await watcher.settled()) return failed(BangumiFetchIssue.cancelled);
     if (response.status == 0) {
       return failed(
-        response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+        response.body is BangumiFetchIssue ? response.body as BangumiFetchIssue : BangumiFetchIssue.offline,
       );
     }
     if (response.status != 200) {
@@ -1837,7 +1894,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (await watcher.settled()) return failed(BangumiFetchIssue.cancelled);
     if (response.status == 0) {
       return failed(
-        response.body == BangumiFetchIssue.timeout ? BangumiFetchIssue.timeout : BangumiFetchIssue.offline,
+        response.body is BangumiFetchIssue ? response.body as BangumiFetchIssue : BangumiFetchIssue.offline,
       );
     }
     if (response.status != 200) {
@@ -1949,7 +2006,10 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     bool mirror = false,
     void Function()? onSend,
   }) async {
-    final revision = VelaNetworkSettingsStore.instance.revision;
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (network.corrupt) return (status: 0, body: BangumiFetchIssue.configuration);
+    final revision = network.revision;
     if (_budgetRevision != revision) {
       _budgetRevision = revision;
       _budget = _BangumiBudget();
@@ -2719,6 +2779,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int? seasonNumber,
     Future<void>? abortTrigger,
   }) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     if (!officialDefault || subjectId <= 0) return const {};
     final watcher = _AbortWatcher(abortTrigger);
     final base = baseUrl;
@@ -3086,9 +3147,25 @@ class BangumiDiscoveryStore {
   final DateTime Function() _clock;
   final Duration ttl;
   final BangumiDiscoveryCache? diskCache;
-  final Map<String, Object> _cache = <String, Object>{};
+  final _memory = <String, Object>{};
+  Object? _memoryScope;
+  Map<String, Object> get _cache {
+    final current = scope;
+    if (_memoryScope != current) {
+      _memory.clear();
+      _memoryScope = current;
+    }
+    return _memory;
+  }
 
   int _epoch = 0;
+  int _nextRefresh = 0;
+  final _commits = <String, int>{};
+  (int, int, String, int, int) get scope => (
+    _epoch, VelaNetworkSettingsStore.instance.revision, _policy,
+    diskCache?.generation ?? 0, BangumiDiscoveryCache.instance.generation,
+  );
+
   String get _policy =>
       deriveThumbnailCacheKey('episode-catalog-v1:all:${client.officialDefault}:${client.baseUrl}');
   String _episodeKey(int id) =>
@@ -3104,7 +3181,9 @@ class BangumiDiscoveryStore {
       >{};
 
   Future<BangumiDiscoverySnapshot<BangumiEpisodeCatalog>?> readCachedEpisodeCatalog(int subjectId) async {
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
     final key = _episodeKey(subjectId);
+    final initial = scope;
     final memory = readEpisodeCatalog(subjectId);
     if (memory != null && !memory.isExpiredAt(_clock()) && _clock().difference(memory.fetchedAt) < ttl) {
       return memory;
@@ -3112,13 +3191,13 @@ class BangumiDiscoveryStore {
     final epoch = _epoch;
     final revision = VelaNetworkSettingsStore.instance.revision;
     final disk = await diskCache?.readEpisodes(subjectId, _policy);
-    if (epoch != _epoch ||
+    if (epoch != _epoch || initial != scope ||
         key != _episodeKey(subjectId) ||
         revision != VelaNetworkSettingsStore.instance.revision) {
       return null;
     }
     final latest = readEpisodeCatalog(subjectId);
-    if (disk == null || (latest != null && latest.fetchedAt.isAfter(disk.cachedAt))) return latest;
+    if (disk == null || (latest != null && !latest.fetchedAt.isBefore(disk.cachedAt))) return latest;
     final value = BangumiDiscoverySnapshot(
       value: disk.value,
       fetchedAt: disk.cachedAt,
@@ -3141,6 +3220,7 @@ class BangumiDiscoveryStore {
       if (!task.stop.isCompleted) task.stop.complete();
     }
     _pending.clear();
+    _commits.clear();
     _cache.clear();
     client._episodeStillsCache.clear();
   }
@@ -3186,24 +3266,35 @@ class BangumiDiscoveryStore {
     int? knownCount,
     Future<void>? abortTrigger,
   }) {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) {
+      return network.ensureLoaded().then((_) => refreshEpisodeCatalog(subjectId,
+        pageSize: pageSize, maxPages: maxPages, knownCount: knownCount, abortTrigger: abortTrigger));
+    }
     final key = _episodeKey(subjectId);
     final epoch = _epoch;
     final revision = VelaNetworkSettingsStore.instance.revision;
+    final sequence = ++_nextRefresh;
+    final initial = scope;
     final flight = '$key:$revision:$pageSize:$maxPages:$knownCount';
     final stop = Completer<void>();
     bool current() =>
         !stop.isCompleted &&
-        epoch == _epoch &&
+        sequence >= (_commits[key] ?? 0) &&
+        epoch == _epoch && initial == scope &&
         key == _episodeKey(subjectId) &&
         revision == VelaNetworkSettingsStore.instance.revision;
     Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> run() async {
       final previous = readEpisodeCatalog(subjectId) ?? await readCachedEpisodeCatalog(subjectId);
+      final prior = previous?.value.episodes ?? const <BangumiEpisodeEntry>[];
+      final mains = prior.where((e) => e.type == 0).length;
       final result = current()
           ? await client.fetchEpisodeCatalog(
               subjectId,
               pageSize: pageSize,
               maxPages: maxPages,
-              knownCount: knownCount,
+              knownCount: mains > (knownCount ?? 0) ? mains : knownCount,
+              trustedTotal: prior.length,
               abortTrigger: stop.future,
             )
           : null;
@@ -3221,6 +3312,7 @@ class BangumiDiscoveryStore {
       var snapshot = previous;
       final save = result.isComplete && result.episodes.isNotEmpty;
       if (save) {
+        _commits[key] = sequence;
         snapshot = BangumiDiscoverySnapshot(value: result, fetchedAt: now, expiresAt: now.add(ttl));
         await diskCache?.writeEpisodes(result, _policy, now, current);
         if (!current()) return cancelled;
@@ -3244,6 +3336,7 @@ class BangumiDiscoveryStore {
         readers: <Object>{},
         result: run().whenComplete(() {
           if (identical(_pending[flight]?.stop, stop)) _pending.remove(flight);
+          if (!_pending.keys.any((k) => k.startsWith('$key:'))) _commits.remove(key);
         }),
       ),
     );
@@ -3396,7 +3489,8 @@ class BangumiDiscoveryStore {
           int? httpStatus,
         })> Function() fetch,
   }) async {
-    final revision = VelaNetworkSettingsStore.instance.revision;
+    if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
+    final initial = scope;
     BangumiDiscoveryRefresh<T> cancelled() => BangumiDiscoveryRefresh<T>(
       status: BangumiFetchStatus.failed,
       issue: BangumiFetchIssue.cancelled,
@@ -3421,7 +3515,7 @@ class BangumiDiscoveryStore {
         );
       }
       final diskEntry = await readDisk();
-      if (revision != VelaNetworkSettingsStore.instance.revision) {
+      if (initial != scope) {
         return cancelled();
       }
       if (diskEntry != null) {
@@ -3447,7 +3541,7 @@ class BangumiDiscoveryStore {
     }
     final attempt = await fetch();
     final now = _clock();
-    if (revision != VelaNetworkSettingsStore.instance.revision) {
+    if (initial != scope) {
       return cancelled();
     }
     if (attempt.status == BangumiFetchStatus.complete &&
@@ -3462,6 +3556,7 @@ class BangumiDiscoveryStore {
       _cache[key] = snapshot;
       if (writeDisk != null) {
         await writeDisk(value);
+        if (initial != scope) return cancelled();
       }
       return BangumiDiscoveryRefresh<T>(
         status: attempt.status,
@@ -3475,6 +3570,7 @@ class BangumiDiscoveryStore {
     }
     if (previous == null && readDisk != null) {
       final diskEntry = await readDisk();
+      if (initial != scope) return cancelled();
       if (diskEntry != null) {
         previous = BangumiDiscoverySnapshot<T>(
           value: diskEntry.value,

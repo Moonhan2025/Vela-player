@@ -63,6 +63,9 @@ class BangumiPosterCatalog {
 
   Future<String?> lookup(http.Client client, FilenameMediaClaims claims,
       {required bool recordEvents}) async {
+    final network = VelaNetworkSettingsStore.instance;
+    if (network.loading) await network.ensureLoaded();
+    if (network.value.usesCustomBangumiBaseUrl) return null;
     final epoch = generation;
     bool stopped() => _closed || !enabled || epoch != generation || !_eligible;
     if (stopped() || (_retryAt?.isAfter(DateTime.now()) ?? false)) return null;

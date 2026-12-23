@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../quality/network_settings.dart';
+import '../../app/stream_play/probe_coordinator.dart' as probe show catalogRuleRevision;
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_episode_match.dart';
 import '../../media/stream_rule_adapter.dart';
@@ -23,6 +24,7 @@ final class WorkSourceProbePlaySelection {
     required this.workIndex,
     required this.item,
     this.openDetail = false,
+    this.catalogRuleRevision,
   });
 
   final String ruleId;
@@ -31,6 +33,16 @@ final class WorkSourceProbePlaySelection {
   final int workIndex;
   final StreamRuleSearchItem item;
   final bool openDetail;
+  final String? catalogRuleRevision;
+
+  bool matches(CompiledStreamRule rule) =>
+      ruleId == rule.document.id && catalogRuleRevision == probe.catalogRuleRevision(rule);
+
+  WorkSourceProbePlaySelection bind(CompiledStreamRule rule) =>
+      catalogRuleRevision != null ? this : WorkSourceProbePlaySelection(
+        ruleId: ruleId, ruleName: ruleName, keyword: keyword, workIndex: workIndex,
+        item: item, openDetail: openDetail, catalogRuleRevision: probe.catalogRuleRevision(rule),
+      );
 }
 
 typedef WorkSourceProbePlayCallback = void Function(
@@ -55,6 +67,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
     required this.probePool,
     required this.onPlayItem,
     this.initialCachedResults,
+    this.allowProbe,
     this.onResultsUpdated,
     this.onSetPreferredRule,
     this.preferredRuleId,
@@ -70,6 +83,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
   final StreamSourceProbePool probePool;
   final WorkSourceProbePlayCallback onPlayItem;
   final Map<String, StreamSourceProbeUpdate>? initialCachedResults;
+  final bool Function()? allowProbe;
   final ValueChanged<Map<String, StreamSourceProbeUpdate>>? onResultsUpdated;
   final WorkSourceProbeSetPreferredCallback? onSetPreferredRule;
   final String? preferredRuleId;
@@ -310,6 +324,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   void _startProbeAll() {
     _cancelAllInFlight();
+    if (widget.allowProbe?.call() == false) return;
     _results.clear();
     _expandedRuleIds.clear();
     _showUnrelated.clear();
@@ -365,6 +380,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     CompiledStreamRule rule,
     int priorityIndex,
   ) async {
+    if (widget.allowProbe?.call() == false) return;
     final ruleId = rule.document.id;
     _retried.add(ruleId);
     _singleCancellations.remove(ruleId)?.cancel();
@@ -439,6 +455,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     StreamRuleSearchItem item, {
     bool openDetail = false,
   }) {
+    if (widget.allowProbe?.call() == false) return;
+    final rule = widget.rules.where((r) => r.document.id == update.ruleId).singleOrNull;
+    if (rule == null || rule.document.version != update.ruleVersion) return;
     final keyword = update.matchedKeyword?.trim();
     final fallbackKeyword = _activeKeywords.isNotEmpty
         ? _activeKeywords.first.trim()
@@ -456,6 +475,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
         workIndex: workIndex,
         item: item,
         openDetail: openDetail,
+        catalogRuleRevision: probe.catalogRuleRevision(rule),
       ),
     );
   }

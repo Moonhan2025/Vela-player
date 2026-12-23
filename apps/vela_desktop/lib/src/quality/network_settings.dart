@@ -89,12 +89,17 @@ final class VelaNetworkSettings {
   /// Invalid custom settings stay isolated until explicitly repaired.
   bool allowsBangumiUri(Uri uri) {
     if (!usesCustomBangumiBaseUrl) return true;
-    final root = Uri.parse(effectiveBangumiBaseUrl);
+    return withinBangumiRoot(Uri.parse(effectiveBangumiBaseUrl), uri);
+  }
+
+  static bool withinBangumiRoot(Uri root, Uri uri) {
     return root.hasAuthority &&
-        uri.scheme == 'https' &&
+        (root.scheme == 'https' || root.scheme == 'http') && uri.scheme == root.scheme &&
         uri.host.isNotEmpty &&
         uri.userInfo.isEmpty &&
-        uri.origin == root.origin;
+        uri.origin == root.origin &&
+        !RegExp(r'%(?:2f|5c|25|2e)', caseSensitive: false).hasMatch(uri.path) &&
+        (root.path.isEmpty || uri.path == root.path || uri.path.startsWith('${root.path}/'));
   }
 
   String get effectiveBangumiBaseUrl {
@@ -192,9 +197,20 @@ final class VelaNetworkSettings {
         ? rawCustomProxy.trim()
         : '';
     final rawBangumi = raw['bangumiBaseUrl'];
+    final fields = defaults.toJson();
+    final invalidSourceFields = raw.entries.any((entry) {
+      final key = entry.key;
+      if (key is! String || !key.startsWith('bangumi')) return false;
+      final expected = fields[key];
+      if (expected == null || expected is bool && entry.value is! bool ||
+          expected is String && entry.value is! String) {
+        return true;
+      }
+      return !raw.containsKey('bangumiBaseUrl') && entry.value != expected;
+    });
     var bangumi = rawBangumi is String
         ? rawBangumi.trim()
-        : rawBangumi == null
+        : !raw.containsKey('bangumiBaseUrl')
         ? ''
         : 'about:invalid';
     if (rawBangumi is String && rawBangumi.trim().isNotEmpty) {
@@ -211,7 +227,7 @@ final class VelaNetworkSettings {
           : StreamRuleProxyMode.followGlobal,
       proxyMode: mode ?? VelaProxyMode.system,
       customProxyUrl: customProxy,
-      bangumiBaseUrl: bangumi,
+      bangumiBaseUrl: invalidSourceFields ? 'about:invalid' : bangumi,
       ruleRepositoryAcceleratorPrefix: readUrl(
         'ruleRepositoryAcceleratorPrefix',
       ),
@@ -370,6 +386,8 @@ final class VelaNetworkSettings {
   );
 }
 
+enum NetworkLoadState { missingFirstRun, loading, valid, corruptReadError }
+
 /// Global listenable store for [VelaNetworkSettings], backed by
 /// [VersionedFileStore] in the machine-local Vela data directory.
 final class VelaNetworkSettingsStore {
@@ -382,7 +400,19 @@ final class VelaNetworkSettingsStore {
          fileName: 'vela_network_settings.json',
          schemaVersion: 1,
        ),
-       _notifier = ValueNotifier<VelaNetworkSettings>(initial);
+       _notifier = ValueNotifier<VelaNetworkSettings>(initial),
+       _state = persistToDisk ? NetworkLoadState.loading : NetworkLoadState.valid;
+
+  NetworkLoadState _state;
+  NetworkLoadState get loadState => _state;
+  bool get loading => _state == NetworkLoadState.loading;
+  bool get corrupt => _state == NetworkLoadState.corruptReadError;
+
+  String? allowedCover(String? raw) {
+    final uri = Uri.tryParse(raw?.trim() ?? '');
+    if (loading || corrupt || uri == null || !uri.hasAuthority || !value.allowsBangumiUri(uri)) return null;
+    return uri.toString();
+  }
 
   static VelaNetworkSettingsStore instance = VelaNetworkSettingsStore();
 
@@ -403,31 +433,41 @@ final class VelaNetworkSettingsStore {
   /// long-lived HTTP clients hot-reload immediately without waiting for TTL.
   int get revision => _revision;
 
-  Future<void> load() async {
-    if (!persistToDisk) return;
-    await (_loadFuture ??= _load());
-  }
+  Future<void> load() => ensureLoaded();
+
+  Future<void> ensureLoaded() => _loadFuture ??= _load();
 
   Future<void> _load() async {
+    if (!persistToDisk) return;
     try {
-      final doc = await _fileStore.read();
-      if (doc != null) {
-        final loaded = VelaNetworkSettings.fromJson(doc);
-        if (loaded != _notifier.value) {
-          _revision++;
-          _notifier.value = loaded;
-        }
-        // Keep custom mode to avoid silently selecting another route.
-        if (doc.containsKey('customProxyUrl') &&
-            doc['customProxyUrl'] != loaded.customProxyUrl) {
-          await _fileStore.write({
-            ...doc,
-            'customProxyUrl': loaded.customProxyUrl,
-          });
-        }
+      if (_fileStore.missingOnFirstRead) {
+        _state = NetworkLoadState.missingFirstRun;
+        return;
+      }
+      final result = await _fileStore.readChecked();
+      if (result.missing) {
+        _state = NetworkLoadState.missingFirstRun;
+        return;
+      }
+      final doc = result.payload;
+      if (doc == null) throw const FormatException();
+      if (doc.isNotEmpty && !doc.keys.any(VelaNetworkSettings.defaults.toJson().containsKey)) {
+        throw const FormatException();
+      }
+      final loaded = VelaNetworkSettings.fromJson(doc);
+      _state = loaded.effectiveBangumiBaseUrl == 'about:invalid'
+          ? NetworkLoadState.corruptReadError : NetworkLoadState.valid;
+      if (loaded != value) {
+        _revision++;
+        _notifier.value = loaded;
+      }
+      if (doc.containsKey('customProxyUrl') && doc['customProxyUrl'] != loaded.customProxyUrl) {
+        await _fileStore.write({...doc, 'customProxyUrl': loaded.customProxyUrl});
       }
     } catch (_) {
-      // Corrupted network settings must never block startup.
+      _state = NetworkLoadState.corruptReadError;
+      _revision++;
+      _notifier.value = value.copyWith(bangumiBaseUrl: 'about:invalid');
     }
   }
 
@@ -472,23 +512,29 @@ final class VelaNetworkSettingsStore {
     if (persistToDisk) {
       await load();
     }
+    _state = NetworkLoadState.valid;
     _revision++;
     _notifier.value = next;
     if (!persistToDisk) return;
     await _fileStore.write(next.toJson());
   }
 
-  Future<void> setProxyMode(VelaProxyMode mode) =>
-      update(value.copyWith(proxyMode: mode));
+  Future<void> setProxyMode(VelaProxyMode mode) async {
+    if (loading) await ensureLoaded();
+    return update(value.copyWith(proxyMode: mode));
+  }
 
-  Future<void> setCustomProxyUrl(String url) =>
-      update(value.copyWith(customProxyUrl: url.trim()));
+  Future<void> setCustomProxyUrl(String url) async {
+    if (loading) await ensureLoaded();
+    return update(value.copyWith(customProxyUrl: url.trim()));
+  }
 
-  Future<void> setBangumiBaseUrl(String url) =>
-      update(value.copyWith(bangumiBaseUrl: url.trim()));
+  Future<void> setBangumiBaseUrl(String url) async {
+    if (loading) await ensureLoaded();
+    return update(value.copyWith(bangumiBaseUrl: url.trim()));
+  }
 
-  Future<void> resetBangumiBaseUrl() =>
-      update(value.copyWith(bangumiBaseUrl: ''));
+  Future<void> resetBangumiBaseUrl() => setBangumiBaseUrl('');
 
   void dispose() {
     _notifier.dispose();

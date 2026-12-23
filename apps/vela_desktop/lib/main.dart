@@ -29,6 +29,7 @@ void main(List<String> args) {
   StartupTimingRecorder.instance.startMain();
   WidgetsFlutterBinding.ensureInitialized();
   PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
+  unawaited(VelaNetworkSettingsStore.instance.ensureLoaded());
   StreamCoverCache.instance = StreamCoverCache();
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;
@@ -53,7 +54,6 @@ void main(List<String> args) {
   }
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.
-  unawaited(VelaNetworkSettingsStore.instance.load());
   unawaited(settings.load().then((_) => syncPosterPolicy()));
   unawaited(
     settings.load().then((_) async {

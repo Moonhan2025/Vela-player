@@ -381,3 +381,10 @@ void main() {
     }
   });
 }
+
+// Share the same in-memory workspace and probe transport with RT-13–15.
+final directProbeFixtures = (
+  store: _MemoryWorkspaceStore.new,
+  client: _MockProbeClient.new,
+  rule: _rulePayload,
+);

@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_directory_discovery.dart' show streamRuleWorkId;
 import '../../../media/bangumi_search_client.dart';
+import '../../../quality/network_settings.dart';
 import '../../../media/bangumi_series_graph.dart';
 import '../../../media/bangumi_data_fallback_client.dart';
 import '../../../media/local_file_media_source_provider.dart';
@@ -114,6 +115,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   Future<void> _loadGraph(BangumiSubjectCandidate subject, int generation, bool refresh) async {
     cancelGraph();
     if (subject.id <= 0) return;
+    final initial = store.scope;
     _graphOwner = (subject.id, generation);
     final token = _graphAbort = Completer<void>();
     final groups = <String, List<BangumiSubjectCandidate>>{};
@@ -146,7 +148,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     } catch (_) {
       failed = true;
     }
-    if (!mounted || token.isCompleted || generation != workGeneration ||
+    if (!mounted || initial != store.scope || token.isCompleted || generation != workGeneration ||
         activeSubject?.id != subject.id || workModel == null) {
       return;
     }
@@ -155,7 +157,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     if (result == null || token.isCompleted) return;
     try {
       final offline = await BangumiDataFallbackClient.shared.offlineSubjects();
-      if (!mounted || token.isCompleted || generation != workGeneration ||
+      if (!mounted || initial != store.scope || token.isCompleted || generation != workGeneration ||
           activeSubject?.id != subject.id) { return; }
       final current = offline[subject.id];
       seriesQueries = [
@@ -172,10 +174,12 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   ).length;
 
   Future<void> searchSources(String query) async {
+    if (!onlineAllowed) return;
+    final attempt = playAttempt;
     final rules = playableRulesFromSnapshot(
       StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
     );
-    if (!mounted || rules.isEmpty || pane != StreamPane.discovery) return;
+    if (!mounted || !onlineAllowed || attempt != playAttempt || rules.isEmpty || pane != StreamPane.discovery) return;
     await showDialog<void>(
       context: context,
       builder: (_) => WorkSourceProbeSheet(
@@ -183,8 +187,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         rules: rules,
         keywords: [query],
         probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),
-        onPlayItem: (choice) {
-          if (!mounted || pane != StreamPane.discovery) return;
+        onPlayItem: (choice) async {
+          final matches = await choiceCurrent(choice);
+          if (!mounted || !onlineAllowed || attempt != playAttempt || pane != StreamPane.discovery) return;
+          if (!matches) {
+            rejectStaleChoice();
+            return;
+          }
           final title = choice.item.name.trim();
           final subject = BangumiSubjectCandidate(
             id: 0,
@@ -282,6 +291,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   ) async {
     if (subjectId <= 0) return;
     final client = store.client;
+    final initial = store.scope;
     try {
       final detail = await client.streamSubjectDetail(
         subjectId,
@@ -289,6 +299,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         abortTrigger: abort.future,
       );
       if (!mounted ||
+          initial != store.scope ||
           detail == null ||
           detail.subjectId != subjectId ||
           abort.isCompleted ||
@@ -357,8 +368,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   Future<void> _loadEpisodeStills(BangumiSubjectCandidate subject, int generation,
       Completer<void> abort, Future<Map<int, String>> pending) async {
     try {
+      final initial = store.scope;
       final stills = await pending;
-      if (!mounted ||
+      if (initial != store.scope || !mounted ||
           abort.isCompleted ||
           stills.isEmpty ||
           generation != workGeneration ||
@@ -388,12 +400,15 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     bool bypassCache = false,
   }) async {
     try {
+      if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
+      final initial = store.scope;
+      bool current() => mounted && !abort.isCompleted && generation == workGeneration && initial == store.scope;
+      if (!current()) return null;
       clearFrameTargets();
       if (_relationsVisible || store.client.cachedSeriesGraph(subject.id) != null) {
         unawaited(_loadGraph(subject, generation, bypassCache));
       }
       final cachedReady = subject.id > 0 ? store.readCachedEpisodeCatalog(subject.id) : null;
-      bool current() => mounted && !abort.isCompleted && generation == workGeneration;
       bool fresh(BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? cached) =>
           !bypassCache && cached != null && !cached.isExpiredAt((widget.clock ?? DateTime.now)());
       // Do not serialize catalogue I/O behind the detail, relation or rule lookups.
@@ -435,6 +450,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           workId: workId,
           chapters: chapters,
         );
+        if (!current()) return StreamWorkResumeOverlay(chapters: chapters, resume: const WorkResumeViewData());
         final shell = mounted && !abort.isCompleted
             ? context.findAncestorWidgetOfExactType<VelaShellPage>()
             : null;
@@ -445,6 +461,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       }
 
       final rawRuleSnapshot = await readRuleSnapshotString();
+      if (!current()) return null;
       final ruleSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
         rawRuleSnapshot,
       );
@@ -460,12 +477,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           alignment = catalog.alignment;
           dates = episodeStillTargets(catalog, catalog.alignment);
         }
-        if (localBinding == null) return const <WorkChapterViewData>[];
-        return localBinding.localChaptersLoader(s, catalog, abortTrigger);
+        if (!current() || localBinding == null) return const <WorkChapterViewData>[];
+        return localBinding.projectLocalChapters(s, catalog, abortTrigger, current: current);
       }
 
       final fallback = subject.id <= 0 ? fallbackSelection : null;
       final cached = await cachedAndStarted;
+      if (!current()) return null;
       Future<void> preview() async {
         if (!current() || workModel?.allChapters.isNotEmpty == true) return;
         final model = await loadStreamWorkDetail(
@@ -489,10 +507,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       }
 
       if (cached != null || previous?.isNotEmpty == true) await preview();
+      if (!current()) return null;
       await detailReady;
       if (!current()) return null;
       if (activeSubjectDetail != null) await preview();
+      if (!current()) return null;
       final relations = await relationsReady;
+      if (!current()) return null;
       if (mounted && generation == workGeneration && !abort.isCompleted && _graphAbort == null &&
           subject.id > 0 && ruleSources.isNotEmpty && activeSubjectDetail?.platform.toUpperCase() == 'TV') {
         unawaited(_loadGraph(subject, generation, bypassCache));
@@ -502,6 +523,10 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           .where((r) => r.document.id == fallback?.ruleId)
           .singleOrNull;
       final fallbackAttempt = playAttempt;
+      if (fallback != null && (!onlineAllowed || chosenRule == null || !fallback.matches(chosenRule))) {
+        rejectStaleChoice();
+        return null;
+      }
       final fallbackChapters = fallback == null
           ? null
           : await buildFallbackChapters(
@@ -509,6 +534,15 @@ abstract class StreamNavigationState extends StreamPlaybackState {
               fallback,
               playableRulesFromSnapshot(ruleSnapshot),
             );
+      if (!current()) return null;
+      if (fallback != null) {
+        final matches = await choiceCurrent(fallback);
+        if (!current() || !onlineAllowed || fallbackAttempt != playAttempt) return null;
+        if (!matches) {
+          rejectStaleChoice();
+          return null;
+        }
+      }
       final early = _fetchStills(subject, abort, const {}, alignment: previous?.alignment);
       final model = await loadStreamWorkDetail(
         workId: fallback == null || chosenRule == null
@@ -533,12 +567,10 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         resumeLoader: subject.id > 0 ? loadResume : null,
         selectedChapterKey: selectedChapterKey,
       );
-      if (!mounted ||
-          abort.isCompleted ||
-          generation != workGeneration ||
-          activeSubject?.id != subject.id) {
+      if (!current() || activeSubject?.id != subject.id) {
         return null;
       }
+      if (fallback != null && (fallbackAttempt != playAttempt || !onlineAllowed)) return null;
       final currentModel = workModel;
       final priorKey = selectedWorkChapterKey ?? selectedChapterKey;
       final prior = currentModel?.chapterByKey(priorKey);
@@ -551,7 +583,10 @@ abstract class StreamNavigationState extends StreamPlaybackState {
                       (c.seasonNumber == prior.seasonNumber ||
                           (prior.seasonNumber == null && c.seasonNumber == 1 &&
                               relations?.hasPrequel != true && streamSubjectSeason(subject, activeSubjectDetail) == null)) &&
-                      c.episodeNumber == prior.episodeNumber,
+                      (prior.chapterKey.startsWith('provisional:') && c.catalogComplete
+                          ? provisionalResumeNumber(c.seasonNumber, c.episodeNumber,
+                              c.absoluteEpisodeNumber, c.seasonEpisodeNumber)
+                          : c.episodeNumber) == prior.episodeNumber,
                 )
                 .singleOrNull;
       // A sparse directory may identify the selected row without proving a
@@ -611,7 +646,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         }
       }
       final pending = early.then<Map<int, String>>((stills) {
-        if (abort.isCompleted || generation != workGeneration || alignment == null) return stills;
+        if (!current() || alignment == null) return stills;
         return _fetchStills(subject, abort, dates, alignment: alignment);
       });
       unawaited(_loadEpisodeStills(activeSubject!, generation, abort, pending));
