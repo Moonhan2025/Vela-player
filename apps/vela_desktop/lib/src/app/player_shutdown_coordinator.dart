@@ -67,6 +67,7 @@ class PlayerShutdownCoordinator {
   VelaSelfUpdateController? _selfUpdate;
   Future<void>? _updateShutdown;
   Future<void>? _windowClose;
+  Future<void>? _warmupDrain;
   bool _disposed = false;
 
   bool get updating => _updateShutdown != null;
@@ -81,8 +82,18 @@ class PlayerShutdownCoordinator {
   );
   Future<void> closeWindow() => _windowClose ??= _closeWindow();
 
-  Future<void> _closeWindow() async {
+  Future<void>? _cancelWarmup() {
     startup.cancelWarmup();
+    final attempt = startup.warmupLifecycle;
+    if (attempt == null) return null;
+    final backend = playerBackend;
+    // Invalidate native work synchronously. A timeout only bounds the wait.
+    if (backend is LibmpvPlanBPlayerBackend) backend.cancelInitialization();
+    return _warmupDrain ??= attempt.timeout(const Duration(seconds: 2), onTimeout: () {});
+  }
+
+  Future<void> _closeWindow() async {
+    final drain = _cancelWarmup();
     systemWatchAidsCoordinator.onUpdateShutdown();
     final coverShutdown = readDrain()?.call();
     policy.cancelHoldCompareForMediaEnd();
@@ -117,6 +128,7 @@ class PlayerShutdownCoordinator {
       // Sidecar shutdown must never block window close.
     }
     await coverShutdown;
+    await drain;
     await playerBackend.surfaceHost.closeWindow();
   }
 
@@ -154,8 +166,7 @@ class PlayerShutdownCoordinator {
     policy.cancelHoldCompareForMediaEnd();
     stage.cancelReassert();
     chapters.reset();
-    startup.cancelWarmup();
-    await startup.warmup;
+    await _cancelWarmup();
     await readTransition();
     advance();
     final backend = playerBackend;
@@ -197,6 +208,7 @@ class PlayerShutdownCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    final drain = _cancelWarmup();
     unawaited(readDrain()?.call());
     systemWatchAidsCoordinator.dispose();
     startup.dispose();
@@ -226,17 +238,14 @@ class PlayerShutdownCoordinator {
       return;
     }
     unawaited(danmakuPipeline.dispose());
-    // A backend being initialized may still acquire its native resources.
-    // Release them after that attempt has left the initialization path.
     void disposeBackend() {
       unawaited(qualityEngine.dispose());
       unawaited(audioShutdown.then((_) => playerBackend.dispose()));
     }
-    final warmup = startup.warmup;
-    if (warmup == null || startup.initialized) {
+    if (drain == null || startup.initialized) {
       disposeBackend();
     } else {
-      unawaited(warmup.whenComplete(disposeBackend));
+      unawaited(drain.whenComplete(disposeBackend));
     }
   }
 }

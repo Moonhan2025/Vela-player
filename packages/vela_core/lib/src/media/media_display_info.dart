@@ -511,7 +511,7 @@ abstract final class MediaTitleSanitizer {
   static final _innerEpisode = RegExp(r'\s+EP\s*(\d{1,4})$', caseSensitive: false);
   static final _dtsChannels = RegExp(r'^DTS[257]\.1$', caseSensitive: false);
   static final _nonSingle = RegExp(
-    r'【[^【】]+?\s+EP\s*(\d{1,4}(?:\.\d+|\s*[-~–～]\s*\d+))\s*】',
+    r'【[^【】]+?\s+EP\s*(\d{1,4}(?:\.\d+|\s*[-~–～]\s*(?:EP\s*)?\d+))(?:v\d+)?\s*】',
     caseSensitive: false,
   );
 

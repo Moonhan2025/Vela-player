@@ -84,6 +84,7 @@ class PlayerStartupCoordinator {
   Future<void>? _initialHistoryLoadFuture;
   Future<void>? _startupSetup;
   Future<void>? _backendWarmup;
+  Future<void>? _warmupLifecycle;
   Win32PlanBSurfaceHost? _probeHost;
   Future<List<GpuAdapterInfo>>? _startupAdapters;
 
@@ -111,7 +112,8 @@ class PlayerStartupCoordinator {
   bool get _stopping => _disposed || _cancelled.isCompleted || shuttingDown();
   bool get _busy => _moving || _quiet != null || _syncing;
 
-  Future<void>? get warmup => _backendWarmup;
+  /// The actual attempt can outlive the cancellable UI wait.
+  Future<void>? get warmupLifecycle => _warmupLifecycle;
 
   void cancelWarmup() {
     if (_cancelled.isCompleted) return;
@@ -259,14 +261,8 @@ class PlayerStartupCoordinator {
     if (idle) _backendIdle = _IdleAdmission();
     final ready = Completer<void>();
     _backendWarmup = ready.future;
-    final attempt = _warmUpBackend().whenComplete(_finishAdmission);
-    ready.complete(Future.any([
-      attempt,
-      _cancelled.future.then((_) async {
-        // Give an already entered native initialization a bounded drain.
-        await attempt.timeout(const Duration(seconds: 2), onTimeout: () {});
-      }),
-    ]));
+    final attempt = _warmupLifecycle = _warmUpBackend().whenComplete(_finishAdmission);
+    ready.complete(Future.any([attempt, _cancelled.future]));
     return ready.future;
   }
 
@@ -365,8 +361,9 @@ class PlayerStartupCoordinator {
       backendReady = true;
       await audioCoordinator.applyOnBackendReady();
       if (_stopping) return;
-      _nativeWid = await host.acquireNativeHandle();
+      final wid = await host.acquireNativeHandle();
       if (_stopping) return;
+      _nativeWid = wid;
       stage.refreshWindowState();
 
       await enhancementCoordinator.initialize(

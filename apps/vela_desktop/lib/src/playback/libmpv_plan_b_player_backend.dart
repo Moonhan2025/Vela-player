@@ -84,6 +84,10 @@ class LibmpvPlanBPlayerBackend
   bool _initialized = false;
   bool _polling = false;
   bool _disposed = false;
+  bool _initializationCancelled = false;
+  bool get _initializationStopped => _disposed || _initializationCancelled;
+  Future<void>? _initializing;
+  Future<void>? _disposal;
   DisplayHdrState _displayHdrState = DisplayHdrState.unknown;
   int _trackMediaGeneration = 0;
   int _trackReadRevision = 0;
@@ -105,76 +109,126 @@ class LibmpvPlanBPlayerBackend
   @override DisplayHdrState get displayHdrState => _displayHdrState;
   @override Stream<DisplayHdrState> get displayHdrStateStream => _displayHdrStateController.stream;
 
-  @override Future<void> initialize(PlayerBackendConfig config) async {
+  @protected
+  void initializeMediaKit(String? path) => mk.MediaKit.ensureInitialized(libmpv: path);
+
+  @protected
+  mk.Player createPlayer(mk.PlayerConfiguration configuration) => mk.Player(configuration: configuration);
+
+  /// Shutdown can stop a pending initialization before releasing playback.
+  void cancelInitialization() {
+    if (!_initialized) _initializationCancelled = true;
+  }
+
+  @override
+  Future<void> initialize(PlayerBackendConfig config) async {
     if (_disposed) throw StateError('Cannot initialize a disposed PlayerBackend.');
-    if (_initialized) return;
+    if (_initialized || _initializationCancelled) return;
+    await (_initializing ??= _initialize(config).whenComplete(() => _initializing = null));
+  }
+
+  Future<void> _initialize(PlayerBackendConfig config) async {
     _vo = config.vo;
-    mk.MediaKit.ensureInitialized(libmpv: config.libmpvPath);
+    initializeMediaKit(config.libmpvPath);
     final wid = await surfaceHost.acquireNativeHandle();
+    if (_initializationStopped) return;
     if (surfaceHost.mode == VideoSurfaceMode.nativeWindowHost && (wid == null || wid == 0)) {
       throw StateError('Plan B NativeVideoSurfaceHost returned wid=0.');
     }
-    final player = mk.Player(configuration: mk.PlayerConfiguration(
+    if (_initializationStopped) return;
+    final player = createPlayer(mk.PlayerConfiguration(
         vo: config.vo, osc: false, libass: true, pitch: false, logLevel: _mapLogLevel(config.logLevel),
     ));
+    if (_initializationStopped) {
+      await player.dispose();
+      return;
+    }
     _player = player;
     _attachStreamListeners(player);
+    if (_initializationStopped) return;
     await player.handle;
+    if (_initializationStopped) return;
     _native.onLoadHooks.add(_auth.onLoad);
     _native.onLoadHooks.add(_applyNetworkOptions);
     _subtitles = SecureExternalSubtitleLoader();
     if (wid != null && wid > 0) {
       await _native.setProperty('wid', '$wid');
+      if (_initializationStopped) return;
     }
     await _native.setProperty('vo', config.vo);
+    if (_initializationStopped) return;
     await _native.setProperty('gpu-api', config.gpuApi);
+    if (_initializationStopped) return;
     await _native.setProperty('vulkan-queue-count', '${config.vulkanQueueCount}');
+    if (_initializationStopped) return;
     await _native.setProperty('hwdec', config.hwdec);
+    if (_initializationStopped) return;
     await _native.setProperty('vid', 'auto');
+    if (_initializationStopped) return;
     await _native.setProperty('ao', config.audioOutput);
+    if (_initializationStopped) return;
     await _native.setProperty(
       'audio-exclusive',
       config.audioExclusive ? 'yes' : 'no',
     );
+    if (_initializationStopped) return;
     await _native.setProperty(
       'audio-buffer',
       config.audioBufferSeconds.toStringAsFixed(2),
     );
+    if (_initializationStopped) return;
     await _native.setProperty(
       'blend-subtitles',
       config.blendSubtitles ? 'yes' : 'no',
     );
+    if (_initializationStopped) return;
     await _native.setProperty('cache-on-disk', 'no');
+    if (_initializationStopped) return;
     await _native.setProperty('window-dragging', 'no');
+    if (_initializationStopped) return;
     // Keep ASS subtitle rendering on single-threaded CPU libass to prevent
     // VRAM spikes on RTX GPUs; probe first so older libmpv builds stay log-clean.
     final supportedProps = await _readSupportedProperties();
-    _appliedSubtitleGuardOptions = await applyOptionalOptions(
+    if (_initializationStopped) return;
+    final guards = await applyOptionalOptions(
       options: vramSafeSubtitleOptions,
       supportsOption: (name) async {
+        if (_initializationStopped) return false;
         if (supportedProps.contains(name) || supportedProps.contains('options/$name')) return true;
         final optType = await _readProp('option-info/$name/type');
-        return optType.isNotEmpty;
+        return !_initializationStopped && optType.isNotEmpty;
       },
-      applyOption: (name, value) => _native.setProperty(name, value),
+      applyOption: (name, value) async {
+        if (!_initializationStopped) await _native.setProperty(name, value);
+      },
     );
+    if (_initializationStopped) return;
+    _appliedSubtitleGuardOptions = guards;
     // Keep external subtitle discovery and ASS styling responsive.
     await _native.setProperty('sub-auto', 'fuzzy');
+    if (_initializationStopped) return;
     // Windows path lists need `;`; `:` would split `D:` drive letters.
     await _native.setProperty(
       'sub-file-paths',
       subFilePaths(isWindows: Platform.isWindows),
     );
+    if (_initializationStopped) return;
     if (mpvLogFile.trim().isNotEmpty) {
       final mirror = _SanitizedLogMirror(_normalizePath(mpvLogFile));
-      if (await mirror.start()) _logMirror = mirror;
+      final started = await mirror.start();
+      if (_initializationStopped) {
+        await mirror.close();
+        return;
+      }
+      if (started) _logMirror = mirror;
     }
     // The first VO created at media load drops libass subtitle compositions on
     // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
     // once so playback starts on a healthy video output.
     await _hardenInitialVideoOutput();
+    if (_initializationStopped) return;
     await bindTargetPeak(config, (property, listener) => _native.observeProperty(property, listener));
-    _initialized = true;
+    if (_initializationStopped) return;
     _supportedSubtitleOptions.clear();
     for (final property in [
       'aid', 'sid',
@@ -182,14 +236,17 @@ class LibmpvPlanBPlayerBackend
       'current-tracks/sub/id',
     ]) {
       await _native.observeProperty(property, (_) => _refreshTracks());
+      if (_initializationStopped) return;
     }
     await _native.observeProperty('mute', (value) async {
       if (!_disposed) _publishMute(value == 'yes');
     });
+    if (_initializationStopped) return;
     await _native.observeProperty('speed', (value) async {
       final rate = double.tryParse(value);
       if (!_disposed && rate != null && rate != _state.rate) _emitState(_state.copyWith(rate: rate));
     });
+    if (_initializationStopped) return;
     await _native.observeProperty('eof-reached', (value) async {
       if (_disposed) return;
       final normalized = value.trim().toLowerCase();
@@ -199,6 +256,8 @@ class LibmpvPlanBPlayerBackend
         _eofCompleted = false;
       }
     });
+    if (_initializationStopped) return;
+    _initialized = true;
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
   }
   @override
@@ -220,8 +279,20 @@ class LibmpvPlanBPlayerBackend
     });
   }
 
+  void _listenDuringInitialization<T>(Stream<T> stream, void Function(T) onData) {
+    if (_initializationStopped) return;
+    final subscription = stream.listen(onData);
+    // A synchronous onListen may have re-entered disposal before listen returned.
+    if (_initializationStopped) {
+      unawaited(subscription.cancel());
+      return;
+    }
+    _subscriptions.add(subscription);
+  }
+
   void _attachStreamListeners(mk.Player player) {
-    _subscriptions.add(player.stream.playing.listen((playing) {
+    if (_initializationStopped) return;
+    _listenDuringInitialization(player.stream.playing, (playing) {
       if (_disposed || !_trackMediaReady) return;
       if (!playing && player.state.completed) {
         _publishNaturalEof();
@@ -231,8 +302,8 @@ class LibmpvPlanBPlayerBackend
       final status = _state.currentUri == null ? PlaybackStatus.idle
           : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
       _emitState(_state.copyWith(status: status));
-    }));
-    _subscriptions.add(player.stream.buffering.listen((buffering) {
+    });
+    _listenDuringInitialization(player.stream.buffering, (buffering) {
       if (_disposed || !_trackMediaReady || _state.currentUri == null) return;
       if (_eofCompleted && player.state.completed) {
         if (!buffering) _publishNaturalEof();
@@ -248,38 +319,38 @@ class LibmpvPlanBPlayerBackend
         final status = player.state.playing ? PlaybackStatus.playing : PlaybackStatus.paused;
         _emitState(_state.copyWith(status: status));
       }
-    }));
-    _subscriptions.add(player.stream.completed.listen((completed) {
+    });
+    _listenDuringInitialization(player.stream.completed, (completed) {
       if (_disposed || !_trackMediaReady) return;
       if (!completed) {
         _eofCompleted = false;
         return;
       }
       if (player.state.completed) _publishNaturalEof();
-    }));
-    _subscriptions.add(player.stream.position.listen((position) {
+    });
+    _listenDuringInitialization(player.stream.position, (position) {
       if (_disposed || !_trackMediaReady) return;
       _emitState(_state.copyWith(position: position));
-    }));
-    _subscriptions.add(player.stream.duration.listen((duration) {
+    });
+    _listenDuringInitialization(player.stream.duration, (duration) {
       if (_disposed) return;
       _emitState(_state.copyWith(duration: duration));
-    }));
-    _subscriptions.add(player.stream.buffer.listen((buffered) {
+    });
+    _listenDuringInitialization(player.stream.buffer, (buffered) {
       if (_disposed) return;
       _emitState(_state.copyWith(buffered: buffered));
-    }));
-    _subscriptions.add(player.stream.volume.listen((volume) {
+    });
+    _listenDuringInitialization(player.stream.volume, (volume) {
       if (_disposed) return;
       _emitState(
         _state.copyWith(
           volume: volume, isMuted: _explicitlyMuted || volume <= 0.001,
         ),
       );
-    }));
-    _subscriptions.add(player.stream.tracks.listen((_) => unawaited(_refreshTracks())));
-    _subscriptions.add(player.stream.track.listen((_) => unawaited(_refreshTracks())));
-    _subscriptions.add(player.stream.log.listen((log) {
+    });
+    _listenDuringInitialization(player.stream.tracks, (_) => unawaited(_refreshTracks()));
+    _listenDuringInitialization(player.stream.track, (_) => unawaited(_refreshTracks()));
+    _listenDuringInitialization(player.stream.log, (log) {
       if (_disposed) return;
       final safe = _auth.log(log.prefix, log.text);
       if (safe == null) return;
@@ -291,7 +362,7 @@ class LibmpvPlanBPlayerBackend
       );
       _logMirror?.add(_formatMirrorLine(entry));
       if (!_logController.isClosed) _logController.add(entry);
-    }));
+    });
     // media_kit derives stream.error from unscoped logs including optional
     // decoders. Only a structured terminal event can fail a media open.
   }
@@ -567,19 +638,21 @@ class LibmpvPlanBPlayerBackend
     PlayerBackendConfig config,
     Future<void> Function(String, Future<void> Function(String)) observe,
   ) async {
+    if (_initializationStopped) return;
     _peakConfig = config;
     final host = surfaceHost;
     if (host is DisplayColorHost) {
-      _subscriptions.add(host.displayChanges.listen((_) => unawaited(refreshTargetPeak())));
+      _listenDuringInitialization(host.displayChanges, (_) => unawaited(refreshTargetPeak()));
     }
     for (final name in ['vo-configured', 'current-vo']) {
+      if (_initializationStopped) return;
       try {
         await observe(name, (_) => refreshTargetPeak());
       } catch (_) {
         // Older players may not expose both notifications.
       }
     }
-    await refreshTargetPeak();
+    if (!_initializationStopped) await refreshTargetPeak();
   }
 
   @visibleForTesting
@@ -633,9 +706,13 @@ class LibmpvPlanBPlayerBackend
   Future<void> _hardenInitialVideoOutput() async {
     try {
       await _native.setProperty('force-window', 'yes');
+      if (_initializationStopped) return;
       await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (_initializationStopped) return;
       await _native.setProperty('vo', 'null');
+      if (_initializationStopped) return;
       await Future<void>.delayed(const Duration(milliseconds: 130));
+      if (_initializationStopped) return;
       await _native.setProperty('vo', _vo);
     } catch (_) {
       // Non-fatal: idle VO pre-creation is best-effort.
@@ -1086,8 +1163,10 @@ class LibmpvPlanBPlayerBackend
   /// Keeps the window channel alive for a close request after mpv shuts down.
   Future<void> disposeKeepingSurfaceHost() => _dispose(releaseSurfaceHost: false);
 
-  Future<void> _dispose({required bool releaseSurfaceHost}) async {
-    if (_disposed) return;
+  Future<void> _dispose({required bool releaseSurfaceHost}) =>
+      _disposal ??= _release(releaseSurfaceHost: releaseSurfaceHost);
+
+  Future<void> _release({required bool releaseSurfaceHost}) async {
     _disposed = true;
     cancelPendingOpen();
     _telemetryTimer?.cancel();
@@ -1107,6 +1186,7 @@ class LibmpvPlanBPlayerBackend
         // Even if the property or quit command failed, release the player.
       }
       await player.dispose();
+      _player = null;
     }
     _supportedSubtitleOptions.clear();
     final mirror = _logMirror;

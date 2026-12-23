@@ -164,8 +164,9 @@ function Test-ManagedAccess {
                 return 'unsafeTarget'
             }
             Assert-Unlinked ([IO.Path]::GetDirectoryName($path))
+            # Match NSIS CheckManagedAccess: OPEN_EXISTING, GENERIC_WRITE, FILE_SHARE_READ.
             $handle = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Write,
-                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+                [IO.FileShare]::Read)
             $handle.Dispose()
         } catch {
             $code = $_.Exception.GetBaseException().HResult -band 0xffff
@@ -173,12 +174,19 @@ function Test-ManagedAccess {
             if ($code -eq 5) { return 'permissionDenied' }
             if ($code -eq 19) { return 'readOnlyVolume' }
             if ($code -in 32,33) {
-                # The running player may map these files until shutdown.
-                # Defer only its own modules to NSIS CheckManagedAccess.
+                # An image mapping can prevent writes. Keep the same share
+                # restriction on a read probe to rule out a competing writer.
                 $owner = Get-Process -Id $planData.ownerPid -ErrorAction SilentlyContinue
                 if ($owner) {
                     try {
-                        if ($owner.Modules.FileName -contains $path) { continue }
+                        if ($owner.Modules.FileName -contains $path) {
+                            $reader = [IO.File]::Open($path, [IO.FileMode]::Open,
+                                [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                            $reader.Dispose()
+                            continue
+                        }
+                    } catch {
+                        return 'fileInUse'
                     } finally { $owner.Dispose() }
                 }
                 return 'fileInUse'

@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' as mk;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/webview_media_sniffer.dart';
+import 'package:vela_desktop/src/playback/libmpv_plan_b_player_backend.dart';
 import 'package:vela_desktop/src/playback/win32_plan_b_surface_host.dart';
 
 import 'control_center_ui_test.dart' as fake;
@@ -43,7 +45,74 @@ class _Web extends StreamWebViewSniffer {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-VelaPlayerController _player(_Backend backend, [_Web? web]) {
+class _DelayedHost extends fake.ControlCenterFakeSurfaceHost {
+  final reply = Completer<int?>();
+  int requests = 0;
+  bool disposed = false;
+
+  @override
+  Future<int?> acquireNativeHandle() {
+    requests++;
+    return reply.future;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    await super.dispose();
+  }
+}
+
+class _Platform extends mk.PlatformPlayer {
+  _Platform() : super(configuration: const mk.PlayerConfiguration()) {
+    for (final controller in [
+      playingController, bufferingController, completedController,
+      positionController, durationController, bufferController,
+      volumeController, tracksController, trackController, logController,
+    ]) {
+      controller.onListen = () {
+        listeners++;
+        if (listeners == 1) onFirstListen?.call();
+      };
+      controller.onCancel = () => cancelled++;
+    }
+  }
+
+  int listeners = 0;
+  void Function()? onFirstListen;
+  int cancelled = 0;
+  int releases = 0;
+  final ready = Completer<int>();
+
+  @override
+  Future<int> get handle => ready.future;
+
+  @override
+  Future<void> dispose() async {
+    releases++;
+    await super.dispose();
+  }
+}
+
+class _PlanB extends LibmpvPlanBPlayerBackend {
+  _PlanB(_DelayedHost host) : super(surfaceHost: host);
+  final platform = _Platform();
+  int players = 0;
+  void Function()? onCreate;
+
+  @override
+  void initializeMediaKit(String? path) {}
+
+  @override
+  mk.Player createPlayer(mk.PlayerConfiguration configuration) {
+    players++;
+    final player = mk.Player(platformPlayer: platform);
+    onCreate?.call();
+    return player;
+  }
+}
+
+VelaPlayerController _player(PlayerBackend backend, [_Web? web]) {
   final media = fake.ControlCenterFakeMediaProvider();
   return VelaPlayerController(
     startupService: _ForwardSink(),
@@ -60,6 +129,94 @@ VelaPlayerController _player(_Backend backend, [_Web? web]) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final update in [true, false]) {
+    testWidgets('RT2-12 late wid after shutdown update=$update', (tester) async {
+      final host = _DelayedHost();
+      final backend = _PlanB(host);
+      final player = _player(backend);
+      var warmed = false;
+      var stopped = false;
+      unawaited(player.initialize().then((_) => warmed = true));
+      await tester.pump();
+      expect(host.requests, 1);
+      if (update) {
+        addTearDown(player.dispose);
+        unawaited(player.shutdownForUpdate().then((_) => stopped = true));
+      } else {
+        player.dispose();
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(warmed, isTrue);
+      if (update) expect(stopped, isTrue);
+      expect(host.disposed, isTrue);
+      host.reply.complete(4222);
+      await tester.pump();
+      expect((backend.players, backend.platform.listeners), (0, 0));
+      expect(player.initialized, isFalse);
+    });
+  }
+
+  testWidgets('RT2-12 close cancels creation before the drain expires', (tester) async {
+    final host = _DelayedHost();
+    final backend = _PlanB(host);
+    final player = _player(backend);
+    addTearDown(player.dispose);
+    var warmed = false;
+    var closed = false;
+    unawaited(player.initialize().then((_) => warmed = true));
+    await tester.pump();
+    expect(host.requests, 1);
+    unawaited(player.closeWindow().then((_) => closed = true));
+    await tester.pump();
+    expect(warmed, isTrue);
+    expect(closed, isFalse);
+    expect(host.disposed, isFalse);
+    host.reply.complete(4222);
+    await tester.pump();
+    expect(closed, isTrue);
+    expect((backend.players, backend.platform.listeners), (0, 0));
+  });
+
+  test('RT2-12 dispose during creation releases the unregistered player', () async {
+    final host = _DelayedHost()..reply.complete(4222);
+    final backend = _PlanB(host);
+    late Future<void> closing;
+    backend.onCreate = () => closing = backend.dispose();
+    backend.platform.ready.complete(1);
+    await backend.initialize(PlayerBackendConfig.windowsPlanB());
+    await closing;
+    expect(backend.players, 1);
+    expect(backend.platform.listeners, 0);
+    expect(backend.platform.releases, 1);
+  });
+
+  test('RT2-12 dispose while waiting on player.handle detaches exactly once', () async {
+    final host = _DelayedHost()..reply.complete(4222);
+    final backend = _PlanB(host);
+    final starting = backend.initialize(PlayerBackendConfig.windowsPlanB());
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.platform.listeners, greaterThan(0));
+    final closing = backend.dispose();
+    backend.platform.ready.complete(1);
+    await Future.wait([starting, closing, backend.dispose()]);
+    expect(backend.platform.cancelled, backend.platform.listeners);
+    expect(backend.platform.releases, 1);
+  });
+
+  test('RT2-12 synchronous disposal in onListen prevents later subscriptions', () async {
+    final host = _DelayedHost()..reply.complete(4222);
+    final backend = _PlanB(host);
+    late Future<void> closing;
+    backend.platform.onFirstListen = () => closing = backend.dispose();
+    backend.platform.ready.complete(1);
+    await backend.initialize(PlayerBackendConfig.windowsPlanB());
+    await closing;
+    expect(backend.platform.listeners, 1);
+    expect(backend.platform.cancelled, 1);
+    expect(backend.platform.releases, 1);
+  });
+
   for (final update in [true, false]) {
     testWidgets('RT-06 cancel active GPU warmup on update=$update before late reply', (tester) async {
       const channel = MethodChannel('vela/plan_b_surface');

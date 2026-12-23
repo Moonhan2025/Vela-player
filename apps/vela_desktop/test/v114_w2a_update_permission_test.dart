@@ -114,6 +114,98 @@ VelaSelfUpdateController _controller(_Bridge bridge) {
 }
 
 void main() {
+  test('RT2-05 shared writer blocks real preflight before shutdown', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final target = await Directory(p.join(root.path, 'app')).create();
+    final app = await File(p.join(target.path, 'vela_desktop.exe')).create();
+    await File(p.join(target.path, 'uninstall.exe')).create();
+    final runtime = await File(p.join(target.path, 'vela_runtime.json'))
+        .writeAsString('{}');
+    final bridge = WindowsUpdateHandoff(
+      dataRoot: p.join(root.path, 'data'),
+      executablePath: app.path,
+      readInstallLocations: () async => [target.path],
+    );
+    final events = <String>[];
+    final checker = _Release();
+    addTearDown(checker.close);
+    final update = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false),
+      windows: bridge,
+      checker: checker,
+      downloader: _Download.new,
+      proxyResolver: WindowsProxyResolver(environment: {}, isWindowsOverride: false),
+      beforeShutdown: () async => events.add('before'),
+      shutdownPlayback: () async {
+        events.add('release');
+        throw StateError('Unexpected shutdown');
+      },
+    );
+    addTearDown(update.dispose);
+    await update.check();
+    await update.download();
+    final writer = await Process.start('pwsh.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      r"$ErrorActionPreference='Stop';"
+      r"$h=[IO.File]::Open($env:TEST_FILE,'Open','Write','ReadWrite');"
+      r"[Console]::WriteLine('ready'); [void][Console]::ReadLine(); $h.Dispose()",
+    ], environment: {'TEST_FILE': runtime.path});
+    try {
+      expect(String.fromCharCodes(await writer.stdout.first.timeout(
+        const Duration(seconds: 8),
+      )).trim(), 'ready');
+      await update.apply();
+      expect(events, isEmpty);
+      expect(update.progress.value.errorCode, 'installFileInUse');
+    } finally {
+      await writer.stdin.close();
+      await writer.exitCode;
+    }
+    expect(await runtime.readAsString(), '{}');
+  });
+
+  test('RT2-05 owner module exception cannot hide a second writer', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final script = windowsUpdateHandoffScript;
+    final probe = script.substring(script.indexOf('function Assert-Unlinked'),
+        script.indexOf('function Test-InstallWrite'));
+    final file = await File(p.join(root.path, 'probe.ps1')).writeAsString(
+      probe + r'''
+$ErrorActionPreference = 'Stop'
+$target = $PSScriptRoot
+$application = 'vela_desktop.exe'
+$planData = @{ ownerPid = $PID }
+$dll = Join-Path $target 'flutter_windows.dll'
+[IO.File]::Copy((Join-Path ([Environment]::SystemDirectory) 'version.dll'), $dll)
+$module = [Runtime.InteropServices.NativeLibrary]::Load($dll)
+try {
+    if ((Get-Process -Id $PID).Modules.FileName -notcontains $dll) { throw 'missing module' }
+    Test-ManagedAccess
+} finally { [Runtime.InteropServices.NativeLibrary]::Free($module) }
+[IO.File]::WriteAllText($dll, 'unchanged')
+# Model the module list independently of the real Windows sharing checks.
+function Get-Process {
+    $owner = [PSCustomObject]@{ Modules = @(@{ FileName = $dll }) }
+    $owner | Add-Member ScriptMethod Dispose {}
+    return $owner
+}
+$mapping = [IO.File]::Open($dll, 'Open', 'Read', 'Read')
+try { Test-ManagedAccess } finally { $mapping.Dispose() }
+$writer = [IO.File]::Open($dll, 'Open', 'Write', 'ReadWrite')
+try { Test-ManagedAccess } finally { $writer.Dispose() }
+[IO.File]::ReadAllText($dll)
+''',
+    );
+    final result = await Process.run('pwsh.exe', [
+      '-NoProfile', '-NonInteractive', '-File', file.path,
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr.toString());
+    expect(result.stdout.toString().trim().split(RegExp(r'\s+')),
+        ['writable', 'writable', 'fileInUse', 'unchanged']);
+  });
+
   test('RT-01 reject elevated token before helper dispatch, even with same SID', () {
     final script = windowsUpdateHandoffScript;
     expect(script.indexOf('IsInRole'), inInclusiveRange(0, script.indexOf(r'if ($Launch)')));

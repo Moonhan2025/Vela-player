@@ -2,6 +2,22 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  for (final entry in <String, double?>{
+    'EP01-EP12': null,
+    'ep01 ～ ep12': null,
+    'EP07.5v2': 7.5,
+    'EP07.5V12': 7.5,
+  }.entries) {
+    test('RT2-15 enclosed ${entry.key} is not an integer episode', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '【番名 ${entry.key}】[1080p].mkv',
+      );
+      expect(claims.episodeNumber, isNull);
+      expect(claims.fractionalEpisodeNumber, entry.value);
+      expect(claims.cleanSeriesTitle, contains('番名'));
+    });
+  }
+
   test('RT-19 ambiguous fraction before an explicit episode', () {
     const name = '[Lilith-Raws]【番名 7.5 EP07】.mkv';
     final claims = MediaTitleSanitizer.parseFilename(name);
