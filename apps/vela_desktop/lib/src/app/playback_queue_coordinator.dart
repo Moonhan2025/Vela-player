@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../startup/dropped_folder_scanner.dart';
 import 'home_shelf_coordinator.dart';
 import 'stream_session_binding.dart';

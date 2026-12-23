@@ -5,8 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/bangumi_search_client.dart';
-import '../../../media/local_library/library_cover_resolver.dart';
+import '../../../media/bangumi/index.dart';
 
 enum WorkSourceMode {
   localFirst('本地优先'),

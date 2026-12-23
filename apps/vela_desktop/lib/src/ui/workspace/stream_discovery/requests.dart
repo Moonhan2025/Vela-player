@@ -5,8 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../quality/network_settings.dart';
-import '../../../media/stream_cover_cache.dart';
-import '../../../media/bangumi_search_client.dart' show mergeSearchResults;
+import '../../../media/bangumi/index.dart';
 import '../stream_discovery_binding.dart' show DiscoverySeriesMembers;
 import 'models.dart';
 import 'view.dart';

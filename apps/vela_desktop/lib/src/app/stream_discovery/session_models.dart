@@ -1,8 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/bangumi_search_client.dart' show BangumiDiscoveryScope;
-import '../../media/local_file_media_source_provider.dart';
+import '../../media/bangumi/index.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../quality/network_settings.dart';
 import '../stream_next_episode_prefetcher.dart' show StreamPlayChapter;

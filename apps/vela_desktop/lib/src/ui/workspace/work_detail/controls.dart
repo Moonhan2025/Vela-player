@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/local_library/library_cover_resolver.dart';
+import '../../../media/bangumi/index.dart';
 import '../stream_cover_image.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';

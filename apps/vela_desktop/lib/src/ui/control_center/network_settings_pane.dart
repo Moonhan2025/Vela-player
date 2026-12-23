@@ -3,8 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../media/bangumi_discovery_cache.dart';
-import '../../media/bangumi_search_client.dart';
+import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../appearance_tokens_ext.dart';

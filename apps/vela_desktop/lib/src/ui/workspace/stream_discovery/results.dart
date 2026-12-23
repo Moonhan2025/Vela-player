@@ -2,8 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/bangumi_search_client.dart' show BangumiSearchMetadata;
-import '../../../media/bangumi_series_graph.dart' show SeriesRejectionEvidence;
+import '../../../media/bangumi/index.dart' show BangumiSearchMetadata, SeriesRejectionEvidence;
 import '../../appearance_tokens_ext.dart';
 
 import '../stream_workspace/navigation.dart';

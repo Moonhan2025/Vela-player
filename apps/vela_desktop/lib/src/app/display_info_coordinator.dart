@@ -3,8 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../media/bangumi_search_client.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../ui/vela_toast.dart';
 import 'stream_discovery/session_models.dart';
 

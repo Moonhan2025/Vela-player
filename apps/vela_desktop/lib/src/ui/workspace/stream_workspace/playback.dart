@@ -9,12 +9,11 @@ import '../../../app/stream_directory_discovery.dart';
 import '../../../app/stream_play/probe_coordinator.dart'
     show catalogRuleRevision, discoverCatalog, catalogFor;
 import '../../../quality/network_settings.dart';
-import '../../../media/bangumi_discovery_cache.dart';
+import '../../../media/bangumi/index.dart';
 import '../../../media/stream_catalog_cache.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../vela_shell_page.dart';
 import '../../../media/stream_episode_match.dart';
-import '../../../media/bangumi_series_graph.dart';
 import '../../../media/stream_rule_adapter.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../../../media/stream_search_query_planner.dart';

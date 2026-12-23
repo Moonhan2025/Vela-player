@@ -8,8 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
-import '../../../media/bangumi_search_client.dart';
-import '../../../media/bangumi_discovery_cache.dart';
+import '../../../media/bangumi/index.dart';
 import '../../../quality/network_settings.dart';
 import '../../../media/stream_repository_index.dart';
 import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;

@@ -6,8 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/cover_tint_sampler.dart';
-import '../../media/local_library/hero_backdrop_builder.dart';
+import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../home_matrix_background.dart';
 import '../vela_poster_card.dart';

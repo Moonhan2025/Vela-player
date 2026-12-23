@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import 'danmaku_session_coordinator.dart';
 import 'display_info_coordinator.dart';
 import 'playback_queue_coordinator.dart';

@@ -7,7 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../quality/network_settings.dart';
-import 'bangumi_search_client.dart';
+import 'bangumi/catalog_models.dart';
 
 String? bangumiCoverUrl(Object? raw) {
   if (raw is! String) return null;

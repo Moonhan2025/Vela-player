@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';

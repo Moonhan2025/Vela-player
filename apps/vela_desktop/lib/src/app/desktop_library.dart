@@ -9,7 +9,7 @@ import '../config/vela_data_dir.dart';
 import '../config/vela_profile_backup_service.dart';
 import '../config/versioned_file_store.dart';
 import '../danmaku/danmaku_binding_store.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../startup/startup_timing.dart';
 import '../storage/library_recovery.dart';
 import '../storage/sqlite_library_repository.dart';

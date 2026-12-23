@@ -8,7 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'episode_groups.dart';
 import 'workspace/workspace_models.dart';

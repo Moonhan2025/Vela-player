@@ -33,6 +33,9 @@ function fixture(t) {
   put('packages/vela_core/lib/contract.dart');
   put('packaging/example.ps1');
   dart(controller);
+  for (const [path, entry] of Object.entries(budget.barrels)) {
+    if (entry.barrelEnforced) dart(path);
+  }
   function run(options) {
     put('tool/vela_qa_mcp/arch_guard_budget.json',JSON.stringify(budget));
     return runArchGuard({repoRoot:root, ...options});
@@ -123,6 +126,36 @@ test('DAG, conditional package URI, orphan, ambiguity and exact single-use histo
   budget.legacyEdges = [];
   dart(from, "import '../ui/./panel.dart';");
   assert.ok(run().violations.some(v=>v.to===to));
+});
+
+test('a catalog split may relocate a dependency once, without changing its target or deadline', t => {
+  const {budget} = fixture(t);
+  const from = 'media/bangumi_search_client.dart';
+  const barrel = 'media/bangumi/index.dart';
+  const edge = {from, to:'media/stream_episode_match.dart', uri:'stream_episode_match.dart',
+    directive:'import', disposition:'migrate', removeBy:'W3'};
+  const moved = {...edge, from:'media/bangumi/discovery_feeds.dart', uri:'../' + edge.uri};
+  budget.wave = 'W1';
+  budget.barrels[barrel].barrelEnforced = false;
+  budget.legacyEdges = [edge];
+  budget.fileBudgets[from] = {mode:'target', baselineLines:3641, maxLines:3641, deadline:'W2'};
+  const split = structuredClone(budget);
+  split.wave = 'W2';
+  split.barrels[barrel].barrelEnforced = true;
+  Object.assign(split.fileBudgets[from], {mode:'split', maxLines:450});
+  function violations(...edges) {
+    const errors = [];
+    compareBudget(budget, {...split, legacyEdges:edges}, (...v) => errors.push(v));
+    return errors;
+  }
+  assert.deepEqual(violations(moved), []);
+  for (const bad of [[edge,moved], [moved,edge], [moved,moved], [{...moved,removeBy:'W4A'}],
+    [{...moved,from:'media/bangumi/other.dart'}], [{...moved,to:'media/other.dart'}],
+    [{...moved,uri:'.././stream_episode_match.dart'}], [{...moved,directive:'export'}]]) {
+    assert.ok(violations(...bad).some(([rule]) => rule === 'domainBoundaries'));
+  }
+  budget.legacyEdges = [];
+  assert.ok(violations(moved).length);
 });
 
 test('enforced barrels, all six UI entries, explicit exports and transitive bypasses', t => {

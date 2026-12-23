@@ -1,6 +1,6 @@
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'playback_session.dart';
 import 'stream_open_budget.dart';

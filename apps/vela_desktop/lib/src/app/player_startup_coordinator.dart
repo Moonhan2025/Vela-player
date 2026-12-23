@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_runtime_config.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../playback/gpu_compat.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../startup/local_startup_service.dart';

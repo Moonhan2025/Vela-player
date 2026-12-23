@@ -8,7 +8,7 @@ import 'package:vela_core/vela_core.dart'
 
 import '../../app/stream_discovery/session_models.dart';
 import '../../app/vela_player_controller.dart';
-import '../../media/local_file_media_source_provider.dart' show RecentWatchEntry;
+import '../../media/bangumi/index.dart' show RecentWatchEntry;
 import '../../config/vela_profile_backup_service.dart';
 import '../control_center/control_center.dart';
 

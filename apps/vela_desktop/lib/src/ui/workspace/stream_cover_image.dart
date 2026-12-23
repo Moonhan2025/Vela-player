@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../quality/network_settings.dart';
 import '../../media/remote/auth/stream_transport/request_context.dart';
-import '../../media/stream_cover_cache.dart';
+import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 
 class StreamCoverImage extends StatefulWidget {

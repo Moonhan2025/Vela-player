@@ -2,10 +2,7 @@ import 'dart:async';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/bangumi_data_fallback_client.dart';
-import '../../media/bangumi_discovery_cache.dart';
-import '../../media/bangumi_search_client.dart';
-import '../../media/local_file_media_source_provider.dart';
+import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
 import '../../storage/sqlite_library_repository.dart';
 import 'session_models.dart';

@@ -6,8 +6,7 @@ import 'dart:ui' as ui;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../../media/local_library/library_cover_resolver.dart';
-import '../../../media/stream_cover_cache.dart';
+import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
 import '../workspace_transition.dart';
 

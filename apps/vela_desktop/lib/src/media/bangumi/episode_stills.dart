@@ -1,0 +1,300 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../bangumi_data_fallback_client.dart';
+import '../bangumi_series_graph.dart';
+import '../episode_still_cache.dart';
+import '../stream_cover_cache.dart';
+import 'catalog_models.dart';
+import 'proxy_transport.dart';
+import 'request_transport.dart';
+import 'still_matching.dart';
+import 'subject_details.dart';
+
+/// Holds the per-subject mapping and generation used by memory and disk.
+final class BangumiEpisodeStills {
+  BangumiEpisodeStills(this._requests, this._details, this._clock, this._fallback, this._stillDisk);
+
+  final BangumiRequests _requests;
+  final BangumiSubjectDetails _details;
+  final DateTime Function() _clock;
+  String get baseUrl => _requests.baseUrl;
+
+  static const _stillEvidenceVersion = 9;
+  final BangumiDataFallbackClient? _fallback;
+  final EpisodeStillCache? _stillDisk;
+  final _episodeStillsCache = <int, ({StillMapping mapping, List<DateTime> rawDates})>{};
+  final _stillGenerations = <int, int>{};
+
+  void _rememberStill(int subjectId, StillMapping mapping, List<DateTime> rawDates) {
+    _episodeStillsCache[subjectId] = (mapping: mapping, rawDates: rawDates);
+    if (_episodeStillsCache.length > 256) {
+      _episodeStillsCache.remove(_episodeStillsCache.keys.first);
+    }
+  }
+
+  void clearMemory() => _episodeStillsCache.clear();
+
+  void clearEpisodeStillsCache(int subjectId) {
+    _stillGenerations[subjectId] = (_stillGenerations[subjectId] ?? 0) + 1;
+    _episodeStillsCache.remove(subjectId);
+    _stillDisk?.clear(baseUrl, subjectId);
+  }
+
+  Future<Map<int, String>> fetchEpisodeStills(
+    int subjectId, {
+    String? name,
+    String? nameCn,
+    required List<String> aliases,
+    int? year,
+    int? episodeCount,
+    String? format,
+    required Map<int, DateTime?> airDates,
+    required bool catalogComplete,
+    int? seasonNumber,
+    Future<void>? abortTrigger,
+  }) async {
+    if (bangumiNetwork.loading) await bangumiNetwork.ensureLoaded();
+    if (!_requests.officialDefault || subjectId <= 0) return const {};
+    final watcher = BangumiAbortWatcher(abortTrigger);
+    final base = baseUrl;
+    final revision = bangumiNetwork.bangumiScopeRevision;
+    final generation = _stillGenerations[subjectId];
+    final official = _details.malId(base, subjectId);
+    bool valid() =>
+        !watcher.cancelled &&
+        generation == _stillGenerations[subjectId] &&
+        revision == bangumiNetwork.bangumiScopeRevision &&
+        baseUrl == base &&
+        _details.malId(base, subjectId) == official;
+    if (await watcher.settled()) return const {};
+    final offline = official == null ? await _fallback?.offlineExternalIds(subjectId) : null;
+    if (!valid()) return const {};
+    final malId = official ?? offline?.malId;
+    final aniDbId = malId == null ? offline?.aniDbId : null;
+    final seasons = {?seasonNumber, ?seriesSeason(name ?? ''), ?seriesSeason(nameCn ?? '')};
+    final targetSeason = seasons.singleOrNull;
+    if (seasons.length > 1 || (targetSeason ?? 1) <= 0) return const {};
+    final direct = malId != null || aniDbId != null;
+    final evidence = jsonEncode([
+      _stillEvidenceVersion, base, subjectId,
+      official, offline?.malId, offline?.aniDbId,
+      // Direct IDs identify raw rows. Only AniList needs projection evidence.
+      if (!direct) ...[
+        seasonNumber,
+        name,
+        nameCn,
+        aliases,
+        year,
+        episodeCount,
+        format,
+        airDates[1]?.toIso8601String(),
+      ],
+    ]);
+    Map<int, String> project(StillMapping mapping, List<DateTime> rawDates) {
+      final snapshot = mapping.snapshot;
+      // Direct identifiers bypass AniList. The current target, not the
+      // parameters of the first cache fill, decides whether gaps are safe.
+      final finished = catalogComplete
+          ? episodeCount ?? airDates.length
+          : snapshot.finishedCount == airDates.length
+          ? snapshot.finishedCount
+          : null;
+      return alignStills(
+        snapshot.rows,
+        airDates,
+        finished,
+        rawDates: rawDates,
+        continuous:
+            catalogComplete &&
+            mapping.continuous &&
+            seasons.length <= 1 &&
+            (targetSeason ?? 1) > 0 &&
+            (targetSeason == null || mapping.season == null || targetSeason == mapping.season),
+        targetSeason: targetSeason,
+        sameSeason: targetSeason != null && targetSeason == mapping.season,
+        expected: episodeCount ?? snapshot.finishedCount ?? airDates.length,
+      );
+    }
+
+    final cached = _episodeStillsCache[subjectId];
+    if (cached != null &&
+        cached.mapping.snapshot.evidence == evidence &&
+        _clock().isBefore(cached.mapping.snapshot.expires)) {
+      return project(cached.mapping, cached.rawDates);
+    }
+    final disk = await _stillDisk?.read(base, subjectId, evidence, _clock());
+    if (!valid()) return const {};
+    if (disk != null) {
+      final rawDates = disk.snapshot.rows.values.map((row) => row.date).nonNulls.toList();
+      _rememberStill(subjectId, disk, rawDates);
+      return project(disk, rawDates);
+    }
+    final original = name?.trim() ?? '';
+    final clean = original
+        .replaceAll(RegExp(r'[～〜~：:―—]|\s[-－]\s'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final candidates = {original, clean, nameCn?.trim() ?? '', ...aliases.map((a) => a.trim())}..remove('');
+    if (candidates.isEmpty && !direct) return const {};
+    try {
+      final match = direct
+          ? null
+          : await resolveAniListId(
+              _requests,
+              original,
+              candidates,
+              candidates.map(normalizeStillTitle).toSet()..remove(''),
+              {original, clean, nameCn?.trim() ?? ''}.map(normalizeStillTitle).toSet()..remove(''),
+              targetSeason,
+              airDates[1],
+              year,
+              episodeCount,
+              format,
+              watcher,
+              abortTrigger,
+            );
+      if (await watcher.settled() || !valid()) return const {};
+      final rows = <int, EpisodeStillRow>{};
+      final rawDates = <DateTime>[];
+      var allRowsRetained = true;
+      var lastNumber = 0;
+      var continuous = true;
+      final sourceSeasons = <int?>{};
+      final episodeNumbers = <int>{};
+      final absoluteNumbers = <int>{};
+      bool validNumber(Object? raw, Set<int> seen) {
+        if (raw == null) return true;
+        final value = int.tryParse('$raw');
+        return value != null && value > 0 && '$value' == '$raw' && seen.add(value);
+      }
+
+      if (direct || match != null) {
+        final body = await _requests.stillJson(
+          http.AbortableRequest(
+            'GET',
+            Uri.https('api.ani.zip', '/mappings', {
+              if (malId != null)
+                'mal_id': '$malId'
+              else if (aniDbId != null)
+                'anidb_id': '$aniDbId'
+              else
+                'anilist_id': match!.id.toString(),
+            }),
+            abortTrigger: abortTrigger,
+          ),
+        );
+        if (await watcher.settled() || body is! Map || body['episodes'] is! Map) {
+          return const {};
+        }
+        final mappings = body['mappings'];
+        if (mappings != null && mappings is! Map) return const {};
+        bool agrees(String field, int? expected, {bool required = false}) {
+          if (expected == null) return true;
+          final actual = mappings is Map ? mappings[field] : null;
+          return actual == null ? !required : '$actual' == '$expected';
+        }
+
+        if (!agrees('mal_id', malId, required: official == null) ||
+            !agrees('anidb_id', offline?.aniDbId, required: aniDbId != null) ||
+            !agrees('anilist_id', match?.id)) {
+          return const {};
+        }
+        // Count every raw date before discarding malformed numbers or missing
+        // images. Even a row that cannot supply a still can disprove uniqueness.
+        final episodes = body['episodes'] as Map;
+        for (final entry in episodes.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (value is! Map) continue;
+          final date = parseBangumiDate(value['airDate'] ?? value['airdate']);
+          if (date != null) rawDates.add(date);
+          if (key is! String || !RegExp(r'^[1-9]\d*$').hasMatch(key)) continue;
+          final number = int.tryParse(key);
+          final rawSeason = value['seasonNumber'];
+          final season = int.tryParse('$rawSeason');
+          if (number == null ||
+              (rawSeason != null && (season == null || season <= 0 || '$season' != '$rawSeason'))) {
+            continue;
+          }
+          if (!validNumber(value['episodeNumber'], episodeNumbers) ||
+              !validNumber(value['absoluteEpisodeNumber'], absoluteNumbers)) {
+            continuous = false;
+            continue;
+          }
+          sourceSeasons.add(season);
+          if (number > lastNumber) lastNumber = number;
+          final image = value['image'];
+          if (image is! String || !EpisodeStillCache.validUrl(image.trim())) {
+            continuous = false;
+            rows[number] = (
+              url: '',
+              date: date,
+              seasonNumber: season,
+              episodeNumber: int.tryParse('${value['episodeNumber']}'),
+              absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
+            );
+            continue;
+          }
+          final uri = Uri.parse(image.trim());
+          final rawPath = image.trim().split(RegExp(r'[?#]')).first;
+          final safe =
+              rawPath.endsWith(uri.path) &&
+              !RegExp(r'/(?:[.]|%2e){1,2}/', caseSensitive: false).hasMatch(rawPath);
+          rows[number] = (
+            url: safe ? StreamCoverCache.normalizeEpisodeStillUri(uri).toString() : image.trim(),
+            date: date,
+            seasonNumber: season,
+            episodeNumber: int.tryParse('${value['episodeNumber']}'),
+            absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
+          );
+        }
+        allRowsRetained = rows.length == episodes.length;
+        continuous = continuous && sourceSeasons.length == 1 && allRowsRetained;
+        if (rows.isEmpty && episodes.isNotEmpty) return const {};
+      }
+      if (!valid()) return const {};
+      final expected = episodeCount ?? match?.count;
+      final finishedCount = match?.finished == true ? expected : null;
+      final complete =
+          match?.finished == true &&
+          expected != null &&
+          expected > 0 &&
+          (match?.count == null || match?.count == expected) &&
+          continuous &&
+          rows.length == expected &&
+          rows.keys.every((n) => n <= expected);
+      final ttl = rows.isEmpty
+          ? const Duration(minutes: 15)
+          : complete
+          ? const Duration(days: 7)
+          : const Duration(hours: 1);
+      final StillMapping mapping = (
+        snapshot: (
+          evidence: evidence,
+          expires: _clock().add(ttl),
+          rows: Map<int, EpisodeStillRow>.unmodifiable(rows),
+          finishedCount: finishedCount,
+          lastNumber: lastNumber,
+        ),
+        continuous: continuous,
+        season: sourceSeasons.singleOrNull,
+      );
+      _rememberStill(subjectId, mapping, rawDates);
+      // Disk rows require a valid URL. Never persist a lossy projection
+      // which would drop a conflict when this subject is opened again.
+      if (allRowsRetained && rows.values.every((row) => row.url.isNotEmpty)) {
+        await _stillDisk?.write(
+          base,
+          subjectId,
+          mapping,
+          () => valid() && identical(_episodeStillsCache[subjectId]?.mapping, mapping),
+        );
+      }
+      return valid() ? project(mapping, rawDates) : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+}

@@ -13,7 +13,7 @@ import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../startup/startup_timing.dart';
 import '../ui/vela_toast.dart';
 import 'display_info_coordinator.dart';

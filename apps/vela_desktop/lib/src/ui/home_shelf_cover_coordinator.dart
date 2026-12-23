@@ -8,9 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/stream_discovery/session_models.dart';
 import '../app/vela_player_controller.dart';
-import '../media/cover_tint_sampler.dart';
-import '../media/local_file_media_source_provider.dart';
-import '../media/recent_thumb_cache.dart';
+import '../media/bangumi/index.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 
 /// Owns the home cover cache, playback captures and splash prefetch.

@@ -2,7 +2,7 @@
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/stream_session_binding.dart';
-import '../../media/bangumi_search_client.dart';
+import '../../media/bangumi/index.dart';
 import '../../storage/sqlite_library_repository.dart';
 import 'stream_discovery_binding.dart';
 import 'stream_local_binding.dart';

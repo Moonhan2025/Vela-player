@@ -1,13 +1,11 @@
 import 'dart:collection';
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/stream_discovery/session_models.dart';
-import '../../media/bangumi_search_client.dart';
+import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
-import '../../media/bangumi_data_fallback_client.dart';
 import 'stream_discovery_view.dart';
 import '../../media/stream_episode_match.dart';
 import 'work_detail_view.dart';
@@ -76,59 +74,6 @@ String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
 
 String streamWorkChapterKey(int subjectId, int episodeId) =>
     'bangumi:$subjectId:ep:$episodeId';
-
-// Bangumi serves relations separately from /v0/subjects/{id}. Only anime
-// season links count. Adaptations, remakes and spin-offs are distinct works.
-typedef StreamSeasonRelations = ({Set<int> ids, bool hasPrequel});
-
-Future<StreamSeasonRelations?> loadStreamSeasonRelations(
-  HttpBangumiSearchClient client,
-  int subjectId, {
-  Future<void>? abortTrigger,
-  http.Client? transport,
-}) async {
-  if (subjectId <= 0) return null;
-  final network = VelaNetworkSettingsStore.instance;
-  if (network.loading) await network.ensureLoaded();
-  final revision = network.revision;
-  http.Client? owned;
-  try {
-    final connection = transport ?? (owned = await HttpBangumiSearchClient.createProxiedClient());
-    final request =
-        http.AbortableRequest(
-            'GET',
-            Uri.parse('${client.baseUrl}/v0/subjects/$subjectId/subjects'),
-            abortTrigger: abortTrigger,
-          )
-          ..followRedirects = false
-          ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
-    if (network.revision != revision || !client.allowsUri(request.url)) return null;
-    final response = await connection.send(request)
-        .then(http.Response.fromStream)
-        .timeout(client.timeout);
-    if (revision != network.revision || response.statusCode != 200) return null;
-    final rows = jsonDecode(utf8.decode(response.bodyBytes));
-    if (rows is! List) return null;
-    final ids = <int>{};
-    var prequel = false;
-    for (final row in rows.whereType<Map<String, Object?>>()) {
-      final id = row['id'];
-      if (row['type'] != 2 || id is! int || id <= 0 || id == subjectId) continue;
-      switch (row['relation']?.toString().trim().toLowerCase()) {
-        case '前传' || '前傳' || 'prequel':
-          prequel = true;
-          ids.add(id);
-        case '续集' || '續集' || '续作' || 'sequel' || '关联系列' || 'series':
-          ids.add(id);
-      }
-    }
-    return (ids: Set<int>.unmodifiable(ids), hasPrequel: prequel);
-  } catch (_) {
-    return null;
-  } finally {
-    owned?.close();
-  }
-}
 
 int? streamSubjectSeason(BangumiSubjectCandidate subject, [
   BangumiSubjectDetail? detail,

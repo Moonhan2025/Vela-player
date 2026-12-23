@@ -8,9 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_discovery/history_titles.dart';
-import '../../../media/bangumi_discovery_cache.dart';
-import '../../../media/local_library/library_cover_resolver.dart';
-import '../../../media/bangumi_search_client.dart';
+import '../../../media/bangumi/index.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../../../media/webview_media_sniffer.dart';
 import '../../../storage/sqlite_library_repository.dart';

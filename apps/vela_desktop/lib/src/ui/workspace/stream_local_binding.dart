@@ -4,8 +4,7 @@ import 'dart:convert';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/workspace_library_coordinator.dart';
-import '../../media/bangumi_search_client.dart';
-import '../../media/bangumi_discovery_cache.dart';
+import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
 import 'stream_discovery_binding.dart';
 import 'work_detail_view.dart';

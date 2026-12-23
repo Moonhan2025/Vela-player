@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_overlay_transition.dart';
 import 'workspace/stream_cover_image.dart';

@@ -8,8 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
-import '../media/local_file_media_source_provider.dart';
-import '../media/recent_thumb_cache.dart';
+import '../media/bangumi/index.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
 import 'bangumi_rebind_dialog.dart';

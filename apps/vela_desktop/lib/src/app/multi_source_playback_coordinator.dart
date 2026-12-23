@@ -5,7 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 import '../media/remote/auth/playback_auth_session.dart';
 import '../media/remote/common/media_server_adapter_base.dart';
 import '../media/remote/common/remote_scan_batch_builder.dart';

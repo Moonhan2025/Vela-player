@@ -1,6 +1,6 @@
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/bangumi_search_client.dart';
+import '../../../media/bangumi/index.dart';
 import '../work_detail_view.dart';
 
 /// Keep each date paired with the absolute ordinal of the same catalogue row.

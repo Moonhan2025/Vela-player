@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/local_library/library_cover_resolver.dart';
+import '../../media/bangumi/index.dart';
 
 /// Top-level workspace navigation tabs matching [WorkspaceStartTab].
 enum WorkspaceTab {

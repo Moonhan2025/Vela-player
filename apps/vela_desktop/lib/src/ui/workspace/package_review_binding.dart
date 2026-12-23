@@ -7,8 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../app/stream_package_assignment.dart';
 import '../../app/workspace_library_coordinator.dart';
-import '../../media/local_library/local_library_path_utils.dart';
-import '../../media/local_library/local_media_classifier.dart';
+import '../../media/bangumi/index.dart';
 import '../../storage/sqlite_library_repository.dart';
 import '../appearance_tokens_ext.dart';
 import 'package_review_view.dart';

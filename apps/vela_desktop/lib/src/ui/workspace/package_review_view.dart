@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/local_library/local_media_classifier.dart';
+import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 
 enum PackageReviewChapterKind {

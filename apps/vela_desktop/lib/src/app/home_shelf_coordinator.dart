@@ -1,6 +1,6 @@
 import 'package:vela_core/vela_core.dart';
 
-import '../media/local_file_media_source_provider.dart';
+import '../media/bangumi/index.dart';
 
 /// Exposes the existing local history and resume path to the home landing view.
 class LocalHomeShelfCoordinator

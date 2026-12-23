@@ -8,13 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
-import '../media/bangumi_search_client.dart';
-import '../media/local_file_media_source_provider.dart';
-import '../media/local_library/bangumi_negative_cache.dart';
-import '../media/local_library/hero_backdrop_builder.dart';
-import '../media/local_library/library_cover_resolver.dart';
-import '../media/local_library/local_library_scanner.dart';
-import '../media/recent_thumb_cache.dart';
+import '../media/bangumi/index.dart';
 import '../media/remote/auth/playback_auth_session.dart';
 import '../media/remote/common/media_server_adapter_base.dart';
 import '../media/remote/common/media_server_auth.dart';

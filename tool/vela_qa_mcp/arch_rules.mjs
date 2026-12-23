@@ -229,10 +229,24 @@ export function checkTests(paths, budget, summary, fail) {
 export function compareBudget(previous, current, fail) {
   const file = 'tool/vela_qa_mcp/arch_guard_budget.json';
   const reject = (rule, reason) => fail(rule, file, reason);
+  // At the first catalog split only, match the moved import against the
+  // original entry. Consume it once so the two paths cannot coexist.
+  const client = 'media/bangumi_search_client.dart', barrel = 'media/bangumi/index.dart';
+  const splitting = previous.fileBudgets[client]?.mode === 'target' &&
+    current.fileBudgets[client]?.mode === 'split' && !previous.barrels[barrel]?.barrelEnforced &&
+    current.barrels[barrel]?.barrelEnforced && current.wave === 'W2';
   for (const key of ['legacyEdges','uiLeakAllowlist','hostImports']) {
     const prior = new Map(previous[key].map(e => [edgeKey(e),e]));
     for (const edge of current[key]) {
-      const old = prior.get(edgeKey(edge));
+      let id = edgeKey(edge);
+      if (splitting && !prior.has(id) && edge.directive === 'import' && edge.uri.startsWith('../')) {
+        const owner = edge.to === 'media/stream_episode_match.dart' ? 'discovery_feeds' :
+          edge.to === 'app/app_version.dart' || key === 'hostImports' ? 'proxy_transport' : 'request_transport';
+        if (edge.from === 'media/bangumi/' + owner + '.dart')
+          id = edgeKey({...edge, from:client, uri:edge.uri.slice(3)});
+      }
+      const old = prior.get(id);
+      prior.delete(id);
       if (!old || edge.disposition !== old.disposition ||
           waves.indexOf(edge.removeBy) > waves.indexOf(old.removeBy))
         reject('domainBoundaries', 'Expanded ' + key + ' from ' + edge.from + ' to ' + edge.to);
