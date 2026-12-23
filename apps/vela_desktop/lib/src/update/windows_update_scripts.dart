@@ -153,48 +153,73 @@ function Assert-InstallTarget {
 }
 
 function Test-ManagedAccess {
-    # Only packaged core files. Do not probe unrelated user DLLs.
-    foreach ($name in @($application, 'uninstall.exe', 'flutter_windows.dll',
-            'libmpv-2.dll', 'sqlite3.dll', 'vela_runtime.json', 'data\app.so',
-            'data\icudtl.dat', 'file_selector_windows_plugin.dll')) {
-        $path = [IO.Path]::Combine($target, $name)
+    $result = 'writable'
+    $folders = [Collections.Generic.Stack[string]]::new()
+    $folders.Push($target)
+    while ($folders.Count) {
+        $folder = $folders.Pop()
         try {
-            $attributes = [IO.File]::GetAttributes($path)
-            if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
-                return 'unsafeTarget'
-            }
-            Assert-Unlinked ([IO.Path]::GetDirectoryName($path))
-            # Match NSIS CheckManagedAccess: OPEN_EXISTING, GENERIC_WRITE, FILE_SHARE_READ.
-            $handle = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Write,
-                [IO.FileShare]::Read)
-            $handle.Dispose()
+            Assert-Unlinked $folder
+            $entries = [IO.DirectoryInfo]::new($folder).GetFileSystemInfos()
         } catch {
             $code = $_.Exception.GetBaseException().HResult -band 0xffff
-            if ($code -in 2,3) { continue }
-            if ($code -eq 5) { return 'permissionDenied' }
-            if ($code -eq 19) { return 'readOnlyVolume' }
-            if ($code -in 32,33) {
-                # An image mapping can prevent writes. Keep the same share
-                # restriction on a read probe to rule out a competing writer.
-                $owner = Get-Process -Id $planData.ownerPid -ErrorAction SilentlyContinue
-                if ($owner) {
-                    try {
-                        if ($owner.Modules.FileName -contains $path) {
-                            $reader = [IO.File]::Open($path, [IO.FileMode]::Open,
-                                [IO.FileAccess]::Read, [IO.FileShare]::Read)
-                            $reader.Dispose()
-                            continue
-                        }
-                    } catch {
-                        return 'fileInUse'
-                    } finally { $owner.Dispose() }
-                }
-                return 'fileInUse'
+            if ($code -eq 5) { $result = 'permissionDenied'; continue }
+            if ($code -in 32,33) { return 'fileInUse' }
+            return 'unsafeTarget'
+        }
+        foreach ($entry in $entries) {
+            $path = $entry.FullName
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'unsafeTarget' }
+            if ($entry.Attributes -band [IO.FileAttributes]::Directory) {
+                if ($path -in $planData.protected -or
+                    ($folder -eq $target -and $entry.Name -in 'user_data','userdata','user-data')) { continue }
+                $folders.Push($path)
+                continue
             }
-            return 'probeFailed'
+            if ($folder -eq $target -and $entry.Name -match '^\.vela-update-probe-\d+-.+\.tmp$') { continue }
+            try {
+                # Match NSIS CheckManagedAccess: OPEN_EXISTING, GENERIC_WRITE, FILE_SHARE_READ.
+                $handle = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Write,
+                    [IO.FileShare]::Read)
+                $handle.Dispose()
+            } catch {
+                $code = $_.Exception.GetBaseException().HResult -band 0xffff
+                if ($code -in 2,3) { continue }
+                if ($code -eq 5) {
+                    # A denied write may mask a writer. Recheck sharing without write access.
+                    try {
+                        $reader = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+                        $reader.Dispose()
+                    } catch {
+                        if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32,33) { return 'fileInUse' }
+                    }
+                    $result = 'permissionDenied'
+                    continue
+                }
+                if ($code -eq 19) { return 'readOnlyVolume' }
+                if ($code -in 32,33) {
+                    # An image mapping can prevent writes. Keep the same share
+                    # restriction on a read probe to rule out a competing writer.
+                    $owner = Get-Process -Id $planData.ownerPid -ErrorAction SilentlyContinue
+                    if ($owner) {
+                        try {
+                            if ($owner.Modules.FileName -contains $path) {
+                                $reader = [IO.File]::Open($path, [IO.FileMode]::Open,
+                                    [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                                $reader.Dispose()
+                                continue
+                            }
+                        } catch {
+                            return 'fileInUse'
+                        } finally { $owner.Dispose() }
+                    }
+                    return 'fileInUse'
+                }
+                return 'probeFailed'
+            }
         }
     }
-    return 'writable'
+    return $result
 }
 
 function Test-InstallWrite {
@@ -354,7 +379,10 @@ try {
         }
         if ($Validate) {
             $probe = Test-InstallWrite
-            if ($probe -eq 'writable') { $probe = Test-ManagedAccess }
+            if ($probe -in 'writable','permissionDenied') {
+                $managed = Test-ManagedAccess
+                if ($managed -ne 'writable') { $probe = $managed }
+            }
             if ($probe -ne 'writable' -and !($Approval -and $probe -eq 'permissionDenied')) {
                 throw $probe
             }

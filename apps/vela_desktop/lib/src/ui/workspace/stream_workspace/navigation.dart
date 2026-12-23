@@ -843,6 +843,12 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         generation: generation,
       );
     });
+    if (subject.id <= 0 && fallbackSelection?.currentRoute != true) {
+      workAbort = null;
+      workModel = copyWorkModel(workModel!, isLoading: false, clearLoadingStage: true,
+          failureMessage: '请重新搜索并选择播放来源');
+      return;
+    }
     unawaited(loadWorkDetail(subject, generation, abort, bypassCache: true));
   }
 

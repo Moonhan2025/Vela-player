@@ -25,6 +25,7 @@ final class WorkSourceProbePlaySelection {
     required this.item,
     this.openDetail = false,
     this.catalogRuleRevision,
+    this.ruleNetworkRevision,
   });
 
   final String ruleId;
@@ -34,13 +35,16 @@ final class WorkSourceProbePlaySelection {
   final StreamRuleSearchItem item;
   final bool openDetail;
   final String? catalogRuleRevision;
+  final int? ruleNetworkRevision;
+  bool get currentRoute => ruleNetworkRevision == VelaNetworkSettingsStore.instance.ruleNetworkRevision;
 
   bool matches(CompiledStreamRule rule) =>
-      ruleId == rule.document.id && catalogRuleRevision == probe.catalogRuleRevision(rule);
+      currentRoute && ruleId == rule.document.id && catalogRuleRevision == probe.catalogRuleRevision(rule);
 
   WorkSourceProbePlaySelection bind(CompiledStreamRule rule) =>
       catalogRuleRevision != null ? this : WorkSourceProbePlaySelection(
         ruleId: ruleId, ruleName: ruleName, keyword: keyword, workIndex: workIndex,
+        ruleNetworkRevision: ruleNetworkRevision ?? VelaNetworkSettingsStore.instance.ruleNetworkRevision,
         item: item, openDetail: openDetail, catalogRuleRevision: probe.catalogRuleRevision(rule),
       );
 }
@@ -68,6 +72,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
     required this.onPlayItem,
     this.initialCachedResults,
     this.allowProbe,
+    this.scopeChanges,
     this.allowOpenDetail = false,
     this.onResultsUpdated,
     this.onSetPreferredRule,
@@ -83,6 +88,7 @@ class WorkSourceProbeSheet extends StatefulWidget {
   final List<String> keywords;
   final StreamSourceProbePool probePool;
   final WorkSourceProbePlayCallback onPlayItem;
+  final Listenable? scopeChanges;
   final Map<String, StreamSourceProbeUpdate>? initialCachedResults;
   final bool Function()? allowProbe;
   final bool allowOpenDetail;
@@ -190,7 +196,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   @override
   void initState() {
     super.initState();
+    _routeRevision = _network.ruleNetworkRevision;
     _network.listenable.addListener(_routeChanged);
+    widget.scopeChanges?.addListener(_scopeChanged);
     _preferredRuleId = widget.preferredRuleId;
     _searchController = TextEditingController(text: _original);
     _activeKeywords = _defaultKeywords;
@@ -209,8 +217,16 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     }
   }
 
+  void _scopeChanged() {
+    if (!mounted || widget.allowProbe?.call() != false) return;
+    _cancelAllInFlight();
+    final route = ModalRoute.of(context);
+    if (route is DialogRoute && route.isActive) route.navigator?.removeRoute(route);
+  }
+
   @override
   void dispose() {
+    widget.scopeChanges?.removeListener(_scopeChanged);
     _network.listenable.removeListener(_routeChanged);
     _cancelAllInFlight();
     _searchController.dispose();
@@ -263,18 +279,13 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   }
 
   final _network = VelaNetworkSettingsStore.instance;
-  late VelaNetworkSettings _route = _network.value;
+  late int _routeRevision;
+  VelaNetworkSettings get _route => _network.value;
   void _routeChanged() {
-    final next = _network.value;
-    if (_route.streamRuleProxyMode == next.streamRuleProxyMode &&
-        _route.proxyMode == next.proxyMode &&
-        _route.customProxyUrl == next.customProxyUrl &&
-        widget.rules.every((r) => _route.routeForRule(r.document.id) == next.routeForRule(r.document.id))) {
-      return;
-    }
-    _route = next;
+    if (_routeRevision == _network.ruleNetworkRevision) return;
+    _routeRevision = _network.ruleNetworkRevision;
     widget.onResultsUpdated?.call(const {});
-    _startProbeAll();
+    _submitManualSearch();
   }
 
   bool _saveFailed = false;
@@ -457,7 +468,10 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     StreamRuleSearchItem item, {
     bool openDetail = false,
   }) {
-    if (widget.allowProbe?.call() == false) return;
+    if (widget.allowProbe?.call() == false || _routeRevision != _network.ruleNetworkRevision ||
+        !identical(_results[update.ruleId], update)) {
+      return;
+    }
     final rule = widget.rules.where((r) => r.document.id == update.ruleId).singleOrNull;
     if (rule == null || rule.document.version != update.ruleVersion) return;
     final keyword = update.matchedKeyword?.trim();
@@ -477,6 +491,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
         workIndex: workIndex,
         item: item,
         openDetail: openDetail,
+        ruleNetworkRevision: _routeRevision,
         catalogRuleRevision: probe.catalogRuleRevision(rule),
       ),
     );

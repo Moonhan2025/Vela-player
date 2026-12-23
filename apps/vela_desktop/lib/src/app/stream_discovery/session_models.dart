@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../media/bangumi_search_client.dart' show BangumiDiscoveryScope;
 import '../../media/local_file_media_source_provider.dart';
 import '../../media/stream_rule_adapter.dart';
+import '../../quality/network_settings.dart';
 import '../stream_next_episode_prefetcher.dart' show StreamPlayChapter;
 import '../stream_open_budget.dart';
 
@@ -45,8 +47,18 @@ final class StreamPlayIntent {
     this.startPositionMs,
     this.onVerifiedPlayback,
     this.recentResumeGuard,
-  }) : chapters = List<StreamPlayChapter>.unmodifiable(chapters),
+    this.detailScope,
+    this.readEnabledRules,
+    int? ruleNetworkRevision,
+  }) : ruleNetworkRevision = ruleNetworkRevision ?? VelaNetworkSettingsStore.instance.ruleNetworkRevision,
+       chapters = List<StreamPlayChapter>.unmodifiable(chapters),
        rules = List<CompiledStreamRule>.unmodifiable(rules);
+
+  // Only applies to the pending detail open. A confirmed playback owns its
+  // own lifecycle, including subsequent queue navigation.
+  final ({BangumiDiscoveryScope scope, Listenable changes, bool Function() isScopeStillValid})? detailScope;
+  final int ruleNetworkRevision;
+  final Future<List<CompiledStreamRule>?> Function()? readEnabledRules;
 
   final String workId;
   final List<StreamPlayChapter> chapters;

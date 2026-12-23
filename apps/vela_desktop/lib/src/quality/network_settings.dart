@@ -433,12 +433,32 @@ final class VelaNetworkSettingsStore {
   final ValueNotifier<VelaNetworkSettings> _notifier;
   Future<void>? _loadFuture;
   int _revision = 0;
+  int _ruleNetworkRevision = 0;
+  int get ruleNetworkRevision => _ruleNetworkRevision;
+  final _bangumiChanges = ValueNotifier<int>(0);
+  int _bangumiScopeRevision = 0;
+  int get bangumiScopeRevision => _bangumiScopeRevision;
+  Listenable get bangumiChanges => _bangumiChanges;
   final _revisions = ValueNotifier<int>(0);
   Listenable get revisionChanges => _revisions;
 
   void _publish(VelaNetworkSettings next) {
+    final old = value;
+    final proxyChanged = old.proxyMode != next.proxyMode || old.customProxyUrl != next.customProxyUrl;
+    if (proxyChanged || old.streamRuleProxyMode != next.streamRuleProxyMode ||
+        !mapEquals(old.streamSourceRoutes, next.streamSourceRoutes)) {
+      _ruleNetworkRevision++;
+    }
+    if (proxyChanged || old.bangumiBaseUrl != next.bangumiBaseUrl ||
+        old.bangumiAutoFallback != next.bangumiAutoFallback ||
+        old.bangumiFallbackBaseUrl != next.bangumiFallbackBaseUrl ||
+        old.bangumiImageFollowApi != next.bangumiImageFollowApi ||
+        old.bangumiImageMirrorBaseUrl != next.bangumiImageMirrorBaseUrl) {
+      _bangumiScopeRevision++;
+    }
     _revision++;
     _notifier.value = next;
+    _bangumiChanges.value = _bangumiScopeRevision;
     // Reapplying identical settings also invalidates network operations.
     _revisions.value = _revision;
   }
@@ -592,6 +612,7 @@ final class VelaNetworkSettingsStore {
   Future<void> resetBangumiBaseUrl() => setBangumiBaseUrl('');
 
   void dispose() {
+    _bangumiChanges.dispose();
     _revisions.dispose();
     _notifier.dispose();
   }

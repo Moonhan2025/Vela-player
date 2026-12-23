@@ -667,7 +667,7 @@ class LibmpvPlanBPlayerBackend
     } catch (_) {
       // Leave unknown outputs on mpv's automatic policy.
     }
-    if (_disposed || revision != _peakRevision) return;
+    if (_initializationStopped || revision != _peakRevision) return;
     _publishDisplayHdrState(hdr);
     try {
       final peak = config.resolveTargetPeak(hdr);

@@ -2253,6 +2253,7 @@ class _VelaShellPageState extends State<VelaShellPage>
               manualRuleId: choice.ruleId,
               manualWorkKeyword: choice.keyword,
               manualWorkIndex: choice.workIndex,
+              ruleNetworkRevision: choice.ruleNetworkRevision,
               manualWorkItem: choice.item,
               recentResumeGuard: intent.recentResumeGuard,
               onVerifiedPlayback: intent.onVerifiedPlayback,

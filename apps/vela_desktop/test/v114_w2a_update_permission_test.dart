@@ -114,6 +114,115 @@ VelaSelfUpdateController _controller(_Bridge bridge) {
 }
 
 void main() {
+  for (final denied in [false, true]) {
+    test(
+      'RT3-02 manifest writer blocks shutdown with directory write denied=$denied',
+      () async {
+        final root = await Directory.systemTemp.createTemp();
+        addTearDown(() => root.delete(recursive: true));
+        final target = await Directory(p.join(root.path, 'app')).create();
+        final app = await File(p.join(target.path, 'vela_desktop.exe'))
+            .create();
+        await File(p.join(target.path, 'uninstall.exe')).create();
+        final assets = await Directory(
+          p.join(target.path, 'data', 'flutter_assets'),
+        ).create(recursive: true);
+        final runtime = await File(
+          p.join(assets.path, 'NativeAssetsManifest.json'),
+        ).writeAsString('{}');
+        final bridge = WindowsUpdateHandoff(
+          dataRoot: p.join(root.path, 'data'),
+          executablePath: app.path,
+          readInstallLocations: () async => [target.path],
+        );
+        final events = <String>[];
+        final checker = _Release();
+        addTearDown(checker.close);
+        final update = VelaSelfUpdateController(
+          settings: AppSettingsStore(persistToDisk: false),
+          windows: bridge,
+          checker: checker,
+          downloader: _Download.new,
+          proxyResolver: WindowsProxyResolver(
+            environment: {},
+            isWindowsOverride: false,
+          ),
+          beforeShutdown: () async => events.add('before'),
+          shutdownPlayback: () async {
+            events.add('release');
+            throw StateError('Unexpected shutdown');
+          },
+        );
+        addTearDown(update.dispose);
+        await update.check();
+        await update.download();
+        if (denied) {
+          final result = await Process.run('icacls.exe', [
+            target.path,
+            '/deny',
+            '*S-1-1-0:(WD)',
+          ]);
+          expect(result.exitCode, 0);
+          addTearDown(
+            () => Process.run('icacls.exe', [
+              target.path,
+              '/remove:d',
+              '*S-1-1-0',
+            ]),
+          );
+          // Isolate the directory failure before adding the independent file conflict.
+          final work = await (await bridge.openWorkspaceRoot()).createTemp(
+            'acl-',
+          );
+          final payload = await File(p.join(work.path, 'update.exe'))
+              .writeAsBytes([42]);
+          await expectLater(
+            bridge.prepare(
+              mode: UpdateInstallMode.installer,
+              work: work,
+              payloadPath: payload.path,
+              expectedSha256: _digest,
+            ),
+            throwsA(
+              isA<InstallerPreflightFailure>().having(
+                (e) => e.reason,
+                'reason',
+                'permissionDenied',
+              ),
+            ),
+          );
+        }
+        final writer = await Process.start(
+          'pwsh.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r"$ErrorActionPreference='Stop';"
+                r"$h=[IO.File]::Open($env:TEST_FILE,'Open','Write','ReadWrite');"
+                r"[Console]::WriteLine('ready'); [void][Console]::ReadLine(); $h.Dispose()",
+          ],
+          environment: {'TEST_FILE': runtime.path},
+        );
+        try {
+          expect(
+            String.fromCharCodes(
+              await writer.stdout.first.timeout(const Duration(seconds: 8)),
+            ).trim(),
+            'ready',
+          );
+          await update.apply();
+          expect(events, isEmpty);
+          expect(update.progress.value.errorCode, 'installFileInUse');
+        } finally {
+          await writer.stdin.close();
+          await writer.exitCode;
+        }
+        expect(await runtime.readAsString(), '{}');
+      },
+    );
+  }
+
   test('RT2-05 shared writer blocks real preflight before shutdown', () async {
     final root = await Directory.systemTemp.createTemp();
     addTearDown(() => root.delete(recursive: true));

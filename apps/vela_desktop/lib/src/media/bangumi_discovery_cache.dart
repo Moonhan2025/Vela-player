@@ -394,7 +394,30 @@ final class BangumiDiscoveryCache {
     }
   }
 
-  Future<void> writeEpisodes(
+  // Keep the lock name stable across renames and cache clears. Removing it
+  // while a waiter holds an open handle can create two independent locks.
+  Future<RandomAccessFile?> _lockEpisodes(File file) async {
+    final locks = await Directory(p.join(directory.path, '.locks')).create(recursive: true);
+    final handle = await File(p.join(locks.path, '${p.basename(file.path)}.lock'))
+        .open(mode: FileMode.append);
+    var locked = false;
+    try {
+      for (var attempt = 0; attempt < 20; attempt++) {
+        try {
+          await handle.lock(FileLock.exclusive);
+          locked = true;
+          return handle;
+        } on FileSystemException {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+      }
+      return null;
+    } finally {
+      if (!locked) await handle.close();
+    }
+  }
+
+  Future<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?> writeEpisodes(
     BangumiEpisodeCatalog catalog,
     String policy,
     DateTime at,
@@ -412,11 +435,18 @@ final class BangumiDiscoveryCache {
         rows.map((r) => r.externalId).toSet().length != rows.length) {
       return Future.value();
     }
-    return _enqueue<void>(() async {
-      if (!current() || epoch != generation) return;
+    return _enqueue<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?>(() async {
+      if (!current() || epoch != generation) return null;
       final file = _episodeFile(id, policy);
       final temp = File('${file.path}.$pid.${_tempSeq++}.tmp');
+      RandomAccessFile? lock;
       try {
+        lock = await _lockEpisodes(file);
+        if (lock == null || !current() || epoch != generation) return null;
+        final committed = await readEpisodes(id, policy);
+        if (committed != null && catalog.weakerThan(committed.value)) {
+          return committed;
+        }
         final bytes = utf8.encode(
           jsonEncode({
             'generation': _stamp,
@@ -437,8 +467,7 @@ final class BangumiDiscoveryCache {
             ],
           }),
         );
-        if (bytes.length > _episodeLimit) return;
-        await directory.create(recursive: true);
+        if (bytes.length > _episodeLimit) return null;
         await temp.writeAsBytes(bytes, flush: true);
         final files = <(File, FileStat)>[];
         var size = bytes.length;
@@ -451,7 +480,7 @@ final class BangumiDiscoveryCache {
           }
           final stat = await f.stat();
           if (at.difference(stat.modified) >= const Duration(days: 30)) {
-            if (!current() || epoch != generation) return;
+            if (!current() || epoch != generation) return null;
             await f.delete();
             continue;
           }
@@ -460,7 +489,7 @@ final class BangumiDiscoveryCache {
         }
         files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified));
         while (files.length >= 256 || size > 32 * _episodeLimit) {
-          if (!current() || epoch != generation) return;
+          if (!current() || epoch != generation) return null;
           final victim = files.removeLast();
           await victim.$1.delete();
           size -= victim.$2.size;
@@ -470,13 +499,16 @@ final class BangumiDiscoveryCache {
       } on FileSystemException {
         // Disk cache is optional.
       } finally {
+        // Closing releases the OS lock even on failed writes.
+        await lock?.close();
         try {
           if (await temp.exists()) await temp.delete();
         } on FileSystemException {
           /* best effort */
         }
       }
-    }, () {});
+      return null;
+    }, () => null);
   }
 
   Future<bool> clear() {
@@ -562,9 +594,9 @@ final class BangumiDiscoveryCache {
     String policy,
   ) {
     final epoch = generation;
-    final revision = VelaNetworkSettingsStore.instance.revision;
+    final revision = VelaNetworkSettingsStore.instance.bangumiScopeRevision;
     return _enqueue<void>(() async {
-      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.revision) return;
+      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) return;
       await directory.create(recursive: true);
       final now = _clock();
       final doc = <String, Object?>{
@@ -579,7 +611,7 @@ final class BangumiDiscoveryCache {
       final target = _fileForKey(key);
       final temp = File('${target.path}.tmp.${++_tempSeq}');
       await temp.writeAsString(jsonEncode(doc), flush: true);
-      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.revision) {
+      if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) {
         await temp.delete();
         return;
       }

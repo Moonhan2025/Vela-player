@@ -170,7 +170,12 @@ final class _OpenState {
       final ok = await Future.any([
         verify(route), b.cancel.whenCancelled.then((_) => false),
       ]).timeout(request.webViewTimeout, onTimeout: () => false);
-      if (!ok || control.cancelled || b.cancel.isCancelled || !route.current) return false;
+      if (!ok || !route.current) {
+        // Verification rejection also bars fallback roads for this rule.
+        probes.cancel(b);
+        return false;
+      }
+      if (control.cancelled || b.cancel.isCancelled) return false;
       control.accessFailure = null;
       route.accessCode = null;
       StreamRuleRoute.restricted.remove(route.id);

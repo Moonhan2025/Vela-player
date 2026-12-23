@@ -163,9 +163,16 @@ class _StreamWorkspaceState extends StreamNavigationState {
     return result;
   }
 
+  late int _ruleRevision;
+
   void _scopeChanged() {
+    if (!mounted) return;
+    if (_network.ruleNetworkRevision != _ruleRevision) {
+      _ruleRevision = _network.ruleNetworkRevision;
+      invalidateRuleRoute();
+    }
     final model = workModel;
-    if (!mounted || model == null || model.networkScope == store.scope) return;
+    if (model == null || model.networkScope == store.scope) return;
     selectedWorkChapterKey = null;
     final old = activeSubject;
     if (old != null && old.id > 0) {
@@ -180,6 +187,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   @override
   void initState() {
     super.initState();
+    _ruleRevision = _network.ruleNetworkRevision;
     _network.revisionChanges.addListener(_scopeChanged);
     BangumiDiscoveryCache.changes.addListener(_scopeChanged);
     pane = widget.initialDestination == StreamWorkspaceDestination.rules

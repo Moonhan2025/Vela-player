@@ -43,7 +43,7 @@ final class StreamLocalBinding {
   static final _byOwner = Expando<Map<int, ((String, int), StreamEpisodeCatalog)>>();
   final Map<int, ((String, int), StreamEpisodeCatalog)> _catalogs;
   (String, int) get _scope => (
-    '${VelaNetworkSettingsStore.instance.revision}:'
+    '${VelaNetworkSettingsStore.instance.bangumiScopeRevision}:'
     '${VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl}:'
     '${VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl}',
     BangumiDiscoveryCache.instance.generation,

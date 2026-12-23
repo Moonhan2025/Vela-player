@@ -9,6 +9,8 @@ import '../../../app/stream_directory_discovery.dart';
 import '../../../app/stream_play/probe_coordinator.dart'
     show catalogRuleRevision, discoverCatalog, catalogFor;
 import '../../../quality/network_settings.dart';
+import '../../../media/bangumi_discovery_cache.dart';
+import '../../../media/stream_catalog_cache.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../vela_shell_page.dart';
 import '../../../media/stream_episode_match.dart';
@@ -77,6 +79,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
   }
 
   final _confirmed = <String, WorkSourceProbePlaySelection>{};
+  final _reselectKeywords = <String, String>{};
   final _numbering = <(String, String, int, String?), int>{};
 
   @visibleForTesting
@@ -97,6 +100,56 @@ abstract class StreamPlaybackState extends StreamSessionState {
   void onSourceModeChanged() => cancelDirectRead();
 
   bool get onlineAllowed => workModel?.sourceMode != WorkSourceMode.localOnly;
+
+  bool _hasRuleDirectory(WorkChapterViewData row) =>
+      !row.catalogComplete && row.sources.any((source) =>
+          source.routes.any((route) => route.routeId.startsWith('stream-index:')));
+
+  void invalidateRuleRoute() {
+    _directRead?.cancel();
+    _directRead = null;
+    for (final entry in _confirmed.entries) {
+      _reselectKeywords[entry.key] = entry.value.keyword;
+    }
+    final fallbackWord = fallbackSelection?.keyword;
+    if (fallbackWord != null && workModel != null) {
+      _reselectKeywords[workModel!.workId] = fallbackWord;
+    }
+    _confirmed.clear();
+    _numbering.clear();
+    _lastRoad.clear();
+    _probeContext.clear();
+    workProbeCache.clear();
+    StreamCatalogCache.shared.invalidate();
+    fallbackSelection = null;
+    failedVerification = null;
+    final model = workModel;
+    if (model == null || activeSubject == null) return;
+    final fallback = activeSubject!.id <= 0;
+    if (fallback) {
+      workAbort?.complete();
+      workAbort = null;
+    }
+    // Keep Bangumi rows. Only the provisional rows populated by rule
+    // directories carry a route-specific stream index.
+    if (!fallback && !model.allChapters.any(_hasRuleDirectory)) return;
+    final seasons = [
+      if (!fallback)
+        for (final season in model.seasons)
+          WorkSeasonViewData(
+            seasonKey: season.seasonKey, label: season.label,
+            chapters: [
+              for (final row in season.chapters)
+                if (!_hasRuleDirectory(row)) row,
+            ],
+          ),
+    ];
+    setState(() {
+      selectedWorkChapterKey = null;
+      workModel = copyWorkModel(model, seasons: seasons, isLoading: fallback ? false : null,
+          clearLoadingStage: fallback, failureMessage: '网络路线已更改，请重新搜索并选择播放来源');
+    });
+  }
 
   void rejectStaleChoice() {
     if (mounted) setState(() => notice = '播放来源规则已更改，请重新选择');
@@ -282,6 +335,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final choice =
         _confirmed[model.workId] ??
         (subject.id <= 0 ? fallbackSelection : null);
+    if (choice == null && (subject.id <= 0 || _reselectKeywords.containsKey(model.workId))) return [];
     if (choice != null && choice.ruleId == source.ruleId && !choice.matches(rule)) {
       rejectStaleChoice();
       return [];
@@ -294,6 +348,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final previous = session?.lastIntent;
     final cached =
         previous != null &&
+            previous.ruleNetworkRevision == VelaNetworkSettingsStore.instance.ruleNetworkRevision &&
             previous.workId == model.workId &&
             previous.rules.any(
               (r) =>
@@ -348,6 +403,16 @@ abstract class StreamPlaybackState extends StreamSessionState {
       armedAutoContinue = null;
       return null;
     }
+    final origin = store;
+    final scope = origin.scope;
+    final detailScope = (
+      scope: scope,
+      changes: Listenable.merge([
+        origin.memoryChanges, BangumiDiscoveryCache.changes,
+        VelaNetworkSettingsStore.instance.bangumiChanges,
+      ]),
+      isScopeStillValid: () => origin.scope == scope,
+    );
     final attempt = ++_playAttempt;
     final revision = VelaNetworkSettingsStore.instance.revision;
     if (failedVerification != null) setState(() => failedVerification = null);
@@ -406,6 +471,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       if (!current()) return null;
       await shell.controller.openStreamPlay(
         StreamPlayIntent(
+          detailScope: detailScope,
           workId: model.workId,
           selectedEpisode: selected.episode,
           chapters: chapters,
@@ -435,6 +501,10 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     final selectedSource = decodeStreamRuleSourceId(sourceId);
     final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
+    if (remembered == null && (subject.id <= 0 || _reselectKeywords.containsKey(model.workId))) {
+      setState(() => notice = '网络路线已更改，请重新搜索并选择播放来源');
+      return null;
+    }
     if ((selectedSource != null && !playable.any((r) =>
         r.document.id == selectedSource.ruleId && r.document.version == selectedSource.version)) ||
         (remembered != null && (subject.id <= 0 || remembered.ruleId == (verifiedRuleId ?? selectedSource?.ruleId)) &&
@@ -520,7 +590,17 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final index = request.routeId?.startsWith('stream-index:') == true
         ? int.tryParse(request.routeId!.split(':').last)
         : null;
+    // A direct selection can precede the detail preheat that normally
+    // installs the session reader. Keep the repository reader for that case.
+    final read = snapshotBinding?.readRuleSnapshot ?? workspaceStore.readRuleSnapshot;
     final intent = StreamPlayIntent(
+      readEnabledRules: () async {
+        final raw = await read();
+        if (raw == null) return null;
+        return playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+      },
+      detailScope: detailScope,
+      ruleNetworkRevision: choice?.ruleNetworkRevision,
       sourceMode: StreamSourceMode.values.byName(model.sourceMode.name),
       manualWorkKeyword: choice?.keyword,
       manualWorkIndex: choice?.workIndex,
@@ -640,6 +720,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
       context: context,
       builder: (_) => WorkSourceProbeSheet(
         workTitle: '确认作品与季度 · ${model.title}',
+        scopeChanges: detailScope.changes,
+        allowProbe: () => mounted && request.generation == workGeneration && detailScope.isScopeStillValid(),
         rules: playable,
         keywords: _probeKeywordsForWork(subject, model),
         target: q,
@@ -685,7 +767,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
   ) {
     final primary = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final aliases = _workAliases(subject, model);
-    return StreamWorkAliases({primary, ?aliases.originalTitle, ...aliases},
+    return StreamWorkAliases({?_reselectKeywords[model.workId], primary, ?aliases.originalTitle, ...aliases},
         originalTitle: aliases.originalTitle);
   }
 
@@ -712,14 +794,17 @@ abstract class StreamPlaybackState extends StreamSessionState {
         (chapters.where((e) => e.episode.episodeKey == key).firstOrNull ?? chapters.firstOrNull)
             ?.query;
     String stamp() => [
-      VelaNetworkSettingsStore.instance.revision,
+      VelaNetworkSettingsStore.instance.ruleNetworkRevision,
       ...keywords,
       target?.year,
       target?.kind,
       target?.seasonNumber,
       for (final rule in playable) catalogRuleRevision(rule),
     ].join('\u0000');
-    final probeStamp = stamp();
+    final initialRoute = VelaNetworkSettingsStore.instance.ruleNetworkRevision;
+    final scopeChanges = Listenable.merge([
+      store.memoryChanges, BangumiDiscoveryCache.changes, VelaNetworkSettingsStore.instance.bangumiChanges,
+    ]);
     final cached = _probeContext[model.workId];
     final valid =
         cached != null &&
@@ -731,7 +816,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
       barrierColor: const Color(0x88000000),
       builder: (_) => WorkSourceProbeSheet(
         workTitle: model.title,
-        allowProbe: () => mounted && attempt == playAttempt && onlineAllowed && model.generation == workGeneration,
+        scopeChanges: scopeChanges,
+        allowProbe: () => mounted && attempt == playAttempt && onlineAllowed &&
+            model.generation == workGeneration && model.networkScope == store.scope,
         rules: playable,
         keywords: keywords,
         probePool: pool,
@@ -740,23 +827,29 @@ abstract class StreamPlaybackState extends StreamSessionState {
         preferredRuleId: workPreferredRuleIds[model.workId],
         onResultsUpdated: (results) {
           if (!mounted || !onlineAllowed || attempt != playAttempt ||
-              model.generation != workGeneration || stamp() != probeStamp) {
+              model.generation != workGeneration) {
             return;
           }
-          _probeContext[model.workId] = (probeStamp, (widget.clock ?? DateTime.now)());
+          _probeContext[model.workId] = (stamp(), (widget.clock ?? DateTime.now)());
           workProbeCache[model.workId] = results;
         },
         onSetPreferredRule: (ruleId, ruleName) async {
           await _setWorkPreferredRule(model.workId, ruleId, ruleName);
         },
         onPlayItem: (selection) {
-          if (!mounted || !onlineAllowed || selected != selectedWorkChapterKey) return;
+          if (!mounted || !onlineAllowed || model.generation != workGeneration ||
+              (selection.ruleNetworkRevision != null && !selection.currentRoute)) {
+            return;
+          }
+          final reset = initialRoute != VelaNetworkSettingsStore.instance.ruleNetworkRevision &&
+              selectedWorkChapterKey == null;
+          if (!reset && selected != selectedWorkChapterKey) return;
           unawaited(
             _handleDirectProbePlay(
               subject: subject,
-              model: model,
+              model: reset ? workModel! : model,
               playable: playable,
-              requestedKey: selected,
+              requestedKey: reset ? null : selected,
               selection: selection,
             ),
           );
@@ -934,6 +1027,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         if (identical(_directRead, cancel)) _directRead = null;
       }
     }
+    _reselectKeywords.remove(model.workId);
     _confirmed[active.workId] = selection;
     return _playWork(
       WorkPlayRequest(

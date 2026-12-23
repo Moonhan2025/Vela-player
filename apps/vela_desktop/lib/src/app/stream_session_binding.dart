@@ -76,6 +76,8 @@ final class StreamSessionBinding {
 
   final _network = VelaNetworkSettingsStore.instance;
   void _networkChanged() {
+    _confirmed = null;
+    _roads.clear();
     prefetcher?.cancel();
     StreamCatalogCache.shared.invalidate();
     StreamRuleRoute.clear();
@@ -107,7 +109,10 @@ final class StreamSessionBinding {
   final Future<String?> Function(String)? preferredRuleForWork;
   Future<List<CompiledStreamRule>?> Function()? readEnabledRules;
   // Hold only the confirmed directory entry. Never persist a URL or a lease.
-  ({String work, String rule, String version, int? season, String keyword, int index, StreamRuleSearchItem item})? _confirmed;
+  ({
+    String work, String rule, String version, int networkRevision,
+    int? season, String keyword, int index, StreamRuleSearchItem item,
+  })? _confirmed;
   final _keywords = <String, List<String>>{};
   final _roads = <String, List<StreamRuleChapterRoad>>{};
   Map<String, List<StreamRuleChapterRoad>> get roads => Map.unmodifiable(_roads);
@@ -225,7 +230,24 @@ final class StreamSessionBinding {
     final id = 'verify-$attempt';
     try {
       _handleWebViewChallenge(attempt, WebViewChallengeEvent(sessionId: id, url: route.rule.baseUri));
-      return await pending.done.future.timeout(_webViewTimeout, onTimeout: () => false);
+      final verified = await pending.done.future.timeout(_webViewTimeout, onTimeout: () => false);
+      if (!verified || _disposed || attempt != _attemptSeq || !route.current) return false;
+      final read = readEnabledRules ?? _lastIntent?.readEnabledRules;
+      if (read == null) return true;
+      List<CompiledStreamRule>? latest;
+      try {
+        latest = await read().timeout(const Duration(seconds: 1));
+      } catch (_) {
+        // An unreadable snapshot cannot authorize retrying the old rule.
+      }
+      if (_disposed || attempt != _attemptSeq || !route.current) return false;
+      final revision = catalogRuleRevision(route.rule);
+      if (latest?.any((r) => r.document.enabled && catalogRuleRevision(r) == revision) != true) {
+        StreamRuleRoute.invalidate(route.id);
+        _attemptRejectionMessage = '播放来源规则已更改，请重新选择';
+        return false;
+      }
+      return true;
     } finally {
       if (identical(_pendingVerification?.done, pending.done)) {
         _pendingVerification = null;
@@ -324,10 +346,32 @@ final class StreamSessionBinding {
   Future<StreamSessionResult>? _settling;
   int _navigationSeq = 0;
 
+  bool _validIntent(StreamPlayIntent intent) =>
+      (intent.detailScope?.isScopeStillValid() ?? true) &&
+      (intent.manualWorkItem == null && intent.manualWorkIndex == null ||
+          intent.ruleNetworkRevision == _network.ruleNetworkRevision);
+
   Future<StreamSessionResult> _play(StreamPlayIntent intent, {bool navigating = false}) {
+    if (!_validIntent(intent)) {
+      return Future.value(const StreamSessionResult(
+        outcome: StreamSessionOutcome.selectionRequired, message: '播放来源已更改，请重新选择',
+      ));
+    }
+    final attempt = _attemptSeq + 1;
+    final changes = Listenable.merge([
+      intent.detailScope?.changes,
+      if (intent.manualWorkItem != null || intent.manualWorkIndex != null) _network.revisionChanges,
+    ]);
+    void invalidate() {
+      if (_disposed || attempt != _attemptSeq || !_opening || _validIntent(intent)) return;
+      if (_activePlayback?.attempt == attempt && _activePlayback!.confirmed) return;
+      cancelPending();
+    }
+    changes.addListener(invalidate);
     final operation = _runPlay(intent, navigating: navigating);
     _settling = operation;
     return operation.whenComplete(() {
+      changes.removeListener(invalidate);
       if (identical(_settling, operation)) _settling = null;
     });
   }
@@ -440,7 +484,7 @@ final class StreamSessionBinding {
       }
     }
     _roads.clear();
-    final read = readEnabledRules;
+    final read = readEnabledRules ?? intent.readEnabledRules;
     if (navigating && read != null) {
       try {
         final latest = await read().timeout(const Duration(seconds: 1));
@@ -496,6 +540,7 @@ final class StreamSessionBinding {
     final saved = _confirmed;
     final reuse =
         saved != null &&
+        saved.networkRevision == _network.ruleNetworkRevision &&
         saved.work == intent.workId &&
         saved.season == chapter.query.seasonNumber &&
         intent.manualWorkItem == null &&
@@ -521,13 +566,14 @@ final class StreamSessionBinding {
       rememberedQueries: reuse || intent.manualWorkItem != null ? const [] : _keywords[intent.workId] ?? const [],
       confirmedRuleId: reuse && manualRuleId == null ? saved.rule : null,
       onWinner: (winner) {
-        if (!current()) return;
+        if (!current() || intent.ruleNetworkRevision != _network.ruleNetworkRevision) return;
         _roads[winner.rule.document.id] = StreamRuleAdapter.indexedRoads(winner.chapterRoads);
         if (manualRuleId != null && intent.manualWorkIndex != null) {
           _confirmed = (
             work: intent.workId,
             rule: manualRuleId,
             version: catalogRuleRevision(winner.rule),
+            networkRevision: intent.ruleNetworkRevision,
             season: chapter.query.seasonNumber,
             keyword: winner.keyword,
             index: winner.workIndex,
@@ -538,7 +584,9 @@ final class StreamSessionBinding {
       preferredRuleId: preferred,
       deferPlayerAttempt: true,
       onRoads: (id, roads) {
-        if (current()) _roads[id] = StreamRuleAdapter.indexedRoads(roads);
+        if (current() && intent.ruleNetworkRevision == _network.ruleNetworkRevision) {
+          _roads[id] = StreamRuleAdapter.indexedRoads(roads);
+        }
       },
       prefetcher: prefetcher,
       next: following == null ? null : (episode: following.episode, work: queryFor(following)),
@@ -684,6 +732,8 @@ final class StreamSessionBinding {
     final rules = [for (final rule in latest) old[catalogRuleRevision(rule)] ?? rule];
     final unchanged = rules.any((r) => r.document.id == previous.manualRuleId && previous.rules.contains(r));
     return StreamPlayIntent(
+      readEnabledRules: previous.readEnabledRules,
+      detailScope: previous.detailScope, ruleNetworkRevision: previous.ruleNetworkRevision,
       workId: previous.workId, chapters: previous.chapters, selectedEpisode: previous.selectedEpisode,
       rules: rules, sourceMode: previous.sourceMode, initialLocalTarget: previous.initialLocalTarget,
       autoSelectSource: previous.autoSelectSource, manualRuleId: unchanged ? previous.manualRuleId : null,
@@ -927,6 +977,8 @@ final class StreamSessionBinding {
       manualRoadIndex: locked && sameSeason ? context.manualRoadIndex : null,
       manualWorkKeyword: keepWork ? context.manualWorkKeyword : null,
       manualWorkIndex: keepWork ? context.manualWorkIndex : null,
+      readEnabledRules: context.readEnabledRules,
+      ruleNetworkRevision: context.ruleNetworkRevision,
       manualWorkItem: keepWork ? context.manualWorkItem : null,
       explicitNearbyAttempt: false,
       automatic: automatic,
@@ -950,7 +1002,8 @@ final class StreamSessionBinding {
       navigationResult.value = cancelled;
       return cancelled;
     }
-    if (_attemptSeq == expected && result.outcome != StreamSessionOutcome.superseded) {
+    if ((_attemptSeq == expected || (_attemptSeq == expected - 1 && !_validIntent(intent))) &&
+        result.outcome != StreamSessionOutcome.superseded) {
       navigationResult.value = result;
     }
     return result;
@@ -1027,7 +1080,7 @@ final class StreamSessionBinding {
     required StreamPlayChapter chapter,
     required List<CompiledStreamRule> rules,
   }) async {
-    if (_disposed || attempt != _attemptSeq) {
+    if (_disposed || attempt != _attemptSeq || !_validIntent(intent)) {
       await handoff.release();
       return false;
     }
@@ -1055,7 +1108,7 @@ final class StreamSessionBinding {
         return false;
       }
     }
-    if (handoff.beginPlayerOpen?.call() == false) {
+    if (!_validIntent(intent) || handoff.beginPlayerOpen?.call() == false) {
       await handoff.release();
       return false;
     }
@@ -1097,6 +1150,10 @@ final class StreamSessionBinding {
     final queue = _buildQueue(intent, chapter, handoff.source, local);
     MultiSourcePlaybackResult result;
     try {
+      if (_disposed || attempt != _attemptSeq || !_validIntent(intent)) {
+        await _terminatePending(pending);
+        return false;
+      }
       result = await _coordinator.openStreamCandidate(
         episode: chapter.episode,
         source: handoff.source,

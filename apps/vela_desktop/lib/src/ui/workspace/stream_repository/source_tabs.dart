@@ -608,9 +608,11 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                         onChanged: (next) async {
                           if (next == null) return;
                           final store = VelaNetworkSettingsStore.instance;
-                          final routes = {...store.value.streamSourceRoutes, session.id: next};
-                          if (next == StreamSourceNetworkRoute.followGlobal) routes.remove(session.id);
-                          await store.update(store.value.copyWith(streamSourceRoutes: routes));
+                          await store.mutate((current) {
+                            final routes = {...current.streamSourceRoutes, session.id: next};
+                            if (next == StreamSourceNetworkRoute.followGlobal) routes.remove(session.id);
+                            return current.copyWith(streamSourceRoutes: routes);
+                          });
                           StreamRuleRoute.invalidate(session.id);
                         }),
                     ]);
