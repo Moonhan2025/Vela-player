@@ -240,7 +240,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
 
   Future<BangumiConnectivityResult> _probe(VelaNetworkSettings settings) async {
     final client = HttpBangumiSearchClient(
-      baseUrl: settings.effectiveBangumiBaseUrl,
+      baseUrl: settings.usesCustomBangumiBaseUrl ? settings.effectiveBangumiBaseUrl : null,
     );
     try {
       final tester = widget.onTestConnectivity;
@@ -269,8 +269,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     final revision = _store.revision;
     final targets = {
       if (settings.usesCustomBangumiBaseUrl) '自定义镜像': settings.bangumiBaseUrl,
-      '官方源': '',
-      if (settings.bangumiFallbackBaseUrl.isNotEmpty)
+      if (!settings.usesCustomBangumiBaseUrl) '官方源': '',
+      if (!settings.usesCustomBangumiBaseUrl && settings.bangumiFallbackBaseUrl.isNotEmpty)
         '备用镜像': settings.bangumiFallbackBaseUrl,
     };
     final results = await Future.wait(
@@ -685,7 +685,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   key: const ValueKey<String>('network-connectivity-result'),
                   _connectivityResult!.ok
                       ? '连接成功 · 耗时 ${_connectivityResult!.elapsedMs} ms'
-                      : '连接失败，请检查网络或更换镜像'
+                      : '${_connectivityResult!.errorMessage ?? '连接失败，请检查网络或更换镜像'}'
                             '（${_connectivityResult!.elapsedMs} ms）',
                   style: TextStyle(
                     fontSize: 12,

@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/remote/auth/stream_media_lease.dart';
 import '../../media/remote/auth/stream_range_lease.dart';
 import '../../media/stream_catalog_cache.dart';
+import '../../quality/network_settings.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
@@ -471,6 +472,7 @@ String catalogWorkKey(StreamEpisodeProbeInput input) {
     jsonEncode([
       input.episode.resolvedSeriesId,
       input.work.seasonNumber,
+      VelaNetworkSettingsStore.instance.revision,
       p.isLoopbackTest,
       p.allowsInsecureHttp,
       p.allowTunFakeIp,

@@ -299,21 +299,19 @@ abstract class WorkControlsState extends WorkSelectionState {
   }
 
   Widget buildFailureCard(VelaVisualTokens tokens, WorkDetailViewModel model) {
+    final temporary = model.allChapters.any((c) => c.chapterKey.startsWith('provisional:'));
+    final color = temporary ? tokens.accentColor : kControlCenterDanger;
     return Container(
       key: const ValueKey<String>('work-detail-failure'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: kControlCenterDanger.withValues(alpha: 0.10),
+        color: color.withValues(alpha: 0.10),
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: kControlCenterDanger.withValues(alpha: 0.38)),
+        border: Border.all(color: color.withValues(alpha: 0.38)),
       ),
       child: Row(
         children: <Widget>[
-          const Icon(
-            Icons.error_outline_rounded,
-            size: 16,
-            color: kControlCenterDanger,
-          ),
+          Icon(temporary ? Icons.info_outline_rounded : Icons.error_outline_rounded, size: 16, color: color),
           const SizedBox(width: 8),
           Expanded(
             child: Text(

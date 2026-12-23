@@ -4,6 +4,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../storage/sqlite_library_repository.dart';
 import 'multi_source_playback_coordinator.dart';
+import 'stream_discovery/session_models.dart';
 
 /// Bridges coordinator stream callbacks to the existing SQLite stream
 /// repository without caching a second store or fabricating evidence.
@@ -22,6 +23,27 @@ final class StreamPartitionBinding {
   ) =>
       null;
 
+  // Scope compatibility to this verified handoff. Do not register global aliases
+  // or migrate progress before playback verifies the real partition.
+  static final _provisional = Expando<LogicalEpisodeKey>();
+
+  static void attachProvisional(StreamIdentity identity, {required int? season, required int number}) {
+    final episode = identity.episode;
+    final work = episode.resolvedSeriesId;
+    final subject = streamWorkSubjectId(work);
+    if (subject == null ||
+        identity.isolated ||
+        identity.assetRevision == null ||
+        identity.bindingRevision == null ||
+        identity.timeline?.trusted == true ||
+        identity.part != null ||
+        !episode.episodeKey.startsWith('$work:ep:') ||
+        !RegExp(r'^bangumi:[1-9]\d*:ep:[1-9]\d*$').hasMatch(episode.episodeKey)) {
+      return;
+    }
+    _provisional[identity] = LogicalEpisodeKey(work, provisionalEpisodeKey(work, season, number));
+  }
+
   Future<StreamPartitionProgress?> readStreamPartition(
     StreamIdentity identity,
   ) async {
@@ -29,7 +51,19 @@ final class StreamPartitionBinding {
     final repo = await _resolveRepository();
     if (repo == null) return null;
     try {
-      final progress = await repo.readStreamProgress(identity);
+      var progress = await repo.readStreamProgress(identity);
+      final previous = _provisional[identity];
+      if (progress == null && previous != null) {
+        final compatible = StreamIdentity(
+          episode: previous,
+          sourceKey: identity.sourceKey,
+          assetRevision: identity.assetRevision,
+          bindingRevision: identity.bindingRevision,
+          part: identity.part,
+          timeline: identity.timeline,
+        );
+        progress = await repo.readStreamProgress(compatible);
+      }
       if (progress == null) return null;
       return StreamPartitionProgress(
         positionMs: progress.positionMs,

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../quality/network_settings.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_episode_match.dart';
 import '../../media/stream_rule_adapter.dart';
@@ -171,6 +172,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   @override
   void initState() {
     super.initState();
+    _network.listenable.addListener(_routeChanged);
     _preferredRuleId = widget.preferredRuleId;
     _searchController = TextEditingController(text: _original);
     _activeKeywords = _defaultKeywords;
@@ -191,6 +193,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   @override
   void dispose() {
+    _network.listenable.removeListener(_routeChanged);
     _cancelAllInFlight();
     _searchController.dispose();
     super.dispose();
@@ -238,6 +241,68 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     if (_usingManualQuery) return;
     widget.onResultsUpdated?.call(
       Map<String, StreamSourceProbeUpdate>.unmodifiable(_results),
+    );
+  }
+
+  final _network = VelaNetworkSettingsStore.instance;
+  late VelaNetworkSettings _route = _network.value;
+  void _routeChanged() {
+    final next = _network.value;
+    if (_route.streamRuleProxyMode == next.streamRuleProxyMode &&
+        _route.proxyMode == next.proxyMode &&
+        _route.customProxyUrl == next.customProxyUrl &&
+        widget.rules.every((r) => _route.routeForRule(r.document.id) == next.routeForRule(r.document.id))) {
+      return;
+    }
+    _route = next;
+    widget.onResultsUpdated?.call(const {});
+    _startProbeAll();
+  }
+
+  bool _saveFailed = false;
+  Widget _routeBar() {
+    final direct = _route.streamRuleProxyMode == StreamRuleProxyMode.direct;
+    final global = switch (_route.proxyMode) {
+      VelaProxyMode.system => '系统代理',
+      VelaProxyMode.direct => '全局直连',
+      VelaProxyMode.custom => '自定义代理',
+    };
+    final override = widget.rules.any(
+      (r) => _route.routeForRule(r.document.id) != StreamSourceNetworkRoute.followGlobal,
+    );
+    final label = direct ? '强制直连' : '跟随代理（$global）';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '${_saveFailed ? '保存失败 · ' : ''}在线规则网络路线 · $label${override ? ' · 部分规则独立设置' : ''}',
+              style: controlCenterSecondaryText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('probe-route-toggle'),
+            onPressed: () async {
+              try {
+                await _network.update(
+                  _network.value.copyWith(
+                    streamRuleProxyMode: direct
+                        ? StreamRuleProxyMode.followGlobal
+                        : StreamRuleProxyMode.direct,
+                  ),
+                );
+                if (mounted && _saveFailed) setState(() => _saveFailed = false);
+              } catch (_) {
+                if (mounted) setState(() => _saveFailed = true);
+              }
+            },
+            child: Text(direct ? '跟随代理' : '强制直连'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -415,7 +480,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final viewport = MediaQuery.sizeOf(context);
-    final maxHeight = (viewport.height * 0.75).clamp(320.0, 680.0);
+    final maxHeight = (viewport.height * 0.85).clamp(320.0, 680.0);
     final sorted = _sortedUpdates();
     final totalSources = widget.rules.length;
     final doneSources = sorted.where((item) => item.isDone).length;
@@ -458,6 +523,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _buildHeader(tokens, subtitle, isProbing),
+              _routeBar(),
               _buildSearchBar(tokens),
               if (isProbing)
                 LinearProgressIndicator(

@@ -89,13 +89,16 @@ Future<StreamSeasonRelations?> loadStreamSeasonRelations(
   if (subjectId <= 0) return null;
   http.Client? owned;
   try {
-    final connection = transport ??
-        (owned = await HttpBangumiSearchClient.createProxiedClient());
-    final request = http.AbortableRequest(
-      'GET',
-      Uri.parse('${client.baseUrl}/v0/subjects/$subjectId/subjects'),
-      abortTrigger: abortTrigger,
-    )..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
+    final connection = transport ?? (owned = await HttpBangumiSearchClient.createProxiedClient());
+    final request =
+        http.AbortableRequest(
+            'GET',
+            Uri.parse('${client.baseUrl}/v0/subjects/$subjectId/subjects'),
+            abortTrigger: abortTrigger,
+          )
+          ..followRedirects = false
+          ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
+    if (!client.allowsUri(request.url)) return null;
     final response = await connection.send(request)
         .then(http.Response.fromStream)
         .timeout(client.timeout);
@@ -375,7 +378,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
         diskCache?.rememberSubjects(day.items);
       }
     }
-    if (!primary.offline || cancelled) return primary;
+    if (!client.officialDefault || !primary.offline || cancelled) return primary;
     final calendar = request.section == StreamDiscoverySection.calendar;
     if (cancelled ||
         request.page != 0 ||
@@ -405,6 +408,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
       status: StreamDiscoveryPageStatus.complete,
       offline: true,
       stale: schedule.usingStale,
+      message: primary.message,
       items: calendar ? const [] : rows.map((r) => r.subject).toList(),
       calendarDays: [
         if (calendar)
@@ -424,6 +428,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
 
 bool _unavailable<T>(BangumiDiscoveryRefresh<T> refresh) =>
     refresh.issue == BangumiFetchIssue.invalidPayload ||
+    refresh.issue == BangumiFetchIssue.timeout ||
     refresh.issue == BangumiFetchIssue.offline ||
     (refresh.httpStatus ?? 0) >= 500;
 
@@ -467,7 +472,7 @@ StreamDiscoveryPageResult _mapSubjectRefresh(
     hasMore: page != null && _pageHasMore(page),
     stale: items.isNotEmpty || refresh.stale,
     offline: _unavailable(refresh),
-    message: _discoveryFailureMessage(issue, hasCached: hasCached),
+    message: _discoveryFailureMessage(issue, status: refresh.httpStatus, hasCached: hasCached),
   );
 }
 
@@ -504,7 +509,7 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
     offline: _unavailable(refresh),
     message: complete
         ? null
-        : _discoveryFailureMessage(issue, hasCached: cached != null),
+        : _discoveryFailureMessage(issue, status: refresh.httpStatus, hasCached: cached != null),
   );
 }
 
@@ -521,18 +526,19 @@ String _calendarDayLabel(BangumiCalendarDay day) {
   return '星期${day.weekdayId}';
 }
 
-String _discoveryFailureMessage(
-  BangumiFetchIssue? issue, {
-  required bool hasCached,
-}) =>
+String _discoveryFailureMessage(BangumiFetchIssue? issue, {int? status, required bool hasCached}) =>
     switch (issue) {
+      BangumiFetchIssue.httpError when status == 429 =>
+        hasCached ? 'Bangumi 请求频率受限，正在显示本地缓存' : 'Bangumi 请求频率受限，请稍后重试',
+      BangumiFetchIssue.httpError when status != null && status >= 500 =>
+        hasCached ? 'Bangumi 服务暂时不可用，正在显示本地缓存' : 'Bangumi 服务暂时不可用（HTTP $status）',
+      BangumiFetchIssue.httpError when status != null =>
+        hasCached ? 'Bangumi 请求失败，正在显示本地缓存' : 'Bangumi 请求失败（HTTP $status）',
       BangumiFetchIssue.cancelled => '已取消加载',
-      BangumiFetchIssue.offline =>
-        hasCached ? '当前离线，展示本地缓存（可重试）' : '网络不可用，请检查连接',
-      BangumiFetchIssue.httpError =>
-        hasCached ? '当前离线，展示本地缓存（可重试）' : '服务暂时不可用，请稍后重试',
-      BangumiFetchIssue.invalidPayload =>
-        hasCached ? '当前离线，展示本地缓存（可重试）' : '返回数据格式异常',
+      BangumiFetchIssue.timeout => hasCached ? 'Bangumi 服务响应超时，正在显示本地缓存' : 'Bangumi 服务响应超时，请稍后重试',
+      BangumiFetchIssue.offline => hasCached ? '当前离线，展示本地缓存（可重试）' : '网络不可用，请检查连接',
+      BangumiFetchIssue.httpError => hasCached ? 'Bangumi 请求失败，正在显示本地缓存' : '服务暂时不可用，请稍后重试',
+      BangumiFetchIssue.invalidPayload => hasCached ? 'Bangumi 返回数据异常，正在显示本地缓存' : '返回数据格式异常',
       BangumiFetchIssue.invalidArgument => '请求参数无效',
       _ => hasCached ? '当前离线，展示本地缓存（可重试）' : '加载失败，请重试',
     };
@@ -591,6 +597,9 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   BangumiSubjectDetail? subjectDetail,
   StreamSeasonRelations? relations,
   StreamEpisodeCatalog? previousCatalog,
+  bool previewOnly = false,
+  BangumiEpisodeCatalog? previewCatalog,
+  Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>>? pendingCatalog,
   StreamWorkLocalChaptersLoader? localChaptersLoader,
   StreamWorkSourcesLoader? sourcesLoader,
   List<WorkPlaySourceViewData> sharedSources = const [],
@@ -598,14 +607,17 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
 }) async {
   final seasonKey = streamWorkSeasonKey(subject.id);
   BangumiDiscoveryRefresh<BangumiEpisodeCatalog>? refresh;
-  if (subject.id > 0) {
+  if (!previewOnly && subject.id > 0) {
     try {
-      refresh = await store.refreshEpisodeCatalog(
-        subject.id,
-        pageSize: episodePageSize,
-        maxPages: maxEpisodePages,
-        abortTrigger: abortTrigger,
-      );
+      refresh =
+          await (pendingCatalog ??
+              store.refreshEpisodeCatalog(
+                subject.id,
+                knownCount: subjectDetail?.subjectId == subject.id ? subjectDetail?.eps : null,
+                pageSize: episodePageSize,
+                maxPages: maxEpisodePages,
+                abortTrigger: abortTrigger,
+              ));
     } catch (_) {
       // Keep local chapters and title-based source search available offline.
     }
@@ -613,7 +625,11 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   final cancelled = refresh?.issue == BangumiFetchIssue.cancelled;
   final cachedCatalog = refresh?.snapshot?.value;
   final attemptedCatalog = refresh?.attemptedValue;
-  final catalog = refresh?.status == BangumiFetchStatus.complete
+  final catalog = previewOnly
+      ? previewCatalog
+      : refresh?.preservedPrevious == true
+      ? cachedCatalog
+      : refresh?.status == BangumiFetchStatus.complete
       ? (attemptedCatalog ?? cachedCatalog)
       : (cachedCatalog ?? attemptedCatalog);
   final detail = subjectDetail?.subjectId == subject.id ? subjectDetail : null;
@@ -648,9 +664,10 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   } else if (refresh?.status == BangumiFetchStatus.failed) {
     failure = _detailFailureMessage(
       refresh!.issue,
+      status: refresh.httpStatus,
       hasCached: cachedCatalog != null,
     );
-  } else if (catalog == null && subject.id > 0) {
+  } else if (!previewOnly && catalog == null && subject.id > 0) {
     failure = '章节加载失败，请重试';
   }
 
@@ -714,6 +731,39 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     chapters.add(chapter);
   }
   final resolvedWorkId = _workIdFor(subject, workId);
+  final count = detail?.eps ?? 0;
+  final titles = [subject.name, subject.nameCn, ?detail?.name, ?detail?.nameCn, ?detail?.platform];
+  final seasons = titles.expand(extractExplicitStreamSeasonNumbers).toSet();
+  final special = RegExp(r'剧场版|劇場版|电影|映画|特典|合集|\b(?:ova|oad|sp|movie|pv|special)\b', caseSensitive: false);
+  if (!cancelled &&
+      subject.id > 0 &&
+      !isMovie &&
+      detail?.isMovie != true &&
+      count > 0 &&
+      count <= 2000 &&
+      seasons.length <= 1 &&
+      !titles.any(special.hasMatch) &&
+      (episodes.isEmpty || !alignment.catalogComplete) &&
+      !chapters.any((c) => c.kind == WorkChapterKind.main && (c.episodeNumber ?? 0) > count)) {
+    final known = chapters.where((c) => c.kind == WorkChapterKind.main).map((c) => c.episodeNumber).toSet();
+    for (var n = 1; n <= count; n++) {
+      if (known.contains(n)) continue;
+      chapters.add(
+        WorkChapterViewData(
+          chapterKey: provisionalEpisodeKey(resolvedWorkId, seasonNumber, n),
+          title: '第 ${n.toString().padLeft(2, '0')} 集',
+          episodeNumber: n,
+          seasonNumber: seasonNumber,
+          year: year,
+          originalTitle: original,
+          sources: rules,
+        ),
+      );
+    }
+    if (chapters.any((c) => c.chapterKey.startsWith('provisional:'))) {
+      failure = '${failure == null ? '' : '$failure · '}暂按集数显示，可从播放来源选集';
+    }
+  }
   var appliedChapters = List<WorkChapterViewData>.unmodifiable(chapters);
   var appliedResume = resume;
   if (!cancelled && resumeLoader != null) {
@@ -807,18 +857,19 @@ int? _strictEpisodeNumber(num rawSort) {
   return rawSort.toInt();
 }
 
-String _detailFailureMessage(
-  BangumiFetchIssue? issue, {
-  required bool hasCached,
-}) =>
+String _detailFailureMessage(BangumiFetchIssue? issue, {int? status, required bool hasCached}) =>
     switch (issue) {
+      BangumiFetchIssue.httpError when status == 429 =>
+        hasCached ? 'Bangumi 请求频率受限，正在显示本地缓存' : 'Bangumi 请求频率受限，请稍后重试',
+      BangumiFetchIssue.httpError when status != null && status >= 500 =>
+        hasCached ? 'Bangumi 服务暂时不可用，正在显示本地缓存' : 'Bangumi 服务暂时不可用（HTTP $status）',
+      BangumiFetchIssue.httpError when status != null =>
+        hasCached ? 'Bangumi 请求失败，正在显示本地缓存' : 'Bangumi 请求失败（HTTP $status）',
       BangumiFetchIssue.cancelled => '已取消加载',
-      BangumiFetchIssue.offline =>
-        hasCached ? '网络不可用，显示已缓存章节' : '网络不可用，请检查连接',
-      BangumiFetchIssue.httpError =>
-        hasCached ? '服务响应异常，显示已缓存章节' : '服务暂时不可用，请稍后重试',
-      BangumiFetchIssue.invalidPayload =>
-        hasCached ? '章节数据异常，显示已缓存章节' : '返回章节数据异常',
+      BangumiFetchIssue.timeout => hasCached ? 'Bangumi 服务响应超时，正在显示本地缓存' : 'Bangumi 服务响应超时，请稍后重试',
+      BangumiFetchIssue.offline => hasCached ? '网络不可用，显示已缓存章节' : '网络不可用，请检查连接',
+      BangumiFetchIssue.httpError => hasCached ? '服务响应异常，显示已缓存章节' : '服务暂时不可用，请稍后重试',
+      BangumiFetchIssue.invalidPayload => hasCached ? '章节数据异常，显示已缓存章节' : '返回章节数据异常',
       BangumiFetchIssue.invalidArgument => '请求参数无效',
       _ => hasCached ? '章节加载失败，显示已缓存章节' : '章节加载失败，请重试',
     };

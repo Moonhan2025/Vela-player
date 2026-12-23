@@ -81,6 +81,9 @@ void main() {
             if (r.method == 'POST') {
               return http.Response('{"data":[],"total":0}', 200);
             }
+            if (r.url.path == '/v0/episodes') {
+              return http.Response('{"total":1,"data":[{"id":1,"subject_id":12,"type":0,"sort":1,"name":"Show"}]}', 200);
+            }
             if (r.url.host == 'lain.bgm.tv') {
               return http.Response.bytes(
                 [1],
@@ -99,6 +102,7 @@ void main() {
           calls,
           unorderedEquals([
             'GET /calendar',
+            'GET /v0/episodes',
             'POST /v0/search/subjects',
             'GET /a.jpg',
           ]),
@@ -243,7 +247,7 @@ void main() {
       expect(probe.ok, isFalse);
       expect(probe.errorMessage, isNot(contains('sensitive')));
       expect(hosts.last, 'api.bgm.tv');
-      expect(hosts.skip(2), ['api.bgm.tv', 'api.bgm.tv']);
+      expect(hosts.skip(2), ['api.bgm.tv', 'api.bgm.tv', 'api.bgm.tv']);
     });
     for (final mode in [
       'timeout',

@@ -6,7 +6,9 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_directory_discovery.dart';
-import '../../../app/stream_play/probe_coordinator.dart' show catalogRuleRevision;
+import '../../../app/stream_play/probe_coordinator.dart'
+    show catalogRuleRevision, discoverCatalog, catalogFor;
+import '../../../quality/network_settings.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../vela_shell_page.dart';
 import '../../../media/stream_episode_match.dart';
@@ -55,7 +57,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     WorkSourceProbePlaySelection choice,
   ) {
     fallbackSelection = choice;
-    _confirmed.remove('stream:${Uri.encodeComponent(subject.name)}');
+    _confirmed.removeWhere((id, _) => id.startsWith('stream:'));
   }
 
   List<String> seriesQueries = const [];
@@ -84,12 +86,26 @@ abstract class StreamPlaybackState extends StreamSessionState {
   final _probeContext = <String, (String, DateTime)>{};
   final _lastRoad = <(String, String), int>{};
 
+  StreamRequestCancellation? _directRead;
+  @override
+  void dispose() {
+    cancelDirectRead();
+    super.dispose();
+  }
+
+  void cancelDirectRead() {
+    _directRead?.cancel();
+    _directRead = null;
+    _playAttempt++;
+  }
+
   Future<List<StreamRuleChapterRoad>> _roads(
     CompiledStreamRule rule,
     LogicalEpisodeKey key,
     StreamEpisodeQuery query,
-    WorkSourceProbePlaySelection? choice,
-  ) async {
+    WorkSourceProbePlaySelection? choice, [
+    StreamRequestCancellation? cancellation,
+  ]) async {
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
     var roads = <StreamRuleChapterRoad>[];
     final input = StreamEpisodeProbeInput(
@@ -108,77 +124,114 @@ abstract class StreamPlaybackState extends StreamSessionState {
       httpRequestTimeout: pool.requestTimeout,
       onRoads: (_, list) => roads = list,
     );
-    final source = StreamProbeSource(input, rule);
-    final cancel = StreamRequestCancellation();
+    final cancel = cancellation ?? StreamRequestCancellation();
+    final settings = VelaNetworkSettingsStore.instance;
+    settings.listenable.addListener(cancel.cancel);
+    workAbort?.future.then((_) => cancel.cancel());
     final timer = Timer(pool.requestTimeout * 2, cancel.cancel);
     try {
-      final result = await StreamEpisodeProbe(
-        input,
-        null,
-      ).runProbe(source, cancel);
-      return result.match?.chapterRoads ?? roads;
+      final result = await discoverCatalog(StreamEpisodeProbe(input, null), rule, cancel, catalogFor(input));
+      return cancel.isCancelled ? [] : result.match?.chapterRoads ?? roads;
     } catch (_) {
       return [];
     } finally {
       timer.cancel();
-      source.session.closeOwnedOnce();
+      settings.listenable.removeListener(cancel.cancel);
     }
   }
 
   Future<List<WorkChapterViewData>> buildFallbackChapters(
     BangumiSubjectCandidate subject,
     WorkSourceProbePlaySelection choice,
-    List<CompiledStreamRule> rules,
-    List<WorkPlaySourceViewData> sources,
-  ) async {
+    List<CompiledStreamRule> rules, {
+    StreamRequestCancellation? cancellation,
+    bool movie = false,
+    int? target,
+  }) async {
     final rule = rules.where((r) => r.document.id == choice.ruleId).firstOrNull;
     if (rule == null) return [];
-    final id = 'stream:${Uri.encodeComponent(subject.name)}';
+    final season = streamSubjectSeason(subject, activeSubjectDetail);
+    final id = subject.id > 0 ? 'bangumi:${subject.id}' : streamRuleWorkId(rule, choice.item, season);
+    final selectedSeason = streamNamedSeason([choice.item.name]);
+    if (selectedSeason != null && season != null && selectedSeason != season) return [];
+    final aliases = [subject.name, subject.nameCn, choice.item.name];
+    final single = movie || MediaTitleSanitizer.hasMovieHint(subject.name);
     final query = StreamEpisodeQuery(
-      aliases: [subject.name],
-      episodeNumber: 1,
-      seasonNumber: extractExplicitStreamSeasonNumbers(subject.name)
-          .firstOrNull,
+      aliases: aliases,
+      episodeNumber: single ? null : target ?? 1,
+      seasonNumber: season,
+      kind: single ? StreamEpisodeKind.movie : StreamEpisodeKind.episode,
+      singleFeature: single,
     );
     final roads = await _roads(
       rule,
-      LogicalEpisodeKey(id, 'ep1'),
+      LogicalEpisodeKey(id, provisionalEpisodeKey(id, season, target ?? 1)),
       query,
       choice,
+      cancellation,
     );
-    final episodes = roads.expand((road) => road.episodes);
-    final chapters = <WorkChapterViewData>[];
-    final seen = <int>{};
-    for (final entry in episodes) {
-      final number =
-          MediaTitleSanitizer.parseFilename(entry.name).episodeNumber ??
-          int.tryParse(entry.name.trim());
-      if (number == null || number <= 0 || !seen.add(number)) continue;
-      chapters.add(
-        WorkChapterViewData(
-          chapterKey: 'ep$number',
-          title: entry.name,
-          episodeNumber: number,
-          sources: sources,
-        ),
-      );
+    if (cancellation?.isCancelled == true) return [];
+    final matches = matchStreamChapterRoads(
+      work: query,
+      confirmedSeasonNumber: selectedSeason,
+      roads: [
+        for (final road in roads)
+          StreamChapterRoad(
+            roadIndex: road.index,
+            roadNumber: road.number,
+            roadName: road.name,
+            chapterNames: [for (final chapter in road.episodes) chapter.name],
+          ),
+      ],
+    );
+    final byNumber = <int, List<WorkPlayRouteViewData>>{};
+    for (final road in matches) {
+      if (road.numberingConflict) continue;
+      final numbers = <int, int>{};
+      for (final match in road.matches) {
+        final number = single ? 1 : match.parsedEpisodeNumber;
+        if (number == null ||
+            number <= 0 ||
+            match.parsedSegmentPart != StreamSegmentPart.none ||
+            match.parsedSegmentNumber != null ||
+            (!single && match.parsedKind != null) ||
+            (match.tier != StreamMatchTier.exactAllowed &&
+                (single || match.reason != StreamMatchReason.episodeNumberMismatch)) ||
+            RegExp(
+              r'\d+\.\d+|预告|特典|合集|特别篇|特別篇|\b(?:ova|oad|pv|sp)\s*\d*',
+              caseSensitive: false,
+            ).hasMatch(match.rawName)) {
+          continue;
+        }
+        numbers[number] = (numbers[number] ?? 0) + 1;
+      }
+      for (final entry in numbers.entries) {
+        if (entry.value != 1) continue;
+        (byNumber[entry.key] ??= []).add(
+          WorkPlayRouteViewData(routeId: 'stream-index:${road.roadIndex}', label: '线路 ${road.roadNumber}'),
+        );
+      }
     }
-    if (chapters.isEmpty && roads.any((road) => road.episodes.length == 1)) {
-      final only = roads
-          .firstWhere((road) => road.episodes.length == 1)
-          .episodes
-          .single;
-      chapters.add(
+    final ordered = byNumber.keys.toList()..sort();
+    return [
+      for (final n in ordered)
         WorkChapterViewData(
-          chapterKey: 'ep1',
-          title: only.name,
-          episodeNumber: 1,
-          sources: sources,
+          chapterKey: provisionalEpisodeKey(id, season, n),
+          title: single ? '正片' : '第 ${n.toString().padLeft(2, '0')} 集',
+          episodeNumber: single ? null : n,
+          seasonNumber: season,
+          year: streamSubjectYear(activeSubjectDetail),
+          originalTitle: subject.name,
+          sources: [
+            WorkPlaySourceViewData(
+              sourceId: encodeStreamRuleSourceId(choice.ruleId, rule.document.version),
+              displayName: choice.ruleName,
+              isLocal: false,
+              routes: byNumber[n]!,
+            ),
+          ],
         ),
-      );
-    }
-    return chapters
-      ..sort((a, b) => a.episodeNumber!.compareTo(b.episodeNumber!));
+    ];
   }
 
   Future<List<WorkPlayRouteViewData>> loadRoads(
@@ -255,8 +308,10 @@ abstract class StreamPlaybackState extends StreamSessionState {
 
   ({int generation, VoidCallback open})? failedVerification;
   int _playAttempt = 0;
+  int get playAttempt => _playAttempt;
 
   Future<void> handleWorkPlay(WorkPlayRequest request) async {
+    cancelDirectRead();
     await _playWork(request);
   }
 
@@ -269,8 +324,13 @@ abstract class StreamPlaybackState extends StreamSessionState {
       return null;
     }
     final attempt = ++_playAttempt;
+    final revision = VelaNetworkSettingsStore.instance.revision;
     if (failedVerification != null) setState(() => failedVerification = null);
-    bool current() => mounted && attempt == _playAttempt && request.generation == workGeneration;
+    bool current() =>
+        mounted &&
+        attempt == _playAttempt &&
+        request.generation == workGeneration &&
+        revision == VelaNetworkSettingsStore.instance.revision;
     final autoContinue =
         request.reason == WorkPlayReason.autoContinueAfterImport;
     if (autoContinue && verifiedRuleId == null) {
@@ -338,6 +398,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final snapshot = StreamRuleBindingSnapshot.parseSnapshot(
       await readRuleSnapshotString(),
     );
+    if (!current()) return null;
     final playable = stableRules(snapshot);
     if (playable.isEmpty) {
       if (mounted) {
@@ -368,7 +429,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       if (mounted) setState(() => notice = '请选择播放来源');
       return null;
     }
-    if (!mounted || workGeneration != request.generation) return null;
+    if (!current()) return null;
     final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
     final choice =
         remembered != null &&
@@ -395,7 +456,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     final explicitStartMs = switch (request.reason) {
       WorkPlayReason.startFromBeginning => 0,
-      WorkPlayReason.continueWatching => request.startPositionMs,
+      WorkPlayReason.continueWatching => request.startPositionMs > 0 ? request.startPositionMs : null,
       WorkPlayReason.explicitNearby =>
         request.startPositionMs > 0 ? request.startPositionMs : null,
       WorkPlayReason.chapterTap =>
@@ -583,12 +644,14 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     if (model.generation != workGeneration) return;
     final keywords = _probeKeywordsForWork(subject, model);
-    final key = selectedWorkChapterKey ?? model.selectedChapterKey;
+    final selected = selectedWorkChapterKey;
+    final key = selected ?? model.selectedChapterKey;
     final chapters = _buildPlayChapters(subject, model);
     final target =
         (chapters.where((e) => e.episode.episodeKey == key).firstOrNull ?? chapters.firstOrNull)
             ?.query;
-    final stamp = [
+    String stamp() => [
+      VelaNetworkSettingsStore.instance.revision,
       ...keywords,
       target?.year,
       target?.kind,
@@ -598,7 +661,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final cached = _probeContext[model.workId];
     final valid =
         cached != null &&
-        cached.$1 == stamp &&
+        cached.$1 == stamp() &&
         (widget.clock ?? DateTime.now)().difference(cached.$2) < const Duration(minutes: 5);
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
     await showDialog<void>(
@@ -614,7 +677,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         preferredRuleId: workPreferredRuleIds[model.workId],
         onResultsUpdated: (results) {
           if (!mounted || model.generation != workGeneration) return;
-          _probeContext[model.workId] = (stamp, (widget.clock ?? DateTime.now)());
+          _probeContext[model.workId] = (stamp(), (widget.clock ?? DateTime.now)());
           workProbeCache[model.workId] = results;
         },
         onSetPreferredRule: (ruleId, ruleName) async {
@@ -626,6 +689,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
               subject: subject,
               model: model,
               playable: playable,
+              requestedKey: selected,
               selection: selection,
             ),
           );
@@ -667,25 +731,111 @@ abstract class StreamPlaybackState extends StreamSessionState {
     required BangumiSubjectCandidate subject,
     required WorkDetailViewModel model,
     required List<CompiledStreamRule> playable,
+    required String? requestedKey,
     required WorkSourceProbePlaySelection selection,
   }) async {
-    if (!mounted || workGeneration != model.generation || subject.id != activeSubject?.id) {
+    if (!mounted ||
+        pane != StreamPane.work ||
+        workGeneration != model.generation ||
+        subject.id != activeSubject?.id) {
       return null;
     }
-    final key =
-        selectedWorkChapterKey ??
-        model.selectedChapterKey ??
-        model.allChapters.firstOrNull?.chapterKey;
-    if (key == null) {
-      setState(() => notice = '该作品暂无可播放章节');
-      return null;
+    cancelDirectRead();
+    final attempt = _playAttempt;
+    final settings = VelaNetworkSettingsStore.instance;
+    final revision = settings.revision;
+    final rule = playable.where((r) => r.document.id == selection.ruleId).singleOrNull;
+    if (rule == null) return null;
+    var active = workModel ?? model;
+    // The sheet can outlive a provisional -> real catalogue replacement.
+    // Resolve the row the user saw before considering the new default.
+    final current = active.chapterByKey(requestedKey) ??
+        model.chapterByKey(requestedKey) ??
+        active.chapterByKey(active.selectedChapterKey);
+    var key = current?.chapterKey;
+    String? routeId;
+    if (current == null || !current.catalogComplete || key!.startsWith('local:') ||
+        active.chapterByKey(key) == null) {
+      final target = current?.kind == WorkChapterKind.main ? current?.episodeNumber : null;
+      final explicitTarget = requestedKey != null && requestedKey == key;
+      if (current != null && current.kind != WorkChapterKind.main) {
+        setState(() => notice = '请先选择可确认的正片章节');
+        return null;
+      }
+      final cancel = _directRead = StreamRequestCancellation();
+      bool valid() =>
+          mounted &&
+          attempt == _playAttempt &&
+          !cancel.isCancelled &&
+          settings.revision == revision &&
+          workGeneration == model.generation &&
+          pane == StreamPane.work;
+      try {
+        final rows = await buildFallbackChapters(
+          subject,
+          selection,
+          [rule],
+          cancellation: cancel,
+          movie: active.isMovie || activeSubjectDetail?.isMovie == true,
+          target: target,
+        );
+        if (!valid()) return null;
+        final latest = playableRulesFromSnapshot(
+          StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+        );
+        if (!valid() || !latest.any((r) => catalogRuleRevision(r) == catalogRuleRevision(rule))) return null;
+        final selected = rows.where((c) => c.episodeNumber == target).singleOrNull;
+        final row = selected ?? (explicitTarget && target != null ? null : rows.firstOrNull);
+        if (row == null) {
+          setState(
+            () =>
+                notice = target == null ? '该来源没有可确认的正片线路' : '该来源暂未提供第 ${target.toString().padLeft(2, '0')} 集',
+          );
+          return null;
+        }
+        final real = workModel?.allChapters
+            .where(
+              (c) =>
+                  c.catalogComplete &&
+                  c.kind == WorkChapterKind.main &&
+                  c.episodeNumber == row.episodeNumber &&
+                  (c.seasonNumber == row.seasonNumber ||
+                      (row.seasonNumber == null && c.seasonNumber == 1 &&
+                          streamSubjectSeason(subject, activeSubjectDetail) == null)),
+            )
+            .singleOrNull;
+        key = real?.chapterKey ?? row.chapterKey;
+        routeId = row.sources.single.routes.first.routeId;
+        final id = subject.id > 0 ? active.workId : streamRuleWorkId(rule, selection.item, row.seasonNumber);
+        final season = WorkSeasonViewData(
+          seasonKey: streamWorkSeasonKey(subject.id),
+          label: '播放来源',
+          chapters: rows,
+        );
+        active = copyWorkModel(
+          workModel ?? active,
+          workId: id,
+          selectedChapterKey: key,
+          seasons: real != null ? null : [season],
+          isLoading: false,
+          clearLoadingStage: true,
+          failureMessage: real == null ? '正在使用播放来源提供的章节' : null,
+        );
+        setState(() {
+          workModel = active;
+          selectedWorkChapterKey = key;
+          if (subject.id <= 0) fallbackSelection = selection;
+        });
+      } finally {
+        if (identical(_directRead, cancel)) _directRead = null;
+      }
     }
-    final rule = playable.firstWhere((r) => r.document.id == selection.ruleId);
-    _confirmed[model.workId] = selection;
+    _confirmed[active.workId] = selection;
     return _playWork(
       WorkPlayRequest(
-        workId: model.workId,
-        seasonKey: model.seasonKeyOfChapter(key),
+        workId: active.workId,
+        seasonKey: active.seasonKeyOfChapter(key),
+        routeId: routeId,
         chapterKey: key,
         generation: model.generation,
         startPositionMs: 0,

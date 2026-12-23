@@ -171,6 +171,7 @@ class BangumiPosterCatalog {
       ..followRedirects = false
       ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
     Future<Uint8List?> read() async {
+      if (VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl) return null;
       final response = await client.send(request);
       if (events) SessionEvents.network(NetworkStage.alternate, response.statusCode);
       if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {

@@ -178,7 +178,9 @@ final class BangumiDiscoveryCache {
     final dates = <int, DateTime>{};
     try {
       await for (final file in directory.list(followLinks: false)) {
-        if (file is! File || !file.path.endsWith('.json')) continue;
+        if (file is! File || p.basename(file.path).startsWith('ep-v1-') || !file.path.endsWith('.json')) {
+          continue;
+        }
         final envelope = await _readFile(file);
         final payload = envelope?.payload;
         if (envelope == null || payload is! Map<Object?, Object?>) continue;
@@ -224,7 +226,166 @@ final class BangumiDiscoveryCache {
     }
   }
 
+  static final _generations = <String, int>{};
+  int get generation => _generations[directory.absolute.path] ?? 0;
+  static Future<void> _writes = Future.value();
+  static const _episodeLimit = 1024 * 1024;
+
+  File _episodeFile(int id, String policy) =>
+      File(p.join(directory.path, 'ep-v1-${deriveThumbnailCacheKey('$policy:$id')}.json'));
+
+  Future<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?> readEpisodes(int id, String policy) async {
+    final epoch = generation;
+    try {
+      final file = _episodeFile(id, policy);
+      if (!await file.exists() || await file.length() > _episodeLimit) return null;
+      final data = jsonDecode(await file.readAsString()) as Map;
+      if (epoch != generation ||
+          data['schema'] != 'episode-catalog-v1' ||
+          data['subjectId'] != id ||
+          data['sourcePolicyHash'] != policy) {
+        return null;
+      }
+      final at = DateTime.parse(data['cachedAt'] as String);
+      final age = _clock().difference(at);
+      if (at.toUtc().toIso8601String() != data['cachedAt'] ||
+          age.isNegative ||
+          age >= const Duration(days: 30)) {
+        return null;
+      }
+      final rows = data['episodes'] as List;
+      if (rows.isEmpty || data['total'] is! int || rows.length != data['total']) return null;
+      final seen = <int>{};
+      final entries = <BangumiEpisodeEntry>[];
+      for (final row in rows.cast<Map<Object?, Object?>>()) {
+        final external = row['id'] as int;
+        final sort = row['sort'] as num;
+        final type = row['type'] as int;
+        final date = row['date'] as String?;
+        final airDate = date == null ? null : DateTime.parse(date);
+        if (external <= 0 ||
+            !seen.add(external) ||
+            !sort.isFinite ||
+            sort < 0 ||
+            type < 0 ||
+            airDate?.toIso8601String() != date) {
+          return null;
+        }
+        entries.add(
+          BangumiEpisodeEntry(
+            externalId: external,
+            type: type,
+            rawSort: sort,
+            displayNumber: BangumiEpisodeEntry.formatDisplayNumber(type, sort),
+            title: row['title'] as String,
+            order: entries.length,
+            airDate: airDate,
+          ),
+        );
+      }
+      return BangumiDiscoveryCacheEntry(
+        cachedAt: at,
+        expiresAt: at.add(defaultTtl),
+        value: BangumiEpisodeCatalog(
+          subjectId: id,
+          episodes: List.unmodifiable(entries),
+          status: BangumiFetchStatus.complete,
+          issue: null,
+          expectedTotal: entries.length,
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writeEpisodes(
+    BangumiEpisodeCatalog catalog,
+    String policy,
+    DateTime at,
+    bool Function() current,
+  ) {
+    final epoch = generation;
+    final id = catalog.subjectId;
+    final rows = catalog.episodes;
+    if (id <= 0 ||
+        !catalog.isComplete ||
+        catalog.issue != null ||
+        rows.isEmpty ||
+        catalog.expectedTotal != rows.length ||
+        rows.any((r) => r.externalId <= 0 || r.type < 0 || r.rawSort < 0 || !r.rawSort.isFinite) ||
+        rows.map((r) => r.externalId).toSet().length != rows.length) {
+      return Future.value();
+    }
+    return _writes = _writes.then((_) async {
+      if (!current() || epoch != generation) return;
+      final file = _episodeFile(id, policy);
+      final temp = File('${file.path}.$pid.${_tempSeq++}.tmp');
+      try {
+        final bytes = utf8.encode(
+          jsonEncode({
+            'schema': 'episode-catalog-v1',
+            'sourcePolicyHash': policy,
+            'subjectId': id,
+            'cachedAt': at.toUtc().toIso8601String(),
+            'total': rows.length,
+            'episodes': [
+              for (final r in rows)
+                {
+                  'id': r.externalId,
+                  'type': r.type,
+                  'sort': r.rawSort,
+                  'title': r.title,
+                  'date': r.airDate?.toIso8601String(),
+                },
+            ],
+          }),
+        );
+        if (bytes.length > _episodeLimit) return;
+        await directory.create(recursive: true);
+        await temp.writeAsBytes(bytes, flush: true);
+        final files = <(File, FileStat)>[];
+        var size = bytes.length;
+        await for (final f in directory.list(followLinks: false)) {
+          if (f is! File ||
+              f.path == file.path ||
+              !p.basename(f.path).startsWith('ep-v1-') ||
+              !f.path.endsWith('.json')) {
+            continue;
+          }
+          final stat = await f.stat();
+          if (at.difference(stat.modified) >= const Duration(days: 30)) {
+            if (!current() || epoch != generation) return;
+            await f.delete();
+            continue;
+          }
+          size += stat.size;
+          files.add((f, stat));
+        }
+        files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified));
+        while (files.length >= 256 || size > 32 * _episodeLimit) {
+          if (!current() || epoch != generation) return;
+          final victim = files.removeLast();
+          await victim.$1.delete();
+          size -= victim.$2.size;
+        }
+        await temp.setLastModified(at);
+        if (current() && epoch == generation) temp.renameSync(file.path);
+      } on FileSystemException {
+        // Disk cache is optional.
+      } finally {
+        try {
+          if (await temp.exists()) await temp.delete();
+        } on FileSystemException {
+          /* best effort */
+        }
+      }
+    });
+  }
+
   Future<void> clear() async {
+    _generations[directory.absolute.path] = generation + 1;
+    await _writes;
     _memory.clear();
     _diskIndex = null;
     try {

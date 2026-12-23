@@ -5,6 +5,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../app/workspace_library_coordinator.dart';
 import '../../media/bangumi_search_client.dart';
+import '../../media/bangumi_discovery_cache.dart';
+import '../../quality/network_settings.dart';
 import 'stream_discovery_binding.dart';
 import 'work_detail_view.dart';
 
@@ -38,12 +40,19 @@ final class StreamLocalBinding {
   // must be read again at playback time.
   // The shell rebuilds the binding on playback return. Scope evidence to
   // the library lifetime, never to a process-wide Bangumi ID.
-  static final _byOwner = Expando<Map<int, StreamEpisodeCatalog>>();
-  final Map<int, StreamEpisodeCatalog> _catalogs;
+  static final _byOwner = Expando<Map<int, ((String, int), StreamEpisodeCatalog)>>();
+  final Map<int, ((String, int), StreamEpisodeCatalog)> _catalogs;
+  (String, int) get _scope => (
+    '${VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl}:'
+    '${VelaNetworkSettingsStore.instance.value.effectiveBangumiBaseUrl}',
+    BangumiDiscoveryCache.instance.generation,
+  );
 
   StreamEpisodeCatalog? cachedCatalog(int subjectId) {
-    final cached = _catalogs[subjectId];
-    return cached?.subject == null || cached?.subject?.id == subjectId ? cached : null;
+    final entry = _catalogs[subjectId];
+    if (entry == null || entry.$1 != _scope) return null;
+    final cached = entry.$2;
+    return cached.subject == null || cached.subject?.id == subjectId ? cached : null;
   }
 
   BangumiSubjectCandidate resolveSubject(
@@ -89,6 +98,7 @@ final class StreamLocalBinding {
         ? catalog
         : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject));
     if (incoming.subject != null && incoming.subject!.id != subject.id) return const [];
+    final scope = _scope;
     final context = _context(subject.id, incoming, subject);
     final projection = await _readProjection(
       subject.id,
@@ -98,7 +108,8 @@ final class StreamLocalBinding {
     );
     if (projection == null) return const [];
     // Recheck after the async snapshot in case a richer load won the race.
-    _catalogs[subject.id] = _context(subject.id, incoming, subject);
+    if (scope != _scope) return const [];
+    _catalogs[subject.id] = (scope, _context(subject.id, incoming, subject));
     return projection.chapters;
   }
 
@@ -129,14 +140,13 @@ final class StreamLocalBinding {
     StreamEpisodeCatalog? catalog,
     Future<void>? abortTrigger,
   }) async {
-    final context = catalog == null ? _catalogs[subjectId] : _context(subjectId, catalog);
+    final context = catalog == null ? cachedCatalog(subjectId) : _context(subjectId, catalog);
     if (context == null) return const {};
     final projection = await _readProjection(subjectId, context, abortTrigger);
     return projection?.targets ?? const {};
   }
 
-  int? targetSeason(int subjectId) =>
-      _catalogs[subjectId]?.alignment.targetSeasonNumber;
+  int? targetSeason(int subjectId) => cachedCatalog(subjectId)?.alignment.targetSeasonNumber;
 
   Future<StreamLocalPlaybackTarget?> resolvePlaybackTarget({
     required int subjectId,

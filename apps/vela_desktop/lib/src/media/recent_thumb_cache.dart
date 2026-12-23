@@ -12,6 +12,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../startup/session_events.dart';
+import '../quality/network_settings.dart';
 import 'bangumi_poster_catalog.dart';
 import '../quality/vela_http_client_factory.dart';
 import 'bangumi_search_client.dart';
@@ -282,6 +283,8 @@ class RecentThumbCache {
         final clock = Stopwatch()..start();
         for (var i = 0; i < routes.length; i++) {
           if (cancelled()) return false;
+          final settings = VelaNetworkSettingsStore.instance.value;
+          if (!settings.allowsBangumiUri(routes[i])) continue;
           final route = routes[i].toString();
           if (i > 0 && _failedCoverUrls.containsKey(route)) continue;
           final left = _coverTimeout - clock.elapsed;
@@ -292,7 +295,11 @@ class RecentThumbCache {
           _requests.add(abort);
           if (alternate) BangumiPosterCatalog.track(abort);
           final request = http.AbortableRequest('GET', routes[i], abortTrigger: abort.future)
-            ..followRedirects = !alternate && path == null && original.host != 'assets.anixplayer.net'
+            ..followRedirects =
+                !settings.usesCustomBangumiBaseUrl &&
+                !alternate &&
+                path == null &&
+                original.host != 'assets.anixplayer.net'
             ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
           try {
             final response = await _readCover(client, request).timeout(limit);

@@ -341,6 +341,41 @@ final class StreamResumeBinding {
         // Retain legacy progress when the database is unavailable.
       }
     }
+    // Project only unique main numbers. The resolved asset still has to pass
+    // StreamPartitionBinding's exact source and revision checks before seeking.
+    final id = streamWorkSubjectId(trimmedWorkId);
+    if (id != null && progressByEpisode.isNotEmpty) {
+      final counts = <(int?, int?), int>{};
+      for (final c in chapters.where((c) => c.kind == WorkChapterKind.main)) {
+        final key = (c.seasonNumber, c.episodeNumber);
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+      for (final c in chapters) {
+        final n = c.episodeNumber;
+        final key = (trimmedWorkId, c.chapterKey);
+        if (!c.catalogComplete ||
+            c.kind != WorkChapterKind.main ||
+            !c.chapterKey.startsWith('$trimmedWorkId:ep:') ||
+            n == null ||
+            n <= 0 ||
+            counts[(c.seasonNumber, n)] != 1 ||
+            (c.absoluteEpisodeNumber ?? n) != n ||
+            (c.seasonEpisodeNumber ?? n) != n ||
+            progressByEpisode.containsKey(key)) {
+          continue;
+        }
+        final provisional = provisionalEpisodeKey(trimmedWorkId, c.seasonNumber, n);
+        final prior = progressByEpisode[(trimmedWorkId, provisional)]
+            ?.where(
+              (r) =>
+                  r.continuable &&
+                  r.partKey == 'part:null' &&
+                  r.sourceEndpointId?.startsWith('stream-rule:') == true,
+            )
+            .singleOrNull;
+        if (prior != null) progressByEpisode[key] = [prior];
+      }
+    }
     final infos = <_ChapterProjectionInfo>[];
     for (var index = 0; index < chapters.length; index++) {
       final info = _projectChapter(

@@ -175,6 +175,7 @@ final class BangumiDataFallbackClient {
       diagnostic = '本地缓存可用';
       return rows;
     }
+    if (VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl) return rows;
     final update = _updates.putIfAbsent(
       key,
       () => _update(now, key.$1).whenComplete(() {
@@ -246,6 +247,7 @@ final class BangumiDataFallbackClient {
       'GET',
       Uri.parse('https://cdn.jsdelivr.net/npm/bangumi-data@0.3/dist/data.json'),
     )..followRedirects = false;
+    if (VelaNetworkSettingsStore.instance.value.usesCustomBangumiBaseUrl) throw const FormatException();
     final response = await client.send(request);
     if (response.statusCode != 200) {
       throw HttpException('HTTP ${response.statusCode}');

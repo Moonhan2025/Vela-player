@@ -271,6 +271,7 @@ final class StreamCoverCache {
 
       final detach = token.addListener(stop);
       final timer = Timer(timeout, stop);
+      final cancelDeadline = token.addListener(timer.cancel);
       try {
         return await Future.any([
           _download(url, file, abort, context),
@@ -278,6 +279,7 @@ final class StreamCoverCache {
         ]);
       } finally {
         context.dispose();
+        cancelDeadline();
         timer.cancel();
         detach();
       }
@@ -329,13 +331,17 @@ final class StreamCoverCache {
       'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     };
     final original = Uri.parse(url);
+    if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(original)) throw const Cancelled();
     _policy.validateUri(original, headers);
     var uri = urlRewriter?.call(original) ?? original;
     for (var hop = 0; hop <= 2; hop++) {
+      final settings = VelaNetworkSettingsStore.instance.value;
+      if (!settings.allowsBangumiUri(uri)) throw const Cancelled();
       _policy.validateUri(uri, headers);
       if (abort.isCompleted) throw const Cancelled();
       final target = await _hops.resolveHopTarget(uri, context);
       if (abort.isCompleted) throw const Cancelled();
+      if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
       String? location;
       if (clientFactory == null && _proxyProvider == null) {
         // Use the verified IP for both direct sockets and CONNECT. A second
@@ -357,6 +363,7 @@ final class StreamCoverCache {
       } else {
         // Injected clients exercise cache cancellation and retry behavior.
         final client = await _ensureClient();
+        if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(uri)) throw const Cancelled();
         if (abort.isCompleted) throw const Cancelled();
         final request =
             http.AbortableRequest('GET', uri, abortTrigger: abort.future)
