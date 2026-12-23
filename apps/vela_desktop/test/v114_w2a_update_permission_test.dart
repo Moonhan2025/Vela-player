@@ -114,6 +114,59 @@ VelaSelfUpdateController _controller(_Bridge bridge) {
 }
 
 void main() {
+  test('RT6-02 denied file read and write blocks shutdown and elevation', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final target = await Directory(p.join(root.path, 'app')).create();
+    final app = await File(p.join(target.path, 'vela_desktop.exe')).create();
+    await File(p.join(target.path, 'uninstall.exe')).create();
+    final dll = await File(p.join(target.path, 'flutter_windows.dll')).writeAsBytes([1]);
+    final bridge = WindowsUpdateHandoff(
+      dataRoot: p.join(root.path, 'data'),
+      executablePath: app.path,
+      readInstallLocations: () async => [target.path],
+    );
+    final events = <String>[];
+    final checker = _Release();
+    addTearDown(checker.close);
+    final update = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false),
+      windows: bridge,
+      checker: checker,
+      downloader: _Download.new,
+      proxyResolver: WindowsProxyResolver(environment: {}, isWindowsOverride: false),
+      beforeShutdown: () async => events.add('before'),
+      shutdownPlayback: () async {
+        events.add('release');
+        throw StateError('Unexpected shutdown');
+      },
+    );
+    addTearDown(update.dispose);
+    await update.check();
+    await update.download();
+    final acl = await Process.run('icacls.exe', [dll.path, '/deny', '*S-1-1-0:(R,W)']);
+    expect(acl.exitCode, 0, reason: acl.stderr.toString());
+    addTearDown(() => Process.run('icacls.exe', [dll.path, '/remove:d', '*S-1-1-0']));
+    await expectLater(dll.readAsBytes(), throwsA(isA<FileSystemException>()));
+    final work = await (await bridge.openWorkspaceRoot()).createTemp('probe-');
+    final payload = await File(p.join(work.path, 'update.exe')).writeAsBytes([42]);
+    await expectLater(
+      bridge.prepare(
+        mode: UpdateInstallMode.installer,
+        work: work,
+        payloadPath: payload.path,
+        expectedSha256: _digest,
+      ),
+      throwsA(isA<InstallerPreflightFailure>().having((e) => e.reason, 'reason', 'scanIncomplete')),
+    );
+    await update.apply();
+    final attempt = update.progress.value;
+    await update.applyElevated(attempt);
+    expect(events, isEmpty);
+    expect(attempt.errorCode, 'installScanIncomplete');
+    expect(update.progress.value, same(attempt));
+  });
+
   test('RT5-02 denied enumeration checks the manifest before shutdown', () async {
     final root = await Directory.systemTemp.createTemp();
     addTearDown(() => root.delete(recursive: true));

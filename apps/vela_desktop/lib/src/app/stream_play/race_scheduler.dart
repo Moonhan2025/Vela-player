@@ -405,21 +405,24 @@ final class _OpenState {
           b.issue..reset()..start();
           try {
             final factory = request.leaseFactory;
+            final route = b.addressPolicy.ruleRoute;
+            final mediaPolicy = route == null ? b.addressPolicy : b.addressPolicy.forRule(route, mediaLease: true);
             final issued = factory == null
                 ? await _defaultLeaseFactory(
                     grant,
                     transport: b.session.transport,
-                    addressPolicy: b.addressPolicy,
+                    addressPolicy: mediaPolicy,
                     cancellation: cancellation,
                     resolveProxyForTesting: request.resolveProxyForTesting,
                   )
                 : await factory(
                     grant,
                     transport: b.session.transport,
-                    addressPolicy: b.addressPolicy,
+                    addressPolicy: mediaPolicy,
                     cancellation: cancellation,
                   );
-            final ownership = LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce);
+            final ownership = LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce,
+                mediaRoute: mediaPolicy.mediaRoute);
             if (cancellation.isCancelled) {
               await ownership.release();
               break;

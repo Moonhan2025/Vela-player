@@ -167,7 +167,9 @@ final class RuleCandidate extends StreamProbeSource {
 }
 
 final class LeaseOwnership {
-  LeaseOwnership(this._lease, {required this.onTransferredReleased});
+  LeaseOwnership(this._lease, {required this.onTransferredReleased, this.mediaRoute});
+
+  final StreamRuleRoute? mediaRoute;
 
   final StreamPlayIssuedLease _lease;
   final void Function()? onTransferredReleased;

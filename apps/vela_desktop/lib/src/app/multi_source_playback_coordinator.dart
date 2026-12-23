@@ -250,6 +250,7 @@ class MultiSourcePlaybackCoordinator {
   int _subtitleVersionEpoch = 0;
   SubtitleIdentity? _activeSubtitleIdentity;
   bool _disposed = false;
+  final _flushDeadlines = <Timer, Completer<void>>{};
 
   ValueListenable<MultiSourceSessionSnapshot?> get activeSessionNotifier =>
       _activeSessionNotifier;
@@ -1264,12 +1265,19 @@ class MultiSourcePlaybackCoordinator {
         !_disposed &&
         (tracker != null || _lastReportedRemoteSource != null) &&
         _workspaceLibrary.currentRepository != null) {
+      final deadline = Completer<void>();
+      final timer = Timer(flushTimeout, deadline.complete);
+      _flushDeadlines[timer] = deadline;
       try {
-        await _workspaceLibrary
-            .flushPendingReports()
-            .timeout(flushTimeout, onTimeout: () => null);
+        await Future.any<void>([
+          _workspaceLibrary.flushPendingReports().then<void>((_) {}),
+          deadline.future,
+        ]);
       } catch (_) {
         // Offline / timed out reports remain durable in SQLite outbox.
+      } finally {
+        timer.cancel();
+        _flushDeadlines.remove(timer);
       }
     }
   }
@@ -2074,6 +2082,11 @@ class MultiSourcePlaybackCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    for (final entry in _flushDeadlines.entries) {
+      entry.key.cancel();
+      if (!entry.value.isCompleted) entry.value.complete();
+    }
+    _flushDeadlines.clear();
     _logicalOperationSeq++;
     _activeSubtitleIdentity = null;
     _activeSessionNotifier.dispose();

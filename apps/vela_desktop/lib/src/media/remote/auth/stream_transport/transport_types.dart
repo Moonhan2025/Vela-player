@@ -18,12 +18,14 @@ final class StreamAddressPolicy {
     this.useRepositoryProxy = false,
     this.useGlobalRoute = false,
     this.ruleRoute,
+    this.mediaRoute,
     this.allowInteractiveChallenge = true,
     this._routes = const {},
     this.manualVerification,
   });
 
   final StreamRuleRoute? ruleRoute;
+  final StreamRuleRoute? mediaRoute;
   final bool allowInteractiveChallenge;
   final Map<Object, StreamRuleRoute> _routes;
   final Future<bool> Function(StreamRuleRoute)? manualVerification;
@@ -44,10 +46,11 @@ final class StreamAddressPolicy {
   StreamRuleRoute? routeFor(Object rule) =>
       identical(ruleRoute?.rule, rule) ? ruleRoute : _routes[rule];
 
-  StreamAddressPolicy forRule(StreamRuleRoute snapshot) => StreamAddressPolicy._(
+  StreamAddressPolicy forRule(StreamRuleRoute snapshot, {bool mediaLease = false}) => StreamAddressPolicy._(
     _loopbackTest, _allowInsecureHttp, allowTunFakeIp: _allowTunFakeIp,
     useSystemProxy: _useSystemProxy, useRepositoryProxy: useRepositoryProxy,
     useGlobalRoute: useGlobalRoute, ruleRoute: snapshot,
+    mediaRoute: mediaLease ? StreamRuleRoute.forMediaLease(snapshot) : null,
     allowInteractiveChallenge: allowInteractiveChallenge, manualVerification: manualVerification,
   );
 

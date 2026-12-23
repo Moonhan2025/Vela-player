@@ -11,6 +11,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/main.dart' show VelaDesktopApp;
+import 'package:vela_desktop/src/app/stream_open_budget.dart';
+import 'package:vela_desktop/src/app/stream_play_request.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_media_lease.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart'
+    show StreamTransport, StreamAddressPolicy;
+import 'package:vela_desktop/src/media/webview_media_sniffer.dart';
 import 'package:vela_desktop/src/app/stream_play/probe_coordinator.dart'
     show catalogRuleRevision;
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
@@ -24,6 +30,7 @@ import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
 import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
+import 'package:vela_desktop/src/quality/vela_http_client_factory.dart' show ProxyUnavailable;
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart' show StreamRuleSnapshotSaveOutcome;
 import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
@@ -34,6 +41,8 @@ import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_source_probe_sheet.dart';
 
 import 'stream_session_binding_test.dart' show streamFixtures;
+import 'stream_play_request_test.dart' as play;
+import 'stream_startup_speedup_s1_test.dart' show Sniffer;
 import 'v114_rt1b_redteam_fixes_test.dart' show temp, ep, page, root;
 import 'v114_stream_direct_episode_play_test.dart' show directProbeFixtures;
 
@@ -51,6 +60,67 @@ Future<int?> _coldCount(String path) => Isolate.run(() async {
   return (await c.readEpisodes(12, 'policy'))?.value.episodes.length;
 });
 
+class _InteractiveSniffer extends Sniffer {
+  final challenges = StreamController<WebViewChallengeEvent>.broadcast();
+  String? shown;
+
+  @override
+  Stream<WebViewChallengeEvent> get challengeRequired => challenges.stream;
+
+  @override
+  Future<bool> showChallengeWindow(String sessionId) async {
+    shown = sessionId;
+    return true;
+  }
+}
+
+http.Response _feed(String key, int id) {
+  final items = [
+    {'id': id, 'name': 'Anime $id', 'type': 2},
+  ];
+  return http.Response(
+    jsonEncode(
+      key == 'calendar'
+          ? [
+              {
+                'weekday': {'id': 1},
+                'items': items,
+              },
+            ]
+          : {'total': 1, 'data': items},
+    ),
+    200,
+  );
+}
+
+Future<({int? id, BangumiFetchIssue? issue})> _refreshFeed(
+  String key,
+  BangumiDiscoveryStore store, {
+  bool force = false,
+}) async {
+  if (key == 'calendar') {
+    final result = await store.refreshCalendar(forceRefresh: force);
+    return (id: result.value?.days.single.items.single.id, issue: result.issue);
+  }
+  final result = key == 'popular'
+      ? await store.refreshPopular(forceRefresh: force)
+      : await store.refreshCurrentSeason(forceRefresh: force, now: DateTime.utc(2026, 10));
+  return (id: result.value?.items.single.id, issue: result.issue);
+}
+
+Future<void> _replaceFeed(String path, String key) => Isolate.run(() async {
+  VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false);
+  final cache = BangumiDiscoveryCache(directory: Directory(path));
+  if (!await cache.clear()) throw StateError('clear failed');
+  final store = BangumiDiscoveryStore(
+    diskCache: cache,
+    client: HttpBangumiSearchClient(client: MockClient((_) async => _feed(key, 202))),
+  );
+  if ((await _refreshFeed(key, store)).id != 202) {
+    throw StateError('G1 refresh failed');
+  }
+});
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
@@ -63,6 +133,157 @@ void main() {
       VelaNetworkSettingsStore.instance = old;
     });
   });
+  for (final key in ['season', 'popular', 'calendar']) {
+    for (final force in [false, true]) {
+      test('RT6-06 cold $key request cannot overwrite G1, force=$force', () async {
+        final dir = temp();
+        final gate = Completer<http.Response>(), started = Completer<void>();
+        final cache = BangumiDiscoveryCache(directory: dir);
+        BangumiDiscoveryStore store() => BangumiDiscoveryStore(
+          diskCache: cache,
+          client: HttpBangumiSearchClient(
+            client: MockClient((_) {
+              started.complete();
+              return gate.future;
+            }),
+          ),
+        );
+        final old = _refreshFeed(key, store(), force: force);
+        await started.future.timeout(const Duration(seconds: 3));
+        await _replaceFeed(dir.path, key);
+        final file = dir.listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.json'));
+        final before = await file.readAsString();
+        gate.complete(_feed(key, 101));
+        final result = await old;
+        expect(await file.readAsString(), before);
+        expect(result.issue, BangumiFetchIssue.cancelled);
+        expect((await _refreshFeed(key, store())).id, 202);
+      });
+    }
+  }
+
+  for (final disabled in [true, false]) {
+    test('RT6-12 inline WebView rejects changed rule, disabled=$disabled', () async {
+      final f = streamFixtures;
+      final sniffer = _InteractiveSniffer();
+      addTearDown(sniffer.challenges.close);
+      final h = await f.start(sniffer: sniffer);
+      addTearDown(h.close);
+      h.server.playPageOverride = '<html>no static media</html>';
+      final rule = f.rule(name: 'Webview Rule', host: 'alpha', webview: true);
+      final session = h.controller.streamPlaybackSession;
+      var latest = [rule];
+      session.streamSessionBinding.readEnabledRules = () async => latest;
+      final task = h.controller.openStreamPlay(f.intent(rules: [rule]));
+      await f.wait(() => sniffer.started.isNotEmpty);
+      final id = sniffer.started.single;
+      sniffer.challenges.add(WebViewChallengeEvent(sessionId: id, url: rule.baseUri));
+      await f.wait(() => session.streamWebViewChallenge.value != null);
+      await session.openStreamWebViewChallenge();
+      expect(sniffer.shown, id);
+      final d = rule.document;
+      final changed = streamRuleCompiler
+          .compile(
+            StreamRuleDocument(
+              id: d.id,
+              name: d.name,
+              version: d.version,
+              enabled: true,
+              baseUrl: d.baseUrl,
+              payload: {...d.payload, 'userAgent': 'replacement'},
+            ),
+          )
+          .compiled!;
+      expect(catalogRuleRevision(changed), isNot(catalogRuleRevision(rule)));
+      latest = disabled ? [] : [changed];
+      sniffer.pending.complete(
+        const WebViewSniffResult.found(
+          mediaUrl: 'https://media.cdn.test/ep1.m3u8',
+          mediaKind: StreamMediaKind.hls,
+        ),
+      );
+      final result = await task;
+      expect(h.backend.openRequests, isEmpty);
+      expect(result.opened, isFalse);
+      expect(result.message, contains('重新选择'));
+      expect(h.leases.issued, greaterThan(0));
+      expect(h.leases.releaseCalls, h.leases.issued);
+    });
+  }
+
+  test('RT6-R4-02 confirmed real HLS reads uncached segment after route change', () async {
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    final network = VelaNetworkSettingsStore.instance;
+    await network.setProxyMode(VelaProxyMode.direct);
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    final hits = <String>[];
+    upstream.listen((request) async {
+      final path = request.uri.path;
+      hits.add(path);
+      if (path.endsWith('.m3u8')) {
+        request.response.write('#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\nseg.ts\n#EXT-X-ENDLIST\n');
+      } else {
+        request.response.headers.contentType = ContentType('video', 'mp2t');
+        request.response.add([10, 11, 12]);
+      }
+      await request.response.close();
+    });
+    final rule = play.fixtureCompile(play.fixtureRulePayload(name: 'HLS'));
+    final route = StreamRuleRoute(rule);
+    final policy = const StreamAddressPolicy.isolatedLoopbackForTesting(allowInsecureHttp: true)
+        .forRule(route);
+    late StreamPlayOpenHandoff opened;
+    final result = await openStreamPlayRequest(
+      StreamPlayRequest(
+        lifecycle: StreamOpenLifecycle(),
+        rules: [rule],
+        work: play.fixtureWork(),
+        episode: play.fixtureEpisode,
+        addressPolicy: policy,
+        httpClient: play.FakeRuleHttpClient(
+          (r) => switch (r.uri.path) {
+            '/r1/search' => play.fixtureOk(play.fixtureSearchBody('Target Work S2', '/r1/work/1')),
+            '/r1/work/1' => play.fixtureOk(play.fixtureChapterBody()),
+            _ => play.fixtureOk('<video src="/media/video.m3u8"></video>'),
+          },
+        ),
+        leaseFactory: (grant, {required transport, required addressPolicy, required cancellation}) async {
+          final media = StreamTransport(allowedHosts: {'127.0.0.1'}, addressPolicy: addressPolicy);
+          addTearDown(media.close);
+          final lease = await StreamMediaLease.start(
+            transport: media,
+            sourceUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+            prefetchInitialSegments: false,
+            cancellation: cancellation,
+          );
+          return StreamPlayIssuedLease(uri: lease.manifestUri, release: lease.release);
+        },
+        open: (handoff) async {
+          opened = handoff;
+          handoff.onBackendOpen!();
+          handoff.onFirstFrame!();
+          return true;
+        },
+      ),
+    );
+    expect(result.openedSource, isNotNull, reason: hits.toString());
+    addTearDown(opened.release);
+    final manifest = await http.get(Uri.parse(opened.request.uri));
+    final segment = const LineSplitter().convert(manifest.body).firstWhere((line) => line.startsWith('http'));
+    expect(hits, isNot(contains('/seg.ts')));
+    await network.mutate((s) => s.copyWith(streamRuleProxyMode: StreamRuleProxyMode.direct));
+    StreamRuleRoute.clear();
+    expect(route.current, isFalse);
+    await expectLater(route.resolve(), throwsA(isA<ProxyUnavailable>()));
+    final response = await http.get(Uri.parse(segment));
+    expect(response.statusCode, 200);
+    expect(response.bodyBytes, [10, 11, 12]);
+    expect(hits, contains('/seg.ts'));
+  });
+
   test('RT5-06 stale G0 Legacy cannot replace G1 after another isolate clears', () async {
     final dir = temp();
     final b = BangumiDiscoveryCache(directory: dir);

@@ -78,7 +78,20 @@ final class StreamFetchResult {
 /// Rule-bound snapshot. No session headers enter the transport's public maps.
 final class StreamRuleRoute {
   StreamRuleRoute(this.rule) : revision = VelaNetworkSettingsStore.instance.revision,
-      settings = VelaNetworkSettingsStore.instance.value;
+      settings = VelaNetworkSettingsStore.instance.value, _leaseSource = null;
+
+  // Share the resolved proxy with discovery, never its confirmation state.
+  StreamRuleRoute.forMediaLease(StreamRuleRoute source)
+      : rule = source.rule, revision = source.revision, settings = source.settings,
+        _leaseSource = source;
+
+  final StreamRuleRoute? _leaseSource;
+  ResolvedProxy? _effectiveProxy;
+  bool _confirmed = false;
+
+  void confirmMediaLease() {
+    if (_leaseSource != null && current && _effectiveProxy != null) _confirmed = true;
+  }
 
   final CompiledStreamRule rule;
   final int revision;
@@ -119,9 +132,9 @@ final class StreamRuleRoute {
   String get id => rule.document.id;
   bool get requiresProxy => settings.routeForRule(id) == StreamSourceNetworkRoute.proxy;
   late final digest = sha256.convert(utf8.encode(jsonEncode(rule.document.toJson()))).toString();
-  late final Future<ResolvedProxy> route = verified && _snapshots.containsKey(id)
+  late final Future<ResolvedProxy> route = _leaseSource?.route ?? (verified && _snapshots.containsKey(id)
       ? Future.value(_snapshots[id]!)
-      : WindowsProxyResolver().resolveForRule(id, settings);
+      : WindowsProxyResolver().resolveForRule(id, settings));
   bool get current => revision == VelaNetworkSettingsStore.instance.revision;
   StreamSessionScope scope(ResolvedProxy proxy) => (
     ruleId: id, ruleRevision: digest, origin: rule.baseUri!.origin,
@@ -145,11 +158,12 @@ final class StreamRuleRoute {
   }
 
   Future<ResolvedProxy> resolve() async {
-    final proxy = await route;
-    if (!current || proxy.hasError || requiresProxy && (proxy.isDirect ||
+    final proxy = _effectiveProxy ?? await route;
+    if ((!current && !_confirmed) || proxy.hasError || requiresProxy && (proxy.isDirect ||
         rule.baseUri == null || proxy.findProxyString(rule.baseUri!) == 'DIRECT')) {
       throw const ProxyUnavailable();
     }
+    if (_leaseSource != null) _effectiveProxy = proxy;
     return proxy;
   }
 
@@ -192,14 +206,14 @@ final class StreamTransport {
     this.resolveProxyForTesting,
     StreamRuleRoute? ruleRoute,
     bool requiresProxy = false,
-  }) : ruleRoute = ruleRoute ?? addressPolicy.ruleRoute,
+  }) : ruleRoute = ruleRoute ?? addressPolicy.mediaRoute ?? addressPolicy.ruleRoute,
        _addressPolicy = addressPolicy,
        _policy = RequestPolicy(allowedHosts, addressPolicy, hostPolicy),
        _hops = HttpHopClient(
          addressPolicy,
          resolveHostForTesting,
          resolveProxyForTesting,
-         (ruleRoute ?? addressPolicy.ruleRoute)?.resolve,
+         (ruleRoute ?? addressPolicy.mediaRoute ?? addressPolicy.ruleRoute)?.resolve,
          requiresProxy || (ruleRoute ?? addressPolicy.ruleRoute)?.requiresProxy == true,
        ),
        _rateLimiter = RequestRateLimiter(

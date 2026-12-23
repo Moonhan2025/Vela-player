@@ -228,6 +228,28 @@ final class StreamSessionBinding {
 
   ({StreamRuleRoute route, Completer<bool> done, MethodChannelWebViewSniffer browser})? _pendingVerification;
 
+  Future<bool> _stillEnabled(
+    CompiledStreamRule rule,
+    Future<List<CompiledStreamRule>?> Function() read,
+  ) async {
+    final revision = catalogRuleRevision(rule);
+    try {
+      final latest = await read().timeout(const Duration(seconds: 1));
+      // The reader filters by the workspace toggle. document.enabled is the
+      // import default, which can be false for a subsequently enabled rule.
+      return latest?.any((r) {
+        if (r.document.id != rule.document.id) return false;
+        if (catalogRuleRevision(r) == revision) return true;
+        // SQLite sorts object keys. Accept only a full document match after
+        // sorting, without changing the catalog's existing cache keys.
+        return canonicalJson(r.document.toJson()) == canonicalJson(rule.document.toJson());
+      }) == true;
+    } catch (_) {
+      // An unreadable snapshot cannot authorize the old rule.
+      return false;
+    }
+  }
+
   Future<bool> _offerVerification(int attempt, StreamRuleRoute route) async {
     if (_disposed || !_opening || attempt != _attemptSeq || _pendingVerification != null) return false;
     final pending = (route: route, done: Completer<bool>(), browser: MethodChannelWebViewSniffer());
@@ -238,15 +260,9 @@ final class StreamSessionBinding {
       final verified = await pending.done.future.timeout(_webViewTimeout, onTimeout: () => false);
       if (!verified || _disposed || attempt != _attemptSeq || !route.current) return false;
       final read = readEnabledRules ?? _lastIntent?.readEnabledRules;
-      List<CompiledStreamRule>? latest;
-      try {
-        if (read != null) latest = await read().timeout(const Duration(seconds: 1));
-      } catch (_) {
-        // An unreadable snapshot cannot authorize retrying the old rule.
-      }
+      final enabled = read != null && await _stillEnabled(route.rule, read);
       if (_disposed || attempt != _attemptSeq || !route.current) return false;
-      final revision = catalogRuleRevision(route.rule);
-      if (latest?.any((r) => r.document.enabled && catalogRuleRevision(r) == revision) != true) {
+      if (!enabled) {
         StreamRuleRoute.invalidate(route.id);
         _attemptRejectionMessage = '播放来源规则已更改，请重新选择';
         return false;
@@ -512,13 +528,24 @@ final class StreamSessionBinding {
       );
     }
     final read = readEnabledRules ?? intent.readEnabledRules;
-    if (navigating && read != null) {
+    // A standalone automatic open can carry an obsolete source list. Refresh
+    // it before probing if the entire set was removed. Never redirect a
+    // manual choice or a scoped detail request to another rule.
+    final standaloneAuto = _activePlayback == null && intent.autoSelectSource && intent.manualRuleId == null &&
+        intent.detailScope == null && intent.recentResumeGuard == null &&
+        intent.rules.isNotEmpty;
+    if ((navigating || standaloneAuto) && read != null) {
+      StreamSessionResult interrupted() => StreamSessionResult(
+        outcome: _cancelledAttempt == attempt ? StreamSessionOutcome.cancelled : StreamSessionOutcome.superseded,
+      );
       try {
         final latest = await read().timeout(const Duration(seconds: 1));
-        if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+        if (!current()) return interrupted();
         if (latest == null) throw StateError('No snapshot');
         final manual = intent.manualRuleId;
-        intent = _withLatestRules(intent, latest);
+        if (navigating || !latest.any((r) => intent.rules.any((old) => old.document.id == r.document.id))) {
+          intent = _withLatestRules(intent, latest);
+        }
         _lastIntent = intent;
         if (manual != null && intent.manualRuleId == null) {
           _opening = false;
@@ -529,7 +556,7 @@ final class StreamSessionBinding {
           );
         }
       } catch (_) {
-        if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+        if (!current()) return interrupted();
         _opening = false;
         _clearPlayPhase();
         return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '读取播放来源失败，请重试');
@@ -1046,6 +1073,7 @@ final class StreamSessionBinding {
       _onPlayPhaseChanged?.call(null);
     }
     _disposed = true;
+    _terminatingHandoff?.finishStopWait();
     navigationResult.dispose();
     challenge.dispose();
     readEnabledRules = null;
@@ -1139,11 +1167,21 @@ final class StreamSessionBinding {
         return false;
       }
     }
-    if (!_validIntent(intent) || handoff.beginPlayerOpen?.call() == false) {
+    // Inline WebView success can yield a grant without entering _offerVerification.
+    final rule = _ruleForSource(rules, handoff.source);
+    final read = readEnabledRules ?? intent.readEnabledRules;
+    if (rule != null && read != null && !await _stillEnabled(rule, read)) {
+      if (!_disposed && attempt == _attemptSeq) {
+        StreamRuleRoute.invalidate(rule.document.id);
+        _attemptRejectionMessage = '播放来源规则已更改，请重新选择';
+      }
       await handoff.release();
       return false;
     }
-    final rule = _ruleForSource(rules, handoff.source);
+    if (_disposed || attempt != _attemptSeq || !_validIntent(intent) || handoff.beginPlayerOpen?.call() == false) {
+      await handoff.release();
+      return false;
+    }
     final pending = _PendingStreamHandoff(
       attempt: attempt,
       handoff: handoff,
@@ -1255,11 +1293,16 @@ final class StreamSessionBinding {
     // The runtime checks the generation before stopping. Its close path
     // re-enters releaseForClose after stop, so never await this future there.
     final abort = _abortUnconfirmedPlayback;
-    if (generation != null && abort != null) {
+    if (!_disposed && generation != null && abort != null) {
       const cleanupTimeout = Duration(seconds: 1);
+      pending.stopTimer = Timer(cleanupTimeout, pending.finishStopWait);
       try {
-        await abort(generation, cleanupTimeout).timeout(cleanupTimeout);
-      } catch (_) {}
+        await Future.any<void>([abort(generation, cleanupTimeout), pending.stopWait.future]);
+      } catch (_) {
+        // A failed stop must still release the lease.
+      } finally {
+        pending.finishStopWait();
+      }
     }
     await pending.releaseOnce();
     if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
@@ -1531,6 +1574,13 @@ final class _PendingStreamHandoff {
   bool aborted = false;
   Future<void>? _releaseFuture;
   Future<void>? terminateFuture;
+  final stopWait = Completer<void>();
+  Timer? stopTimer;
+
+  void finishStopWait() {
+    stopTimer?.cancel();
+    if (!stopWait.isCompleted) stopWait.complete();
+  }
 
   void completeOutput(bool value) {
     if (!output.isCompleted) output.complete(value);

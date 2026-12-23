@@ -133,10 +133,10 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  Future<void> writeSubjectPage(String key, BangumiSubjectPage page, {String? policy}) async {
+  Future<void> writeSubjectPage(String key, BangumiSubjectPage page, {String? policy, int? requestStamp}) async {
     if (page.status != BangumiFetchStatus.complete) return;
     rememberSubjects(page.items, policy: policy);
-    await _writeEnvelope(key, _encodeSubjectPage(page), policy ?? sourcePolicyHash());
+    await _writeEnvelope(key, _encodeSubjectPage(page), policy ?? sourcePolicyHash(), requestStamp);
   }
 
   Future<BangumiDiscoveryCacheEntry<BangumiCalendarResult>?> readCalendar(
@@ -158,10 +158,10 @@ final class BangumiDiscoveryCache {
     );
   }
 
-  Future<void> writeCalendar(String key, BangumiCalendarResult calendar, {String? policy}) async {
+  Future<void> writeCalendar(String key, BangumiCalendarResult calendar, {String? policy, int? requestStamp}) async {
     if (!calendar.isComplete) return;
     rememberSubjects(calendar.days.expand((day) => day.items), policy: policy);
-    await _writeEnvelope(key, _encodeCalendar(calendar), policy ?? sourcePolicyHash());
+    await _writeEnvelope(key, _encodeCalendar(calendar), policy ?? sourcePolicyHash(), requestStamp);
   }
 
   final _memory = <int, BangumiSubjectCandidate>{};
@@ -298,6 +298,24 @@ final class BangumiDiscoveryCache {
     return null;
   }
 
+  // A cached stamp may predate a clear in another process. Sample even on
+  // forced refresh and cold misses, before the caller starts network work.
+  int captureFeedStamp() {
+    final previous = _stamps[_scope];
+    if (previous == -1) return -1; // Local clear pending or unreadable marker.
+    try {
+      final disk = _diskStamp() ?? -1;
+      if (previous == null) {
+        _stamps[_scope] = disk;
+      } else if (previous != disk) {
+        _observeGeneration(disk);
+      }
+      return disk;
+    } on FileSystemException {
+      return -1;
+    }
+  }
+
   // Only repair a corrupt marker while holding the same lock as clear().
   // A different valid stamp invalidates all outstanding work in this isolate.
   bool _checkStamp(int captured) {
@@ -310,11 +328,15 @@ final class BangumiDiscoveryCache {
       return true;
     }
     if (disk == captured) return true;
+    _observeGeneration(disk);
+    return false;
+  }
+
+  void _observeGeneration(int disk) {
     _stamps[_scope] = disk;
     _generations[_scope] = generation + 1;
     _syncMemory();
     _changes.value++;
-    return false;
   }
   int clearFailures = 0;
   (int, String)? _memoryEpoch;
@@ -637,13 +659,14 @@ final class BangumiDiscoveryCache {
     String key,
     Map<String, Object?> payload,
     String policy,
+    int? requestStamp,
   ) {
     final epoch = generation;
     final revision = VelaNetworkSettingsStore.instance.bangumiScopeRevision;
-    final captured = _stamp;
+    final captured = requestStamp ?? _stamp;
     return _enqueue<void>(() async {
       if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) return;
-      final expected = captured < 0 ? _stamp : captured;
+      final expected = requestStamp == null && captured < 0 ? _stamp : captured;
       final lock = await _lockCache(_marker);
       if (lock == null) return;
       try {

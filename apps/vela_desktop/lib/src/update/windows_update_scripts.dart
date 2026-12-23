@@ -189,11 +189,58 @@ function Test-ManagedAccess {
                 if ($code -eq 5) {
                     # A denied write may mask a writer. Recheck sharing without write access.
                     try {
-                        $reader = [IO.File]::Open($path, 'Open', 'Read', 'Read')
-                        $reader.Dispose()
+                        # GENERIC_READ and GENERIC_WRITE both include SYNCHRONIZE.
+                        # Request only FILE_READ_DATA, still excluding other writers.
+                        if (!('Vela.UpdateReadProbe' -as [type])) {
+                            Add-Type -Namespace Vela -Name UpdateReadProbe -UsingNamespace Microsoft.Win32.SafeHandles -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+private struct Name {
+    public ushort Length, MaximumLength;
+    public IntPtr Buffer;
+}
+[StructLayout(LayoutKind.Sequential)]
+private struct Attributes {
+    public int Size;
+    public IntPtr Root, ObjectName;
+    public int Flags;
+    public IntPtr Security, Quality;
+}
+[StructLayout(LayoutKind.Sequential)]
+private struct IoStatus { public IntPtr Status, Information; }
+[DllImport("ntdll.dll")]
+private static extern int NtOpenFile(out SafeFileHandle file,
+    uint access, ref Attributes attributes, out IoStatus io, uint share, uint options);
+[DllImport("ntdll.dll")]
+private static extern uint RtlNtStatusToDosError(int status);
+public static uint Check(string path) {
+    // Assert-InstallTarget restricts the scan to local drive paths.
+    string name = @"\??\" + path;
+    ushort size = checked((ushort)(name.Length * 2));
+    var text = new Name { Length = size, MaximumLength = size };
+    var attr = new Attributes { Size = Marshal.SizeOf(typeof(Attributes)), Flags = 64 };
+    try {
+        text.Buffer = Marshal.StringToHGlobalUni(name);
+        attr.ObjectName = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Name)));
+        Marshal.StructureToPtr(text, attr.ObjectName, false);
+        SafeFileHandle file;
+        IoStatus io;
+        const uint ReadData = 1, ShareRead = 1, NonDirectory = 0x40, OpenReparsePoint = 0x200000;
+        int status = NtOpenFile(out file, ReadData, ref attr, out io, ShareRead, NonDirectory | OpenReparsePoint);
+        using (file) { return RtlNtStatusToDosError(status); }
+    } finally {
+        Marshal.FreeHGlobal(attr.ObjectName);
+        Marshal.FreeHGlobal(text.Buffer);
+    }
+}
+'@
+                        }
+                        $readCode = [Vela.UpdateReadProbe]::Check($path)
                     } catch {
-                        if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32,33) { return 'fileInUse' }
+                        $scanIncomplete = $true
+                        continue
                     }
+                    if ($readCode -in 32,33) { return 'fileInUse' }
+                    if ($readCode -notin 0,2,3) { $scanIncomplete = $true }
                     $result = 'permissionDenied'
                     continue
                 }

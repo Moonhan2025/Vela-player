@@ -138,7 +138,9 @@ final class StreamPlayHandoff {
         binding.frameAtMs = null;
       },
       onFirstFrame: () {
-        if (!control.cancelled && binding.openedAtMs != null) binding.frameAtMs ??= probes.elapsedMs;
+        if (control.cancelled || binding.openedAtMs == null) return;
+        ownership.mediaRoute?.confirmMediaLease();
+        binding.frameAtMs ??= probes.elapsedMs;
       },
       identity: payload.identity,
       source: payload.candidate,

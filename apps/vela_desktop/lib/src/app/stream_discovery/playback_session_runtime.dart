@@ -884,12 +884,10 @@ class PlaybackSession {
     }
   }
 
-  Future<void> _abortUnconfirmedStreamPlayback(int generation, Duration timeout) async {
-    if (_disposed || !isCurrent(generation)) return;
-    final bounded = timeout <= Duration.zero ? const Duration(milliseconds: 100) : timeout;
-    try {
-      await _closeCurrentSessionForCoordinator().timeout(bounded);
-    } catch (_) {}
+  Future<void> _abortUnconfirmedStreamPlayback(int generation, Duration _) async {
+    if (!isCurrent(generation)) return;
+    // The binding owns the stop deadline. There is no confirmed output to report.
+    await _closeCurrentSessionForCoordinator(flushRemote: false);
   }
 
   void _reportStreamOpenFailure(StreamSessionResult result, {required bool retry}) {
@@ -933,11 +931,11 @@ class PlaybackSession {
 
   Future<void>? _coordinatorCloseFuture;
 
-  Future<void> _closeCurrentSessionForCoordinator() {
+  Future<void> _closeCurrentSessionForCoordinator({bool flushRemote = true}) {
     final existing = _coordinatorCloseFuture;
     if (existing != null) return existing;
     late final Future<void> future;
-    future = _closeMedia(fromCoordinator: true).whenComplete(() {
+    future = _closeMedia(fromCoordinator: true, flushRemote: flushRemote).whenComplete(() {
       if (identical(_coordinatorCloseFuture, future)) {
         _coordinatorCloseFuture = null;
       }
@@ -946,7 +944,7 @@ class PlaybackSession {
     return future;
   }
 
-  Future<void> _closeMedia({required bool fromCoordinator}) {
+  Future<void> _closeMedia({required bool fromCoordinator, bool flushRemote = true}) {
     if (_disposed || shutdown.updating || shutdown.closing) {
       return Future<void>.value();
     }
@@ -956,7 +954,8 @@ class PlaybackSession {
     multiSourcePlaybackCoordinator.cancelPendingOpen();
     playbackQueueCoordinator.clearQueue();
     final generation = _beginClose();
-    return enqueue(() => _executeClose(generation, preserveQueue: false, fromCoordinator: fromCoordinator));
+    return enqueue(() => _executeClose(generation, preserveQueue: false,
+        fromCoordinator: fromCoordinator, flushRemote: flushRemote));
   }
 
   int _beginClose() {
@@ -975,7 +974,8 @@ class PlaybackSession {
 
   /// Internal execution only. A rejected stop must not leave a transparent
   /// stage on the home screen. Attempt independent cleanup steps in order.
-  Future<void> _executeClose(int generation, {required bool preserveQueue, bool fromCoordinator = false}) async {
+  Future<void> _executeClose(int generation, {required bool preserveQueue, bool fromCoordinator = false,
+      bool flushRemote = true}) async {
     if (!isCurrent(generation)) return;
     enhancementCoordinator.resetRangeRetry();
     events.resetCompletion();
@@ -987,7 +987,7 @@ class PlaybackSession {
       () async {
         _currentItemIsOpen = false;
       },
-      () => multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: !preserveQueue),
+      () => multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: flushRemote && !preserveQueue),
       if (startup.initialized) ...[playerBackend.stop, tracks.clearPresentation],
       () => streamSessionBinding.releaseForClose(cancelPending: !fromCoordinator, clearContext: !fromCoordinator),
       danmakuSessionCoordinator.danmakuPipeline.clear,

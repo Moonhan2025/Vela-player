@@ -3416,7 +3416,8 @@ class BangumiDiscoveryStore {
       key: key,
       forceRefresh: forceRefresh,
       readDisk: cache == null ? null : () => cache.readSubjectPage(key, policy: _feedPolicy),
-      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value, stamp) =>
+          cache.writeSubjectPage(key, value, policy: _feedPolicy, requestStamp: stamp),
       fetch: () async {
         final result = await client.fetchCurrentSeason(
           limit: limit,
@@ -3446,7 +3447,8 @@ class BangumiDiscoveryStore {
       key: key,
       forceRefresh: forceRefresh,
       readDisk: cache == null ? null : () => cache.readSubjectPage(key, policy: _feedPolicy),
-      writeDisk: cache == null ? null : (value) => cache.writeSubjectPage(key, value, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value, stamp) =>
+          cache.writeSubjectPage(key, value, policy: _feedPolicy, requestStamp: stamp),
       fetch: () async {
         final result = await client.fetchPopular(
           limit: limit,
@@ -3473,7 +3475,8 @@ class BangumiDiscoveryStore {
       key: key,
       forceRefresh: forceRefresh,
       readDisk: cache == null ? null : () => cache.readCalendar(key, policy: _feedPolicy),
-      writeDisk: cache == null ? null : (value) => cache.writeCalendar(key, value, policy: _feedPolicy),
+      writeDisk: cache == null ? null : (value, stamp) =>
+          cache.writeCalendar(key, value, policy: _feedPolicy, requestStamp: stamp),
       fetch: () async {
         final result = await client.fetchCalendar(abortTrigger: abortTrigger);
         return (
@@ -3517,7 +3520,7 @@ class BangumiDiscoveryStore {
     required String key,
     bool forceRefresh = false,
     Future<BangumiDiscoveryCacheEntry<T>?> Function()? readDisk,
-    Future<void> Function(T value)? writeDisk,
+    Future<void> Function(T value, int stamp)? writeDisk,
     required Future<
         ({
           T? attemptedValue,
@@ -3527,6 +3530,7 @@ class BangumiDiscoveryStore {
         })> Function() fetch,
   }) async {
     if (VelaNetworkSettingsStore.instance.loading) await VelaNetworkSettingsStore.instance.ensureLoaded();
+    final requestStamp = writeDisk == null ? null : diskCache!.captureFeedStamp();
     final initial = scope;
     BangumiDiscoveryRefresh<T> cancelled() => BangumiDiscoveryRefresh<T>(
       status: BangumiFetchStatus.failed,
@@ -3590,11 +3594,11 @@ class BangumiDiscoveryStore {
         fetchedAt: now,
         expiresAt: now.add(effectiveTtl),
       );
-      _cache[key] = snapshot;
       if (writeDisk != null) {
-        await writeDisk(value);
+        await writeDisk(value, requestStamp!);
         if (initial != scope) return cancelled();
       }
+      _cache[key] = snapshot;
       return BangumiDiscoveryRefresh<T>(
         status: attempt.status,
         issue: attempt.issue,
