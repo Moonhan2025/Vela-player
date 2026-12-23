@@ -186,6 +186,7 @@ class HomeLandingSlot extends StatelessWidget {
                 ws.continueItems.isEmpty && ws.heroItems.isEmpty;
             final content = switch (ws.activeTab) {
               WorkspaceTab.home when !awaitingCards => WorkspaceHomeView(
+                immersive: isSidebar,
                 brandMarkKey: brandMarkKey,
                 hideBrandMark: hideBrandMark,
                 onOpenLocalVideo: onImportTap,
@@ -341,9 +342,10 @@ class HomeLandingSlot extends StatelessWidget {
                 !awaitingCards;
             final stageBody = Padding(
               padding: EdgeInsets.only(top: isImmersiveHome ? 0.0 : topInset),
-              child: WorkspaceTransition(
-                identity: ws.activeTab, index: ws.activeTab.index,
-                child: KeyedSubtree(key: PageStorageKey(ws.activeTab), child: content),
+              child: _TabStage(
+                key: ObjectKey(ws),
+                tab: ws.activeTab,
+                content: content,
               ),
             );
             final masked = ColoredBox(
@@ -415,6 +417,7 @@ class _UnifiedSourcesPane extends StatefulWidget {
 }
 
 class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
+  bool _localBuilt = false;
   bool _onlineBuilt = false;
 
   @override
@@ -437,6 +440,7 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
     final hasOnline = widget.onlineBuilder != null;
     final activeSegment =
         hasOnline ? widget.segment : WorkspaceSourcesSegment.local;
+    if (activeSegment == WorkspaceSourcesSegment.local) _localBuilt = true;
     if (activeSegment == WorkspaceSourcesSegment.online) {
       _onlineBuilt = true;
     }
@@ -475,20 +479,17 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              Offstage(
-                offstage: activeSegment != WorkspaceSourcesSegment.local,
-                child: TickerMode(
-                  enabled: activeSegment == WorkspaceSourcesSegment.local,
+              if (_localBuilt)
+                _Retained(
+                  key: const ValueKey('local'),
+                  active: activeSegment == WorkspaceSourcesSegment.local,
                   child: widget.localChild,
                 ),
-              ),
               if (hasOnline && _onlineBuilt)
-                Offstage(
-                  offstage: activeSegment != WorkspaceSourcesSegment.online,
-                  child: TickerMode(
-                    enabled: activeSegment == WorkspaceSourcesSegment.online,
-                    child: widget.onlineBuilder!(context),
-                  ),
+                _Retained(
+                  key: const ValueKey('online'),
+                  active: activeSegment == WorkspaceSourcesSegment.online,
+                  child: Builder(builder: widget.onlineBuilder!),
                 ),
             ],
           ),
@@ -610,6 +611,67 @@ class _SegmentPillButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _TabStage extends StatefulWidget {
+  const _TabStage({super.key, required this.tab, required this.content});
+  final WorkspaceTab tab;
+  final Widget content;
+  @override
+  State<_TabStage> createState() => _TabStageState();
+}
+
+class _TabStageState extends State<_TabStage> {
+  Widget? sources;
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.tab == WorkspaceTab.sources;
+    final page = KeyedSubtree(
+      key: PageStorageKey(widget.tab),
+      child: widget.content,
+    );
+    if (active) sources = page;
+    return WorkspaceTransition(
+      identity: widget.tab,
+      index: widget.tab.index,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (sources != null)
+            _Retained(
+              key: const ValueKey('sources'),
+              active: active,
+              child: sources!,
+            ),
+          if (!active) page,
+        ],
+      ),
+    );
+  }
+}
+
+class _Retained extends StatefulWidget {
+  const _Retained({super.key, required this.active, required this.child});
+  final bool active;
+  final Widget child;
+  @override
+  State<_Retained> createState() => _RetainedState();
+}
+
+class _RetainedState extends State<_Retained> {
+  late Widget child = widget.child;
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active && TickerMode.valuesOf(context).enabled;
+    if (active) child = widget.child;
+    return Offstage(
+      offstage: !active,
+      child: TickerMode(
+        enabled: active,
+        child: ExcludeFocus(excluding: !active, child: child),
       ),
     );
   }

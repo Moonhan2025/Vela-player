@@ -21,6 +21,7 @@ import '../stream_repository_binding.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_rule_diagnostic.dart';
+import '../stream_rule_snapshot_worker.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
 import '../workspace_transition.dart';
@@ -226,7 +227,28 @@ class _StreamWorkspaceState extends StreamNavigationState {
     return false;
   }
 
+  bool _active = true;
+  bool _refreshPending = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (active == _active) return;
+    _active = active;
+    if (!active) return;
+    _onPlayPhaseChanged();
+    _onWebViewChallengeChanged();
+    if (_refreshPending) {
+      _refreshPending = false;
+      _onPlaybackReturnRefresh();
+    }
+  }
+
   void _onPlaybackReturnRefresh() {
+    if (!_active) {
+      _refreshPending = true;
+      return;
+    }
     if (!mounted || pane != StreamPane.work) return;
     final subject = activeSubject;
     final model = workModel;
@@ -247,6 +269,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   }
 
   void _onWebViewChallengeChanged() {
+    if (!_active) return;
     final event = widget.webViewChallengeListenable?.value;
     if (!mounted) return;
     if (event?.sessionId == webViewChallenge?.sessionId &&
@@ -266,6 +289,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   }
 
   void _onPlayPhaseChanged() {
+    if (!_active) return;
     final next = widget.playPhaseListenable?.value;
     if (!mounted || next == playPhase) return;
     setState(() => playPhase = next);
@@ -281,6 +305,8 @@ class _StreamWorkspaceState extends StreamNavigationState {
 
   @override
   void dispose() {
+    _rawCache.dispose();
+    snapshotBinding?.cache.dispose();
     unawaited(_diagnosticSniffer.dispose());
     widget.controller?._detach(openSubject);
     widget.webViewChallengeListenable?.removeListener(
@@ -375,7 +401,42 @@ class _StreamWorkspaceState extends StreamNavigationState {
     });
   }
 
+  final _rawCache = RuleSnapshotCache();
+  RuleSnapshotCache get _cache => snapshotBinding?.cache ?? _rawCache;
+  @override
+  Future<String?> readRuleSnapshotString() async {
+    final raw = await super.readRuleSnapshotString();
+    if (raw != null && mounted && _cache.lookup(raw) == null) {
+      await _cache.load(raw);
+    }
+    return raw;
+  }
+
+  @override
+  bool hasConfiguredSourcesIn(String? raw) {
+    if (raw == null) return false;
+    final loaded = _cache.lookup(raw);
+    if (loaded == null) return super.hasConfiguredSourcesIn(raw);
+    final collection = loaded.aggregate.collection;
+    return loaded.top.rules.isNotEmpty ||
+        collection.repositories.isNotEmpty ||
+        collection.directItems.isNotEmpty;
+  }
+
+  Widget? _localPane;
+  Widget? _repositoryPane;
+  Widget _retain(bool active, Widget child) => Offstage(
+    key: child.key,
+    offstage: !active,
+    child: TickerMode(
+      enabled: active,
+      child: ExcludeFocus(excluding: !active, child: child),
+    ),
+  );
+
   Widget _buildRulesPane() {
+    final local = sourcesTab == SourcesTab.local;
+    final active = pane == StreamPane.rules && _active;
     final tokens = VelaAppearanceScope.of(context);
     final showRulesHeader =
         !widget.embedded ||
@@ -422,65 +483,99 @@ class _StreamWorkspaceState extends StreamNavigationState {
         Expanded(
           child: WorkspaceEntrance(
             identity: sourcesTab,
-            child: sourcesTab == SourcesTab.local
-                ? KeyedSubtree(
-                    key: ValueKey<String>(
-                      'stream-rules-rev-$rulesViewRevision',
-                    ),
-                    child: StreamRuleBindingView(
-                      key: const ValueKey<String>('stream-workspace-rules'),
-                      readSnapshot: readRuleSnapshotString,
-                      writeSnapshot: writeRuleSnapshotString,
-                      onPickJsonFiles: widget.pickRuleJsonFiles,
-                      onEnabledSourcesChanged: (_) =>
-                          unawaited(refreshConfiguredSources()),
-                      onImportResult: (saved) {
-                        if (saved) {
-                          unawaited(refreshConfiguredSources());
-                        }
-                      },
-                      onRunRuleDiagnostic: _runRuleDiagnostic,
-                      clock: widget.clock,
-                    ),
-                  )
-                : KeyedSubtree(
-                    key: ValueKey<String>(
-                      'stream-repository-$repositoryViewRevision',
-                    ),
-                    child: StreamRepositoryBindingView(
-                      key: const ValueKey<String>(
-                        'stream-workspace-repository',
-                      ),
-                      repositoryResolver: resolveRepo,
-                      repositoryFetcher: widget.repositoryFetcher,
-                      repositoryCapabilities: widget.repositoryCapabilities,
-                      pickDirectRuleFiles: widget.pickRuleJsonFiles == null
-                          ? null
-                          : () async {
-                              final payloads = await widget.pickRuleJsonFiles!
-                                  .call();
-                              return payloads
-                                  ?.map(normalizeDirectRuleText)
-                                  .toList(growable: false);
-                            },
-                      pasteDirectRuleText: widget.pasteDirectRuleText == null
-                          ? null
-                          : () async {
-                              final text = await widget.pasteDirectRuleText!
-                                  .call();
-                              return text == null
-                                  ? null
-                                  : normalizeDirectRuleText(text);
-                            },
-                      shareEntry: widget.shareEntry,
-                      onContinueOriginalIntent: onRepositoryContinueIntent,
-                      clock: widget.clock,
-                      initialTab: _repositoryTabFor(sourcesTab),
-                      onTabChanged: (tab) => setState(() {
-                        sourcesTab = SourcesTab.values.byName(tab.name);
-                      }),
-                    ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_localPane != null || local)
+                  _retain(
+                    active && local,
+                    _localPane != null && !(active && local)
+                        ? _localPane!
+                        : (_localPane = KeyedSubtree(
+                            key: ValueKey<String>(
+                              'stream-rules-rev-$rulesViewRevision',
+                            ),
+                            child: StreamRuleBindingView(
+                              key: const ValueKey<String>(
+                                'stream-workspace-rules',
+                              ),
+                              workspaceCache: _cache,
+                              readSnapshot: readRuleSnapshotString,
+                              writeSnapshot: (raw) async {
+                                final saved = await writeRuleSnapshotString(
+                                  raw,
+                                );
+                                if (saved && mounted) repositoryViewRevision++;
+                                return saved;
+                              },
+                              onPickJsonFiles: widget.pickRuleJsonFiles,
+                              onEnabledSourcesChanged: (_) =>
+                                  unawaited(refreshConfiguredSources()),
+                              onImportResult: (saved) {
+                                if (saved) {
+                                  unawaited(refreshConfiguredSources());
+                                }
+                              },
+                              onRunRuleDiagnostic: _runRuleDiagnostic,
+                              clock: widget.clock,
+                            ),
+                          )),
                   ),
+                if (_repositoryPane != null || !local)
+                  _retain(
+                    active && !local,
+                    _repositoryPane != null && !(active && !local)
+                        ? _repositoryPane!
+                        : (_repositoryPane = KeyedSubtree(
+                            key: ValueKey<String>(
+                              'stream-repository-$repositoryViewRevision',
+                            ),
+                            child: StreamRepositoryBindingView(
+                              key: const ValueKey<String>(
+                                'stream-workspace-repository',
+                              ),
+                              repositoryResolver: resolveRepo,
+                              onSaved: () {
+                                rulesViewRevision++;
+                              },
+                              repositoryFetcher: widget.repositoryFetcher,
+                              repositoryCapabilities:
+                                  widget.repositoryCapabilities,
+                              pickDirectRuleFiles:
+                                  widget.pickRuleJsonFiles == null
+                                  ? null
+                                  : () async {
+                                      final payloads = await widget
+                                          .pickRuleJsonFiles!
+                                          .call();
+                                      return payloads
+                                          ?.map(normalizeDirectRuleText)
+                                          .toList(growable: false);
+                                    },
+                              pasteDirectRuleText:
+                                  widget.pasteDirectRuleText == null
+                                  ? null
+                                  : () async {
+                                      final text = await widget
+                                          .pasteDirectRuleText!
+                                          .call();
+                                      return text == null
+                                          ? null
+                                          : normalizeDirectRuleText(text);
+                                    },
+                              shareEntry: widget.shareEntry,
+                              onContinueOriginalIntent:
+                                  onRepositoryContinueIntent,
+                              clock: widget.clock,
+                              initialTab: _repositoryTabFor(sourcesTab),
+                              onTabChanged: (tab) => setState(() {
+                                sourcesTab = SourcesTab.values.byName(tab.name);
+                              }),
+                            ),
+                          )),
+                  ),
+              ],
+            ),
           ),
         ),
       ],

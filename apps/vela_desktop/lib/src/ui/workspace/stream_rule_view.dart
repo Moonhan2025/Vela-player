@@ -97,6 +97,14 @@ class StreamRuleManagerViewModel {
     this.loadingProgress,
     this.errorMessage,
   }) : rules = List.unmodifiable(rules);
+  late final bounds = _bounds();
+  Map<(String, String)?, (int, int)> _bounds() {
+    final result = <(String, String)?, (int, int)>{};
+    for (final (i, r) in rules.indexed) {
+      result[r.orderGroup] = (result[r.orderGroup]?.$1 ?? i, i);
+    }
+    return result;
+  }
 
   final List<StreamRuleEntryViewData> rules;
   final bool autoSelectSource;
@@ -260,39 +268,79 @@ class _StreamRuleViewState extends State<StreamRuleView> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final model = widget.model;
+    // Keep both order endpoints reachable together in compact lists.
+    final compact = model.rules.length <= 3;
+    Widget row(int index) {
+      final rule = model.rules[index];
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: _buildRuleRow(
+          tokens,
+          model.bounds[rule.orderGroup]!,
+          rule,
+          index,
+        ),
+      );
+    }
 
     return ColoredBox(
       color: tokens.stageMaskColor,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(28, 20, 28, 28),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _buildHeader(tokens, model),
-            const SizedBox(height: 14),
-            if (model.isLoading) ...<Widget>[
-              _buildLoadingCard(tokens, model),
-              const SizedBox(height: 12),
-            ],
-            if (model.errorMessage != null) ...<Widget>[
-              _buildErrorCard(tokens, model),
-              const SizedBox(height: 12),
-            ],
-            if (model.rules.isEmpty &&
-                model.preview == null &&
-                !model.isLoading) ...<Widget>[
-              _buildEmptyGuide(tokens),
-              const SizedBox(height: 14),
-            ],
-            _buildImportCard(tokens, model),
-            if (model.preview != null) ...<Widget>[
-              const SizedBox(height: 14),
-              _buildPreviewCard(tokens, model, model.preview!),
-            ],
-            const SizedBox(height: 14),
-            _buildRulesSection(tokens, model),
-          ],
-        ),
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(28, 20, 28, 28),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _buildHeader(tokens, model),
+                      const SizedBox(height: 14),
+                      if (model.isLoading) ...<Widget>[
+                        _buildLoadingCard(tokens, model),
+                        const SizedBox(height: 12),
+                      ],
+                      if (model.errorMessage != null) ...<Widget>[
+                        _buildErrorCard(tokens, model),
+                        const SizedBox(height: 12),
+                      ],
+                      if (model.rules.isEmpty &&
+                          model.preview == null &&
+                          !model.isLoading) ...<Widget>[
+                        _buildEmptyGuide(tokens),
+                        const SizedBox(height: 14),
+                      ],
+                      _buildImportCard(tokens, model),
+                      if (model.preview != null) ...<Widget>[
+                        const SizedBox(height: 14),
+                      ],
+                    ],
+                  ),
+                ),
+                if (model.preview != null)
+                  _buildPreviewCard(tokens, model, model.preview!),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _buildRulesSection(tokens, model),
+                  ),
+                ),
+                SliverList.builder(
+                  itemCount: compact && model.rules.isNotEmpty
+                      ? 1
+                      : model.rules.length,
+                  itemBuilder: (_, index) => compact
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: List.generate(model.rules.length, row),
+                        )
+                      : row(index),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -592,76 +640,110 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     StreamRuleManagerViewModel model,
     StreamRuleImportPreview preview,
   ) {
-    return ControlCenterCard(
+    return DecoratedSliver(
       key: const ValueKey<String>('stream-rule-preview'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const ControlCenterSectionTitle(title: '导入预览'),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final disposition in StreamRuleImportDisposition.values)
-                _StatusTag(
-                  key: ValueKey<String>(
-                    'stream-rule-preview-count-${disposition.name}',
+      decoration: BoxDecoration(
+        color: tokens.insetSurfaceColor,
+        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+        border: Border.all(color: tokens.hairlineBorderColor),
+      ),
+      sliver: SliverPadding(
+        padding: const EdgeInsets.all(17),
+        sliver: SliverMainAxisGroup(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const ControlCenterSectionTitle(title: '导入预览'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (final disposition
+                          in StreamRuleImportDisposition.values)
+                        _StatusTag(
+                          key: ValueKey<String>(
+                            'stream-rule-preview-count-${disposition.name}',
+                          ),
+                          label:
+                              '${disposition.label} ${preview.countOf(disposition)}',
+                          color: _dispositionColor(disposition),
+                        ),
+                    ],
                   ),
-                  label: '${disposition.label} ${preview.countOf(disposition)}',
-                  color: _dispositionColor(disposition),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            '冲突项确认后会更新现有规则，并保留回滚入口。',
-            style: controlCenterSecondaryText,
-          ),
-          const SizedBox(height: 10),
-          if (preview.entries.isEmpty)
-            const Text('未解析到规则条目', style: controlCenterSecondaryText)
-          else
-            for (final (index, entry) in preview.entries.indexed) ...<Widget>[
-              _buildPreviewEntry(tokens, index, entry),
-              const SizedBox(height: 6),
-            ],
-          const SizedBox(height: 6),
-          if (!preview.hasActionableEntries) ...<Widget>[
-            const Text(
-              '没有可导入的新增或冲突更新条目。',
-              style: controlCenterSecondaryText,
+                  const SizedBox(height: 10),
+                  const Text(
+                    '冲突项确认后会更新现有规则，并保留回滚入口。',
+                    style: controlCenterSecondaryText,
+                  ),
+                  const SizedBox(height: 10),
+                  if (preview.entries.isEmpty)
+                    const Text('未解析到规则条目', style: controlCenterSecondaryText),
+                ],
+              ),
             ),
-            const SizedBox(height: 8),
-          ],
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: <Widget>[
-              TextButton(
-                key: const ValueKey<String>('stream-rule-cancel-preview'),
-                onPressed: widget.onCancelPreview,
-                child: const Text('取消预览'),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                key: const ValueKey<String>('stream-rule-confirm-import'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: tokens.accentColor,
-                  foregroundColor: tokens.onAccentColor,
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  ),
+            SliverList.builder(
+              itemCount: preview.entries.length,
+              itemBuilder: (_, index) => Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: _buildPreviewEntry(
+                  tokens,
+                  index,
+                  preview.entries[index],
                 ),
-                onPressed:
-                    preview.hasActionableEntries &&
-                        widget.onConfirmImport != null &&
-                        !model.isLoading
-                    ? widget.onConfirmImport
-                    : null,
-                child: const Text('确认导入'),
               ),
-            ],
-          ),
-        ],
+            ),
+            SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 6),
+                  if (!preview.hasActionableEntries) ...<Widget>[
+                    const Text(
+                      '没有可导入的新增或冲突更新条目。',
+                      style: controlCenterSecondaryText,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      TextButton(
+                        key: const ValueKey<String>(
+                          'stream-rule-cancel-preview',
+                        ),
+                        onPressed: widget.onCancelPreview,
+                        child: const Text('取消预览'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        key: const ValueKey<String>(
+                          'stream-rule-confirm-import',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accentColor,
+                          foregroundColor: tokens.onAccentColor,
+                          shape: const RoundedRectangleBorder(
+                            borderRadius:
+                                VelaVisualTokensFlutterX.controlRadius,
+                          ),
+                        ),
+                        onPressed:
+                            preview.hasActionableEntries &&
+                                widget.onConfirmImport != null &&
+                                !model.isLoading
+                            ? widget.onConfirmImport
+                            : null,
+                        child: const Text('确认导入'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -754,10 +836,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     VelaVisualTokens tokens,
     StreamRuleManagerViewModel model,
   ) {
-    final bounds = <(String, String)?, (int, int)>{};
-    for (final (index, rule) in model.rules.indexed) {
-      bounds[rule.orderGroup] = (bounds[rule.orderGroup]?.$1 ?? index, index);
-    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -795,12 +874,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               '导入并确认后，规则会显示在这里。',
               style: controlCenterSecondaryText,
             ),
-          )
-        else
-          for (final (index, rule) in model.rules.indexed) ...<Widget>[
-            _buildRuleRow(tokens, bounds[rule.orderGroup]!, rule, index),
-            const SizedBox(height: 8),
-          ],
+          ),
       ],
     );
   }

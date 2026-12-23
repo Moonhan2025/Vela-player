@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../immersive_scrollbar.dart';
 import '../../../app/stream_session_binding.dart';
 import '../../../app/stream_directory_discovery.dart';
 import '../../../app/stream_play/probe_coordinator.dart';
@@ -386,7 +387,9 @@ class WorkDetailViewState extends WorkChaptersState {
       color: tokens.surfaceColor,
       child: Stack(
         children: <Widget>[
-          CustomScrollView(
+          ImmersiveScrollbar(
+            controller: scrollController,
+            child: CustomScrollView(
             key: const ValueKey<String>('work-detail-scroll'),
             controller: scrollController,
             slivers: [
@@ -443,6 +446,7 @@ class WorkDetailViewState extends WorkChaptersState {
                 ),
               ),
             ],
+            ),
           ),
           Positioned(
             left: 20,

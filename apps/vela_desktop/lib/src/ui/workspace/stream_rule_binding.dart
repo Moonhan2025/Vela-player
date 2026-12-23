@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show BindingBase;
+import 'package:flutter/gestures.dart' show SamplingClock;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -11,6 +13,7 @@ import '../../media/stream_rule_import.dart' as rule_import;
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import 'stream_rule_diagnostic.dart';
+import 'stream_rule_snapshot_worker.dart';
 import 'stream_rule_view.dart' as ui;
 import 'stream_source_snapshot_binding.dart';
 
@@ -171,6 +174,14 @@ final class StreamRuleBindingSnapshot {
       return StreamRuleBindingSnapshot.empty();
     }
     if (decoded is! Map) return StreamRuleBindingSnapshot.empty();
+    return parseMap(decoded, importer: importer);
+  }
+
+  static StreamRuleBindingSnapshot parseMap(
+    Map<Object?, Object?> decoded, {
+    rule_import.StreamRuleImporter importer =
+        const rule_import.StreamRuleImporter(),
+  }) {
     final schema = decoded['schema'];
     if (schema is String &&
         schema.isNotEmpty &&
@@ -250,7 +261,7 @@ final class StreamRuleBindingSnapshot {
     if (payload is! Map) return null;
     rule_import.StreamRuleImportBatch batch;
     try {
-      batch = importer.importPayload(payload);
+      batch = importSnapshotRule(payload);
     } catch (_) {
       return null;
     }
@@ -465,12 +476,15 @@ class StreamRuleBindingController extends ChangeNotifier {
   StreamRuleBindingController({
     required this.readSnapshot,
     required this.writeSnapshot,
+    this.workspaceCache,
     this.importer = const rule_import.StreamRuleImporter(),
     this.clock,
     this.onEnabledSourcesChanged,
     this.onImportResult,
   });
 
+  final snapshotCache = RuleSnapshotCache();
+  final RuleSnapshotCache? workspaceCache;
   final StreamRuleSnapshotReader readSnapshot;
   final StreamRuleSnapshotWriter writeSnapshot;
   final rule_import.StreamRuleImporter importer;
@@ -552,7 +566,28 @@ class StreamRuleBindingController extends ChangeNotifier {
     try {
       final raw = await readSnapshot();
       if (_disposed || token != _loadToken) return;
-      final collection = StreamSourceSnapshotCodec.decode(raw).collection;
+      var virtualTime = false;
+      assert(() {
+        if (BindingBase.debugBindingType() != null) {
+          try {
+            virtualTime =
+                WidgetsBinding.instance.samplingClock.runtimeType !=
+                SamplingClock;
+          } on AssertionError {
+            // The binding exists but no widget test is running.
+          }
+        }
+        return true;
+      }());
+      final cache = workspaceCache ?? snapshotCache;
+      final loaded = raw == null || raw.trim().isEmpty
+          ? null
+          : cache.lookup(raw) ??
+                await cache.load(raw, virtualTime: virtualTime);
+      if (_disposed || token != _loadToken) return;
+      final collection =
+          (loaded?.aggregate ?? StreamSourceSnapshotAggregate.empty())
+              .collection;
       _orderGroups = {
         for (final repo in collection.repositories)
           for (final group in repo.collections)
@@ -571,10 +606,7 @@ class StreamRuleBindingController extends ChangeNotifier {
             '',
           ),
       };
-      _snapshot = StreamRuleBindingSnapshot.parseSnapshot(
-        raw,
-        importer: importer,
-      );
+      _snapshot = loaded?.top ?? StreamRuleBindingSnapshot.empty();
       _pendingImport = null;
       _isLoading = false;
       _loadingStageLabel = null;
@@ -1003,6 +1035,7 @@ class StreamRuleBindingController extends ChangeNotifier {
 
   @override
   void dispose() {
+    snapshotCache.dispose();
     _disposed = true;
     _loadToken += 1;
     super.dispose();
@@ -1018,10 +1051,12 @@ class StreamRuleBindingView extends StatefulWidget {
     this.onPickJsonFiles,
     this.onImportResult,
     this.onRunRuleDiagnostic,
+    this.workspaceCache,
     this.importer = const rule_import.StreamRuleImporter(),
     this.clock,
   });
 
+  final RuleSnapshotCache? workspaceCache;
   final StreamRuleSnapshotReader readSnapshot;
   final StreamRuleSnapshotWriter writeSnapshot;
   final ValueChanged<List<StreamRuleEnabledSource>>? onEnabledSourcesChanged;
@@ -1096,12 +1131,32 @@ class StreamRuleBindingView extends StatefulWidget {
 }
 
 class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
+  Widget? _last;
+  bool _active = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (active == _active) return;
+    _active = active;
+    if (active) {
+      _controller.addListener(_changed);
+    } else {
+      _controller.removeListener(_changed);
+    }
+  }
+
+  void _changed() {
+    if (mounted && _active) setState(() {});
+  }
+
   late final StreamRuleBindingController _controller;
 
   @override
   void initState() {
     super.initState();
     _controller = StreamRuleBindingController(
+      workspaceCache: widget.workspaceCache,
       readSnapshot: widget.readSnapshot,
       writeSnapshot: widget.writeSnapshot,
       importer: widget.importer,
@@ -1197,51 +1252,49 @@ class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) => ui.StreamRuleView(
-        model: _controller.viewModel,
-        onPickJsonFiles: _pickJsonFiles,
-        onPreviewImport: _controller.previewImport,
-        onCancelPreview: () {
-          _controller.cancelPreview();
-        },
-        onConfirmImport: () => unawaited(_confirmImport()),
-        onCancelLoading: _controller.cancelLoading,
-        onRetryLoading: () => unawaited(_controller.initialize()),
-        onToggleRule: (ruleId, enabled) =>
-            unawaited(_controller.setRuleEnabled(ruleId, enabled)),
-        onDeleteRule: (ruleId) => unawaited(_controller.deleteRule(ruleId)),
-        onDiagnoseRule: widget.onRunRuleDiagnostic == null
-            ? null
-            : (rule, input, progress) async {
-                StreamRuleStoredRule? stored;
-                for (final item in _controller.snapshot.rules) {
-                  if (item.document.id == rule.ruleId) {
-                    stored = item;
-                    break;
-                  }
+    if (!_active && _last != null) return _last!;
+    return _last = ui.StreamRuleView(
+      model: _controller.viewModel,
+      onPickJsonFiles: _pickJsonFiles,
+      onPreviewImport: _controller.previewImport,
+      onCancelPreview: () {
+        _controller.cancelPreview();
+      },
+      onConfirmImport: () => unawaited(_confirmImport()),
+      onCancelLoading: _controller.cancelLoading,
+      onRetryLoading: () => unawaited(_controller.initialize()),
+      onToggleRule: (ruleId, enabled) =>
+          unawaited(_controller.setRuleEnabled(ruleId, enabled)),
+      onDeleteRule: (ruleId) => unawaited(_controller.deleteRule(ruleId)),
+      onDiagnoseRule: widget.onRunRuleDiagnostic == null
+          ? null
+          : (rule, input, progress) async {
+              StreamRuleStoredRule? stored;
+              for (final item in _controller.snapshot.rules) {
+                if (item.document.id == rule.ruleId) {
+                  stored = item;
+                  break;
                 }
-                if (stored == null) {
-                  progress(
-                    const StreamRuleDiagnosticStep(
-                      index: 1,
-                      title: '搜索',
-                      detail: '失败：当前规则配置中未找到该规则',
-                    ),
-                  );
-                  return;
-                }
-                await widget.onRunRuleDiagnostic!(stored, input, progress);
-              },
-        onMoveRule: _controller.isSaving
-            ? null
-            : (fromIndex, toIndex) =>
-                  unawaited(_controller.moveRule(fromIndex, toIndex)),
-        onRollbackRule: (ruleId) => unawaited(_controller.rollbackRule(ruleId)),
-        onAutoSelectSourceChanged: (value) =>
-            unawaited(_controller.setAutoSelectSource(value)),
-      ),
+              }
+              if (stored == null) {
+                progress(
+                  const StreamRuleDiagnosticStep(
+                    index: 1,
+                    title: '搜索',
+                    detail: '失败：当前规则配置中未找到该规则',
+                  ),
+                );
+                return;
+              }
+              await widget.onRunRuleDiagnostic!(stored, input, progress);
+            },
+      onMoveRule: _controller.isSaving
+          ? null
+          : (fromIndex, toIndex) =>
+                unawaited(_controller.moveRule(fromIndex, toIndex)),
+      onRollbackRule: (ruleId) => unawaited(_controller.rollbackRule(ruleId)),
+      onAutoSelectSourceChanged: (value) =>
+          unawaited(_controller.setAutoSelectSource(value)),
     );
   }
 }

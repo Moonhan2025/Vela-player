@@ -11,6 +11,7 @@ import '../../media/local_library/hero_backdrop_builder.dart';
 import '../appearance_tokens_ext.dart';
 import '../home_matrix_background.dart';
 import '../vela_poster_card.dart';
+import 'immersive_scrollbar.dart';
 import 'workspace_cinema_hero.dart';
 import 'workspace_continue_card.dart';
 import 'workspace_library_view.dart';
@@ -35,8 +36,10 @@ int workspaceHomeLibraryColumns(double viewportWidth) {
 /// Dual-mode workspace home view supporting [HomeLayoutMode.efficiencyGrid]
 /// and [HomeLayoutMode.cinemaFocus].
 class WorkspaceHomeView extends StatelessWidget {
+  final bool immersive;
   const WorkspaceHomeView({
     super.key,
+    this.immersive = true,
     required this.layoutMode,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.ambientTintEnabled = true,
@@ -163,108 +166,123 @@ class WorkspaceHomeView extends StatelessWidget {
             );
           }
 
-          final feed = SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(horizontalPad, 20, horizontalPad, 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                if (layoutMode == HomeLayoutMode.cinemaFocus &&
-                    heroItems.isNotEmpty) ...<Widget>[
-                  GestureDetector(
-                    // The artwork is never part of the blank stage.
-                    excludeFromSemantics: true,
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {},
-                    child: WorkspaceCinemaHero(
-                      items: heroItems,
-                      selectedIndex: selectedHeroIndex,
-                      onSelectIndex: onSelectHeroIndex ?? (_) {},
-                      onPlay: onPlayHero ?? (_) {},
-                      onOpenDrawer: onOpenHeroDrawer ?? (_) {},
-                      backdropBuilder: heroBackdropBuilder,
-                      height: viewportWidth >= 1560 ? 400 : 340,
+          final feed = _HomeFeed(
+            immersive: immersive,
+            builder: (controller) => SingleChildScrollView(
+              primary: false,
+              controller: controller,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                20,
+                horizontalPad,
+                32,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (layoutMode == HomeLayoutMode.cinemaFocus &&
+                      heroItems.isNotEmpty) ...<Widget>[
+                    GestureDetector(
+                      // The artwork is never part of the blank stage.
+                      excludeFromSemantics: true,
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {},
+                      child: WorkspaceCinemaHero(
+                        items: heroItems,
+                        selectedIndex: selectedHeroIndex,
+                        onSelectIndex: onSelectHeroIndex ?? (_) {},
+                        onPlay: onPlayHero ?? (_) {},
+                        onOpenDrawer: onOpenHeroDrawer ?? (_) {},
+                        backdropBuilder: heroBackdropBuilder,
+                        height: viewportWidth >= 1560 ? 400 : 340,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                ],
-                if (admittedContinue.isEmpty && onHistory != null)
-                  Align(alignment: Alignment.centerRight, child: _historyButton()),
-                if (admittedContinue.isNotEmpty) ...<Widget>[
-                  _SectionHeader(
-                    title: '继续观看',
-                    trailing: onHistory == null ? null : _historyButton(),
-                    accentColor: tokens.accentColor,
-                  ),
-                  const SizedBox(height: 12),
-                  _FixedColumnWrap(
-                    columns: columns,
-                    gap: gap,
-                    children: <Widget>[
-                      for (final item in admittedContinue.take(columns))
-                        WorkspaceContinueCard(
-                          key: ValueKey<String>(
-                            'workspace-continue-card-${item.seriesCanonicalId}',
-                          ),
-                          model: item,
-                          onTap: () => onOpenContinueDrawer(item),
-                          onQuickPlay: () => onPlayContinue(item),
-                          onOpenDrawer: () => onOpenContinueDrawer(item),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                ],
-                if (preview.isNotEmpty) ...<Widget>[
-                  _SectionHeader(
-                    title: '最近添加',
-                    accentColor: tokens.accentColor,
-                    trailing: onViewAllLibrary == null
-                        ? null
-                        : TextButton(
-                            onPressed: onViewAllLibrary,
-                            style: TextButton.styleFrom(
-                              foregroundColor: Colors.white70,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
+                    const SizedBox(height: 24),
+                  ],
+                  if (admittedContinue.isEmpty && onHistory != null)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: _historyButton(),
+                    ),
+                  if (admittedContinue.isNotEmpty) ...<Widget>[
+                    _SectionHeader(
+                      title: '继续观看',
+                      trailing: onHistory == null ? null : _historyButton(),
+                      accentColor: tokens.accentColor,
+                    ),
+                    const SizedBox(height: 12),
+                    _FixedColumnWrap(
+                      columns: columns,
+                      gap: gap,
+                      children: <Widget>[
+                        for (final item in admittedContinue.take(columns))
+                          WorkspaceContinueCard(
+                            key: ValueKey<String>(
+                              'workspace-continue-card-${item.seriesCanonicalId}',
                             ),
-                            child: const Text('查看全部 ›'),
+                            model: item,
+                            onTap: () => onOpenContinueDrawer(item),
+                            onQuickPlay: () => onPlayContinue(item),
+                            onOpenDrawer: () => onOpenContinueDrawer(item),
                           ),
-                  ),
-                  const SizedBox(height: 12),
-                  _FixedColumnWrap(
-                    columns: columns,
-                    gap: gap,
-                    children: <Widget>[
-                      for (final series in preview.take(columns * 2))
-                        VelaPosterCard(
-                          homeShelf: true,
-                          key: ValueKey<String>(
-                            'workspace-home-poster-${series.canonicalId}',
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                  if (preview.isNotEmpty) ...<Widget>[
+                    _SectionHeader(
+                      title: '最近添加',
+                      accentColor: tokens.accentColor,
+                      trailing: onViewAllLibrary == null
+                          ? null
+                          : TextButton(
+                              onPressed: onViewAllLibrary,
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.white70,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                              ),
+                              child: const Text('查看全部 ›'),
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    _FixedColumnWrap(
+                      columns: columns,
+                      gap: gap,
+                      children: <Widget>[
+                        for (final series in preview.take(columns * 2))
+                          VelaPosterCard(
+                            homeShelf: true,
+                            key: ValueKey<String>(
+                              'workspace-home-poster-${series.canonicalId}',
+                            ),
+                            title: series.title,
+                            // Library rule: NO progress bar, NO current episode number.
+                            subtitle: series.librarySubtitle,
+                            posterFile: series.posterFile,
+                            remoteCoverUrl: series.remoteCoverUrl,
+                            persistentBadgeText: series.isOnlineOnly
+                                ? '在线'
+                                : null,
+                            fallbackThumbnailFile: series.fallbackThumbnailFile,
+                            gradientPlaceholder: series.gradientPlaceholder,
+                            progress: null,
+                            onTap: () => handleWorkspaceSeriesTap(
+                              context,
+                              item: series,
+                              onPlaySeries: onOpenSeriesDrawer,
+                              onOpenDrawer: onOpenSeriesDrawer,
+                              onRetryUnavailable: onRetryUnavailable,
+                            ),
+                            onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
                           ),
-                          title: series.title,
-                          // Library rule: NO progress bar, NO current episode number.
-                          subtitle: series.librarySubtitle,
-                          posterFile: series.posterFile,
-                          remoteCoverUrl: series.remoteCoverUrl,
-                          persistentBadgeText: series.isOnlineOnly ? '在线' : null,
-                          fallbackThumbnailFile: series.fallbackThumbnailFile,
-                          gradientPlaceholder: series.gradientPlaceholder,
-                          progress: null,
-                          onTap: () => handleWorkspaceSeriesTap(
-                            context,
-                            item: series,
-                            onPlaySeries: onOpenSeriesDrawer,
-                            onOpenDrawer: onOpenSeriesDrawer,
-                            onRetryUnavailable: onRetryUnavailable,
-                          ),
-                          onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
-                        ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           );
           final cinema = layoutMode == HomeLayoutMode.cinemaFocus &&
@@ -466,5 +484,30 @@ class _FixedColumnWrap extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _HomeFeed extends StatefulWidget {
+  const _HomeFeed({required this.immersive, required this.builder});
+  final bool immersive;
+  final Widget Function(ScrollController) builder;
+  @override
+  State<_HomeFeed> createState() => _HomeFeedState();
+}
+
+class _HomeFeedState extends State<_HomeFeed> {
+  final controller = ScrollController();
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final feed = widget.builder(controller);
+    return widget.immersive
+        ? ImmersiveScrollbar(controller: controller, child: feed)
+        : feed;
   }
 }

@@ -181,7 +181,31 @@ class _VelaShellPageState extends State<VelaShellPage>
   Timer? _osdHideTimer;
   final _osdVisible = ValueNotifier<bool>(true);
   int? _skipSuggestionChapterIndex;
-  bool _autoHideLocked = false;
+  bool _osdInteractionLocked = false;
+  bool _shellRouteCovered = false;
+
+  int _osdEpoch = 0;
+
+  bool get _effectiveAutoHideLocked =>
+      widget.controller.mediaVisible &&
+      (_osdInteractionLocked ||
+          _queueDrawerOpen ||
+          _searchDialogOpen ||
+          _controlCenterOpen ||
+          _commandPaletteOpen ||
+          _shellRouteCovered);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final covered = ModalRoute.isCurrentOf(context) == false;
+    if (covered == _shellRouteCovered) return;
+    _shellRouteCovered = covered;
+    _osdHideTimer?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.controller.mediaVisible) _bumpOsdVisibility();
+    });
+  }
 
   /// Mirrors the OSD overlay's popover state so shell-level Escape routing,
   /// title-bar clicks and drawer opening can dismiss it. Deliberately a plain
@@ -200,7 +224,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _commandPaletteOpen = false;
   ControlCenterSection _controlCenterSection = ControlCenterSection.playback;
   bool _showControlCenterDiagnostics = false;
-  bool _autoHideLockedBeforeQueue = false;
+
   String? _autoAdvancedCompletionKey;
   String? _advancingKey;
   Rect? _lastScheduledRect;
@@ -482,6 +506,14 @@ class _VelaShellPageState extends State<VelaShellPage>
       _lastShellDanmakuVisible = current.danmakuVisible;
       _lastShellMediaLocator = current.currentItem?.locator;
       _lastShellGeneration = current.qaPlaybackGeneration;
+      _osdInteractionLocked = false;
+      _osdHideTimer?.cancel();
+      final epoch = ++_osdEpoch;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && epoch == _osdEpoch && current.mediaVisible) {
+          _bumpOsdVisibility();
+        }
+      });
       _isPausedNotifier.value = !current.playbackState.isPlaying;
       _prewarmTimer?.cancel();
       _prewarmedThumbLocator = null;
@@ -829,6 +861,8 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (!_lastShellDanmakuVisible) _clearInlineSelection();
     }
     final locator = widget.controller.currentItem?.locator;
+    final changedMedia = _lastShellMediaLocator != locator ||
+        _lastShellGeneration != widget.controller.qaPlaybackGeneration;
     if (_lastShellMediaLocator != locator) {
       _lastShellMediaLocator = locator;
       _clearInlineSelection();
@@ -850,6 +884,16 @@ class _VelaShellPageState extends State<VelaShellPage>
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
     }
     _syncFrameTicker();
+    if (changedMedia || mediaVisible != _lastMediaVisible) {
+      _osdHideTimer?.cancel();
+      _osdInteractionLocked = false;
+      final epoch = ++_osdEpoch;
+      if (mediaVisible) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && epoch == _osdEpoch) _bumpOsdVisibility();
+        });
+      }
+    }
     final visibilityChanged = mediaVisible != _lastMediaVisible;
     if (visibilityChanged && !mediaVisible) {
       _workspaceCoordinator.resumeHomeMedia();
@@ -883,15 +927,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     if (!mediaVisible && _queueDrawerOpen) {
       _queueDrawerOpen = false;
-      _autoHideLocked = _autoHideLockedBeforeQueue;
     }
     if (!mediaVisible) {
-      // Returning home must never carry an auto-hide lock into the next
-      // episode. Any lock still held here was taken by a surface that is gone
-      // with the stage (OSD hover / popover / search modal), so clearing it is
-      // always safe — otherwise the next episode's OSD would stay pinned open.
-      _autoHideLocked = false;
-      _autoHideLockedBeforeQueue = false;
       _pointerInsideStage = false;
     }
 
@@ -906,10 +943,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
         _dismissTextInput();
       }
-      if (!_queueDrawerOpen && !_searchDialogOpen) {
-        _autoHideLocked = false;
-      }
-      _autoHideLockedBeforeQueue = false;
+
       if (SchedulerBinding.instance.schedulerPhase ==
           SchedulerPhase.persistentCallbacks) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1066,10 +1100,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _shortcutDispatcher.cancelHeldShortcuts();
     _searchDialogOpen = true;
     _syncOsdSubtitleOcclusion();
-    // The modal only borrows the lock: whatever held it before (OSD hover or
-    // popover) must get it back untouched when the dialog closes.
-    final prevAutoHideLocked = _autoHideLocked;
-    _autoHideLocked = true;
+
     _osdHideTimer?.cancel();
     _osdVisible.value = true;
     _syncPlaybackCursor();
@@ -1096,13 +1127,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     } finally {
       _searchDialogOpen = false;
       _syncOsdSubtitleOcclusion();
-      // Restore the previous holder instead of blindly unlocking, so the queue
-      // drawer (another lock holder) is never clobbered; a media close during
-      // the modal still ends up unlocked.
-      if (!_queueDrawerOpen) {
-        _autoHideLocked =
-            widget.controller.mediaVisible ? prevAutoHideLocked : false;
-      }
+
       if (mounted) {
         _bumpOsdVisibility();
         _shellFocusNode.requestFocus();
@@ -1120,8 +1145,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     // OSD popover must be collapsed first instead of stacking two layers.
     _osdPopover.close();
     _dismissTextInput();
-    _autoHideLockedBeforeQueue = _autoHideLocked;
-    _autoHideLocked = true;
+
     _osdHideTimer?.cancel();
     setState(() {
       _queueDrawerOpen = true;
@@ -1134,7 +1158,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _closeEpisodeQueue() {
     if (!_queueDrawerOpen) return;
     setState(() => _queueDrawerOpen = false);
-    _autoHideLocked = _autoHideLockedBeforeQueue;
+
     _syncOsdSubtitleOcclusion();
     if (mounted) {
       _bumpOsdVisibility();
@@ -1286,7 +1310,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdHideTimer?.cancel();
     if (_queueDrawerOpen) {
       _queueDrawerOpen = false;
-      _autoHideLocked = _autoHideLockedBeforeQueue;
     }
     setState(() {
       _controlCenterOpen = true;
@@ -1329,7 +1352,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdPopover.close();
     if (_queueDrawerOpen) {
       _queueDrawerOpen = false;
-      _autoHideLocked = _autoHideLockedBeforeQueue;
     }
     _osdHideTimer?.cancel();
     setState(() {
@@ -1469,11 +1491,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdVisible.value = true;
     _osdHideTimer?.cancel();
     _syncPlaybackCursor();
-    if (_autoHideLocked || !widget.controller.mediaVisible) {
+    if (_effectiveAutoHideLocked || !widget.controller.mediaVisible) {
       return;
     }
     _osdHideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted || _autoHideLocked) {
+      if (!mounted ||
+          !widget.controller.mediaVisible ||
+          _effectiveAutoHideLocked) {
         return;
       }
       _osdVisible.value = false;
@@ -1500,7 +1524,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _cursorController.sync(
       mediaVisible: widget.controller.mediaVisible,
       osdVisible: _osdVisible.value,
-      autoHideLocked: _autoHideLocked,
+      autoHideLocked: _effectiveAutoHideLocked,
       hasBlockingOverlay: _hasBlockingCursorOverlay,
       textInputFocused: _isTextInputFocused() || _danmakuFocusNode.hasFocus,
       pointerInsideStage: _pointerInsideStage,
@@ -2518,6 +2542,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                 child: ValueListenableBuilder<bool>(
                   valueListenable: _osdVisible,
                   builder: (context, visible, _) => PlaybackOsdOverlay(
+                    key: ValueKey(_osdEpoch),
                     controller: ctrl,
                     visible: visible && !_queueDrawerOpen,
                     danmakuFocusNode: _danmakuFocusNode,
@@ -2532,13 +2557,12 @@ class _VelaShellPageState extends State<VelaShellPage>
                     thumbnailService: _thumbnailService,
                     popoverController: _osdPopover,
                     onLockAutoHideChanged: (locked) {
-                      if (_autoHideLocked == locked) return;
-                      _autoHideLocked = locked;
-                      if (!locked) {
-                        _bumpOsdVisibility();
-                      } else {
-                        _syncPlaybackCursor();
+                      if (!mounted || !ctrl.mediaVisible ||
+                          _osdInteractionLocked == locked) {
+                        return;
                       }
+                      _osdInteractionLocked = locked;
+                      _bumpOsdVisibility();
                     },
                     onOcclusionChanged: _handleOsdOcclusionChanged,
                   ),

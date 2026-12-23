@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
@@ -133,7 +134,12 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   final TextEditingController _danmakuInput = TextEditingController();
   _OsdPopover _openPopover = _OsdPopover.none;
   int _selectedColorArgb = 0xFFFFFFFF;
-  bool _hoveredOsd = false;
+  bool _hoveredBottomBar = false;
+  bool _hoveredPopover = false;
+  bool _lastReportedAutoHideLocked = false;
+  bool _lockPending = false;
+  int _popoverGeneration = 0;
+  late int _geometryRevision;
   final Map<_OsdPopover, GlobalKey> _anchorKeys = <_OsdPopover, GlobalKey>{
     _OsdPopover.danmaku: GlobalKey(),
     _OsdPopover.quality: GlobalKey(),
@@ -169,6 +175,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   static const double _popoverBottomInset = 54;
 
   void _syncLastWindowState(WindowStateSnapshot windowState) {
+    _geometryRevision = widget.controller.windowGeometryRevision;
     _lastIsPip = windowState.isPip;
     _lastIsFullscreen = windowState.isFullscreen;
     _lastIsMaximized = windowState.isMaximized;
@@ -177,7 +184,16 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   bool _consumeWindowBoundsChanged(WindowStateSnapshot windowState) {
     final changed =
         windowState.isFullscreen != _lastIsFullscreen ||
-        windowState.isMaximized != _lastIsMaximized;
+        windowState.isMaximized != _lastIsMaximized ||
+        _geometryRevision != widget.controller.windowGeometryRevision;
+    _geometryRevision = widget.controller.windowGeometryRevision;
+    if (changed) {
+      _hoveredBottomBar = false;
+      _hoveredPopover = false;
+      _volumeHovered = false;
+      if (_openPopover == _OsdPopover.volume) _scheduleVolumeClose();
+      _syncAutoHideLock();
+    }
     _lastIsFullscreen = windowState.isFullscreen;
     _lastIsMaximized = windowState.isMaximized;
     return changed;
@@ -203,6 +219,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     if (oldWidget.danmakuFocusNode != widget.danmakuFocusNode) {
       oldWidget.danmakuFocusNode.removeListener(_syncAutoHideLock);
       widget.danmakuFocusNode.addListener(_syncAutoHideLock);
+      _syncAutoHideLock();
     }
     if (oldWidget.popoverController != widget.popoverController) {
       oldWidget.popoverController?._detach(_closePopoverHandler);
@@ -213,23 +230,12 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     }
     final windowState = widget.controller.windowState;
     final isPip = windowState.isPip;
-    final enteredPip = isPip && !_lastIsPip;
+    final pipChanged = isPip != _lastIsPip;
     _lastIsPip = isPip;
     final windowBoundsChanged = _consumeWindowBoundsChanged(windowState);
-    if (!widget.visible || enteredPip) {
-      // The shell hid the whole OSD or entered PiP (where Win32 SetWindowPos
-      // can move the window without firing MouseRegion.onExit). Clear hover,
-      // scrubbing, and popover state so the auto-hide lock cannot get stuck.
-      final autoHideLockDirty = _resetTransientInteractionState(
-        unfocusDanmaku: enteredPip,
-      );
-      if (autoHideLockDirty) {
-        // Deferred: the shell reacts by bumping its own OSD visibility, which
-        // must never call setState while this build pass is still running.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _syncAutoHideLock();
-        });
-      }
+    if (!widget.visible || pipChanged || oldWidget.controller != widget.controller) {
+      _resetTransientInteractionState(unfocusDanmaku: true);
+      _syncAutoHideLock();
     } else if (windowBoundsChanged && _openPopover != _OsdPopover.none) {
       _schedulePopoverAnchorRecompute();
     }
@@ -281,15 +287,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
     if (isPip != _lastIsPip) {
       _lastIsPip = isPip;
-      if (isPip) {
-        final dirty = _resetTransientInteractionState(unfocusDanmaku: true);
-        if (!mounted) return;
-        if (dirty) {
-          setState(() {});
-        }
-        _syncAutoHideLock();
-        return;
+
+      final dirty = _resetTransientInteractionState(unfocusDanmaku: true);
+      if (!mounted) return;
+      if (dirty) {
+        setState(() {});
       }
+      _syncAutoHideLock();
+      return;
     }
 
     if (windowBoundsChanged && _openPopover != _OsdPopover.none) {
@@ -299,8 +304,9 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
   bool _resetTransientInteractionState({bool unfocusDanmaku = false}) {
     var autoHideLockDirty = false;
-    if (_hoveredOsd) {
-      _hoveredOsd = false;
+    if (_hoveredBottomBar || _hoveredPopover) {
+      _hoveredBottomBar = false;
+      _hoveredPopover = false;
       autoHideLockDirty = true;
     }
     if (_scrubbing) {
@@ -308,6 +314,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       autoHideLockDirty = true;
     }
     if (_openPopover != _OsdPopover.none) {
+      _popoverGeneration++;
       _openPopover = _OsdPopover.none;
       _volumeHovered = false;
       _volumeCloseTimer?.cancel();
@@ -322,17 +329,30 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   }
 
   void _syncAutoHideLock() {
-    if (widget.controller.windowState.isPip && !_lastIsPip) {
-      _lastIsPip = true;
-      _resetTransientInteractionState(unfocusDanmaku: true);
+    if (_lockPending) return;
+    _lockPending = true;
+    void report() {
+      _lockPending = false;
+      if (!mounted) return;
+      final locked =
+          widget.visible &&
+          (_hoveredBottomBar ||
+              _hoveredPopover ||
+              _scrubbing ||
+              _openPopover != _OsdPopover.none ||
+              (!widget.controller.windowState.isPip &&
+                  widget.danmakuFocusNode.hasFocus));
+      if (_lastReportedAutoHideLocked == locked) return;
+      _lastReportedAutoHideLocked = locked;
+      widget.onLockAutoHideChanged(locked);
     }
-    final danmakuFocused =
-        !widget.controller.windowState.isPip && widget.danmakuFocusNode.hasFocus;
-    final locked = _hoveredOsd ||
-        _scrubbing ||
-        _openPopover != _OsdPopover.none ||
-        danmakuFocused;
-    widget.onLockAutoHideChanged(locked);
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => report());
+    } else {
+      scheduleMicrotask(report);
+    }
   }
 
   void _togglePopover(_OsdPopover target) {
@@ -348,6 +368,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   /// shell's [OsdPopoverController] mirror in sync with the state itself.
   void _setOpenPopover(_OsdPopover next) {
     if (_openPopover == next) return;
+    _popoverGeneration++;
+    _hoveredPopover = false;
+    _volumeCloseTimer?.cancel();
+    if (next != _OsdPopover.volume) _volumeHovered = false;
     setState(() => _openPopover = next);
     widget.popoverController?._syncOpen(next != _OsdPopover.none);
     _syncAutoHideLock();
@@ -478,6 +502,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                   _schedulePopoverAnchorRecompute();
                 }
               }
+              final generation = _popoverGeneration;
               final clampedDx = _openPopover == _OsdPopover.none
                   ? 0.0
                   : _clampPopoverDx(
@@ -524,13 +549,11 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                     bottom: 0,
                     child: MouseRegion(
                       onEnter: (_) {
-                        if (_hoveredOsd) return;
-                        _hoveredOsd = true;
+                        _hoveredBottomBar = true;
                         _syncAutoHideLock();
                       },
                       onExit: (_) {
-                        if (!_hoveredOsd) return;
-                        _hoveredOsd = false;
+                        _hoveredBottomBar = false;
                         _syncAutoHideLock();
                       },
                       child: KeyedSubtree(
@@ -594,12 +617,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                 offset: Offset(clampedDx, 0),
                                 child: MouseRegion(
                                   onEnter: (_) {
-                                    _hoveredOsd = true;
+                                    if (generation != _popoverGeneration) return;
+                                    _hoveredPopover = true;
                                     _onVolumeCardHover(true);
                                     _syncAutoHideLock();
                                   },
                                   onExit: (_) {
-                                    _hoveredOsd = false;
+                                    if (generation != _popoverGeneration) return;
+                                    _hoveredPopover = false;
                                     _onVolumeCardHover(false);
                                     _syncAutoHideLock();
                                   },

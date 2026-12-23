@@ -434,6 +434,12 @@ final class StreamSourceCollectionSnapshot {
       return StreamSourceCollectionSnapshot.empty();
     }
     if (decoded is! Map) return StreamSourceCollectionSnapshot.empty();
+    return parseMap(decoded);
+  }
+
+  static StreamSourceCollectionSnapshot parseMap(
+    Map<Object?, Object?> decoded,
+  ) {
     final schema = decoded['schema'];
     if (schema is String &&
         schema.isNotEmpty &&
