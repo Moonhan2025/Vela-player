@@ -7,6 +7,7 @@ import '../../media/stream_rule_import.dart';
 import '../../media/stream_source_collection.dart';
 import '../../storage/sqlite_library_repository.dart';
 import 'stream_rule_binding.dart';
+import 'stream_rule_snapshot_worker.dart';
 
 const String kStreamSourceSnapshotSchema = 'vela.stream_source_snapshot.v1';
 const String kStreamSourceSnapshotScopeKey = 'workspace:stream_rules';
@@ -67,9 +68,11 @@ final class StreamSourceSnapshotDocument {
     required this.snapshotId,
     required this.ruleVersion,
     required this.createdAt,
+    this.top,
     required this.aggregate,
   });
 
+  final StreamRuleBindingSnapshot? top;
   final String snapshotId;
   final String ruleVersion;
   final DateTime createdAt;
@@ -169,21 +172,15 @@ abstract final class StreamSourceSnapshotCodec {
       final nativeRaw = _decodeEmbeddedJson(snapshot[_nativeRuleBindingKey]);
       final StreamRuleBindingSnapshot nativeBinding;
       if (nativeRaw != null) {
-        nativeBinding = StreamRuleBindingSnapshot.parseSnapshot(
-          jsonEncode(nativeRaw),
-        );
+        nativeBinding = StreamRuleBindingSnapshot.parseMap(nativeRaw);
       } else {
         final fallback = Map<String, Object?>.from(raw)
           ..remove(_sourceSnapshotKey);
-        nativeBinding = StreamRuleBindingSnapshot.parseSnapshot(
-          jsonEncode(fallback),
-        );
+        nativeBinding = StreamRuleBindingSnapshot.parseMap(fallback);
       }
       final collectionRaw = _decodeEmbeddedJson(snapshot[_sourceCollectionKey]);
-      final collection = collectionRaw is Map
-          ? StreamSourceCollectionSnapshot.parseSnapshot(
-              jsonEncode(collectionRaw),
-            )
+      final collection = collectionRaw != null
+          ? StreamSourceCollectionSnapshot.parseMap(collectionRaw)
           : StreamSourceCollectionSnapshot.empty();
       final workRaw = _decodeEmbeddedJson(snapshot[_workPreferencesKey]);
       final workPreferences = workRaw != null
@@ -197,7 +194,7 @@ abstract final class StreamSourceSnapshotCodec {
         projectedRecentPlayback: projectedRecent,
       );
     }
-    final binding = StreamRuleBindingSnapshot.parseSnapshot(jsonEncode(raw));
+    final binding = StreamRuleBindingSnapshot.parseMap(raw);
     return StreamSourceSnapshotAggregate(
       ruleBinding: binding,
       collection: StreamSourceCollectionSnapshot.empty(),
@@ -324,7 +321,7 @@ _ProjectedJsonRule _projectItem(
       '规则声明必须为对象',
     );
   }
-  final persistedBatch = const StreamRuleImporter().importPersisted(persistedMap);
+  final persistedBatch = importSnapshotRule(persistedMap,persisted:true);
   if (persistedBatch.entries.length != 1) {
     throw const StreamSourceCollectionException('invalid_rule', '规则声明无效');
   }
@@ -354,7 +351,7 @@ _ProjectedJsonRule _projectItem(
       '规则包含危险或敏感内容',
     );
   }
-  final batch = const StreamRuleImporter().importPayload(payload);
+  final batch = importSnapshotRule(payload);
   if (batch.entries.length != 1) {
     throw const StreamSourceCollectionException('invalid_rule', '规则声明无效');
   }
@@ -392,6 +389,16 @@ final class StreamSourceSnapshotBinding {
 
   final Future<SqliteLibraryRepository?> Function() repositoryResolver;
   final DateTime Function() _clock;
+  final cache = RuleSnapshotCache();
+  int _readToken = 0;
+  SqliteLibraryRepository? _repository;
+  Future<RuleSnapshotResult> _load(StreamRuleSnapshot latest) => cache.load(
+    null,
+    stored: latest.rules,
+    scope: latest.scopeKey,
+    id: latest.snapshotId,
+    version: latest.ruleVersion,
+  );
   int _sequence = 0;
   String? _legacyBaseSnapshotId;
   String? _legacyBaseStructure;
@@ -403,11 +410,13 @@ final class StreamSourceSnapshotBinding {
       final latest =
           await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
       if (latest == null) return null;
+      final loaded = await _load(latest);
       return StreamSourceSnapshotDocument(
         snapshotId: latest.snapshotId,
         ruleVersion: latest.ruleVersion,
         createdAt: latest.createdAt,
-        aggregate: StreamSourceSnapshotCodec.decodeMap(latest.rules),
+        aggregate: loaded.aggregate,
+        top: loaded.top,
       );
     } catch (_) {
       return null;
@@ -540,18 +549,18 @@ final class StreamSourceSnapshotBinding {
 
   Future<String?> readRuleSnapshot() async {
     final repo = await _resolveRepository();
+    final token = ++_readToken;
     if (repo == null) return null;
     try {
       final latest =
           await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
       if (latest == null) return null;
-      final aggregate = StreamSourceSnapshotCodec.decodeMap(latest.rules);
-      final encoded = StreamSourceSnapshotCodec.encode(aggregate);
+      final loaded = await _load(latest);
+      if (!identical(repo, _repository)) return null;
+      if (token != _readToken) return loaded.encoded;
       _legacyBaseSnapshotId = latest.snapshotId;
-      _legacyBaseStructure = _structureSignature(
-        StreamRuleBindingSnapshot.parseSnapshot(encoded),
-      );
-      return encoded;
+      _legacyBaseStructure = _structureSignature(loaded.top);
+      return loaded.encoded;
     } catch (_) {
       return null;
     }
@@ -568,7 +577,7 @@ final class StreamSourceSnapshotBinding {
     final decodedRaw = _asStringMap(raw);
     if (_containsUnsafeContent(decodedRaw)) return false;
     final rawRules = decodedRaw['rules'];
-    final incoming = StreamRuleBindingSnapshot.parseSnapshot(rawJson);
+    final incoming = StreamRuleBindingSnapshot.parseMap(decodedRaw);
     if (rawRules is List && rawRules.isNotEmpty && incoming.rules.isEmpty) {
       return false;
     }
@@ -599,6 +608,7 @@ final class StreamSourceSnapshotBinding {
         ),
       );
       if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
+        _readToken++;
         _legacyBaseSnapshotId = result.snapshot!.snapshotId;
         _legacyBaseStructure = _structureSignature(incoming);
         return true;
@@ -865,7 +875,14 @@ final class StreamSourceSnapshotBinding {
 
   Future<SqliteLibraryRepository?> _resolveRepository() async {
     try {
-      return await repositoryResolver();
+      final repo = await repositoryResolver();
+      if (!identical(repo, _repository)) {
+        cache.clear();
+        _legacyBaseSnapshotId = null;
+        _legacyBaseStructure = null;
+        _repository = repo;
+      }
+      return repo;
     } catch (_) {
       return null;
     }
@@ -988,12 +1005,7 @@ Object? _stripWebviewForStorage(Object? value) {
 }
 
 Map<String, Object?> _normalizeJsonMap(Map<String, Object?> raw) {
-  final encoded = jsonEncode(raw);
-  final decoded = jsonDecode(encoded);
-  if (decoded is! Map) {
-    throw ArgumentError('Work preferences must be a JSON object');
-  }
-  return Map<String, Object?>.unmodifiable(_freezeJsonMap(decoded));
+  return Map<String, Object?>.unmodifiable(_freezeJsonMap(raw));
 }
 
 Map<String, Object?> _freezeJsonMap(Map<Object?, Object?> raw) {
@@ -1013,11 +1025,17 @@ Object? _freezeJsonValue(Object? value) {
     return Map<String, Object?>.unmodifiable(_freezeJsonMap(value));
   }
   if (value is List) {
-    return List<Object?>.unmodifiable(
-      <Object?>[for (final item in value) _freezeJsonValue(item)],
-    );
+    return List<Object?>.unmodifiable(<Object?>[
+      for (final item in value) _freezeJsonValue(item),
+    ]);
   }
-  return value;
+  if (value == null ||
+      value is String ||
+      value is bool ||
+      (value is num && value.isFinite)) {
+    return value;
+  }
+  throw ArgumentError('Invalid JSON value');
 }
 
 Map<String, Map<String, DateTime>> _normalizeRecent(

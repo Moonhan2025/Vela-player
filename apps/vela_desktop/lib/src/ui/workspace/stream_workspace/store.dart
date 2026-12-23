@@ -48,7 +48,7 @@ String? normalizeLegacyRuleSnapshotForStorage(String rawJson) {
   try {
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map) return null;
-    final parsed = StreamRuleBindingSnapshot.parseSnapshot(rawJson);
+    final parsed = StreamRuleBindingSnapshot.parseMap(decoded);
     final rawRules = decoded['rules'];
     if (rawRules is List && rawRules.isNotEmpty && parsed.rules.isEmpty) {
       return null;

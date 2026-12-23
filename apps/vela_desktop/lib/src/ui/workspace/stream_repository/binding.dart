@@ -22,6 +22,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
   const StreamRepositoryBindingView({
     super.key,
     required this.repositoryResolver,
+    this.onSaved,
     this.repositoryFetcher,
     this.healthRequestForTesting,
     this.repositoryCapabilities = const StreamRepositoryCapabilities.standard(),
@@ -39,6 +40,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
   });
 
   final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final VoidCallback? onSaved;
   final StreamRepositoryFetcher? repositoryFetcher;
   final Future<int> Function(Uri, StreamRequestCancellation)?
   healthRequestForTesting;
@@ -436,13 +438,13 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
     lastUpdate: item.lastUpdate,
   );
 
+  Widget? _lastView;
   @override
   Widget build(BuildContext context) {
-    final topSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
-      StreamSourceSnapshotCodec.encode(repoAggregate),
-    );
+    if (!repoActive && _lastView != null) return _lastView!;
+    final topSnapshot = repoDocument?.top ?? StreamRuleBindingSnapshot.empty();
     final viewModel = _buildViewModel(topSnapshot);
-    return StreamRepositoryView(
+    return _lastView = StreamRepositoryView(
       key: ValueKey<String>('stream-repository-binding-view-$repoViewRevision'),
       model: viewModel,
       onSubscribe: (raw) => unawaited(subscribe(raw)),

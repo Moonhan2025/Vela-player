@@ -69,7 +69,14 @@ final class PendingInstall {
 abstract class RepositoryBindingState
     extends State<StreamRepositoryBindingView> {
   late final StreamSourceSnapshotBinding repoSnapshotBinding;
-  StreamSourceSnapshotDocument? repoDocument;
+  StreamSourceSnapshotDocument? _document;
+  StreamSourceSnapshotDocument? get repoDocument => _document;
+  set repoDocument(StreamSourceSnapshotDocument? value) {
+    final changed = !repoLoading && value?.snapshotId != _document?.snapshotId;
+    _document = value;
+    if (changed) widget.onSaved?.call();
+  }
+
   Timer? backgroundTimer;
   StreamRequestCancellation? backgroundToken;
   StreamRequestCancellation? healthToken;
@@ -120,6 +127,7 @@ abstract class RepositoryBindingState
     backgroundTimer?.cancel();
     backgroundToken?.cancel();
     healthToken?.cancel();
+    repoSnapshotBinding.cache.dispose();
     repoDisposed = true;
     repoGeneration += 1;
     repoCancellation?.cancel();
@@ -148,16 +156,31 @@ abstract class RepositoryBindingState
       repoDocument = document;
       repoLoading = false;
     });
-    if (repoCollection.repositories.any(isSubscribed)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          backgroundTimer = Timer(
-            const Duration(seconds: 5),
-            () => unawaited(checkSubscriptions()),
-          );
-        }
-      });
+    _scheduleCheck();
+  }
+
+  bool repoActive = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (active == repoActive) return;
+    repoActive = active;
+    if (!active) {
+      backgroundTimer?.cancel();
+      backgroundToken?.cancel();
+      healthToken?.cancel();
+    } else {
+      _scheduleCheck();
     }
+  }
+
+  void _scheduleCheck() {
+    backgroundTimer?.cancel();
+    if (!repoActive || !repoCollection.repositories.any(isSubscribed)) return;
+    backgroundTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && repoActive) unawaited(checkSubscriptions());
+    });
   }
 
   void finishBusy({String? error, String? notice}) {
@@ -794,7 +817,7 @@ abstract class RepositoryBindingState
   }
 
   Future<void> runHealth(Map<String, Uri?> targets) async {
-    if (healthToken != null || repoBusy) return;
+    if (!repoActive || healthToken != null || repoBusy) return;
     final base = repoDocument;
     final cancel = StreamRequestCancellation();
     setState(() {
@@ -802,20 +825,26 @@ abstract class RepositoryBindingState
       health = {};
     });
     try {
-      final result = await const StreamSourceProbePool().checkHealth(
-        targets,
-        cancellation: cancel,
-        requestForTesting: widget.healthRequestForTesting,
-      );
+      final result =
+          await const StreamSourceProbePool(
+            maxConcurrency: 4,
+            requestTimeout: Duration(seconds: 6),
+          ).checkHealth(
+            targets,
+            cancellation: cancel,
+            requestForTesting: widget.healthRequestForTesting,
+          );
       if (mounted && !cancel.isCancelled && base == repoDocument) {
         for (final entry in result.entries) {
           final id = entry.key;
           final state = entry.value.status;
           if (state == SourceHealth.dead) {
             StreamRuleRoute.recordUnreachable(id);
-          } else if (state == SourceHealth.restricted && entry.value.reason.contains('验证')) {
+          } else if (state == SourceHealth.restricted &&
+              entry.value.reason.contains('验证')) {
             StreamRuleRoute.restricted[id] = 'manual_verification_required';
-          } else if (state == SourceHealth.available || state == SourceHealth.slow) {
+          } else if (state == SourceHealth.available ||
+              state == SourceHealth.slow) {
             StreamRuleRoute.reachable(id);
           }
         }
@@ -823,7 +852,11 @@ abstract class RepositoryBindingState
       }
     } finally {
       cancel.cancel();
-      if (mounted) setState(() => healthToken = null);
+      if (mounted && repoActive) {
+        setState(() => healthToken = null);
+      } else {
+        healthToken = null;
+      }
     }
   }
 

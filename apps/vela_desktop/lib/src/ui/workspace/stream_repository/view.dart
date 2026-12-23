@@ -105,14 +105,15 @@ class _StreamRepositoryViewState extends RepositoryViewState
     required bool includeSourceBanner,
   }) => <Widget>[
     _buildHeader(tokens),
-    ValueListenableBuilder(
-      valueListenable: VelaNetworkSettingsStore.instance.listenable,
-      builder: (_, settings, _) => Text(switch (settings.streamRuleRoute) {
-        VelaProxyMode.direct => '片源默认直连',
-        VelaProxyMode.system => '片源默认跟随系统网络设置',
-        VelaProxyMode.custom => '片源默认使用自定义代理',
-      }, style: controlCenterSecondaryText),
-    ),
+    if (TickerMode.valuesOf(context).enabled)
+      ValueListenableBuilder(
+        valueListenable: VelaNetworkSettingsStore.instance.listenable,
+        builder: (_, settings, _) => Text(switch (settings.streamRuleRoute) {
+          VelaProxyMode.direct => '片源默认直连',
+          VelaProxyMode.system => '片源默认跟随系统网络设置',
+          VelaProxyMode.custom => '片源默认使用自定义代理',
+        }, style: controlCenterSecondaryText),
+      ),
     const SizedBox(height: 12),
     if (widget.onTabChanged == null) _buildTabs(tokens),
     if (model.isLoading) ...<Widget>[
