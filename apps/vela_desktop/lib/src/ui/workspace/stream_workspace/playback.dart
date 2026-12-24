@@ -8,7 +8,6 @@ import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart' hide StreamPlayChapter;
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
-import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
@@ -179,7 +178,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final intent = playAttempt;
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
     var roads = <StreamRuleChapterRoad>[];
-    final input = StreamEpisodeProbeInput(
+    final input = directoryProbeInput(
+      pool: pool,
       rules: [rule],
       work: query,
       episode: key,
@@ -187,12 +187,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
       manualWorkKeyword: choice?.keyword,
       manualWorkIndex: choice?.workIndex,
       manualWorkItem: choice?.item,
-      httpClient: pool.httpClient,
-      transport: pool.transport,
-      addressPolicy: pool.addressPolicy.useSystemProxy && pool.resolveProxyForTesting == null
-          ? pool.addressPolicy.forRule(StreamRuleRoute(rule)) : pool.addressPolicy,
-      resolveProxyForTesting: pool.resolveProxyForTesting,
-      httpRequestTimeout: pool.requestTimeout,
       onRoads: (_, list) => roads = list,
     );
     final cancel = cancellation ?? StreamRequestCancellation();
@@ -494,7 +488,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final playable = stableRules(snapshot);
     if (verifiedRule != null && !playable.any((r) =>
         catalogRuleRevision(r) == catalogRuleRevision(verifiedRule))) {
-      StreamRuleRoute.invalidate(verifiedRule.document.id);
+      invalidateStreamRule(verifiedRule.document.id);
       rejectStaleChoice();
       return null;
     }
@@ -634,7 +628,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       final restricted = playable.where((rule) =>
           (manualRuleId == null || manualRuleId == rule.document.id) &&
           (const {'site_blocked','challenge_detected','manual_verification_required'}.contains(
-              StreamRuleRoute.restricted[rule.document.id]) ||
+              streamRuleRestriction(rule.document.id)) ||
               (manualRuleId != null && (result.message?.contains('验证') ?? false)))).toList();
       Future<void> choose() async {
         if (!current() || failedVerification == null) return;

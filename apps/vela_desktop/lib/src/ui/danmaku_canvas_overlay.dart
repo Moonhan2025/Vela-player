@@ -10,9 +10,8 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, HardwareKeyboard;
 import 'package:vela_core/vela_core.dart';
 
-import '../danmaku/danmaku_layout_engine.dart' show DanmakuLayoutEngine, DanmakuLayoutItem;
+import '../app/playback_orchestrator/index.dart' show DanmakuRenderView, DanmakuCanvasLayout, DanmakuPaintItem;
 import '../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle, DanmakuHdrColorAdapter, defaultDanmakuHdrAdaptiveEnabled, defaultDanmakuInlineInteractionEnabled;
-import '../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
 import '../config/index.dart' show StartupTimingRecorder;
 import 'appearance_tokens_ext.dart';
 import 'danmaku_inline_action_bar.dart';
@@ -178,7 +177,7 @@ abstract interface class DanmakuCanvasOverlayDebugHandle {
   int get paintFrameSeq;
   int get debugCacheEpoch;
   bool get debugHdrAdaptiveActive;
-  DanmakuLayoutItem? debugHitTest(Offset position);
+  DanmakuPaintItem? debugHitTest(Offset position);
 }
 
 class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
@@ -189,7 +188,7 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   DanmakuInlineSelectionController? _ownedSelectionController;
   late _DanmakuPainter _painter;
   bool _keyboardAltPressed = false;
-  DanmakuLayoutItem? _pendingTapHit;
+  DanmakuPaintItem? _pendingTapHit;
   Rect? _pendingTapBounds;
   bool _hadSelectionAtTapDown = false;
   DanmakuInlineSelection? _lastDispatchedSelection;
@@ -211,10 +210,8 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
       widget.inlineInteractionEnabled &&
       (_effectivePaused || _effectiveAltPressed);
 
-  VelaDanmakuPipeline? _velaPipeline(DanmakuCanvasOverlay overlay) {
-    final pipeline = overlay.pipeline;
-    return pipeline is VelaDanmakuPipeline ? pipeline : null;
-  }
+  DanmakuRenderView? _renderView(DanmakuCanvasOverlay overlay) =>
+      DanmakuRenderView.from(overlay.pipeline);
 
   void _createPainter() {
     _painter = _DanmakuPainter(
@@ -228,7 +225,7 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     _createPainter();
     _keyboardAltPressed = HardwareKeyboard.instance.isAltPressed;
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
-    _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+    _renderView(widget)?.timelineChanges.addListener(_clearAndRepaint);
     widget.isPausedListenable?.addListener(_handleInteractionModeChanged);
     widget.isAltModifierListenable?.addListener(_handleInteractionModeChanged);
     _effectiveSelectionController.addListener(_handleSelectionControllerChanged);
@@ -239,8 +236,8 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   void didUpdateWidget(covariant DanmakuCanvasOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.pipeline, oldWidget.pipeline)) {
-      _velaPipeline(oldWidget)?.timelineChanges.removeListener(_clearAndRepaint);
-      _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+      _renderView(oldWidget)?.timelineChanges.removeListener(_clearAndRepaint);
+      _renderView(widget)?.timelineChanges.addListener(_clearAndRepaint);
       _effectiveSelectionController.clearSelection();
       _clearHover();
       _clearAndRepaint();
@@ -407,7 +404,7 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     _hadSelectionAtTapDown = false;
   }
 
-  void _selectHit(DanmakuLayoutItem hit, Rect bounds) {
+  void _selectHit(DanmakuPaintItem hit, Rect bounds) {
     final cleanText = stripDanmakuMergeSuffix(hit.comment.text);
     final selection = DanmakuInlineSelection(
       comment: hit.comment,
@@ -424,8 +421,8 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     if (override != null) {
       return override.isEmpty ? null : override;
     }
-    final pipe = widget.pipeline;
-    if (pipe is VelaDanmakuPipeline) {
+    final pipe = _renderView(widget);
+    if (pipe != null) {
       for (final source in pipe.currentSources) {
         if (source.sourceId != comment.sourceId) continue;
         final label = source.label.trim();
@@ -491,13 +488,13 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   bool get debugHdrAdaptiveActive => _painter.hdrAdaptiveActive;
 
   @override
-  DanmakuLayoutItem? debugHitTest(Offset position) =>
+  DanmakuPaintItem? debugHitTest(Offset position) =>
       _painter.hitTestPainted(position.dx, position.dy);
 
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
-    _velaPipeline(widget)?.timelineChanges.removeListener(_clearAndRepaint);
+    _renderView(widget)?.timelineChanges.removeListener(_clearAndRepaint);
     widget.isPausedListenable?.removeListener(_handleInteractionModeChanged);
     widget.isAltModifierListenable?.removeListener(_handleInteractionModeChanged);
     _effectiveSelectionController.removeListener(
@@ -891,7 +888,7 @@ class _DanmakuPainter extends CustomPainter {
     return List.unmodifiable(images);
   }
 
-  DanmakuLayoutEngine? layout;
+  DanmakuCanvasLayout? layout;
   Size? _layoutSize;
   int? _lastSeek;
   double? firstActiveItemY;
@@ -933,8 +930,7 @@ class _DanmakuPainter extends CustomPainter {
     bool invalidate = false,
   }) {
     _widget = widget;
-    final pipeline = widget.pipeline;
-    final vela = pipeline is VelaDanmakuPipeline ? pipeline : null;
+    final vela = DanmakuRenderView.from(widget.pipeline);
     final config = vela?.filterConfig ?? DanmakuFilterConfig.defaults;
     final legacy = vela?.presentationStyle;
     final configured = legacy != null || vela?.hasPresentationPreferences == true;
@@ -1025,7 +1021,7 @@ class _DanmakuPainter extends CustomPainter {
     spriteBytes = 0;
   }
 
-  DanmakuLayoutItem? hitTestPainted(double x, double y) {
+  DanmakuPaintItem? hitTestPainted(double x, double y) {
     final engine = layout;
     if (engine == null || _paintFrameSeq <= 0) return null;
     return engine.hitTestPainted(x, y, frameSeq: _paintFrameSeq);
@@ -1073,10 +1069,10 @@ class _DanmakuPainter extends CustomPainter {
     return head;
   }
 
-  DanmakuLayoutEngine _ensureLayout(
+  DanmakuCanvasLayout _ensureLayout(
     Size size,
     Duration now,
-    VelaDanmakuPipeline? pipeline,
+    DanmakuRenderView? pipeline,
   ) {
     final config = pipeline?.filterConfig ?? DanmakuFilterConfig.defaults;
     final style = _style!;
@@ -1100,17 +1096,16 @@ class _DanmakuPainter extends CustomPainter {
     final referenceFont = style.scaled ? 40 * size.height / 1080 : 34.0;
     final baseFont = math.max(10.0, referenceFont * style.font);
     _layoutSize = size;
-    return layout = DanmakuLayoutEngine(
+    return layout = DanmakuCanvasLayout(
       comments: comments,
       canvasWidth: size.width,
       canvasHeight: size.height,
       measureWidth: _measureTextWidth,
-      mergeCountFor: pipeline?.mergeCountFor,
-      hasFormattedBurst: pipeline?.hasFormattedBurst,
+      timeline: pipeline,
       displayAreaFraction: style.area,
       maxVisibleLanes: style.lanes,
       maxScreenDanmaku: style.active == 28
-          ? DanmakuLayoutEngine.balancedLimit(
+          ? DanmakuCanvasLayout.balancedLimit(
               width: size.width, height: size.height, font: baseFont,
               lineHeight: config.lineHeightScale, area: style.area,
               top: style.topPadding, lanes: style.lanes,
@@ -1119,7 +1114,6 @@ class _DanmakuPainter extends CustomPainter {
             )
           : style.active,
       baseFontSize: baseFont,
-      laneHeight: baseFont * config.lineHeightScale,
       lineHeightScale: config.lineHeightScale,
       topPadding: style.topPadding,
       bottomPadding: style.avoidSubs
@@ -1139,8 +1133,7 @@ class _DanmakuPainter extends CustomPainter {
 
     final frameSeq = ++_paintFrameSeq;
     final now = _widget.positionProvider();
-    final pipe = _widget.pipeline;
-    final pipeline = pipe is VelaDanmakuPipeline ? pipe : null;
+    final pipeline = DanmakuRenderView.from(_widget.pipeline);
     final previousLayout = layout;
     final engine = _ensureLayout(size, now, pipeline);
     final seek = pipeline?.seekRevision;
@@ -1196,8 +1189,7 @@ class _DanmakuPainter extends CustomPainter {
           item.comment.colorArgb,
         );
         if (sprite != null) {
-          item.cachedSprite = sprite;
-          item.cachedSpriteEpoch = epoch;
+          item.cacheSprite(sprite, epoch);
         }
       }
       if (sprite == null) continue;
@@ -1235,18 +1227,14 @@ class _DanmakuPainter extends CustomPainter {
         timing.awaitingFirstPaint = false;
         timing.milestone('firstPaint', mediaMs: now.inMilliseconds);
       }
-      item.lastPaintedFrame = frameSeq;
-      item.paintedLeft = clippedLeft;
-      item.paintedTop = clippedTop;
-      item.paintedRight = clippedRight;
-      item.paintedBottom = clippedBottom;
+      item.recordPaint(frameSeq, clippedLeft, clippedTop, clippedRight, clippedBottom);
     }
     canvas.restore();
 
     _prewarmSprites(engine, prewarmUntil, _rasterQuota);
   }
 
-  void _prewarmSprites(DanmakuLayoutEngine engine, Duration until, int limit) {
+  void _prewarmSprites(DanmakuCanvasLayout engine, Duration until, int limit) {
     if (rasterizedLastFrame >= limit) return;
     var count = 0;
     final maxSteps = 2 * _rasterQuota;
@@ -1403,7 +1391,7 @@ class _DanmakuPainter extends CustomPainter {
 
   void _paintComment(
     Canvas canvas,
-    DanmakuLayoutItem item,
+    DanmakuPaintItem item,
     _DanmakuSprite sprite,
     double dx,
     double dy,

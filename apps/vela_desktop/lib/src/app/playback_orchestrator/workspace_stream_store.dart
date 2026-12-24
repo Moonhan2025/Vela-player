@@ -4,6 +4,7 @@ import '../../storage/index.dart' as storage;
 import '../stream_package_assignment.dart';
 import '../vela_player_controller.dart';
 import '../workspace_library_coordinator.dart';
+import 'workspace_rule_snapshots.dart';
 
 // Keep the existing value types and enum identities across the UI boundary.
 typedef StreamBinding = storage.StreamBinding;
@@ -35,10 +36,10 @@ final class WorkspacePackageReview {
   Future<StreamBinding?> readStreamBinding(String id) => _repo.readStreamBinding(id);
 }
 
-Future<storage.SqliteLibraryRepository?> Function() workspaceRepositoryResolver(VelaPlayerController Function() read) =>
+WorkspaceRepositoryResolver workspaceRepositoryResolver(VelaPlayerController Function() read) =>
     () async => read().library?.resolveRepository();
 Future<String?> readWorkspaceRules(VelaPlayerController controller,
-    Future<String?> Function(Future<storage.SqliteLibraryRepository?> Function()) read) {
+    Future<String?> Function(WorkspaceRepositoryResolver) read) {
   final library = controller.library;
   return library == null ? Future.value() : read(library.resolveRepository);
 }
@@ -48,20 +49,19 @@ Future<String?> readWorkspaceRules(VelaPlayerController controller,
 base class WorkspaceStreamStorage<T> {
   WorkspaceStreamStorage(this._resolveRepository, {
     DateTime Function()? clock,
-    required T Function(Future<storage.SqliteLibraryRepository?> Function(), DateTime Function()) bindSnapshot,
+    required T Function(WorkspaceRepositoryResolver, DateTime Function()) bindSnapshot,
   }) : _clock = clock ?? DateTime.now {
     snapshotBinding = bindSnapshot(_resolveRepository, _clock);
   }
 
   late final T snapshotBinding;
-
-  final Future<storage.SqliteLibraryRepository?> Function() _resolveRepository;
+  final WorkspaceRepositoryResolver _resolveRepository;
   final DateTime Function() _clock;
   String? _memoryRuleSnapshot;
 
   Future<List<StreamFavorite>> listFavorites({int limit = 500}) async {
     final repo = await _resolveRepository();
-    if (repo == null) return const <StreamFavorite>[];
+    if (repo is! storage.SqliteLibraryRepository) return const <StreamFavorite>[];
     return repo.listStreamFavorites(limit: limit);
   }
 
@@ -71,7 +71,7 @@ base class WorkspaceStreamStorage<T> {
     required Map<String, Object?> payload,
   }) async {
     final repo = await _resolveRepository();
-    if (repo == null) return;
+    if (repo is! storage.SqliteLibraryRepository) return;
     await repo.addStreamFavorite(
       workId: workId,
       label: label,
@@ -82,7 +82,7 @@ base class WorkspaceStreamStorage<T> {
 
   Future<void> removeFavorite(String workId) async {
     final repo = await _resolveRepository();
-    if (repo == null) return;
+    if (repo is! storage.SqliteLibraryRepository) return;
     await repo.removeStreamFavorite(workId);
   }
 

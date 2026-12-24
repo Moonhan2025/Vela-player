@@ -9,7 +9,6 @@ import 'package:vela_core/vela_core.dart';
 import '../../../app/playback_orchestrator/index.dart';
 import '../../../media/bangumi/index.dart';
 import '../../../app/stream_play/management_index.dart';
-import '../../../storage/sqlite_library_repository.dart';
 import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_discovery_view.dart';
@@ -204,7 +203,7 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   AutoContinueToken? armedAutoContinue;
   bool seriesGuideOpen = false;
   String? seriesGuideWorkId;
-  SqliteLibraryRepository? seriesGuideRepository;
+  LibraryM4Repository? seriesGuideRepository;
 
   StreamWorkspaceStore? _workspaceStoreInstance;
   StreamSourceSnapshotBinding? _snapshotBindingInstance;
@@ -237,7 +236,7 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     return created;
   }
 
-  Future<SqliteLibraryRepository?> resolveRepo() async {
+  Future<LibraryM4Repository?> resolveRepo() async {
     final resolver = widget.repositoryResolver;
     if (resolver == null) return null;
     try {

@@ -249,6 +249,7 @@ test('only a named, single-use W6 stream import survives until the UI deadline',
 
 test('W4B permits only the exact outstanding W6 danmaku imports and counts real UI uses', t => {
   const {budget,dart,run} = fixture(t);
+  budget.wave = 'W6-b'; // Replay the last pre-deadline manifest.
   const from = 'ui/danmaku_canvas_overlay.dart', to = 'danmaku/vela_danmaku_pipeline.dart';
   const uri = '../'+to, name = 'VelaDanmakuPipeline';
   const edge = {from,to,directive:'import',uri,disposition:'migrate',removeBy:'W6',show:[name]};
@@ -449,6 +450,7 @@ test('test naming is exact by package and path, business names stay valid', t =>
 
 test('W5B enforces O, config and update imports and restricts W6 exceptions to one exact use', t => {
   const {budget,dart,run} = fixture(t);
+  budget.wave = 'W6-b'; // Replay the last pre-deadline manifest.
   const panel = 'ui/panel.dart';
   for (const to of ['app/audio_coordinator.dart','config/vela_data_dir.dart','update/vela_self_update_controller.dart']) {
     dart(to);
@@ -522,4 +524,74 @@ test('W6A allows exact shell host import transfer only after UI import is remove
   dart('app/playback_orchestrator/index.dart',
     "import '../../playback/win32_ime_guard.dart' show PlatformImeGuard, Win32ImeGuard, NoopImeGuard, Extra;");
   rejects(run(),'domainBoundaries','New direct dependency');
+});
+
+test('W6B permits one exact home or proxy import and rejects host re-exports', t => {
+  const playback = 'app/playback_orchestrator/index.dart';
+  for (const [owner, original, target, names] of [
+    [playback, 'ui/empty_stage_home.dart', 'playback/win32_plan_b_surface_host.dart', 'Win32PlanBSurfaceHost, FileDragHoverState'],
+    [playback, 'ui/home_shelf_cover_coordinator.dart', 'playback/libmpv_thumbnail_worker.dart', 'LibmpvThumbnailFrameDecoder'],
+    ['config/index.dart', 'ui/control_center/network_settings_pane.dart', 'quality/windows_proxy_resolver.dart',
+      'WindowsProxyResolver, ResolvedProxy, DiagnosticProxyMode'],
+  ]) {
+    const {dart,run,budget} = fixture(t);
+    const uri = (owner === playback ? '../../' : '../') + target;
+    const statement = "import '" + uri + "' show " + names + ";";
+    dart(target);
+    dart(original);
+    dart(owner,statement);
+    passes(run());
+    dart(original,"import '" + (owner === playback ? '../' : '../../') + target + "';");
+    const both = run();
+    rejects(both,'domainBoundaries','Unexpected direct UI edge');
+    assert.ok(both.violations.some(v => v.file === src+owner && v.to === target));
+    dart(original);
+    for (const bad of [statement+statement, statement.replace(';',', Extra;'), "import '"+uri+"';"]) {
+      dart(owner,bad);
+      rejects(run(),'domainBoundaries','New direct dependency');
+    }
+    budget.barrels[owner].exports[target] = names.split(', ');
+    dart(owner,statement.replace('import','export'));
+    rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  }
+});
+
+test('W6B requires the four exact frozen OSD imports separately from UI barrels and migrations', t => {
+  const {dart,run,budget} = fixture(t);
+  const osd = 'ui/playback_osd_overlay.dart';
+  const targets = [controller, 'danmaku/danmaku_style.dart', 'danmaku/vela_danmaku_pipeline.dart',
+    'playback/thumbnail_preview_service.dart'];
+  for (const path of targets) dart(path);
+  const imports = targets.map(path => "import '../"+path+"';");
+  dart(osd,imports.join('\n'));
+  dart('ui/panel.dart',"import '../app/playback_orchestrator/index.dart';");
+  const ok = run();
+  passes(ok);
+  assert.equal(ok.summary.uiCrossDomainImports,4);
+  assert.equal(ok.summary.uiBarrelImports,1);
+  assert.equal(ok.summary.frozen,4);
+  assert.deepEqual(ok.summary.uiLeakAllowlist,[]);
+  dart(osd,imports.slice(1).join('\n'));
+  rejects(run(),'domainBoundaries','Missing frozen edge');
+  dart(osd,imports.join('\n')+imports[0]);
+  rejects(run(),'domainBoundaries','Unexpected direct UI edge');
+  dart(osd,imports.join('\n'));
+  budget.uiLeakAllowlist.push({from:'ui/panel.dart',to:controller,directive:'import',
+    uri:'../'+controller,disposition:'migrate',removeBy:'W7'});
+  rejects(run(),'domainBoundaries','uiLeakAllowlist must be empty');
+});
+
+test('W6B keeps the test server out of UI even with an edited manifest', t => {
+  const {dart,run,budget} = fixture(t);
+  const owner = 'app/playback_orchestrator/index.dart', probe = 'app/playback_orchestrator/workspace_probe.dart';
+  dart(probe);
+  dart(owner,"export 'workspace_probe.dart' show WorkspaceBridgeState, attachWorkspaceProbe, detachWorkspaceProbe;");
+  passes(run());
+  budget.barrels[owner].exports[probe].push('VelaTestBridge');
+  dart(owner,"export 'workspace_probe.dart' show VelaTestBridge;");
+  rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  dart(owner);
+  dart('testing/vela_test_bridge.dart');
+  dart('ui/shell/workspace_shell_coordinator.dart',"import '../../testing/vela_test_bridge.dart' show WorkspaceBridgeState;");
+  rejects(run(),'domainBoundaries','Unexpected direct UI edge');
 });

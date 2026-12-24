@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_catalog_cache.dart';
+import '../../media/stream_source_probe_pool.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
 import '../../media/stream_source_collection/validation.dart';
@@ -11,6 +12,31 @@ import '../../media/webview_media_sniffer.dart';
 import 'probe_coordinator.dart' show catalogRuleRevision;
 
 typedef EnabledRuleReader = Future<List<CompiledStreamRule>?> Function();
+
+({String id, bool verified, String? restriction}) streamRuleStatus(CompiledStreamRule rule) {
+  final route = StreamRuleRoute(rule);
+  return (id: route.id, verified: route.verified, restriction: streamRuleRestriction(route.id));
+}
+
+String? streamRuleRestriction(String id) => StreamRuleRoute.restricted[id];
+
+void invalidateStreamRule(String id) => StreamRuleRoute.invalidate(id);
+
+void clearStreamRuleSessions() => StreamRuleRoute.clear();
+
+void applyStreamSourceHealth(Map<String, SourceHealthResult> result) {
+  for (final entry in result.entries) {
+    final id = entry.key;
+    final state = entry.value.status;
+    if (state == SourceHealth.dead) {
+      StreamRuleRoute.recordUnreachable(id);
+    } else if (state == SourceHealth.restricted && entry.value.reason.contains('验证')) {
+      StreamRuleRoute.restricted[id] = 'manual_verification_required';
+    } else if (state == SourceHealth.available || state == SourceHealth.slow) {
+      StreamRuleRoute.reachable(id);
+    }
+  }
+}
 
 Future<bool> verifyStreamRule(CompiledStreamRule rule) =>
     _verifySnapshot(StreamRuleRoute(rule), MethodChannelWebViewSniffer());

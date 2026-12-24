@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/playback_orchestrator/index.dart';
-import '../../update/windows_update_handoff.dart' show WindowsUpdateHandoff;
+import '../../update/index.dart' show detectUpdateInstallMode;
 import '../appearance_tokens_ext.dart';
 import '../slot_labels.dart';
 import 'control_center_widgets.dart';
@@ -41,7 +41,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
     try {
       final detect = widget.detectInstallMode;
       if (detect != null) return await detect();
-      if (Platform.isWindows) return await WindowsUpdateHandoff().detectMode();
+      if (Platform.isWindows) return await detectUpdateInstallMode();
     } catch (_) {
       // A missing or inconsistent installation record leaves the row hidden.
     }

@@ -5,9 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/playback_orchestrator/index.dart';
-import '../../danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient;
-import '../../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle;
-import '../../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
+import '../../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle, DanmakuSourceControls, prepareDanmakuSourceToggle, supplementalDanmakuSourceId, danmakuDiagnostics;
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
 import 'control_center_widgets.dart';
@@ -103,19 +101,15 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
 
   VelaPlayerController get controller => widget.controller;
 
-  DanmuApiSidecarClient? get _fallbackClient {
-    final pipeline = controller.danmakuPipeline;
-    if (pipeline is! VelaDanmakuPipeline) return null;
-    final lifecycle = pipeline.sidecarLifecycle;
-    return lifecycle is DanmuApiSidecarClient ? lifecycle : null;
-  }
+  DanmakuSourceControls? get _fallbackControls =>
+      DanmakuSourceControls.from(controller.danmakuPipeline);
 
   @override
   void initState() {
     super.initState();
     final initialProxy =
         widget.danmakuProxyConfig ??
-        _fallbackClient?.currentOutboundProxy ??
+        _fallbackControls?.currentOutboundProxy ??
         DanmakuOutboundProxyConfig.defaults;
     final draftMode = controlCenterDrafts(context)?.readState(
       context,
@@ -125,7 +119,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     _proxyInput = controlCenterDraftController(
       context,
       'danmaku-proxy-url-input',
-      () => (widget.danmakuProxyConfig ?? _fallbackClient?.currentOutboundProxy)
+      () => (widget.danmakuProxyConfig ?? _fallbackControls?.currentOutboundProxy)
               ?.customProxyUrl ??
           '',
     );
@@ -164,8 +158,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       final loader = widget.onRefreshOfflineArchiveStats;
       final stats = loader != null
           ? await loader()
-          : await controller.danmakuSessionCoordinator
-                .getOfflineArchiveStats();
+          : await controller.danmakuSettings.getOfflineArchiveStats();
       if (!mounted) return;
       setState(() => _archiveStats = stats);
     } catch (_) {
@@ -176,7 +169,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
   Future<void> _loadSourceSnapshots() async {
     if (widget.sourceStatusSnapshots != null) return;
     final loader = widget.onRefreshSourceStatuses;
-    final client = _fallbackClient;
+    final client = _fallbackControls;
     if (loader == null && client == null) return;
     try {
       final snapshots = loader != null
@@ -191,43 +184,41 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
 
   bool get _inlineEnabled =>
       widget.inlineInteractionEnabled ??
-      controller.danmakuSessionCoordinator.inlineInteractionEnabled;
+      controller.danmakuSettings.inlineInteractionEnabled;
 
   Future<void> _setInlineEnabled(bool value) {
     final callback = widget.onInlineInteractionChanged;
     return callback != null
         ? callback(value)
-        : controller.danmakuSessionCoordinator.setInlineInteractionEnabled(
-            value,
-          );
+        : controller.danmakuSettings.setInlineInteractionEnabled(value);
   }
 
   bool get _hdrEnabled =>
       widget.hdrAdaptiveEnabled ??
-      controller.danmakuSessionCoordinator.hdrAdaptiveEnabled;
+      controller.danmakuSettings.hdrAdaptiveEnabled;
 
   double get _hdrStrength =>
       widget.hdrAdaptiveStrength ??
-      controller.danmakuSessionCoordinator.hdrAdaptiveStrength;
+      controller.danmakuSettings.hdrAdaptiveStrength;
 
   Future<void> _setHdrEnabled(bool value) {
     final callback = widget.onHdrAdaptiveChanged;
     return callback != null
         ? callback(value)
-        : controller.danmakuSessionCoordinator.setHdrAdaptiveEnabled(value);
+        : controller.danmakuSettings.setHdrAdaptiveEnabled(value);
   }
 
   Future<void> _setHdrStrength(double value) {
     final callback = widget.onHdrAdaptiveStrengthChanged;
     return callback != null
         ? callback(value)
-        : controller.danmakuSessionCoordinator.setHdrAdaptiveStrength(value);
+        : controller.danmakuSettings.setHdrAdaptiveStrength(value);
   }
 
   int get _archiveMaxBytes =>
       _localArchiveMaxBytes ??
       widget.offlineArchiveMaxBytes ??
-      controller.danmakuSessionCoordinator.offlineArchiveMaxBytes;
+      controller.danmakuSettings.offlineArchiveMaxBytes;
 
   OfflineDanmakuArchiveStats get _archiveStatsSnapshot =>
       widget.offlineArchiveStats ??
@@ -250,9 +241,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       if (callback != null) {
         await callback(maxBytes);
       } else {
-        await controller.danmakuSessionCoordinator.setOfflineArchiveMaxBytes(
-          maxBytes,
-        );
+        await controller.danmakuSettings.setOfflineArchiveMaxBytes(maxBytes);
       }
       await _loadArchiveStats();
     } catch (_) {
@@ -273,7 +262,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       if (callback != null) {
         await callback();
       } else {
-        await controller.danmakuSessionCoordinator.clearOfflineArchive();
+        await controller.danmakuSettings.clearOfflineArchive();
       }
       await _loadArchiveStats();
       if (mounted) setState(() => _archiveNotice = '离线弹幕缓存已清理');
@@ -297,12 +286,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     bool enabled,
   ) async {
     final callback = widget.onSourceEnabledChanged;
-    if (snapshot.providerManaged) {
-      if (callback == null && _fallbackClient == null) return;
-      // Invalidate in-flight loads before the asynchronous admin request.
-      final pipeline = controller.danmakuPipeline;
-      if (pipeline is VelaDanmakuPipeline) pipeline.advanceSourceRevision();
-    }
+    if (!prepareDanmakuSourceToggle(controller.danmakuPipeline, snapshot, hasCallback: callback != null)) return;
     final current = _effectiveSnapshots;
     final updated = <DanmakuSourceStatusSnapshot>[
       for (final item in current)
@@ -323,7 +307,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       if (callback != null) {
         await callback(snapshot.sourceKey, enabled);
       } else if (snapshot.providerManaged) {
-        final client = _fallbackClient;
+        final client = _fallbackControls;
         if (client != null) {
           await client.setManagedSourceEnabled(snapshot.sourceKey, enabled);
         }
@@ -342,7 +326,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       if (callback != null) {
         outcome = await callback();
       } else {
-        final client = _fallbackClient;
+        final client = _fallbackControls;
         if (client == null) {
           return const DanmakuSourceResetOutcome(
             clientReset: false,
@@ -402,7 +386,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       });
       return;
     }
-    if (widget.onApplyDanmakuProxy == null && _fallbackClient == null) {
+    if (widget.onApplyDanmakuProxy == null && _fallbackControls == null) {
       setState(() {
         _proxyStatus = '弹幕服务暂时不可用，无法应用代理设置';
         _proxyStatusIsError = true;
@@ -425,7 +409,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
           });
         }
       } else {
-        final result = await _fallbackClient!.applyOutboundProxy(config);
+        final result = await _fallbackControls!.applyOutboundProxy(config);
         if (!mounted) return;
         setState(() {
           if (result.applied) {
@@ -499,7 +483,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         }.toList()..sort();
 
         final snapshots = _effectiveSnapshots;
-        const supplement = VelaDanmakuPipeline.supplementalSourceId;
+        const supplement = supplementalDanmakuSourceId;
         final alignment = controller.danmakuAlignmentResults[supplement];
         final pending = controller.danmakuSources.any(
           (source) => source.sourceId == supplement && !source.enabled,
@@ -508,7 +492,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             (!filter.autoAlignEnabled && alignment.suggestedOffsetMs != 0));
         final externalServiceInUse =
             widget.externalDanmakuService ??
-            (controller.sidecarLifecycle?.state ==
+            (danmakuDiagnostics(controller.sidecarLifecycle).state ==
                 SidecarLifecycleState.external);
 
         final proxyValidation = _proxyConfig.validate();
@@ -522,7 +506,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         final canApplyProxy =
             !_proxyBusy &&
             proxyValidation.isValid &&
-            (widget.onApplyDanmakuProxy != null || _fallbackClient != null);
+            (widget.onApplyDanmakuProxy != null || _fallbackControls != null);
 
         return ControlCenterPanelBody(
           key: const ValueKey<String>('control-center-danmaku-pane'),
@@ -1417,7 +1401,7 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
       _saveError = null;
     });
     try {
-      final result = await widget.controller.danmakuBlockRuleStore.addRule(
+      final result = await widget.controller.danmakuSettings.addRule(
         pattern: _input.text,
         isRegex: _isRegex,
       );
@@ -1443,7 +1427,7 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
   @override
   Widget build(BuildContext context) {
     final accent = VelaAppearanceScope.of(context).accentColor;
-    final store = widget.controller.danmakuBlockRuleStore;
+    final store = widget.controller.danmakuSettings;
     return ValueListenableBuilder(
       valueListenable: store.configListenable,
       builder: (context, config, _) => Column(

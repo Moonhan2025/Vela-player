@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../../app/stream_play/management_index.dart';
-import '../../storage/sqlite_library_repository.dart';
+import '../../app/playback_orchestrator/index.dart' show WorkspaceRepositoryResolver, WorkspaceRuleSnapshots, StreamRuleSnapshot, StreamRuleSnapshotSaveOutcome, StreamRuleSnapshotSaveResult;
 import 'stream_rule_binding.dart';
 import 'stream_rule_snapshot_worker.dart';
 
@@ -385,11 +385,11 @@ final class StreamSourceSnapshotBinding {
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
-  final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final WorkspaceRepositoryResolver repositoryResolver;
   final DateTime Function() _clock;
   final cache = RuleSnapshotCache();
   int _readToken = 0;
-  SqliteLibraryRepository? _repository;
+  WorkspaceRuleSnapshots? _repository;
   Future<RuleSnapshotResult> _load(StreamRuleSnapshot latest) => cache.load(
     null,
     stored: latest.rules,
@@ -469,7 +469,7 @@ final class StreamSourceSnapshotBinding {
   }
 
   Future<StreamRuleSnapshotSaveResult> _confirm(
-    SqliteLibraryRepository repo,
+    WorkspaceRuleSnapshots repo,
     StreamSourceSnapshotPreview preview,
   ) async {
     final encoded = StreamSourceSnapshotCodec.encodeMap(preview.aggregate);
@@ -655,7 +655,7 @@ final class StreamSourceSnapshotBinding {
   }
 
   Future<bool> _writePlaybackOnly(
-    SqliteLibraryRepository repo,
+    WorkspaceRuleSnapshots repo,
     StreamRuleBindingSnapshot incoming,
   ) async {
     for (var attempt = 0; attempt < 4; attempt++) {
@@ -908,9 +908,9 @@ final class StreamSourceSnapshotBinding {
     return stamp;
   }
 
-  Future<SqliteLibraryRepository?> _resolveRepository() async {
+  Future<WorkspaceRuleSnapshots?> _resolveRepository() async {
     try {
-      final repo = await repositoryResolver();
+      final repo = WorkspaceRuleSnapshots.from(await repositoryResolver());
       if (!identical(repo, _repository)) {
         cache.clear();
         _legacyBase = null;

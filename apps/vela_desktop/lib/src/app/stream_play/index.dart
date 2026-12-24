@@ -1,5 +1,5 @@
 // Resolution, playback handoff and production transport for non-UI consumers.
-export '../stream_directory_discovery.dart' show StreamPlayChapter, expandStreamSearchAliases,
+export '../stream_directory_discovery.dart' show StreamEpisodeProbeInput, StreamEpisodeProbeMatch, StreamPlayChapter, expandStreamSearchAliases,
         encodeStreamRuleSourceId, decodeStreamRuleSourceId, encodeStreamRoadRouteId, decodeStreamRoadRouteId;
 export '../stream_discovery/play_models.dart' show StreamPlayPhase, StreamPlayPhaseState,
         StreamPlayOpenHandoff, StreamPlayLeaseFactory, StreamStartupTimingRecord;

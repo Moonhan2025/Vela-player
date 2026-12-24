@@ -9,7 +9,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
-import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
 import 'bangumi_rebind_dialog.dart';
 import 'home_matrix_background.dart';
@@ -176,9 +175,8 @@ class EmptyStageHome extends StatelessWidget {
         ? ambientTintArgb
         : null;
 
-    final host = controller.playerBackend.surfaceHost;
     final hover = fileDragHoverListenable ??
-        (host is Win32PlanBSurfaceHost ? host.fileDragHoverListenable : null);
+        homeFileDragHover(controller.playerBackend.surfaceHost);
 
     Widget buildHeroCard(bool isDragging) => _HeroDropCard(
       controller: controller,

@@ -17,18 +17,29 @@ const configModels = new Map([
 const configExport = e => e.from === 'config/index.dart' && e.directive === 'export' &&
   e.show.length && e.show.every(name => configModels.get(e.to)?.includes(name));
 const playbackIndex = 'app/playback_orchestrator/index.dart';
-// One-time W6-c migration moving two host imports out of ui/vela_shell_page.dart
-// into the playback orchestrator composition root (without re-exporting them).
+// One exact import at the composition root, with the original UI edge gone.
 const shellHostTransfers = new Map([
-  ['playback/thumbnail_preview_service.dart', ['ThumbnailPreviewService', 'DefaultThumbnailPreviewService']],
-  ['playback/win32_ime_guard.dart', ['PlatformImeGuard', 'Win32ImeGuard', 'NoopImeGuard']],
+  ['playback/thumbnail_preview_service.dart', [playbackIndex, 'ui/vela_shell_page.dart', 'ThumbnailPreviewService', 'DefaultThumbnailPreviewService']],
+  ['playback/win32_ime_guard.dart', [playbackIndex, 'ui/vela_shell_page.dart', 'PlatformImeGuard', 'Win32ImeGuard', 'NoopImeGuard']],
+  ['playback/win32_plan_b_surface_host.dart', [playbackIndex, 'ui/empty_stage_home.dart', 'Win32PlanBSurfaceHost', 'FileDragHoverState']],
+  ['playback/libmpv_thumbnail_worker.dart', [playbackIndex, 'ui/home_shelf_cover_coordinator.dart', 'LibmpvThumbnailFrameDecoder']],
+  ['quality/windows_proxy_resolver.dart', ['config/index.dart', 'ui/control_center/network_settings_pane.dart', 'WindowsProxyResolver', 'ResolvedProxy', 'DiagnosticProxyMode']],
 ]);
-const isShellHostTransfer = (files, edge) =>
-  edge.from === playbackIndex &&
-  edge.directive === 'import' &&
-  shellHostTransfers.has(edge.to) &&
-  JSON.stringify(edge.show) === JSON.stringify(shellHostTransfers.get(edge.to)) &&
-  !(files.get('ui/vela_shell_page.dart')?.edges ?? []).some(e => e.to === edge.to);
+function isShellHostTransfer(files, edge) {
+  if (edge.directive !== 'import' || !shellHostTransfers.has(edge.to)) return false;
+  const [owner, original, ...names] = shellHostTransfers.get(edge.to);
+  return edge.from === owner && edge.uri === (owner === playbackIndex ? '../../' : '../') + edge.to &&
+    JSON.stringify(edge.show) === JSON.stringify(names) &&
+    !(files.get(original)?.edges ?? []).some(e => e.to === edge.to) &&
+    files.get(owner).edges.filter(e => e.to === edge.to && !configExport(e)).length === 1;
+}
+
+// These imports are part of the frozen OSD library, independent of migration debt.
+const osd = 'ui/playback_osd_overlay.dart';
+const osdQuickBar = 'ui/osd/osd_danmaku_quick_bar.dart';
+const osdImports = ['app/vela_player_controller.dart', 'danmaku/danmaku_style.dart',
+  'danmaku/vela_danmaku_pipeline.dart', 'playback/thumbnail_preview_service.dart']
+  .map(to => ({from:osd, to, directive:'import', uri:'../'+to, disposition:'frozen'}));
 // Only these presentation values may pass through old workspace imports.
 const chapterExports = new Map([
   ['ui/workspace/stream_local_binding.dart', ['StreamLocalBinding', 'StreamLocalPlaybackTarget']],
@@ -53,7 +64,7 @@ const denied = new Set(('openStreamPlayRequest resolveStream StreamResolveReques
   'VelaDanmakuPipeline DanmuApiSidecarClient DanmuMatchService DanmuMatchRun DiskDanmakuBindingStore ' +
   'advanceSessionGeneration advanceBindingRevision advanceSourceRevision advanceArchiveEpoch ' +
   'DanmakuLayoutEngine DanmakuLayoutItem ' +
-  'SqliteLibraryRepository').split(' '));
+  'SqliteLibraryRepository VelaTestBridge Win32PlanBSurfaceHost LibmpvThumbnailFrameDecoder WindowsProxyResolver ResolvedProxy').split(' '));
 const edgeKey = ({from, to, directive, uri}) => JSON.stringify([from, to, directive, uri]);
 
 function knownExport(budget, edge) {
@@ -85,7 +96,12 @@ export function checkSources(files, budget, summary, fail, warnings) {
   }
 
   checkSizes(files, budget, summary, fail, warnings);
-  const history = new Map([...budget.legacyEdges, ...budget.hostImports, ...budget.uiLeakAllowlist].map(e => [edgeKey(e), e]));
+  summary.uiLeakAllowlist = budget.uiLeakAllowlist;
+  if (reached('W6-c') && budget.uiLeakAllowlist.length)
+    fail('domainBoundaries', '', 'uiLeakAllowlist must be empty');
+  const frozenUi = files.has(osd) || budget.fileBudgets[osd] ? osdImports : [];
+  const history = new Map([...budget.legacyEdges, ...budget.hostImports, ...budget.uiLeakAllowlist,
+    ...frozenUi].map(e => [edgeKey(e), e]));
   const enforced = new Set();
   for (const [path, entry] of Object.entries(barrels)) {
     if (entry.barrelEnforced || reached(entry.enforceAt)) {
@@ -94,7 +110,7 @@ export function checkSources(files, budget, summary, fail, warnings) {
       if (!files.has(path)) fail('domainBoundaries', path, 'Missing enforced barrel');
     }
   }
-  Object.assign(summary, { crossDomainDirectives: 0, uiCrossDomainImports: 0, uiHighRiskImports: 0,
+  Object.assign(summary, { crossDomainDirectives: 0, uiCrossDomainImports: 0, uiBarrelImports: 0, uiHighRiskImports: 0,
     expandedDanmakuStorage: 0, frozen: 0, legacy: 0, migrate: 0, host: 0,
     danmakuExtensions: 0, reverseMigrations: {} });
   for (const [from, info] of files) {
@@ -106,7 +122,9 @@ export function checkSources(files, budget, summary, fail, warnings) {
       const body = info.words.replace(/\bimport show (?:MethodChannelWebViewSniffer|DanmuApiSidecarClient|VelaDanmakuPipeline) ;/g, '');
       for (const [name] of body.matchAll(/\b(?:MethodChannelWebViewSniffer|StreamSessionCookieJar|StreamRuleRoute \. restricted|openStreamPlayRequest|StreamPlayLeaseFactory|SqliteLibraryRepository|DanmuApiSidecarClient|VelaDanmakuPipeline|streamSessionBinding|HttpClient)\b/g)) {
         uses[name] = (uses[name] ?? 0) + 1;
-        if (uses[name] > (limits[name] ?? 0) || (reached('W6-c') && from !== 'ui/playback_osd_overlay.dart'))
+        const frozenUse = from === osdQuickBar && name === 'VelaDanmakuPipeline' && uses[name] <= 4 &&
+          budget.legacyParts.some(e => e.owner === osd && e.part === from);
+        if (uses[name] > (limits[name] ?? 0) || (reached('W6-c') && !frozenUse))
           fail('domainBoundaries', from, 'UI capability: ' + name);
       }
     }
@@ -135,7 +153,8 @@ export function checkSources(files, budget, summary, fail, warnings) {
       if (source !== target) {
         summary.crossDomainDirectives++;
         if (from.startsWith('ui/') && directive === 'import') {
-          summary.uiCrossDomainImports++;
+          if (entry && uiAllowedBarrels.includes(to)) summary.uiBarrelImports++;
+          else summary.uiCrossDomainImports++;
           if (highRisk.has(to)) summary.uiHighRiskImports++;
           else if (to.startsWith('danmaku/')) summary.danmakuExtensions++;
           if (highRisk.has(to) || to.startsWith('danmaku/')) summary.expandedDanmakuStorage++;
@@ -143,6 +162,8 @@ export function checkSources(files, budget, summary, fail, warnings) {
         // Consume once: duplicating an existing directive is an expansion too.
         const old = history.get(edgeKey(edge));
         history.delete(edgeKey(edge));
+        if (source === ui && !entry && reached('W6-c') &&
+            !(frozenUi.includes(old) && !show.length)) reject('Unexpected direct UI edge');
         if (old) summary[old.disposition]++;
         if (old?.disposition === 'migrate' && !allowedImports[source]?.includes(target)) {
           const key = source + ' -> ' + target;

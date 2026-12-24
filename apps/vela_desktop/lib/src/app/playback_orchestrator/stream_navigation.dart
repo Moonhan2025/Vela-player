@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../stream_discovery/session_models.dart';
 import '../stream_play/index.dart';
+import '../vela_player_controller.dart' show VelaPlayerController;
 
 /// Keep retries and the confirmed queue separate from the pending selection.
 final class StreamNavigation {
@@ -228,3 +229,24 @@ Map<String, String> streamFeatureMetadata({
   if (mainCount != null) 'mainEpisodeCount': mainCount.toString(),
   'isSpecial': special.toString(),
 };
+
+void bindDetailRuleReader(VelaPlayerController controller,
+    Future<List<CompiledStreamRule>?> Function() read) {
+  controller.streamPlaybackSession.streamSessionBinding.readEnabledRules = read;
+}
+
+/// Reserve the new owner only after the UI cancels its previous operation.
+({
+  VoidCallback cancel,
+  Future<bool> Function(StreamEpisodeProbeInput, StreamEpisodeProbeMatch) current,
+}) Function()? detailPreheat(VelaPlayerController? controller) {
+  final prefetcher = controller?.streamPlaybackSession.streamSessionBinding.prefetcher;
+  if (prefetcher == null) return null;
+  return () {
+    final owner = prefetcher.beginDetail();
+    return (
+      cancel: () => prefetcher.cancelDetail(owner),
+      current: (input, match) => prefetcher.warmCurrent(input, match, owner: owner),
+    );
+  };
+}

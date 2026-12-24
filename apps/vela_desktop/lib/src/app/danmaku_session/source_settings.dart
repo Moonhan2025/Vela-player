@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:vela_core/vela_core.dart';
 
 import '../../danmaku/danmu_api_sidecar_client.dart';
@@ -281,4 +282,68 @@ final class SourceSettings {
       await client.setManagedSourceEnabled(sourceKey, enabled);
     }
   }
+}
+
+const supplementalDanmakuSourceId = VelaDanmakuPipeline.supplementalSourceId;
+
+/// The settings pane can be mounted without the shell's admin callbacks.
+final class DanmakuSourceControls {
+  DanmakuSourceControls._(this._client);
+  final DanmuApiSidecarClient _client;
+
+  static DanmakuSourceControls? from(DanmakuPipeline pipeline) {
+    if (pipeline is! VelaDanmakuPipeline) return null;
+    final client = pipeline.sidecarLifecycle;
+    return client is DanmuApiSidecarClient ? DanmakuSourceControls._(client) : null;
+  }
+
+  DanmakuOutboundProxyConfig get currentOutboundProxy => _client.currentOutboundProxy;
+  Future<List<DanmakuSourceStatusSnapshot>> fetchSourceHealthSnapshots() => _client.fetchSourceHealthSnapshots();
+  Future<void> setManagedSourceEnabled(String key, bool enabled) => _client.setManagedSourceEnabled(key, enabled);
+  Future<DanmuBreakerResetReport> resetBreakersAndReadBack() => _client.resetBreakersAndReadBack();
+  Future<DanmuProxyApplyResult> applyOutboundProxy(DanmakuOutboundProxyConfig config) =>
+      _client.applyOutboundProxy(config);
+}
+
+/// Invalidate pending loads synchronously before the optimistic UI update.
+bool prepareDanmakuSourceToggle(DanmakuPipeline pipeline, DanmakuSourceStatusSnapshot source,
+    {required bool hasCallback}) {
+  if (!source.providerManaged) return true;
+  if (!hasCallback && DanmakuSourceControls.from(pipeline) == null) return false;
+  if (pipeline is VelaDanmakuPipeline) pipeline.advanceSourceRevision();
+  return true;
+}
+
+Stream<SidecarLifecycleState>? danmakuStatusChanges(DanmakuPipeline pipeline) =>
+    pipeline is VelaDanmakuPipeline ? pipeline.sidecarStateChanges : null;
+
+({SidecarLifecycleState? state, bool usingFallbackPort, int? activePort, bool unhardenedSidecarDetected})
+    danmakuDiagnostics(SidecarLifecycle? service) => (
+  state: service?.state,
+  usingFallbackPort: service is DanmuApiSidecarClient && service.usingFallbackPort,
+  activePort: service is DanmuApiSidecarClient ? service.activePort : null,
+  unhardenedSidecarDetected: service is DanmuApiSidecarClient && service.unhardenedSidecarDetected,
+);
+
+/// Settings exposed to the standalone pane, including its archive and block
+/// rule editors. The underlying preferences and rule store stay in the session.
+extension type DanmakuSettingsView(SourceSettings _sources) {
+  bool get inlineInteractionEnabled => _sources._preferences.inlineInteractionEnabled;
+  bool get hdrAdaptiveEnabled => _sources._preferences.hdrAdaptiveEnabled;
+  double get hdrAdaptiveStrength => _sources._preferences.hdrAdaptiveStrength;
+  int get offlineArchiveMaxBytes => _sources._preferences.offlineArchiveMaxBytes;
+
+  Future<void> setInlineInteractionEnabled(bool enabled) => _sources._preferences.setInlineInteractionEnabled(enabled);
+  Future<void> setHdrAdaptiveEnabled(bool enabled) => _sources._preferences.setHdrAdaptiveEnabled(enabled);
+  Future<void> setHdrAdaptiveStrength(double value) => _sources._preferences.setHdrAdaptiveStrength(value);
+  Future<void> setOfflineArchiveMaxBytes(int value) => _sources._preferences.setOfflineArchiveMaxBytes(value);
+  Future<OfflineDanmakuArchiveStats> getOfflineArchiveStats() => _sources.getOfflineArchiveStats();
+  Future<void> clearOfflineArchive() => _sources.clearOfflineArchive();
+
+  ValueListenable<DanmakuBlockListConfig> get configListenable => _sources._session.blockRules.configListenable;
+  Future<void> setSpoilerFirewallEnabled(bool enabled) => _sources._session.blockRules.setSpoilerFirewallEnabled(enabled);
+  Future<DanmakuRegexValidationResult> addRule({required String pattern, required bool isRegex}) =>
+      _sources._session.blockRules.addRule(pattern: pattern, isRegex: isRegex);
+  Future<void> toggleRule(String id, bool enabled) => _sources._session.blockRules.toggleRule(id, enabled);
+  Future<void> removeRule(String id) => _sources._session.blockRules.removeRule(id);
 }

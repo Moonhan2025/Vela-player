@@ -8,7 +8,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
-import '../playback/libmpv_thumbnail_worker.dart';
 
 /// Owns the home cover cache, playback captures and splash prefetch.
 class HomeShelfCoverCoordinator {
@@ -817,7 +816,7 @@ class HomeShelfCoverCoordinator {
       if (!isCurrent()) return;
       final file = await _recentThumbCache.store(key, (path) {
         if (!isCurrent()) return Future<bool>.value(false);
-        return LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg(
+        return captureRecentCover(
           libmpvPath: libmpvPath,
           locator: entry.locator,
           position: position,

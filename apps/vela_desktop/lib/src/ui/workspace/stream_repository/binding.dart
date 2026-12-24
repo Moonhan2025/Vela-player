@@ -3,9 +3,8 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../../media/remote/auth/stream_transport.dart' show StreamTransport, StreamAddressPolicy;
 import '../../../app/stream_play/management_index.dart';
-import '../../../storage/sqlite_library_repository.dart';
+import '../../../app/playback_orchestrator/index.dart' show WorkspaceRepositoryResolver;
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_share_binding.dart';
@@ -37,7 +36,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
     this.initialTab = StreamRepositoryTab.discover,
   });
 
-  final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final WorkspaceRepositoryResolver repositoryResolver;
   final VoidCallback? onSaved;
   final StreamRepositoryFetcher? repositoryFetcher;
   final Future<int> Function(Uri, StreamRequestCancellation)?
@@ -55,11 +54,8 @@ class StreamRepositoryBindingView extends StatefulWidget {
   final ValueChanged<StreamRepositoryTab>? onTabChanged;
   final StreamRepositoryTab initialTab;
 
-  static StreamTransport defaultTransportForHost(String host) =>
-      StreamTransport(
-        allowedHosts: <String>{host},
-        addressPolicy: const StreamAddressPolicy.production(),
-      );
+  static RepositoryDownloadSession defaultTransportForHost(String host) =>
+      RepositoryDownloadSession(host);
 
   @override
   State<StreamRepositoryBindingView> createState() =>

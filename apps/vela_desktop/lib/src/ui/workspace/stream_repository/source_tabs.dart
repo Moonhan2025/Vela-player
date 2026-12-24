@@ -5,8 +5,6 @@ import 'package:vela_core/vela_core.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../../../app/stream_play/management_index.dart';
-import '../../../app/stream_session_binding.dart' show StreamSessionBinding;
-import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../config/index.dart' show VelaNetworkSettingsStore, StreamSourceNetworkRoute;
 import 'models.dart';
 import 'order_buttons.dart';
@@ -575,9 +573,9 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 ValueListenableBuilder(
                   valueListenable: VelaNetworkSettingsStore.instance.listenable,
                   builder: (context, settings, _) {
-                    final session = StreamRuleRoute(rule);
+                    final session = streamRuleStatus(rule);
                     final label = item.healthLabel ?? '';
-                    final code = StreamRuleRoute.restricted[session.id] ??
+                    final code = session.restriction ??
                         (label.contains('403') ? 'site_blocked' :
                         label.startsWith('受限') ? 'challenge_detected' :
                         label.startsWith('失效') ? 'unreachable' : null);
@@ -589,7 +587,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                         tag(tokens, sourceAvailabilityLabel(status)),
                       TextButton(
                         onPressed: rule.baseUri?.scheme != 'https' ? null : () async {
-                          final success = await StreamSessionBinding.verifyRule(rule);
+                          final success = await verifyStreamRule(rule);
                           if (!mounted) return;
                           setState(() {});
                           if (context.mounted && !success) {
@@ -613,7 +611,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                             if (next == StreamSourceNetworkRoute.followGlobal) routes.remove(session.id);
                             return current.copyWith(streamSourceRoutes: routes);
                           });
-                          StreamRuleRoute.invalidate(session.id);
+                          invalidateStreamRule(session.id);
                         }),
                     ]);
                   },

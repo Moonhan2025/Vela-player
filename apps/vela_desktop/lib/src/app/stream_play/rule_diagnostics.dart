@@ -14,6 +14,25 @@ import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
 import '../../media/webview_media_sniffer.dart';
 
+/// One native owner per workspace. Keep both zone keys across the counting
+/// decorator so diagnostics use the same two-slot pool and native drain.
+final class StreamRuleDiagnosticSession {
+  final _browser = MethodChannelWebViewSniffer();
+
+  Future<void> run(CompiledStreamRule rule, StreamRuleDiagnosticInput input,
+      StreamRuleDiagnosticProgress onProgress) => runZoned(
+    () => runStreamRuleDiagnostic(
+      rule: rule, input: input, onProgress: onProgress, webViewSniffer: _browser,
+    ),
+    zoneValues: {
+      MethodChannelWebViewSniffer: _browser,
+      StreamRuleRoute: StreamRuleRoute(rule),
+    },
+  );
+
+  Future<void> dispose() => _browser.dispose();
+}
+
 @immutable
 final class StreamRuleDiagnosticInput {
   const StreamRuleDiagnosticInput({

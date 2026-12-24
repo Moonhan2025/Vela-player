@@ -4,8 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../media/bangumi/index.dart';
-import '../../config/index.dart' show VelaNetworkSettings, VelaNetworkSettingsStore, VelaProxyMode, StreamRuleProxyMode, DiagnosticProxyMode;
-import '../../quality/windows_proxy_resolver.dart' show WindowsProxyResolver, ResolvedProxy;
+import '../../config/index.dart' show VelaNetworkSettings, VelaNetworkSettingsStore, VelaProxyMode, StreamRuleProxyMode, DiagnosticProxyMode, NetworkProxyStatus, NetworkProxyReader;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
@@ -26,7 +25,7 @@ class NetworkSettingsPane extends StatefulWidget {
   });
 
   final VelaNetworkSettingsStore? settingsStore;
-  final WindowsProxyResolver? proxyResolver;
+  final Object? proxyResolver;
   final BangumiDiscoveryCache? discoveryCache;
   final BangumiConnectivityTester? onTestConnectivity;
   final ValueChanged<String>? onToast;
@@ -38,8 +37,6 @@ class NetworkSettingsPane extends StatefulWidget {
 class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   VelaNetworkSettingsStore get _store =>
       widget.settingsStore ?? VelaNetworkSettingsStore.instance;
-  WindowsProxyResolver get _resolver =>
-      widget.proxyResolver ?? WindowsProxyResolver();
   BangumiDiscoveryCache get _cache =>
       widget.discoveryCache ?? BangumiDiscoveryCache.instance;
 
@@ -56,7 +53,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   bool _customBangumiSelected = false;
   String? _proxyError;
   String? _bangumiError;
-  ResolvedProxy? _resolvedProxy;
+  NetworkProxyStatus? _resolvedProxy;
   bool _resolvingProxy = false;
 
   bool _testingConnectivity = false;
@@ -114,7 +111,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
 
   Future<void> _refreshResolvedProxy() async {
     setState(() => _resolvingProxy = true);
-    final resolved = await _resolver.resolveFromSettings(_store.value);
+    final resolved = await NetworkProxyReader(resolver: widget.proxyResolver).read(_store.value);
     if (!mounted) return;
     setState(() {
       _resolvedProxy = resolved;
@@ -321,16 +318,15 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return '当前：直连';
     }
     if (resolved.hasError) {
-      if (resolved.pacUrl != null) {
+      if (resolved.hasPac) {
         return '检测到自动代理脚本，请指定代理或选择直连';
       }
       return '当前：代理配置无效';
     }
-    if (resolved.isDirect || resolved.proxyUri == null) {
+    if (resolved.isDirect || resolved.endpoint == null) {
       return '当前：直连';
     }
-    final uri = resolved.proxyUri!;
-    final endpoint = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+    final endpoint = resolved.endpoint!;
     return switch (resolved.diagnosticMode) {
       DiagnosticProxyMode.custom => '当前：自定义代理 $endpoint',
       DiagnosticProxyMode.system => '当前：系统代理 $endpoint',

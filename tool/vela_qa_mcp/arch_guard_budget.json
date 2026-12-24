@@ -4,7 +4,7 @@
     "ref": "v1.1.4",
     "commit": "11e907f151583911ea3996d8495433611c74a210"
   },
-  "wave": "W6-b",
+  "wave": "W6-c",
   "limits": {
     "warning": 500,
     "logic": 700,
@@ -538,7 +538,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 1549,
-      "maxLines": 1549,
+      "maxLines": 1533,
       "mode": "legacy"
     },
     "ui/control_center/enhancement_center_pane.dart": {
@@ -566,7 +566,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 808,
-      "maxLines": 808,
+      "maxLines": 803,
       "mode": "legacy"
     },
     "ui/control_center/playback_settings_pane.dart": {
@@ -580,7 +580,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 1470,
-      "maxLines": 1470,
+      "maxLines": 1458,
       "mode": "legacy"
     },
     "ui/danmaku_search_dialog.dart": {
@@ -594,7 +594,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 706,
-      "maxLines": 706,
+      "maxLines": 703,
       "mode": "legacy"
     },
     "ui/episode_queue_drawer.dart": {
@@ -622,7 +622,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 879,
-      "maxLines": 879,
+      "maxLines": 875,
       "mode": "legacy"
     },
     "ui/media_stats_overlay.dart": {
@@ -685,7 +685,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 4165,
-      "maxLines": 524,
+      "maxLines": 523,
       "mode": "split",
       "deadline": "W5A"
     },
@@ -836,21 +836,21 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 969,
-      "maxLines": 969,
+      "maxLines": 952,
       "mode": "legacy"
     },
     "ui/workspace/stream_repository/install_preview.dart": {
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 812,
-      "maxLines": 812,
+      "maxLines": 810,
       "mode": "legacy"
     },
     "ui/workspace/stream_repository/source_tabs.dart": {
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 693,
-      "maxLines": 693,
+      "maxLines": 691,
       "mode": "legacy"
     },
     "ui/workspace/stream_resume_binding.dart": {
@@ -885,7 +885,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 1182,
-      "maxLines": 1182,
+      "maxLines": 1180,
       "mode": "legacy"
     },
     "ui/workspace/stream_workspace/navigation.dart": {
@@ -899,14 +899,14 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 1262,
-      "maxLines": 1262,
+      "maxLines": 1243,
       "mode": "legacy"
     },
     "ui/workspace/stream_workspace/view.dart": {
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 892,
-      "maxLines": 892,
+      "maxLines": 875,
       "mode": "legacy"
     },
     "ui/workspace/work_detail/chapters.dart": {
@@ -1317,7 +1317,7 @@
         "playback_orchestrator"
       ],
       "exports": {
-        "app/stream_directory_discovery.dart": ["StreamPlayChapter", "expandStreamSearchAliases", "encodeStreamRuleSourceId", "decodeStreamRuleSourceId", "encodeStreamRoadRouteId", "decodeStreamRoadRouteId"],
+        "app/stream_directory_discovery.dart": ["StreamEpisodeProbeInput", "StreamEpisodeProbeMatch", "StreamPlayChapter", "expandStreamSearchAliases", "encodeStreamRuleSourceId", "decodeStreamRuleSourceId", "encodeStreamRoadRouteId", "decodeStreamRoadRouteId"],
         "app/stream_discovery/play_models.dart": ["StreamPlayPhase", "StreamPlayPhaseState", "StreamPlayOpenHandoff", "StreamPlayLeaseFactory", "StreamStartupTimingRecord"],
         "app/stream_next_episode_prefetcher.dart": ["StreamNextEpisodePrefetcher"],
         "app/stream_open_budget.dart": ["StreamOpenStats", "StreamOpenBudgetConfig", "StreamOpenOutcome", "StreamOpenBusinessFailure", "StreamOpenShardFailure", "StreamOpenResult", "StreamOpenLifecycle", "StreamOpenFeedback", "StreamOpenFeedbackPhase"],
@@ -1360,13 +1360,14 @@
       "exports": {
         "app/stream_directory_discovery.dart": ["encodeStreamRuleSourceId", "streamRuleWorkId", "StreamPlayChapter", "StreamEpisodeProbeInput", "StreamEpisodeProbe", "expandStreamSearchAliases", "decodeStreamRuleSourceId", "decodeStreamRoadRouteId"],
         "app/stream_play/probe_coordinator.dart": ["catalogFor", "catalogRuleRevision", "discoverCatalog", "StreamCatalogPreheat", "catalogWorkKey", "catalogRulesRevision", "prioritizeCatalog"],
-        "app/stream_play/rule_diagnostics.dart": ["StreamRuleDiagnosticInput", "StreamRuleDiagnosticStep", "StreamRuleDiagnosticProgress", "runStreamRuleDiagnostic"],
-        "app/stream_play/rule_verification.dart": ["verifyStreamRule"],
+        "app/stream_play/rule_diagnostics.dart": ["StreamRuleDiagnosticInput", "StreamRuleDiagnosticStep", "StreamRuleDiagnosticProgress", "StreamRuleDiagnosticSession", "runStreamRuleDiagnostic"],
+        "app/stream_play/source_management.dart": ["RepositoryDownloadSession", "directoryProbeInput"],
+        "app/stream_play/rule_verification.dart": ["verifyStreamRule", "streamRuleStatus", "streamRuleRestriction", "invalidateStreamRule", "clearStreamRuleSessions", "applyStreamSourceHealth"],
         "media/remote/auth/stream_transport/request_context.dart": ["StreamRequestCancellation"],
         "media/remote/common/remote_credentials.dart": ["RemoteCredentialPayload", "matchesCredentialScope"],
         "media/stream_catalog_cache.dart": ["StreamCatalogCache"],
         "media/stream_episode_match.dart": ["extractExplicitStreamSeasonNumbers", "StreamMatchTier", "StreamMatchReason", "StreamEpisodeQuery", "StreamChapterRoad", "streamNamedSeason", "expandStreamWorkAliases", "matchStreamChapterRoads", "StreamEpisodeKind", "StreamSegmentPart", "StreamRoadMatchResult", "StreamSearchMatch", "matchStreamSearchResults"],
-        "media/stream_repository_index.dart": ["StreamRepositoryCapabilities", "StreamRepositoryFetcher", "StreamRepositoryEntry", "StreamRepositoryIndexSnapshot", "StreamRepositoryRuleResult", "StreamRepositoryClient", "StreamTransportRepositoryFetcher", "StreamRepositoryException", "StreamRepositoryLocation", "StreamRepositoryRuleStatus", "StreamRepositoryDownloadBatch"],
+        "media/stream_repository_index.dart": ["StreamRepositoryCapabilities", "StreamRepositoryFetcher", "StreamRepositoryEntry", "StreamRepositoryIndexSnapshot", "StreamRepositoryRuleResult", "StreamRepositoryClient", "StreamRepositoryException", "StreamRepositoryLocation", "StreamRepositoryRuleStatus", "StreamRepositoryDownloadBatch"],
         "media/stream_rule_adapter.dart": ["StreamRuleDocument", "CompiledStreamRule", "StreamRuleDiagnostic", "StreamRuleSafety", "StreamRuleUrlGuard", "StreamRuleChapterRoad", "StreamRuleSearchItem"],
         "media/stream_rule_import.dart": ["StreamRuleImportDisposition", "StreamRuleImporter", "StreamRuleImportEntry", "StreamRuleImportBatch"],
         "media/stream_search_query_planner.dart": ["StreamWorkAliases"],
@@ -1392,7 +1393,8 @@
         "danmaku/danmaku_binding_store.dart": ["DiskDanmakuBindingStore"],
         "danmaku/danmaku_block_rule_store.dart": ["DanmakuBlockRuleStore"],
         "danmaku/danmu_api_models.dart": ["DanmuAnimeSearchResult", "DanmuEpisodeInfo"],
-        "danmaku/danmaku_style.dart": ["DanmakuStrokeStyle"]
+        "danmaku/danmaku_style.dart": ["DanmakuStrokeStyle", "DanmakuPresentationStyle"],
+        "danmaku/danmaku_layout_engine.dart": ["DanmakuLayoutEngine", "DanmakuLayoutItem"]
       }
     },
     "app/danmaku_session/search_index.dart": {
@@ -1409,6 +1411,7 @@
         "danmaku/danmu_search_terms.dart": ["DanmuSearchTerms"],
         "app/danmaku_session/manual_danmaku_actions.dart": ["DanmakuRefreshResult"],
         "app/danmaku_session/session_lifecycle.dart": ["VelaToastKind"],
+        "app/danmaku_session/source_settings.dart": ["DanmakuSettingsView", "DanmakuSourceControls", "prepareDanmakuSourceToggle", "supplementalDanmakuSourceId", "danmakuStatusChanges", "danmakuDiagnostics"],
         "danmaku/danmaku_style.dart": ["DanmakuStrokeStyle", "defaultDanmakuInlineInteractionEnabled", "defaultDanmakuHdrAdaptiveEnabled", "DanmakuHdrColorAdapter"]
       }
     },
@@ -1429,6 +1432,10 @@
         "app/workspace_library_coordinator.dart": ["WorkspaceLibraryCoordinator", "WorkspaceScanSummary"],
         "app/playback_orchestrator/workspace_catalog_and_sources.dart": ["findWorkspaceManualBinding", "pickRepresentativeLocalSource", "WorkspaceCatalogData", "readWorkspaceCatalog", "saveWorkspaceEndpoint", "lastWorkspaceMerge", "bindWorkspaceSubject", "invalidateWorkspaceDanmaku", "retryWorkspaceSources", "StreamPlayChapter", "StreamPlayPhase", "StreamPlayPhaseState"],
         "app/playback_orchestrator/series_guide_repository.dart": ["SeriesGuideConfirmedWork", "SeriesGuideManualState", "SeriesGuideSqliteRepositoryAdapter"],
+        "app/playback_orchestrator/workspace_probe.dart": ["WorkspaceBridgeState", "attachWorkspaceProbe", "detachWorkspaceProbe"],
+        "app/playback_orchestrator/stream_navigation.dart": ["bindDetailRuleReader", "detailPreheat"],
+        "app/playback_orchestrator/danmaku_render_view.dart": ["DanmakuRenderView", "DanmakuCanvasLayout", "DanmakuPaintItem"],
+        "app/playback_orchestrator/workspace_rule_snapshots.dart": ["WorkspaceRepositoryResolver", "WorkspaceRuleSnapshots", "StreamRuleSnapshot", "StreamRuleSnapshotSaveResult"],
         "app/playback_orchestrator/workspace_stream_store.dart": ["workspaceRepositoryResolver", "readWorkspaceRules", "WorkspaceStreamStorage", "WorkspacePackageReview", "StreamBinding", "StreamFavorite", "StreamPackageAssignmentAction", "StreamPackageAssignmentItem", "StreamPackageAssignmentState", "StreamPackageAssignmentTarget", "StreamPackageRevertResult", "StreamPackageStoredItem", "StreamRuleSnapshotSaveOutcome", "StreamStorageRejected"],
         "app/playback_orchestrator/watch_commits.dart": ["WorkspaceResumeReader", "StreamProgress", "StreamProgressPartition", "StreamProgressTimelineKind"],
         "app/playback_orchestrator/playback_launch_intent.dart": ["PlaybackLaunchIntent"],
@@ -1522,48 +1529,8 @@
     {"owner":"ui/playback_osd_overlay.dart","part":"ui/osd/osd_widgets.dart"}
   ],
   "uiCapabilities": {
-    "ui/control_center/danmaku_settings_pane.dart": {
-      "DanmuApiSidecarClient": 2,
-      "VelaDanmakuPipeline": 3
-    },
-    "ui/control_center/diagnostics_pane.dart": {
-      "VelaDanmakuPipeline": 1,
-      "DanmuApiSidecarClient": 1
-    },
-    "ui/danmaku_canvas_overlay.dart": {
-      "VelaDanmakuPipeline": 6
-    },
     "ui/osd/osd_danmaku_quick_bar.dart": {
       "VelaDanmakuPipeline": 4
-    },
-    "ui/workspace/stream_repository/binding.dart": {
-      "SqliteLibraryRepository": 1
-    },
-    "ui/workspace/stream_repository/binding_state.dart": {
-      "StreamRuleRoute . restricted": 1
-    },
-    "ui/workspace/stream_repository/source_tabs.dart": {
-      "StreamRuleRoute . restricted": 1
-    },
-    "ui/workspace/stream_resume_binding.dart": {},
-    "ui/workspace/stream_share_binding.dart": {
-      "SqliteLibraryRepository": 3
-    },
-    "ui/workspace/stream_source_snapshot_binding.dart": {
-      "SqliteLibraryRepository": 5
-    },
-    "ui/workspace/stream_workspace/playback.dart": {
-      "StreamRuleRoute . restricted": 1
-    },
-    "ui/workspace/stream_workspace/session.dart": {
-      "SqliteLibraryRepository": 2
-    },
-    "ui/workspace/stream_workspace/view.dart": {
-      "SqliteLibraryRepository": 1,
-      "MethodChannelWebViewSniffer": 2
-    },
-    "ui/workspace/work_detail/view.dart": {
-      "streamSessionBinding": 2
     }
   },
   "legacyExports": {
@@ -2180,38 +2147,7 @@
     {"from":"storage/sqlite_library_repository.dart","to":"media/local_library/local_media_classifier.dart","directive":"import","uri":"../media/local_library/local_media_classifier.dart","reason":"reverse","disposition":"legacy"},
     {"from":"storage/stream_repository/validation.dart","to":"app/stream_play/index.dart","directive":"import","uri":"../../app/stream_play/index.dart","reason":"reverse","disposition":"legacy"}
   ],
-  "uiLeakAllowlist": [
-    {"from":"ui/control_center/danmaku_settings_pane.dart","to":"danmaku/danmu_api_sidecar_client.dart","directive":"import","uri":"../../danmaku/danmu_api_sidecar_client.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6","show":["DanmuApiSidecarClient"]},
-    {"from":"ui/control_center/danmaku_settings_pane.dart","to":"danmaku/vela_danmaku_pipeline.dart","directive":"import","uri":"../../danmaku/vela_danmaku_pipeline.dart","reason":"danmaku","disposition":"migrate","removeBy":"W6","show":["VelaDanmakuPipeline"]},
-    {"from":"ui/control_center/diagnostics_pane.dart","to":"danmaku/danmu_api_sidecar_client.dart","directive":"import","uri":"../../danmaku/danmu_api_sidecar_client.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6","show":["DanmuApiSidecarClient"]},
-    {"from":"ui/control_center/diagnostics_pane.dart","to":"danmaku/vela_danmaku_pipeline.dart","directive":"import","uri":"../../danmaku/vela_danmaku_pipeline.dart","reason":"danmaku","disposition":"migrate","removeBy":"W6","show":["VelaDanmakuPipeline"]},
-    {"from":"ui/control_center/playback_settings_pane.dart","to":"update/windows_update_handoff.dart","directive":"import","uri":"../../update/windows_update_handoff.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["WindowsUpdateHandoff"]},
-    {"from":"ui/danmaku_canvas_overlay.dart","to":"danmaku/danmaku_layout_engine.dart","directive":"import","uri":"../danmaku/danmaku_layout_engine.dart","reason":"danmaku","disposition":"migrate","removeBy":"W6","show":["DanmakuLayoutEngine","DanmakuLayoutItem"]},
-    {"from":"ui/danmaku_canvas_overlay.dart","to":"danmaku/vela_danmaku_pipeline.dart","directive":"import","uri":"../danmaku/vela_danmaku_pipeline.dart","reason":"danmaku","disposition":"migrate","removeBy":"W6","show":["VelaDanmakuPipeline"]},
-    {"from":"ui/empty_stage_home.dart","to":"playback/win32_plan_b_surface_host.dart","directive":"import","uri":"../playback/win32_plan_b_surface_host.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/home_shelf_cover_coordinator.dart","to":"playback/libmpv_thumbnail_worker.dart","directive":"import","uri":"../playback/libmpv_thumbnail_worker.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/playback_osd_overlay.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"frozen"},
-    {"from":"ui/playback_osd_overlay.dart","to":"danmaku/danmaku_style.dart","directive":"import","uri":"../danmaku/danmaku_style.dart","reason":"danmaku","disposition":"frozen"},
-    {"from":"ui/playback_osd_overlay.dart","to":"danmaku/vela_danmaku_pipeline.dart","directive":"import","uri":"../danmaku/vela_danmaku_pipeline.dart","reason":"danmaku","disposition":"frozen"},
-    {"from":"ui/playback_osd_overlay.dart","to":"playback/thumbnail_preview_service.dart","directive":"import","uri":"../playback/thumbnail_preview_service.dart","reason":"uiDirect","disposition":"frozen"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"testing/vela_test_bridge.dart","directive":"import","uri":"../../testing/vela_test_bridge.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["WorkspaceBridgeState","VelaTestBridge"]},
-    {"from":"ui/workspace/stream_repository/binding.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamTransport","StreamAddressPolicy"]},
-    {"from":"ui/workspace/stream_repository/binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_repository/binding_state.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_repository/binding_state.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_repository/install_preview.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_repository/source_tabs.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamSessionBinding"]},
-    {"from":"ui/workspace/stream_repository/source_tabs.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_share_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_source_snapshot_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_workspace/playback.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_workspace/session.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/stream_workspace/view.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_workspace/view.dart","to":"media/webview_media_sniffer.dart","directive":"import","uri":"../../../media/webview_media_sniffer.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6","show":["MethodChannelWebViewSniffer"]},
-    {"from":"ui/workspace/stream_workspace/view.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
-    {"from":"ui/workspace/work_detail/view.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/control_center/network_settings_pane.dart","to":"quality/windows_proxy_resolver.dart","directive":"import","uri":"../../quality/windows_proxy_resolver.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["WindowsProxyResolver","ResolvedProxy"]}
-  ],
+  "uiLeakAllowlist": [],
   "legacyTestAllowlist": [
     "apps/vela_desktop/test/v0102_integration_test.dart",
     "apps/vela_desktop/test/v0103_w2a_system_test.dart",

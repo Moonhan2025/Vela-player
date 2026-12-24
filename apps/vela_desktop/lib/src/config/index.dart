@@ -1,3 +1,5 @@
+import '../quality/windows_proxy_resolver.dart' show WindowsProxyResolver, ResolvedProxy, DiagnosticProxyMode;
+
 export '../app/app_settings_store.dart' show AppSettingsStore;
 export '../app/app_version.dart' show kAppVersion, kAppReleaseChannel;
 export '../app/appearance_store.dart' show AppearanceStore;
@@ -22,3 +24,31 @@ export '../platform/win32_wake_lock.dart' show Win32WakeLock;
 export '../platform/win32_system_events.dart'
     show SystemPlaybackEventProbe, SystemImageClipboard, SystemFolderOpener,
         Win32SystemPlaybackEventProbe, Win32SystemImageClipboard, Win32SystemFolderOpener;
+
+/// Only the display endpoint and status leave the resolver. Keep the native
+/// resolver injection opaque for callers supplying a registry test double.
+typedef NetworkProxyStatus = ({
+  bool hasError, bool hasPac, bool isDirect, String? endpoint, DiagnosticProxyMode diagnosticMode,
+});
+
+final class NetworkProxyReader {
+  NetworkProxyReader({Object? resolver}) : _source = (resolver as WindowsProxyResolver?) ?? WindowsProxyResolver();
+
+  final WindowsProxyResolver _source;
+  late final read = _project(_source.resolveFromSettings);
+
+  // Infer the settings type from the existing resolver without another host import.
+  static Future<NetworkProxyStatus> Function(T) _project<T>(Future<ResolvedProxy> Function(T) resolve) =>
+      (settings) async => _status(await resolve(settings));
+}
+
+NetworkProxyStatus _status(ResolvedProxy value) {
+  final uri = value.proxyUri;
+  return (
+    hasError: value.hasError,
+    hasPac: value.pacUrl != null,
+    isDirect: value.isDirect,
+    endpoint: uri == null ? null : uri.hasPort ? '${uri.host}:${uri.port}' : uri.host,
+    diagnosticMode: value.diagnosticMode,
+  );
+}

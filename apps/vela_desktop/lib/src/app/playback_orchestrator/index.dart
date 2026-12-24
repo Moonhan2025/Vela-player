@@ -1,13 +1,21 @@
 import 'package:flutter/foundation.dart' show ValueListenable, VoidCallback;
-import 'package:vela_core/vela_core.dart' show LogicalEpisodeKey;
+import 'package:vela_core/vela_core.dart' show LogicalEpisodeKey, NativeVideoSurfaceHost;
 
+import '../../playback/win32_plan_b_surface_host.dart' as surface
+    show Win32PlanBSurfaceHost, FileDragHoverState;
+import '../../playback/libmpv_thumbnail_worker.dart' show LibmpvThumbnailFrameDecoder;
 import '../../playback/thumbnail_preview_service.dart' as preview
     show ThumbnailPreviewService, DefaultThumbnailPreviewService;
 import '../../playback/win32_ime_guard.dart' as ime
     show PlatformImeGuard, Win32ImeGuard, NoopImeGuard;
+import '../danmaku_session/search_index.dart' show DanmakuSettingsView;
 import '../stream_play/management_index.dart' show CompiledStreamRule;
 import '../vela_player_controller.dart' show VelaPlayerController;
 import 'playback_launch_intent.dart' show StreamPlayIntent, StreamSessionResult;
+
+export 'workspace_probe.dart' show WorkspaceBridgeState, attachWorkspaceProbe, detachWorkspaceProbe;
+export 'stream_navigation.dart' show bindDetailRuleReader, detailPreheat;
+export 'danmaku_render_view.dart' show DanmakuRenderView, DanmakuCanvasLayout, DanmakuPaintItem;
 
 // Workspace and playback contracts. Session writers stay with their owners.
 export '../multi_source_playback_coordinator.dart'
@@ -29,6 +37,8 @@ export 'workspace_catalog_and_sources.dart'
         WorkspaceCatalogData, readWorkspaceCatalog, saveWorkspaceEndpoint, lastWorkspaceMerge,
         bindWorkspaceSubject, invalidateWorkspaceDanmaku, retryWorkspaceSources,
         StreamPlayChapter, StreamPlayPhase, StreamPlayPhaseState;
+export 'workspace_rule_snapshots.dart'
+    show WorkspaceRepositoryResolver, WorkspaceRuleSnapshots, StreamRuleSnapshot, StreamRuleSnapshotSaveResult;
 export 'workspace_stream_store.dart'
     show workspaceRepositoryResolver, readWorkspaceRules, WorkspaceStreamStorage, WorkspacePackageReview,
         StreamBinding, StreamFavorite,
@@ -86,4 +96,15 @@ ThumbnailPreviewService createShellThumbnailService(String? libmpvPath) =>
     openWebViewChallengeWindow: binding.openWebViewChallengeWindow,
     dismissNavigationResult: binding.dismissNavigationResult,
   );
+}
+
+typedef FileDragHoverState = surface.FileDragHoverState;
+
+ValueListenable<FileDragHoverState>? homeFileDragHover(NativeVideoSurfaceHost host) =>
+    host is surface.Win32PlanBSurfaceHost ? host.fileDragHoverListenable : null;
+
+const captureRecentCover = LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg;
+
+extension ControlCenterDanmaku on VelaPlayerController {
+  DanmakuSettingsView get danmakuSettings => DanmakuSettingsView(danmakuSessionCoordinator.sourceSettings);
 }

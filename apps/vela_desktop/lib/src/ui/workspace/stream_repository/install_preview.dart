@@ -4,7 +4,7 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 
 import '../../../app/stream_play/management_index.dart';
-import '../../../storage/sqlite_library_repository.dart';
+import '../../../app/playback_orchestrator/index.dart' show StreamStorageRejected;
 import '../stream_repository_view.dart';
 import 'binding_state.dart';
 

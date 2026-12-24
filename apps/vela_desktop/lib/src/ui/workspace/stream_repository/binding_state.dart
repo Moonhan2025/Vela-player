@@ -4,9 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../app/stream_play/management_index.dart';
-import '../../../storage/sqlite_library_repository.dart';
+import '../../../app/playback_orchestrator/index.dart' show StreamRuleSnapshotSaveOutcome;
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../stream_repository_view.dart';
@@ -135,9 +134,7 @@ abstract class RepositoryBindingState
   StreamRepositoryFetcher _fetcherFor(StreamRepositoryLocation location) {
     final injected = widget.repositoryFetcher;
     if (injected != null) return injected;
-    return StreamTransportRepositoryFetcher(
-      StreamRepositoryBindingView.defaultTransportForHost(location.host),
-    );
+    return StreamRepositoryBindingView.defaultTransportForHost(location.host).fetcher;
   }
 
   StreamRepositoryClient clientFor(StreamRepositoryLocation location) =>
@@ -240,7 +237,7 @@ abstract class RepositoryBindingState
     setState(() {
       if (!orderOnly) {
         health = {};
-        StreamRuleRoute.clear();
+        clearStreamRuleSessions();
       }
       repoDocument = updated ?? repoDocument;
       if (!preservePendingInstall) {
@@ -833,19 +830,7 @@ abstract class RepositoryBindingState
             requestForTesting: widget.healthRequestForTesting,
           );
       if (mounted && !cancel.isCancelled && base == repoDocument) {
-        for (final entry in result.entries) {
-          final id = entry.key;
-          final state = entry.value.status;
-          if (state == SourceHealth.dead) {
-            StreamRuleRoute.recordUnreachable(id);
-          } else if (state == SourceHealth.restricted &&
-              entry.value.reason.contains('验证')) {
-            StreamRuleRoute.restricted[id] = 'manual_verification_required';
-          } else if (state == SourceHealth.available ||
-              state == SourceHealth.slow) {
-            StreamRuleRoute.reachable(id);
-          }
-        }
+        applyStreamSourceHealth(result);
         setState(() => health = result);
       }
     } finally {

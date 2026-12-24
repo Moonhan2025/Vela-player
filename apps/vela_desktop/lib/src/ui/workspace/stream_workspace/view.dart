@@ -11,9 +11,6 @@ import '../../../app/playback_orchestrator/index.dart';
 import '../../../media/bangumi/index.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../app/stream_play/management_index.dart';
-import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
-import '../../../media/webview_media_sniffer.dart' show MethodChannelWebViewSniffer;
-import '../../../storage/sqlite_library_repository.dart';
 import '../../appearance_tokens_ext.dart';
 import '../stream_discovery_view.dart';
 import '../stream_repository_binding.dart';
@@ -114,7 +111,7 @@ class StreamWorkspace extends StatefulWidget {
   final StreamWorkspaceController? controller;
   final VoidCallback? onOpenOnlineSources;
   final StreamWorkspaceDestination initialDestination;
-  final Future<SqliteLibraryRepository?> Function()? repositoryResolver;
+  final WorkspaceRepositoryResolver? repositoryResolver;
   final StreamWorkspaceStore? workspaceStore;
   final BangumiDiscoveryStore Function()? storeFactory;
   final Future<List<String>?> Function()? pickRuleJsonFiles;
@@ -346,7 +343,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     storeInstance?.memoryChanges.removeListener(_scopeChanged);
     _rawCache.dispose();
     snapshotBinding?.cache.dispose();
-    unawaited(_diagnosticSniffer.dispose());
+    unawaited(_diagnosticSession.dispose());
     widget.controller?._detach(openSubject);
     widget.webViewChallengeListenable?.removeListener(
       _onWebViewChallengeChanged,
@@ -421,24 +418,14 @@ class _StreamWorkspaceState extends StreamNavigationState {
     SourcesTab.manage => StreamRepositoryTab.manage,
   };
 
-  final _diagnosticSniffer = MethodChannelWebViewSniffer();
+  final _diagnosticSession = StreamRuleDiagnosticSession();
 
   Future<void> _runRuleDiagnostic(
     StreamRuleStoredRule stored,
     StreamRuleDiagnosticInput input,
     StreamRuleDiagnosticProgress onProgress,
   ) async {
-    // The diagnostic counter decorates the sniffer. Preserve its actual
-    // channel owner for the shared two-slot pool and native drain.
-    await runZoned(() => runStreamRuleDiagnostic(
-      rule: stored.compiled,
-      input: input,
-      onProgress: onProgress,
-      webViewSniffer: _diagnosticSniffer,
-    ), zoneValues: {
-      MethodChannelWebViewSniffer: _diagnosticSniffer,
-      StreamRuleRoute: StreamRuleRoute(stored.compiled),
-    });
+    await _diagnosticSession.run(stored.compiled, input, onProgress);
   }
 
   final _rawCache = RuleSnapshotCache();

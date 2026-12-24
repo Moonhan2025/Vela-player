@@ -9,7 +9,6 @@ import '../immersive_scrollbar.dart';
 import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
-import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
 import '../stream_source_snapshot_binding.dart';
 import '../stream_rule_binding.dart';
@@ -140,7 +139,8 @@ class WorkDetailViewState extends WorkChaptersState {
             WorkChapterKind.special => StreamEpisodeKind.special,
             WorkChapterKind.recap => StreamEpisodeKind.recap,
           };
-    return StreamEpisodeProbeInput(
+    return directoryProbeInput(
+      pool: pool,
       rules: rules,
       episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
       work: workspace.queryForDetail(model, chapter.chapterKey) ?? StreamEpisodeQuery(
@@ -155,12 +155,6 @@ class WorkDetailViewState extends WorkChaptersState {
             : null,
         episodeTitle: chapter.displayTitle,
       ),
-      httpClient: pool.httpClient,
-      transport: pool.transport,
-      addressPolicy: rules.length == 1 && pool.addressPolicy.useSystemProxy && pool.resolveProxyForTesting == null
-          ? pool.addressPolicy.forRule(StreamRuleRoute(rules.single)) : pool.addressPolicy,
-      resolveProxyForTesting: pool.resolveProxyForTesting,
-      httpRequestTimeout: pool.requestTimeout,
       onRoads: onRoads,
     );
   }
@@ -276,22 +270,18 @@ class WorkDetailViewState extends WorkChaptersState {
     }
     final store = workspace.widget.workspaceStore;
     final resolver = workspace.widget.repositoryResolver;
-    final session = context
-        .findAncestorWidgetOfExactType<VelaShellPage>()
-        ?.controller
-        .streamPlaybackSession
-        .streamSessionBinding;
-    if (session != null && (store != null || resolver != null)) {
+    final controller = context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller;
+    if (controller != null && (store != null || resolver != null)) {
       final read =
           store?.readRuleSnapshot ??
           StreamSourceSnapshotBinding(repositoryResolver: resolver!).readRuleSnapshot;
-      session.readEnabledRules = () async {
+      bindDetailRuleReader(controller, () async {
         final raw = await read();
         if (raw == null) return null;
         return [
           for (final source in StreamRuleBindingSnapshot.parseSnapshot(raw).enabledSources) source.compiled,
         ];
-      };
+      });
     }
     final revision = ++_revision;
     _refreshTimer?.cancel();
@@ -323,17 +313,15 @@ class WorkDetailViewState extends WorkChaptersState {
       );
       if (_scheduledWork == key) return;
       _scheduledWork = key;
-      final session = context.findAncestorWidgetOfExactType<VelaShellPage>()
-          ?.controller.streamPlaybackSession.streamSessionBinding;
-      final prefetcher = session?.prefetcher;
-      if (prefetcher == null) {
+      final beginWarm = detailPreheat(context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller);
+      if (beginWarm == null) {
         _preheat.schedule(() async => input, workId: workId, preferredRule: preferred, debounce: Duration.zero);
         return;
       }
       _stopWarm();
       final token = _warmToken = StreamRequestCancellation();
-      final owner = prefetcher.beginDetail();
-      _cancelWarm = () => prefetcher.cancelDetail(owner);
+      final warm = beginWarm();
+      _cancelWarm = warm.cancel;
       final health = StreamSourceHealthStore.desktop;
       if (health.needsLoad) await health.load();
       if (!mounted || token.isCancelled || revision != _revision) return;
@@ -348,7 +336,7 @@ class WorkDetailViewState extends WorkChaptersState {
       ]);
       if (!mounted || token.isCancelled || revision != _revision) return;
       final match = results.map((r) => r.match).nonNulls.firstOrNull;
-      if (match != null) await prefetcher.warmCurrent(probes[match.rule]!, match, owner: owner);
+      if (match != null) await warm.current(probes[match.rule]!, match);
     } catch (_) {
       // Background failures never affect visible playback.
     }

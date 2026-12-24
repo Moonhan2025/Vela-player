@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/stream_play/management_index.dart';
-import '../../storage/sqlite_library_repository.dart';
+import '../../app/playback_orchestrator/index.dart' show WorkspaceRepositoryResolver, StreamRuleSnapshotSaveOutcome;
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import 'stream_share_view.dart';
@@ -52,7 +52,7 @@ final class StreamShareBindingController extends ChangeNotifier {
     );
   }
 
-  final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final WorkspaceRepositoryResolver repositoryResolver;
   final DateTime Function()? clock;
   final Set<String> approvedPublicReferences;
   final Map<String, StreamShareSourcePolicy> policies;
@@ -393,7 +393,7 @@ class StreamShareBinding extends StatefulWidget {
     this.initialTab = StreamShareTab.send,
   });
 
-  final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final WorkspaceRepositoryResolver repositoryResolver;
   final String? initialText;
   final DateTime Function()? clock;
   final Set<String> approvedPublicReferences;
@@ -404,7 +404,7 @@ class StreamShareBinding extends StatefulWidget {
 
   static Future<void> open(
     BuildContext context, {
-    required Future<SqliteLibraryRepository?> Function() repositoryResolver,
+    required WorkspaceRepositoryResolver repositoryResolver,
     String? initialText,
     DateTime Function()? clock,
     Set<String> approvedPublicReferences = const <String>{},

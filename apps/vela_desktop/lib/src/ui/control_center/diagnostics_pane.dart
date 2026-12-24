@@ -8,9 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../config/index.dart' show kAppVersion, DiagnosticProxyMode, IssueFeedbackHelper, StartupEnvironmentSnapshot, StartupDiagnosticsSummary, StartupEnvironmentProbe, SessionEvents;
-import '../../danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient;
 import '../../app/playback_orchestrator/index.dart';
-import '../../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
+import '../../app/danmaku_session/search_index.dart' show danmakuStatusChanges, danmakuDiagnostics;
 import '../../media/bangumi/index.dart';
 import '../enhancement_status_capsule.dart';
 import '../appearance_tokens_ext.dart';
@@ -112,7 +111,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       ..writeln('display = ${widget.controller.displayDiagnostics}')
       ..writeln('thumbnail = ${widget.controller.readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln(
-        '弹幕服务: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
+        '弹幕服务: ${_sidecarLabel(danmakuDiagnostics(widget.controller.sidecarLifecycle).state)}',
       )
       ..writeln()
       ..writeln('Bangumi API = ${HttpBangumiSearchClient.requestDiagnostics}')
@@ -505,10 +504,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     );
   }
 
-  Stream<SidecarLifecycleState>? get _sidecarChanges {
-    final pipeline = widget.controller.danmakuPipeline;
-    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarStateChanges : null;
-  }
+  Stream<SidecarLifecycleState>? get _sidecarChanges =>
+      danmakuStatusChanges(widget.controller.danmakuPipeline);
 
   Widget _buildSummaryCard(BuildContext context) => ControlCenterCard(
           child: Column(
@@ -530,19 +527,17 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               StreamBuilder<SidecarLifecycleState>(
                 stream: _sidecarChanges,
                 builder: (context, _) {
-                  final service = widget.controller.sidecarLifecycle;
+                  final service = danmakuDiagnostics(widget.controller.sidecarLifecycle);
                   return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     ControlCenterKeyValue(
                       key: const ValueKey('diagnostics-sidecar-state'),
                       label: '弹幕服务',
-                      value: _sidecarLabel(service?.state),
+                      value: _sidecarLabel(service.state),
                     ),
-                    if (service is DanmuApiSidecarClient) ...[
-                      if (service.usingFallbackPort)
-                        Text('弹幕服务已自动切换备用端口${service.activePort == null ? '' : '（${service.activePort}）'}'),
-                      if (service.unhardenedSidecarDetected)
-                        const Text('当前外部弹幕服务未应用安全加固，建议更新内置服务'),
-                    ],
+                    if (service.usingFallbackPort)
+                      Text('弹幕服务已自动切换备用端口${service.activePort == null ? '' : '（${service.activePort}）'}'),
+                    if (service.unhardenedSidecarDetected)
+                      const Text('当前外部弹幕服务未应用安全加固，建议更新内置服务'),
                   ]);
                 },
               ),
