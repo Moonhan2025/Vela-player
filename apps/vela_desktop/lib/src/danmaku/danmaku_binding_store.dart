@@ -6,8 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
-import '../storage/legacy_library_migration.dart';
-import '../storage/library_recovery.dart';
+import '../storage/index.dart';
 
 /// Disk-backed [DanmakuBindingCacheStore] for `(MediaIdentity, episodeKey)`
 /// episode bindings and the optional desktop danmaku preferences.

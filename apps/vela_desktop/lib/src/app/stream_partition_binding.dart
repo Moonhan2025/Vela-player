@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../storage/sqlite_library_repository.dart';
+import '../storage/index.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'stream_discovery/session_models.dart';
 

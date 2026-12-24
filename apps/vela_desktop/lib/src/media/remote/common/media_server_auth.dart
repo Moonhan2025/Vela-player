@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../../../storage/credentials/credential_store.dart';
+import '../../../storage/index.dart';
 import 'direct_play_validator.dart';
 import 'remote_credentials.dart';
 import 'remote_http_transport.dart';

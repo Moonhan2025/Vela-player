@@ -8,11 +8,10 @@ import 'package:flutter/rendering.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../app/vela_player_controller.dart';
+import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'empty_stage_home.dart';
 import 'shell/workspace_shell_coordinator.dart';
-import '../storage/sqlite_library_repository.dart';
 import 'workspace/package_review_binding.dart';
 import 'workspace/workspace.dart';
 import 'workspace/workspace_transition.dart';
@@ -72,8 +71,8 @@ class HomeLandingSlot extends StatelessWidget {
     WorkspaceSeriesCardModel card,
   ) async {
     try {
-      final repository = await controller.workspaceLibrary.ensureRepository();
-      if (repository is! SqliteLibraryRepository) {
+      final repository = await WorkspacePackageReview.open(controller.workspaceLibrary);
+      if (repository == null) {
         controller.pushToast('整理资源包需要本地片库');
         return;
       }

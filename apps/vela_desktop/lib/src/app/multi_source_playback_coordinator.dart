@@ -9,7 +9,7 @@ import '../media/bangumi/index.dart';
 import 'stream_play/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../startup/dropped_folder_scanner.dart';
-import '../storage/credentials/credential_store.dart';
+import '../storage/index.dart';
 import '../ui/vela_toast.dart';
 import 'workspace_library_coordinator.dart';
 

@@ -4,7 +4,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
-import '../../storage/sqlite_library_repository.dart';
+import '../../storage/index.dart';
 import 'session_models.dart';
 
 BangumiSubjectCandidate? streamFavoriteSubject(StreamFavorite favorite) {

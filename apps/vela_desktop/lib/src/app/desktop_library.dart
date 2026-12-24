@@ -11,8 +11,7 @@ import '../config/versioned_file_store.dart';
 import 'danmaku_session/index.dart' show DiskDanmakuBindingStore;
 import '../media/bangumi/index.dart';
 import '../startup/startup_timing.dart';
-import '../storage/library_recovery.dart';
-import '../storage/sqlite_library_repository.dart';
+import '../storage/index.dart';
 
 /// Owns the single connection for the lifetime of the desktop shell.
 /// The synchronous factory must not cause native asset resolution.

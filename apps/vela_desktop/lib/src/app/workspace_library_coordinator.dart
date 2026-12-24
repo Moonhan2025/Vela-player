@@ -10,8 +10,7 @@ import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
 import '../media/bangumi/index.dart';
 import 'stream_play/index.dart';
-import '../storage/credentials/credential_store.dart';
-import '../storage/credentials/win32_dpapi_credential_store.dart';
+import '../storage/index.dart';
 import 'desktop_library.dart';
 
 typedef RemoteAdapterFactory = RemoteMediaSourceAdapter? Function(

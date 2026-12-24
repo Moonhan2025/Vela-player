@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
-import '../../../storage/credentials/credential_store.dart';
+import '../../../storage/index.dart';
 import '../auth/playback_auth_session.dart';
 import '../auth/safe_redirect_guard.dart';
 import '../sessions/sessions_playback_reporter.dart';

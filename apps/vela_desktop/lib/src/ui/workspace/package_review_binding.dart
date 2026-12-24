@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/stream_package_assignment.dart';
-import '../../app/workspace_library_coordinator.dart';
+import '../../app/playback_orchestrator/index.dart';
 import '../../media/bangumi/index.dart';
-import '../../storage/sqlite_library_repository.dart';
 import '../appearance_tokens_ext.dart';
 import 'package_review_view.dart';
 
@@ -140,7 +138,7 @@ class PackageReviewBinding {
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
-  factory PackageReviewBinding.repository(SqliteLibraryRepository repository) =>
+  factory PackageReviewBinding.repository(LibraryCatalogRepository repository) =>
       PackageReviewBinding(repositoryResolver: () async => repository);
 
   factory PackageReviewBinding.workspace(
@@ -148,18 +146,15 @@ class PackageReviewBinding {
     DateTime Function()? clock,
   }) =>
       PackageReviewBinding(
-        repositoryResolver: () async {
-          final repository = await workspaceLibrary.ensureRepository();
-          return repository is SqliteLibraryRepository ? repository : null;
-        },
+        repositoryResolver: workspaceLibrary.ensureRepository,
         clock: clock,
       );
 
-  final Future<SqliteLibraryRepository?> Function() repositoryResolver;
+  final Future<LibraryCatalogRepository?> Function() repositoryResolver;
   final DateTime Function() _clock;
 
-  Future<SqliteLibraryRepository> _requireRepository() async {
-    final repository = await repositoryResolver();
+  Future<WorkspacePackageReview> _requireRepository() async {
+    final repository = WorkspacePackageReview.from(await repositoryResolver());
     if (repository == null) {
       throw StateError('整包映射仓储不可用');
     }
@@ -374,10 +369,7 @@ class PackageReviewBinding {
       endpointId: endpointId,
       activeTargets: activeTargets,
     );
-    final assignment = StreamPackageAssignment(
-      repositoryResolver: () async => repository,
-    );
-    final result = await assignment.commit(
+    final result = await repository.assignment.commit(
       StreamPackageAssignmentInput(
         packageId: plan.packageId,
         workId: plan.workId,
@@ -413,10 +405,7 @@ class PackageReviewBinding {
     PackageReviewRevisionRequest request,
   ) async {
     final repository = await _requireRepository();
-    final assignment = StreamPackageAssignment(
-      repositoryResolver: () async => repository,
-    );
-    return assignment.revert(
+    return repository.assignment.revert(
       StreamPackageAssignmentRevertInput(
         packageId: request.packageId,
         workId: request.workId,
@@ -456,7 +445,7 @@ class PackageReviewBinding {
       );
 
   Future<_ScannedPackageData> _readScannedPackage(
-    SqliteLibraryRepository repository,
+    WorkspacePackageReview repository,
     PackageReviewPackageSelection selection,
   ) {
     return repository.readCatalogSnapshot((view) async {
@@ -550,7 +539,7 @@ class PackageReviewBinding {
   }
 
   Future<StreamPackageAssignmentState?> _readAssignmentState(
-    SqliteLibraryRepository repository,
+    WorkspacePackageReview repository,
     PackageReviewPackageSelection selection,
   ) =>
       _readAssignmentStateFromIds(
@@ -560,19 +549,13 @@ class PackageReviewBinding {
       );
 
   Future<StreamPackageAssignmentState?> _readAssignmentStateFromIds(
-    SqliteLibraryRepository repository,
+    WorkspacePackageReview repository,
     String packageId,
     String workId,
-  ) async {
-    try {
-      return await repository.readStreamPackageAssignment(packageId, workId);
-    } catch (_) {
-      return null;
-    }
-  }
+  ) => repository.assignment.read(packageId: packageId, workId: workId);
 
   Future<Map<SourceItemKey, StreamBinding>> _activeBindingsBySource(
-    SqliteLibraryRepository repository,
+    WorkspacePackageReview repository,
     StreamPackageAssignmentState? state,
   ) async {
     final result = <SourceItemKey, StreamBinding>{};

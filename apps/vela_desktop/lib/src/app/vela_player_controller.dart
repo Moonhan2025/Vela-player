@@ -17,7 +17,7 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/local_startup_service.dart';
-import '../storage/credentials/credential_store.dart';
+import '../storage/index.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import 'app_settings_store.dart';

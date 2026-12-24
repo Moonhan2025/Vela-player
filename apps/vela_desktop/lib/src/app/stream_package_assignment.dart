@@ -1,4 +1,4 @@
-import '../storage/sqlite_library_repository.dart';
+import '../storage/index.dart';
 
 /// Pure application input for one whole-package or single-item correction.
 /// It carries only stable IDs and targets; locators/paths/URLs stay outside

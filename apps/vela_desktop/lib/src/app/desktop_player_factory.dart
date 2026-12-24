@@ -13,9 +13,7 @@ import '../quality/animejanai_quality_engine.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
-import '../storage/credentials/win32_dpapi_credential_store.dart';
-import '../storage/file_offline_danmaku_archive.dart';
-import '../storage/sqlite_library_repository.dart';
+import '../storage/index.dart';
 import 'app_settings_store.dart';
 import 'desktop_library.dart';
 

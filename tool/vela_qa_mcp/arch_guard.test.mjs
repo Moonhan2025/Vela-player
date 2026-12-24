@@ -280,8 +280,64 @@ test('danmaku search denies engine and revision writers even in a changed manife
   assert.deepEqual(bad.map(v => v.line),names.map((_,i) => i+1));
 });
 
+test('W5A enforces storage alone, with single-use UI migrations that expire on schedule', t => {
+  const {budget,dart,run} = fixture(t);
+  const sql = 'storage/sqlite_library_repository.dart', config = 'config/vela_data_dir.dart';
+  const update = 'app/release_update_check.dart', panel = 'ui/vela_shell_page.dart';
+  const migrate = (from,to,removeBy) => ({from,to,uri:'../'+to,directive:'import',disposition:'migrate',removeBy});
+  const legacy = "import '../" + sql + "';";
+  for (const path of [sql,config,update]) dart(path);
+  budget.wave = 'W5A';
+  budget.uiLeakAllowlist.push({...migrate(panel,sql,'W6'),reason:'highRisk'});
+  budget.legacyEdges.push(...[config,update].map(to=>migrate(controller,to,'W5B')));
+  dart(controller,"import '../config/vela_data_dir.dart';\nimport '../app/release_update_check.dart';");
+  dart(panel,legacy);
+  passes(run());
+  dart(controller,"import '../storage/index.dart';");
+  for (const [path,entry] of Object.entries(budget.barrels)) if (entry.enforceAt === 'W5B') dart(path);
+  passes(run({wave:'W5B'}));
+  rejects(run({wave:'W6-c'}),'domainBoundaries','Expired migration');
+  budget.wave = 'W5A';
+  dart(panel,legacy + legacy);
+  rejects(run(),'domainBoundaries','Barrel required');
+  dart(panel,"import '../storage/index.dart';");
+  rejects(run(),'domainBoundaries','Forbidden barrel consumer');
+  dart(panel);
+  budget.legacyEdges.push(migrate(controller,sql,'W6'));
+  dart(controller,legacy);
+  rejects(run(),'domainBoundaries','Barrel required');
+  dart(controller);
+  dart('ui/other.dart',legacy);
+  rejects(run(),'domainBoundaries','Barrel required');
+});
+
+test('P/O exports limit frozen configuration and exclude hidden controller exports', t => {
+  const {budget,dart,run} = fixture(t);
+  const config = 'config/index.dart', network = 'quality/network_settings.dart';
+  const orchestrator = 'app/playback_orchestrator/index.dart';
+  dart('ui/panel.dart',"import '../config/index.dart';\nimport '../app/playback_orchestrator/index.dart';");
+  dart(network);
+  dart(config,"export '../quality/network_settings.dart' show VelaNetworkSettingsStore;");
+  dart('app/enhancement_coordinator.dart');
+  const flag = 'shouldAnnounceUnknownResumeFallback';
+  budget.legacyExports[controller] = [['enhancement_coordinator.dart', flag]];
+  budget.legacyEdges.push({from:controller,to:'app/enhancement_coordinator.dart',
+    directive:'export',uri:'enhancement_coordinator.dart',disposition:'host'});
+  dart(controller,"export 'enhancement_coordinator.dart' show "+flag+";");
+  dart(orchestrator,"export '../vela_player_controller.dart' show VelaPlayerController;");
+  passes(run());
+  budget.barrels[config].exports[network].push('HttpClient');
+  dart(config,"export '../quality/network_settings.dart' show HttpClient;");
+  rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  dart(config);
+  budget.barrels[orchestrator].exports[controller].push(flag);
+  dart(orchestrator,"export '../vela_player_controller.dart' show "+flag+";");
+  rejects(run(),'domainBoundaries','Barrel re-export');
+});
+
 test('only profile backup may move the binding schema dependency to the business barrel once', t => {
   const {budget,dart,run} = fixture(t);
+  budget.wave = 'W4B';
   const from = 'config/vela_profile_backup_service.dart', to = 'app/danmaku_session/index.dart';
   const before = 'danmaku/danmaku_binding_store.dart';
   const edge = {from,to,directive:'import',uri:'../'+to,disposition:'legacy'};

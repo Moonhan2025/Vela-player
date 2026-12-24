@@ -7,6 +7,15 @@ const streamIndex = 'app/stream_play/index.dart';
 const validation = 'storage/stream_repository/validation.dart';
 const danmakuIndex = 'app/danmaku_session/index.dart';
 const profileBackup = 'config/vela_profile_backup_service.dart';
+// These configuration types live in the frozen host. A config manifest
+// change alone must never expose a resolver, credential or HTTP client.
+const configModels = new Map([
+  ['quality/network_settings.dart', ['VelaNetworkSettings','VelaNetworkSettingsStore',
+    'VelaProxyMode','StreamSourceNetworkRoute','StreamRuleProxyMode']],
+  ['quality/windows_proxy_resolver.dart', ['DiagnosticProxyMode']],
+]);
+const configExport = e => e.from === 'config/index.dart' && e.directive === 'export' &&
+  e.show.length && e.show.every(name => configModels.get(e.to)?.includes(name));
 const deferredDanmaku = new Set(['danmaku/danmu_api_sidecar_client.dart',
   'danmaku/vela_danmaku_pipeline.dart', 'danmaku/danmaku_layout_engine.dart']);
 const coverTransport = new Set(['StreamRequestCancellation', 'Cancelled', 'redirectStatuses']);
@@ -57,7 +66,8 @@ export function checkSources(files, budget, summary, fail, warnings) {
   const enforced = new Set();
   for (const [path, entry] of Object.entries(barrels)) {
     if (entry.barrelEnforced || reached(entry.enforceAt)) {
-      enforced.add(entry.domain);
+      // P has independent storage, settings and update deadlines.
+      enforced.add(entry.domain === 'persistence_config' ? path : entry.domain);
       if (!files.has(path)) fail('domainBoundaries', path, 'Missing enforced barrel');
     }
   }
@@ -83,9 +93,13 @@ export function checkSources(files, budget, summary, fail, warnings) {
       const target = files.get(to)?.domain;
       const reject = reason => fail('domainBoundaries', from, reason, line, { to, directive, source, target });
       const owner = barrels[from], entry = barrels[to];
+      const required = target === 'persistence_config'
+        ? enforced.has(to.startsWith('storage/') ? 'storage/index.dart' :
+          to.startsWith('update/') || to === 'app/release_update_check.dart' ? 'update/index.dart' : 'config/index.dart')
+        : enforced.has(target);
       if (owner && directive === 'export') {
         const permit = owner.exports[to];
-        if (!show.length || target !== source || entry ||
+        if (!show.length || (target !== source && !configExport(edge)) || entry ||
             (Object.keys(owner.exports).length && (!permit || show.some(s => !permit.includes(s)))) ||
             (uiAllowedBarrels.includes(from) && show.some(s => denied.has(s)))) reject('Unauthorized barrel export');
       }
@@ -126,24 +140,33 @@ export function checkSources(files, budget, summary, fail, warnings) {
               (!show.length || show.some(s => !catalogTransport.has(s) &&
                 !(from === 'media/stream_cover_cache.dart' && coverTransport.has(s)))))
             reject('Catalog transport only');
-        } else if (!old || (enforced.has(target) && old.disposition === 'migrate')) {
+        } else if (!configExport(edge) && (!old || (required && old.disposition === 'migrate'))) {
+          const pendingSql = source === ui && directive === 'import' && !show.length &&
+            to === 'storage/sqlite_library_repository.dart' && old?.reason === 'highRisk' &&
+            old.disposition === 'migrate' && ['W5B','W6'].includes(old.removeBy);
           const deferred = source === ui && directive === 'import' &&
             old?.removeBy === 'W6' && show.length && JSON.stringify(old.show) === JSON.stringify(show) &&
             ((target === stream && (to === 'media/remote/auth/stream_transport.dart' || to === 'media/webview_media_sniffer.dart')) ||
               (target === 'danmaku_engine' && deferredDanmaku.has(to)));
-          if (!deferred) reject(enforced.has(target) ? 'Barrel required' : 'New direct dependency');
+          if (!pendingSql && !deferred) reject(required ? 'Barrel required' : 'New direct dependency');
         }
       }
       // An authorized entry only grants access to its own implementation. Walk
       // every export, including same-domain proxies and conditional branches.
       const seen = new Set();
-      function visit(path) {
+      function visit(path, via = edge) {
         if (seen.has(path)) return;
         seen.add(path);
         for (const e of files.get(path)?.edges ?? []) {
           if (e.directive !== 'export' || !files.has(e.to)) continue;
           const next = files.get(e.to).domain;
           const historical = knownExport(budget,e);
+          if (configExport(e)) continue;
+          // The O barrel shows only the controller and its constructor.
+          // Its historical enhancement exports are invisible through this show.
+          if (historical && via.from === 'app/playback_orchestrator/index.dart' &&
+              path === 'app/vela_player_controller.dart' && e.to === 'app/enhancement_coordinator.dart' &&
+              via.show.length && e.show.length && !e.show.some(name => via.show.includes(name))) continue;
           if ((entry || owner) && (next !== target || barrels[e.to])) reject('Barrel re-export via ' + path + ' -> ' + e.to);
           if (!historical && next !== source && next !== target)
             reject('Transitive export via ' + path + ' -> ' + e.to);
@@ -154,7 +177,7 @@ export function checkSources(files, budget, summary, fail, warnings) {
           // The barrel's own exports are checked separately against its manifest.
           if (historical && e.show.length && barrels[e.to]?.domain === stream) {
             if (source === ui && e.show.some(s => denied.has(s))) reject('UI re-export via ' + path + ' -> ' + e.to);
-          } else visit(e.to);
+          } else visit(e.to,e);
         }
       }
       visit(to);

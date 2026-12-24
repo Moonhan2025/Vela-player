@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../../../app/stream_play/management_index.dart';
-import '../../../storage/sqlite_library_repository.dart';
+import '../../../app/playback_orchestrator/index.dart'
+    show WorkspaceStreamStorage, StreamFavorite, StreamRuleSnapshotSaveOutcome, StreamStorageRejected;
 import '../stream_rule_binding.dart';
 import '../stream_source_snapshot_binding.dart';
 
@@ -172,76 +173,17 @@ abstract interface class StreamWorkspaceStore {
   Future<bool> writeRuleSnapshot(String rawJson);
 }
 
-final class SqliteStreamWorkspaceStore implements StreamWorkspaceStore {
-  SqliteStreamWorkspaceStore(
-    this._resolveRepository, {
-    DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now {
-    snapshotBinding = StreamSourceSnapshotBinding(
-      repositoryResolver: _resolveRepository,
-      clock: _clock,
-    );
-  }
-
-  final Future<SqliteLibraryRepository?> Function() _resolveRepository;
-  final DateTime Function() _clock;
-  late final StreamSourceSnapshotBinding snapshotBinding;
-  String? _memoryRuleSnapshot;
+final class SqliteStreamWorkspaceStore extends WorkspaceStreamStorage<StreamSourceSnapshotBinding>
+    implements StreamWorkspaceStore {
+  SqliteStreamWorkspaceStore(super.resolveRepository, {super.clock})
+      : super(bindSnapshot: (resolve, now) =>
+            StreamSourceSnapshotBinding(repositoryResolver: resolve, clock: now));
 
   @override
-  Future<List<StreamFavorite>> listFavorites({int limit = 500}) async {
-    final repo = await _resolveRepository();
-    if (repo == null) return const <StreamFavorite>[];
-    return repo.listStreamFavorites(limit: limit);
-  }
+  Future<String?> readRuleSnapshot() => readSnapshot(snapshotBinding.readRuleSnapshot);
 
   @override
-  Future<void> addFavorite({
-    required String workId,
-    required String label,
-    required Map<String, Object?> payload,
-  }) async {
-    final repo = await _resolveRepository();
-    if (repo == null) return;
-    await repo.addStreamFavorite(
-      workId: workId,
-      label: label,
-      payload: payload,
-      now: _clock(),
-    );
-  }
-
-  @override
-  Future<void> removeFavorite(String workId) async {
-    final repo = await _resolveRepository();
-    if (repo == null) return;
-    await repo.removeStreamFavorite(workId);
-  }
-
-  @override
-  Future<String?> readRuleSnapshot() async {
-    final repo = await _resolveRepository();
-    if (repo == null) return _memoryRuleSnapshot;
-    try {
-      return await snapshotBinding.readRuleSnapshot();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
-  Future<bool> writeRuleSnapshot(String rawJson) async {
-    final normalized = normalizeLegacyRuleSnapshotForStorage(rawJson);
-    if (normalized == null) return false;
-    final repo = await _resolveRepository();
-    if (repo == null) {
-      _memoryRuleSnapshot = normalized;
-      return true;
-    }
-    try {
-      return await snapshotBinding.writeRuleSnapshot(normalized);
-    } catch (_) {
-      return false;
-    }
-  }
+  Future<bool> writeRuleSnapshot(String rawJson) => writeSnapshot(
+    normalizeLegacyRuleSnapshotForStorage(rawJson), snapshotBinding.writeRuleSnapshot,
+  );
 }

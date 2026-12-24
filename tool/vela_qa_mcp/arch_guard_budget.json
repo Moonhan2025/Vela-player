@@ -4,7 +4,7 @@
     "ref": "v1.1.4",
     "commit": "11e907f151583911ea3996d8495433611c74a210"
   },
-  "wave": "W4B",
+  "wave": "W5A",
   "limits": {
     "warning": 500,
     "logic": 700,
@@ -608,7 +608,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 678,
-      "maxLines": 678,
+      "maxLines": 677,
       "mode": "legacy"
     },
     "ui/home_matrix_background.dart": {
@@ -685,9 +685,79 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 4165,
-      "maxLines": 4165,
-      "mode": "target",
+      "maxLines": 524,
+      "mode": "split",
       "deadline": "W5A"
+    },
+    "ui/shell/workspace_shell/bangumi_search_dialog.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 247,
+      "maxLines": 247,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/catalog_projection.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 559,
+      "maxLines": 559,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/drawer_and_endpoint_actions.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 501,
+      "maxLines": 501,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/hero_and_drawer_projection.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 499,
+      "maxLines": 499,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/media_and_poster_resolution.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 525,
+      "maxLines": 525,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/media_jobs_and_backfill.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 529,
+      "maxLines": 529,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/workspace_history_and_labels.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 553,
+      "maxLines": 553,
+      "mode": "split"
+    },
+    "ui/shell/workspace_shell/workspace_preferences_and_nav.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 387,
+      "maxLines": 387,
+      "mode": "split"
+    },
+    "app/playback_orchestrator/workspace_catalog_and_sources.dart": {
+      "domain": "playback_orchestrator",
+      "kind": "logic",
+      "baselineLines": 277,
+      "maxLines": 277,
+      "mode": "split"
+    },
+    "app/playback_orchestrator/workspace_stream_store.dart": {
+      "domain": "playback_orchestrator",
+      "kind": "logic",
+      "baselineLines": 112,
+      "maxLines": 112,
+      "mode": "split"
     },
     "ui/vela_toast.dart": {
       "domain": "workspace_ui",
@@ -709,7 +779,7 @@
       "domain": "workspace_ui",
       "kind": "ui",
       "baselineLines": 859,
-      "maxLines": 859,
+      "maxLines": 841,
       "mode": "legacy"
     },
     "ui/workspace/package_review_view.dart": {
@@ -1349,11 +1419,21 @@
       "allowedConsumers": [
         "workspace_ui"
       ],
-      "exports": {}
+      "exports": {
+        "app/multi_source_playback_coordinator.dart": ["MultiSourcePlaybackOutcome", "MultiSourcePlaybackResult", "MultiSourceSessionSnapshot"],
+        "app/player_startup_coordinator.dart": ["MediaOpeningState"],
+        "app/stream_discovery/history_titles.dart": ["StreamHistoryTitles", "streamFavoriteSubject"],
+        "app/stream_discovery/session_models.dart": ["StreamSessionOutcome", "StreamSessionResult", "StreamSourceMode", "StreamPlayIntent", "StreamRecentTitles", "streamWorkTitle", "streamSubjectTitle", "streamWorkSubjectId", "kStreamRecentLocatorPrefix", "isStreamRecentLocator", "parseStreamRecentLocator"],
+        "app/stream_package_assignment.dart": ["StreamPackageAssignmentInput", "StreamPackageAssignmentRevertInput", "StreamPackageAssignment"],
+        "app/vela_player_controller.dart": ["VelaPlayerController", "createDesktopVelaController"],
+        "app/workspace_library_coordinator.dart": ["WorkspaceLibraryCoordinator", "WorkspaceScanSummary"],
+        "app/playback_orchestrator/workspace_catalog_and_sources.dart": ["findWorkspaceManualBinding", "pickRepresentativeLocalSource", "WorkspaceCatalogData", "readWorkspaceCatalog", "saveWorkspaceEndpoint", "lastWorkspaceMerge", "bindWorkspaceSubject", "invalidateWorkspaceDanmaku", "retryWorkspaceSources", "StreamPlayChapter", "StreamPlayPhase", "StreamPlayPhaseState"],
+        "app/playback_orchestrator/workspace_stream_store.dart": ["readWorkspaceRules", "WorkspaceStreamStorage", "WorkspacePackageReview", "StreamBinding", "StreamFavorite", "StreamPackageAssignmentAction", "StreamPackageAssignmentItem", "StreamPackageAssignmentState", "StreamPackageAssignmentTarget", "StreamPackageRevertResult", "StreamPackageStoredItem", "StreamRuleSnapshotSaveOutcome", "StreamStorageRejected"]
+      }
     },
     "storage/index.dart": {
       "domain": "persistence_config",
-      "barrelEnforced": false,
+      "barrelEnforced": true,
       "enforceAt": "W5A",
       "allowedConsumers": [
         "stream_engine",
@@ -1361,7 +1441,18 @@
         "danmaku_engine",
         "playback_orchestrator"
       ],
-      "exports": {}
+      "exports": {
+        "storage/credentials/credential_store.dart": ["CredentialStore", "CredentialFailure", "CredentialStoreException", "CredentialStoreUnavailableException"],
+        "storage/credentials/win32_dpapi_credential_store.dart": ["Win32DpapiCredentialStore"],
+        "storage/file_offline_danmaku_archive.dart": ["FileOfflineDanmakuArchive"],
+        "storage/legacy_library_migration.dart": ["libraryRoot", "BindingEvidenceView", "BindingEvidenceWriter", "HistoryRow"],
+        "storage/library_recovery.dart": ["classifyLibraryFailure", "withLibraryLock"],
+        "storage/sqlite_library_repository.dart": ["SqliteLibraryRepository"],
+        "storage/stream_repository.dart": ["StreamLibraryRepository", "StreamPackageAssignmentRepository"],
+        "storage/stream_repository/models.dart": ["StreamProgressTimelineKind", "StreamProgressPartition", "StreamProgress", "StreamBinding", "StreamRuleSnapshot", "StreamRuleSnapshotSaveOutcome", "StreamRuleSnapshotSaveResult", "StreamFavorite"],
+        "storage/stream_repository/package_models.dart": ["StreamPackageAssignmentAction", "StreamPackageAssignmentTarget", "StreamPackageAssignmentItem", "StreamPackageStoredItem", "StreamPackageRevertResult", "StreamPackageAssignmentState", "StreamPackageAssignmentFault", "StreamPackageCommitRequest", "StreamPackageCommitResult", "StreamPackageRevertRequest"],
+        "storage/stream_repository/validation.dart": ["StreamStorageRejected"]
+      }
     },
     "config/index.dart": {
       "domain": "persistence_config",
@@ -1374,7 +1465,19 @@
         "playback_orchestrator",
         "workspace_ui"
       ],
-      "exports": {}
+      "exports": {
+        "app/app_settings_store.dart": ["AppSettingsStore"],
+        "app/app_version.dart": ["kAppVersion", "kAppReleaseChannel"],
+        "app/appearance_store.dart": ["AppearanceStore"],
+        "app/shortcut_coordinator.dart": ["ShortcutCoordinator", "resolveShortcutUsbHidUsage"],
+        "quality/network_settings.dart": ["VelaNetworkSettings", "VelaNetworkSettingsStore", "VelaProxyMode", "StreamSourceNetworkRoute", "StreamRuleProxyMode"],
+        "quality/windows_proxy_resolver.dart": ["DiagnosticProxyMode"],
+        "startup/issue_feedback_helper.dart": ["IssueFeedbackHelper"],
+        "startup/startup_env_probe.dart": ["StartupStatus", "StartupEnvironmentSnapshot", "StartupDiagnosticsSummary"],
+        "startup/startup_timing.dart": ["StartupTimingRecorder"],
+        "config/vela_profile_backup_service.dart": ["VelaProfileBackupService", "VelaProfileTransferResult", "VelaProfileExportInspection"],
+        "config/versioned_file_store.dart": ["VersionedFileStore"]
+      }
     },
     "update/index.dart": {
       "domain": "persistence_config",
@@ -1384,7 +1487,10 @@
         "playback_orchestrator",
         "workspace_ui"
       ],
-      "exports": {}
+      "exports": {
+        "app/release_update_check.dart": ["VelaReleaseInfo", "ReleaseUpdateChecker", "isLaunchableReleaseUrl"],
+        "update/vela_self_update_controller.dart": ["VelaSelfUpdateController"]
+      }
     }
   },
   "legacyParts": [
@@ -1412,23 +1518,14 @@
     "ui/danmaku_canvas_overlay.dart": {
       "VelaDanmakuPipeline": 6
     },
-    "ui/home_landing_slot.dart": {
-      "SqliteLibraryRepository": 1
-    },
     "ui/osd/osd_danmaku_quick_bar.dart": {
       "VelaDanmakuPipeline": 4
-    },
-    "ui/shell/workspace_shell_coordinator.dart": {
-      "SqliteLibraryRepository": 1
     },
     "ui/vela_shell_page.dart": {
       "DanmuApiSidecarClient": 2,
       "SqliteLibraryRepository": 1,
       "VelaDanmakuPipeline": 3,
       "streamSessionBinding": 2
-    },
-    "ui/workspace/package_review_binding.dart": {
-      "SqliteLibraryRepository": 8
     },
     "ui/workspace/series_guide_binding.dart": {
       "SqliteLibraryRepository": 2
@@ -1457,9 +1554,6 @@
     },
     "ui/workspace/stream_workspace/session.dart": {
       "SqliteLibraryRepository": 2
-    },
-    "ui/workspace/stream_workspace/store.dart": {
-      "SqliteLibraryRepository": 1
     },
     "ui/workspace/stream_workspace/view.dart": {
       "SqliteLibraryRepository": 1,
@@ -2068,13 +2162,8 @@
     {"from":"app/desktop_library.dart","to":"config/vela_profile_backup_service.dart","directive":"import","uri":"../config/vela_profile_backup_service.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/desktop_library.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/desktop_library.dart","to":"startup/startup_timing.dart","directive":"import","uri":"../startup/startup_timing.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/desktop_library.dart","to":"storage/library_recovery.dart","directive":"import","uri":"../storage/library_recovery.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/desktop_library.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/desktop_player_factory.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/desktop_player_factory.dart","to":"config/vela_runtime_config.dart","directive":"import","uri":"../config/vela_runtime_config.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/desktop_player_factory.dart","to":"storage/credentials/win32_dpapi_credential_store.dart","directive":"import","uri":"../storage/credentials/win32_dpapi_credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/desktop_player_factory.dart","to":"storage/file_offline_danmaku_archive.dart","directive":"import","uri":"../storage/file_offline_danmaku_archive.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/desktop_player_factory.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/desktop_player_factory.dart","to":"app/app_settings_store.dart","directive":"import","uri":"app_settings_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/display_info_coordinator.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/enhancement_coordinator.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"reverse","disposition":"frozen"},
@@ -2085,7 +2174,6 @@
     {"from":"app/enhancement_coordinator.dart","to":"app/audio_coordinator.dart","directive":"import","uri":"audio_coordinator.dart","reason":"reverse","disposition":"frozen"},
     {"from":"app/enhancement_coordinator.dart","to":"media/local_file_media_source_provider.dart","directive":"import","uri":"../media/local_file_media_source_provider.dart","reason":"reverse","disposition":"frozen"},
     {"from":"app/multi_source_playback_coordinator.dart","to":"startup/dropped_folder_scanner.dart","directive":"import","uri":"../startup/dropped_folder_scanner.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/multi_source_playback_coordinator.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/multi_source_playback_coordinator.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/playback_event_coordinator.dart","to":"config/vela_runtime_config.dart","directive":"import","uri":"../config/vela_runtime_config.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/playback_event_coordinator.dart","to":"startup/startup_env_probe.dart","directive":"import","uri":"../startup/startup_env_probe.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
@@ -2101,12 +2189,9 @@
     {"from":"app/player_startup_coordinator.dart","to":"startup/local_startup_service.dart","directive":"import","uri":"../startup/local_startup_service.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/player_startup_coordinator.dart","to":"startup/startup_timing.dart","directive":"import","uri":"../startup/startup_timing.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/player_startup_coordinator.dart","to":"app/app_settings_store.dart","directive":"import","uri":"app_settings_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/stream_discovery/history_titles.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"config/vela_runtime_config.dart","directive":"import","uri":"../../config/vela_runtime_config.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"startup/local_startup_service.dart","directive":"import","uri":"../../startup/local_startup_service.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/stream_discovery/playback_session_runtime.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/stream_discovery/playback_session_runtime.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"ui/workspace/stream_discovery_binding.dart","directive":"import","uri":"../../ui/workspace/stream_discovery_binding.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"ui/workspace/stream_local_binding.dart","directive":"import","uri":"../../ui/workspace/stream_local_binding.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
@@ -2114,8 +2199,6 @@
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"ui/workspace/work_detail_view.dart","directive":"import","uri":"../../ui/workspace/work_detail_view.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"ui/workspace/stream_source_snapshot_binding.dart","directive":"import","uri":"../../ui/workspace/stream_source_snapshot_binding.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/stream_discovery/playback_session_runtime.dart","to":"app/app_settings_store.dart","directive":"import","uri":"../app_settings_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/stream_package_assignment.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/stream_partition_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/system_watch_aids_coordinator.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/system_watch_aids_coordinator.dart","to":"platform/win32_system_events.dart","directive":"import","uri":"../platform/win32_system_events.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/system_watch_aids_coordinator.dart","to":"platform/win32_wake_lock.dart","directive":"import","uri":"../platform/win32_wake_lock.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
@@ -2127,24 +2210,18 @@
     {"from":"app/vela_player_controller.dart","to":"config/vela_runtime_config.dart","directive":"import","uri":"../config/vela_runtime_config.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/vela_player_controller.dart","to":"platform/win32_wake_lock.dart","directive":"import","uri":"../platform/win32_wake_lock.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/vela_player_controller.dart","to":"startup/local_startup_service.dart","directive":"import","uri":"../startup/local_startup_service.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/vela_player_controller.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"app/vela_player_controller.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/vela_player_controller.dart","to":"update/vela_self_update_controller.dart","directive":"import","uri":"../update/vela_self_update_controller.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/vela_player_controller.dart","to":"app/app_settings_store.dart","directive":"import","uri":"app_settings_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/workspace_library_coordinator.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/workspace_library_coordinator.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/workspace_library_coordinator.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"app/workspace_library_coordinator.dart","to":"storage/credentials/win32_dpapi_credential_store.dart","directive":"import","uri":"../storage/credentials/win32_dpapi_credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"config/vela_profile_backup_service.dart","to":"app/danmaku_session/index.dart","directive":"import","uri":"../app/danmaku_session/index.dart","reason":"reverse","disposition":"legacy"},
     {"from":"config/vela_profile_backup_service.dart","to":"media/local_file_media_source_provider.dart","directive":"import","uri":"../media/local_file_media_source_provider.dart","reason":"reverse","disposition":"legacy"},
     {"from":"danmaku/danmaku_binding_store.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"danmaku/danmaku_binding_store.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"danmaku/danmaku_binding_store.dart","to":"storage/legacy_library_migration.dart","directive":"import","uri":"../storage/legacy_library_migration.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"danmaku/danmaku_binding_store.dart","to":"storage/library_recovery.dart","directive":"import","uri":"../storage/library_recovery.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"danmaku/danmaku_block_rule_store.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"danmaku/vela_danmaku_pipeline.dart","to":"app/app_settings_store.dart","directive":"import","uri":"../app/app_settings_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"danmaku/vela_danmaku_pipeline.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"danmaku/vela_danmaku_pipeline.dart","to":"storage/file_offline_danmaku_archive.dart","directive":"import","uri":"../storage/file_offline_danmaku_archive.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"media/bangumi_data_fallback_client.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"media/bangumi_discovery_cache.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"media/bangumi_poster_catalog.dart","to":"startup/session_events.dart","directive":"import","uri":"../startup/session_events.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
@@ -2157,13 +2234,8 @@
     {"from":"media/local_library/bangumi_negative_cache.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"media/recent_thumb_cache.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"media/recent_thumb_cache.dart","to":"startup/session_events.dart","directive":"import","uri":"../startup/session_events.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"media/remote/common/media_server_adapter_base.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"media/remote/common/media_server_auth.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"media/remote/common/remote_credentials.dart","to":"app/app_version.dart","directive":"import","uri":"../../../app/app_version.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"media/remote/common/remote_credentials.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
-    {"from":"media/remote/sessions/sessions_playback_reporter.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"media/remote/subtitles/secure_external_subtitle_loader.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../../../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"media/remote/webdav/webdav_media_source_adapter.dart","to":"storage/credentials/credential_store.dart","directive":"import","uri":"../../../storage/credentials/credential_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5A"},
     {"from":"media/stream_cover_cache.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"media/stream_source_health_store.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"playback/libmpv_plan_b_player_backend.dart","to":"media/remote/auth/playback_auth_session.dart","directive":"import","uri":"../media/remote/auth/playback_auth_session.dart","reason":"reverse","disposition":"frozen"},
@@ -2230,8 +2302,6 @@
     {"from":"ui/empty_stage_home.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/empty_stage_home.dart","to":"playback/win32_plan_b_surface_host.dart","directive":"import","uri":"../playback/win32_plan_b_surface_host.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/episode_queue_drawer.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/home_landing_slot.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/home_landing_slot.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/home_shelf_cover_coordinator.dart","to":"app/stream_discovery/session_models.dart","directive":"import","uri":"../app/stream_discovery/session_models.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/home_shelf_cover_coordinator.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/home_shelf_cover_coordinator.dart","to":"playback/libmpv_thumbnail_worker.dart","directive":"import","uri":"../playback/libmpv_thumbnail_worker.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
@@ -2246,14 +2316,6 @@
     {"from":"ui/shell/shell_command_palette_helper.dart","to":"config/vela_profile_backup_service.dart","directive":"import","uri":"../../config/vela_profile_backup_service.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/shell/shell_shortcut_dispatcher.dart","to":"app/shortcut_coordinator.dart","directive":"import","uri":"../../app/shortcut_coordinator.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/shell/shell_shortcut_dispatcher.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"app/appearance_store.dart","directive":"import","uri":"../../app/appearance_store.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"app/stream_discovery/history_titles.dart","directive":"import","uri":"../../app/stream_discovery/history_titles.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"app/workspace_library_coordinator.dart","directive":"import","uri":"../../app/workspace_library_coordinator.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../../config/versioned_file_store.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/shell/workspace_shell_coordinator.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/shell/workspace_shell_coordinator.dart","to":"testing/vela_test_bridge.dart","directive":"import","uri":"../../testing/vela_test_bridge.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/startup_error_page.dart","to":"app/vela_player_controller.dart","directive":"import","uri":"../app/vela_player_controller.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/startup_error_page.dart","to":"startup/startup_env_probe.dart","directive":"import","uri":"../startup/startup_env_probe.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
@@ -2271,11 +2333,8 @@
     {"from":"ui/vela_shell_page.dart","to":"playback/thumbnail_preview_service.dart","directive":"import","uri":"../playback/thumbnail_preview_service.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/vela_shell_page.dart","to":"playback/win32_ime_guard.dart","directive":"import","uri":"../playback/win32_ime_guard.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/vela_shell_page.dart","to":"startup/startup_timing.dart","directive":"import","uri":"../startup/startup_timing.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/vela_shell_page.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/package_review_binding.dart","to":"app/stream_package_assignment.dart","directive":"import","uri":"../../app/stream_package_assignment.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/package_review_binding.dart","to":"app/workspace_library_coordinator.dart","directive":"import","uri":"../../app/workspace_library_coordinator.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/package_review_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/series_guide_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/vela_shell_page.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
+    {"from":"ui/workspace/series_guide_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/stream_cover_image.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_discovery/requests.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_discovery_binding.dart","to":"app/stream_discovery/session_models.dart","directive":"import","uri":"../../app/stream_discovery/session_models.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
@@ -2283,36 +2342,35 @@
     {"from":"ui/workspace/stream_local_binding.dart","to":"app/workspace_library_coordinator.dart","directive":"import","uri":"../../app/workspace_library_coordinator.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_local_binding.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_repository/binding.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamTransport","StreamAddressPolicy"]},
-    {"from":"ui/workspace/stream_repository/binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_repository/binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/stream_repository/binding_state.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_repository/binding_state.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_repository/install_preview.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_repository/binding_state.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
+    {"from":"ui/workspace/stream_repository/install_preview.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/stream_repository/source_tabs.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_repository/source_tabs.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
     {"from":"ui/workspace/stream_repository/source_tabs.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_repository/view.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_resume_binding.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_resume_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_share_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_source_snapshot_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_resume_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W5B"},
+    {"from":"ui/workspace/stream_share_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
+    {"from":"ui/workspace/stream_source_snapshot_binding.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/stream_workspace/navigation.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/navigation.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/playback.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/playback.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/playback.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
-    {"from":"ui/workspace/stream_workspace/playback.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_workspace/playback.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W5B"},
     {"from":"ui/workspace/stream_workspace/session.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/session.dart","to":"app/stream_discovery/history_titles.dart","directive":"import","uri":"../../../app/stream_discovery/history_titles.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_workspace/session.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/stream_workspace/store.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_workspace/session.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/stream_workspace/view.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/view.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/stream_workspace/view.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
     {"from":"ui/workspace/stream_workspace/view.dart","to":"media/webview_media_sniffer.dart","directive":"import","uri":"../../../media/webview_media_sniffer.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6","show":["MethodChannelWebViewSniffer"]},
-    {"from":"ui/workspace/stream_workspace/view.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/stream_workspace/view.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6"},
     {"from":"ui/workspace/work_detail/chapters.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/work_detail/selection.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
-    {"from":"ui/workspace/work_detail/selection.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W6-c"},
+    {"from":"ui/workspace/work_detail/selection.dart","to":"storage/sqlite_library_repository.dart","directive":"import","uri":"../../../storage/sqlite_library_repository.dart","reason":"highRisk","disposition":"migrate","removeBy":"W5B"},
     {"from":"ui/workspace/work_detail/view.dart","to":"app/stream_session_binding.dart","directive":"import","uri":"../../../app/stream_session_binding.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/work_detail/view.dart","to":"quality/network_settings.dart","directive":"import","uri":"../../../quality/network_settings.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6-c"},
     {"from":"ui/workspace/work_detail/view.dart","to":"media/remote/auth/stream_transport.dart","directive":"import","uri":"../../../media/remote/auth/stream_transport.dart","reason":"uiDirect","disposition":"migrate","removeBy":"W6","show":["StreamRuleRoute"]},
