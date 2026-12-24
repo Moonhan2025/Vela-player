@@ -25,20 +25,16 @@ import 'package:vela_core/vela_core.dart'
         VelaVisualTokens,
         WorkspaceNavLayout;
 
-import '../app/appearance_store.dart';
-import '../app/shortcut_coordinator.dart';
-import '../app/stream_session_binding.dart';
-import '../app/stream_play/management_index.dart';
+import '../config/index.dart' show AppearanceStore, ShortcutCoordinator, StartupTimingRecorder, VelaProfileBackupService, VelaProfileTransferResult;
+import '../app/playback_orchestrator/index.dart' hide VelaToastMessage;
+import '../app/stream_play/management_index.dart' hide StreamPlayChapter;
 import 'workspace/work_source_probe_sheet.dart';
-import '../app/vela_player_controller.dart';
-import '../config/vela_profile_backup_service.dart';
 import '../danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient;
 import '../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
 import '../media/bangumi/index.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
-import '../startup/startup_timing.dart';
 import '../storage/sqlite_library_repository.dart';
 import 'appearance_tokens_ext.dart';
 import 'cinema_curtain_transition.dart';
@@ -63,7 +59,6 @@ import 'shell/workspace_shell_coordinator.dart';
 import 'vela_startup_splash.dart';
 import 'update_notice.dart';
 import 'vela_toast.dart';
-import 'workspace/stream_local_binding.dart';
 import 'workspace/stream_workspace.dart';
 import 'workspace/workspace.dart';
 

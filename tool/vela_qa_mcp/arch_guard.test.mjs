@@ -202,6 +202,9 @@ test('stream compatibility shows do not grant UI access to the business barrel',
   dart('app/stream_discovery/play_models.dart');
   dart('app/'+uri, "export '../stream_discovery/play_models.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
   dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase;");
+  rejects(run(),'domainBoundaries','Barrel required');
+  // Replay the W3 path before O enforcement to exercise transitive shows.
+  budget.barrels['app/playback_orchestrator/index.dart'].barrelEnforced = false;
   passes(run());
   dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
   rejects(run(),'domainBoundaries','UI re-export');
@@ -288,6 +291,10 @@ test('W5A enforces storage alone, with single-use UI migrations that expire on s
   const legacy = "import '../" + sql + "';";
   for (const path of [sql,config,update]) dart(path);
   budget.wave = 'W5A';
+  // Recreate the W5A manifest even after the real W5B switch is on.
+  for (const entry of Object.values(budget.barrels)) {
+    if (entry.enforceAt === 'W5B') entry.barrelEnforced = false;
+  }
   budget.uiLeakAllowlist.push({...migrate(panel,sql,'W6'),reason:'highRisk'});
   budget.legacyEdges.push(...[config,update].map(to=>migrate(controller,to,'W5B')));
   dart(controller,"import '../config/vela_data_dir.dart';\nimport '../app/release_update_check.dart';");
@@ -438,4 +445,64 @@ test('test naming is exact by package and path, business names stay valid', t =>
   const bad = run();
   for (const term of ['v115_fix','rt7_hotfix','transport_w2','model_rt3','queue_fix','queue_fix9a'])
     rejects(bad,'testNamingGuard',term);
+});
+
+test('W5B enforces O, config and update imports and restricts W6 exceptions to one exact use', t => {
+  const {budget,dart,run} = fixture(t);
+  const panel = 'ui/panel.dart';
+  for (const to of ['app/audio_coordinator.dart','config/vela_data_dir.dart','update/vela_self_update_controller.dart']) {
+    dart(to);
+    dart(panel, "import '../"+to+"';");
+    rejects(run(),'domainBoundaries','Barrel required');
+  }
+  dart(panel);
+  const from = 'ui/workspace/stream_repository/source_tabs.dart';
+  const to = 'app/stream_session_binding.dart', uri = '../../../'+to;
+  dart(to);
+  const rule = {from,to,uri,directive:'import',disposition:'migrate',reason:'uiDirect',
+    removeBy:'W6',show:['StreamSessionBinding']};
+  budget.uiLeakAllowlist.push(rule);
+  const narrow = "import '"+uri+"' show StreamSessionBinding;";
+  dart(from,narrow);
+  passes(run());
+  rejects(run({wave:'W6-c'}),'domainBoundaries','Expired migration');
+  budget.wave = 'W5B';
+  for (const directive of [narrow+narrow, "import '"+uri+"';", "import '"+uri+"' show StreamSessionBinding, Other;"]) {
+    dart(from,directive);
+    rejects(run(),'domainBoundaries','Barrel required');
+  }
+});
+
+test('W5B rejects transports even if the O manifest requests one and protects update handoff', t => {
+  const {budget,dart,run} = fixture(t);
+  const o = 'app/playback_orchestrator/index.dart', actions = 'app/stream_controller_actions.dart';
+  dart(actions);
+  for (const name of ['StreamAddressPolicy','StreamPlayLeaseFactory','StreamTransport','StreamRuleHttpClient']) {
+    budget.barrels[o].exports[actions] = [name];
+    dart(o,"export '../stream_controller_actions.dart' show "+name+";");
+    rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  }
+  dart(o);
+  dart('update/windows_update_handoff.dart');
+  dart('update/index.dart',"export 'windows_update_handoff.dart' show WindowsUpdateHandoff;");
+  dart(controller,"import '../update/index.dart' show WindowsUpdateHandoff;");
+  dart('ui/panel.dart',"import '../update/index.dart' show VelaReleaseInfo;");
+  passes(run());
+  for (const clause of ['', ' show WindowsUpdateHandoff']) {
+    dart('ui/panel.dart',"import '../update/index.dart'"+clause+";");
+    rejects(run(),'domainBoundaries','Update handoff');
+  }
+});
+
+test('W5B keeps config platform adapters out of UI imports', t => {
+  const {dart,run} = fixture(t);
+  dart('platform/win32_wake_lock.dart');
+  dart('config/index.dart',"export '../platform/win32_wake_lock.dart' show Win32WakeLock;");
+  dart(controller,"import '../config/index.dart';");
+  dart('ui/panel.dart',"import '../config/index.dart' show AppearanceStore;");
+  passes(run());
+  for (const clause of ['', ' show Win32WakeLock']) {
+    dart('ui/panel.dart',"import '../config/index.dart'"+clause+";");
+    rejects(run(),'domainBoundaries','Platform adapter');
+  }
 });

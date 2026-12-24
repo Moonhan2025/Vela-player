@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/vela_player_controller.dart';
+import '../../app/playback_orchestrator/index.dart';
 import '../../danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient;
 import '../../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle;
 import '../../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;

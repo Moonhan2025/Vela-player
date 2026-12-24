@@ -2,8 +2,7 @@ import 'dart:typed_data';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
-import '../config/vela_runtime_config.dart';
+import '../config/index.dart';
 import 'danmaku_session/index.dart'
     show DanmakuBlockRuleStore, DanmuApiSidecarClient, DiskDanmakuBindingStore, VelaDanmakuPipeline;
 import '../media/bangumi/index.dart';
@@ -14,7 +13,6 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../storage/index.dart';
-import 'app_settings_store.dart';
 import 'desktop_library.dart';
 
 /// Assembles one shared production dependency graph per desktop player.

@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../quality/network_settings.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import '../stream_discovery_binding.dart' show DiscoverySeriesMembers;
 import 'models.dart';

@@ -1,7 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../app/app_version.dart';
+import '../../config/index.dart' show kAppVersion;
 import '../appearance_tokens_ext.dart';
 import 'changelog_data.dart';
 import 'control_center_widgets.dart';

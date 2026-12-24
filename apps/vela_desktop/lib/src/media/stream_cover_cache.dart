@@ -6,9 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
+import '../config/index.dart';
 import '../quality/network_acceleration_policy.dart';
-import '../quality/network_settings.dart';
 import '../app/stream_play/index.dart' show HttpHopClient, RequestContext, RequestPolicy, StreamAddressPolicy, StreamTransportHostPolicy, StreamRequestCancellation, Cancelled, redirectStatuses;
 import 'bangumi_search_client.dart';
 

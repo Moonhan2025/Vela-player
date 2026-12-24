@@ -4,10 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../app/vela_player_controller.dart';
-import '../startup/startup_env_cache_store.dart';
-import '../startup/startup_env_probe.dart';
-import '../startup/startup_timing.dart';
+import '../app/playback_orchestrator/index.dart';
+import '../config/index.dart' show StartupStatus, StartupEnvironmentSnapshot, StartupEnvironmentProbe, StartupTimingRecorder, StartupEnvCacheStore;
 import '../ui/startup_error_page.dart';
 
 /// Which UI the boot gate is currently showing.

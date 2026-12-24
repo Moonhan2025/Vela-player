@@ -6,23 +6,18 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../config/vela_data_dir.dart';
-import '../../config/vela_runtime_config.dart';
+import '../../config/index.dart';
 import '../danmaku_session/index.dart' show DanmakuBlockRuleStore, DanmakuSessionCoordinator;
 import '../../media/bangumi/index.dart';
 import '../stream_play/index.dart';
 import '../../playback/libmpv_plan_b_player_backend.dart';
 import '../../playback/win32_plan_b_surface_host.dart';
-import '../../startup/local_startup_service.dart';
 import '../../storage/index.dart';
-import '../../ui/vela_toast.dart';
-import '../../ui/workspace/stream_discovery_binding.dart';
-import '../../ui/workspace/stream_local_binding.dart';
-import '../../ui/workspace/stream_rule_binding.dart';
-import '../../ui/workspace/work_detail_view.dart' show WorkChapterKind;
-import '../../ui/workspace/stream_source_snapshot_binding.dart';
+import '../danmaku_session/search_index.dart' show VelaToastKind;
+import '../playback_orchestrator/playback_launch_intent.dart';
+import '../playback_orchestrator/stream_local_projection.dart';
+import '../playback_orchestrator/watch_commits.dart' show StreamSourceSnapshotBinding;
 import 'history_titles.dart';
-import '../app_settings_store.dart';
 import '../audio_coordinator.dart';
 import '../chapter_coordinator.dart';
 import '../desktop_library.dart';
@@ -158,11 +153,13 @@ class PlaybackSession {
         open: _currentItemIsOpen,
       ),
       hasCurrentMedia: hasCurrentMedia,
-      openMedia: _openMediaItem,
+      openMedia: (item, {showToast = true, recent, localQueue}) => launch(
+        PlaybackLaunchIntent.media(item, showToast: showToast, recent: recent, localQueue: localQueue),
+      ),
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
         final handled = await streamSessionBinding.openLogicalEpisode(episode, automatic: automatic);
         if (handled) return;
-        await _openLocalLogicalEpisode(episode, showToast: showToast, automatic: automatic);
+        await launch(PlaybackLaunchIntent.episode(episode, showToast: showToast, automatic: automatic));
       },
       openStreamRecentEntry: _openStreamRecentEntry,
       isOpeningBlocked: () => _disposed || shutdown.updating || shutdown.closing || enhancementCoordinator.busy,
@@ -390,7 +387,8 @@ class PlaybackSession {
       skipNonMainFeatureOnAutoNext: () => _playbackPreferences.value.skipNonMainFeatureOnAutoNext,
       coordinator: multiSourcePlaybackCoordinator,
       onFeedback: (message) => pushToast(message, kind: VelaToastKind.info),
-      lookupLocalEpisode: _lookupLocalEpisode,
+      lookupLocalEpisode: (chapter, id) => lookupLocalEpisode(chapter, id, workspaceLibraryCoordinator,
+          () => _recentCatalogs?.readEpisodeCatalog(id)?.value, () => _disposed),
       preloadDanmaku: danmakuSessionCoordinator.preloadStream,
       discardDanmakuPreload: danmakuSessionCoordinator.discardStreamPreload,
       httpClient: streamHttpClient,
@@ -724,39 +722,38 @@ class PlaybackSession {
     return run();
   }
 
+  // Each sealed variant fixes T. Return the original future without adding
+  // an async turn before admission, generation assignment or error handling.
+  Future<T> launch<T>(PlaybackLaunchIntent<T> intent) => (switch (intent) {
+    MediaLaunch m => _openMediaItem(m.item, preferredSlot: m.preferredSlot, showToast: m.showToast,
+        recent: m.recent, localQueue: m.localQueue),
+    SeriesLaunch(:final id, :final isMovie, :final showToast) =>
+      _launchSeries(id, isMovie: isMovie, showToast: showToast),
+    EpisodeLaunch e => _openLocalLogicalEpisode(e.episode, startPositionMs: e.startPositionMs,
+        preferredSource: e.preferredSource, showToast: e.showToast, automatic: e.automatic,
+        legacyBookmark: e.legacyBookmark, legacySourceKey: e.legacySourceKey),
+    StreamPlayIntent stream => _launchStream(stream),
+  }) as Future<T>;
+
   Future<void> openMediaItem(MediaItem item, {int? preferredSlot, bool showToast = true}) =>
-      _openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
+      launch(PlaybackLaunchIntent.media(item, preferredSlot: preferredSlot, showToast: showToast));
 
-  // Recents have no detail-page route token. Reuse the same read-only
-  // catalog projection, including manual overrides and merge ambiguity.
-  Future<LogicalEpisodeKey?> _lookupLocalEpisode(StreamPlayChapter chapter, int subjectId) async {
-    final number = chapter.episodeNumber ?? chapter.query.episodeNumber;
-    final movie = chapter.query.kind == StreamEpisodeKind.movie;
-    if (!movie && (chapter.query.kind != StreamEpisodeKind.episode || chapter.isNonMainFeature || number == null || number <= 0)) {
-      return null;
-    }
-    final binding = StreamLocalBinding(workspaceLibrary: workspaceLibraryCoordinator);
-    final catalog = StreamEpisodeCatalog.fromCatalog(
-      _recentCatalogs?.readEpisodeCatalog(subjectId)?.value,
-      subjectId: subjectId, season: chapter.seasonNumber ?? chapter.query.seasonNumber);
-    final chapters = await binding.localChaptersLoader(
-      BangumiSubjectCandidate(id: subjectId, name: chapter.seriesTitle, nameCn: chapter.seriesTitle),
-      catalog,
-      null,
-    );
-    final matches = chapters.where((row) => row.kind == WorkChapterKind.main &&
-        (catalog.isNotEmpty ? row.chapterKey == chapter.episode.episodeKey : row.episodeNumber == number));
-    if (_disposed || matches.length != 1) return null;
-    final row = matches.single;
-    final target = await binding.resolvePlaybackTarget(
-      subjectId: subjectId,
-      chapterKey: row.chapterKey,
-      routeId: row.preferredRouteId,
-    );
-    return target?.logicalEpisodeKey;
-  }
+  Future<StreamSessionResult> openStreamPlay(StreamPlayIntent intent) => launch(intent);
 
-  Future<StreamSessionResult> openStreamPlay(StreamPlayIntent intent) async {
+  Future<MultiSourcePlaybackResult> openSeriesAction(String id, {bool? isMovie, bool showToast = true}) =>
+      launch(PlaybackLaunchIntent.series(id, isMovie: isMovie, showToast: showToast));
+
+  Future<MultiSourcePlaybackResult> openLogicalEpisode(
+    LogicalEpisodeKey episode, {
+    int? startPositionMs,
+    SourceItemRef? preferredSource,
+    bool showToast = true,
+    ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
+  }) => launch(PlaybackLaunchIntent.episode(episode, startPositionMs: startPositionMs,
+      preferredSource: preferredSource, showToast: showToast, legacyBookmark: legacyBookmark, legacySourceKey: legacySourceKey));
+
+  Future<StreamSessionResult> _launchStream(StreamPlayIntent intent) async {
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
@@ -782,23 +779,7 @@ class PlaybackSession {
 
   void cancelPendingStreamPlay() => streamSessionBinding.cancelPending();
 
-  Future<MultiSourcePlaybackResult> openLogicalEpisode(
-    LogicalEpisodeKey episode, {
-    int? startPositionMs,
-    SourceItemRef? preferredSource,
-    bool showToast = true,
-    ({int positionMs, DateTime at})? legacyBookmark,
-    SourceItemKey? legacySourceKey,
-  }) => _openLocalLogicalEpisode(
-    episode,
-    startPositionMs: startPositionMs,
-    preferredSource: preferredSource,
-    showToast: showToast,
-    legacyBookmark: legacyBookmark,
-    legacySourceKey: legacySourceKey,
-  );
-
-  Future<MultiSourcePlaybackResult> openSeriesAction(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) async {
+  Future<MultiSourcePlaybackResult> _launchSeries(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) async {
     final startGeneration = _generation;
     final action = await workspaceLibraryCoordinator.resolveSeriesAction(seriesCanonicalId, isMovie: isMovie);
     if (_disposed || _generation != startGeneration) {

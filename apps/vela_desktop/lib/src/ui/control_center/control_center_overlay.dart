@@ -7,13 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/app_version.dart';
-import '../../app/appearance_store.dart';
-import '../../app/shortcut_coordinator.dart';
-import '../../app/vela_player_controller.dart';
-import '../../config/vela_profile_backup_service.dart';
-import '../../startup/issue_feedback_helper.dart';
-import '../../startup/startup_env_probe.dart';
+import '../../config/index.dart' show kAppVersion, AppearanceStore, ShortcutCoordinator, IssueFeedbackHelper, StartupEnvironmentSnapshot, StartupEnvironmentProbe, VelaProfileTransferResult;
+import '../../app/playback_orchestrator/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
 import '../vela_overlay_transition.dart';

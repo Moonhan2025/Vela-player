@@ -2,10 +2,10 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
 import 'multi_source_playback_coordinator.dart';
+import 'playback_orchestrator/playback_launch_intent.dart';
 import 'playback_session.dart';
 import 'stream_play/index.dart';
 import 'stream_partition_binding.dart';
-import 'stream_session_binding.dart';
 
 export 'stream_play/index.dart'
     show StreamAddressPolicy, StreamTransport, StreamRuleHttpClient,
@@ -28,21 +28,17 @@ mixin StreamControllerActions {
     MediaItem item, {
     int? preferredSlot,
     bool showToast = true,
-  }) => streamPlaybackSession.openMediaItem(
-    item,
-    preferredSlot: preferredSlot,
-    showToast: showToast,
-  );
+  }) => streamPlaybackSession.launch(PlaybackLaunchIntent.media(
+    item, preferredSlot: preferredSlot, showToast: showToast,
+  ));
 
   Future<MultiSourcePlaybackResult> openSeriesAction(
     String seriesCanonicalId, {
     bool? isMovie,
     bool showToast = true,
-  }) => streamPlaybackSession.openSeriesAction(
-    seriesCanonicalId,
-    isMovie: isMovie,
-    showToast: showToast,
-  );
+  }) => streamPlaybackSession.launch(PlaybackLaunchIntent.series(
+    seriesCanonicalId, isMovie: isMovie, showToast: showToast,
+  ));
 
   Future<MultiSourcePlaybackResult> openLogicalEpisode(
     LogicalEpisodeKey episode, {
@@ -51,17 +47,22 @@ mixin StreamControllerActions {
     bool showToast = true,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
-  }) => streamPlaybackSession.openLogicalEpisode(
+  }) => streamPlaybackSession.launch(PlaybackLaunchIntent.episode(
     episode,
     startPositionMs: startPositionMs,
     preferredSource: preferredSource,
     showToast: showToast,
     legacyBookmark: legacyBookmark,
     legacySourceKey: legacySourceKey,
-  );
+  ));
 
   Future<StreamSessionResult> openStreamPlay(StreamPlayIntent intent) =>
-      streamPlaybackSession.openStreamPlay(intent);
+      streamPlaybackSession.launch(intent);
+
+  // The detail page only needs evidence from the selection and cached roads.
+  StreamPlayIntent? get lastStreamIntent => streamPlaybackSession.streamSessionBinding.lastIntent;
+  List<StreamRuleChapterRoad>? cachedStreamRoads(String id) =>
+      streamPlaybackSession.streamSessionBinding.roads[id];
 
   Duration get streamConfigDuration =>
       streamPlaybackSession.streamSessionBinding.lastConfigDuration;

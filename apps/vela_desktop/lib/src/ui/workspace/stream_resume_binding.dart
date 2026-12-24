@@ -1,11 +1,10 @@
 // ignore_for_file: prefer_initializing_formals
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/stream_session_binding.dart';
+import '../../app/playback_orchestrator/index.dart';
+import '../../app/stream_play/management_index.dart' show decodeStreamRuleSourceId;
 import '../../media/bangumi/index.dart';
-import '../../storage/sqlite_library_repository.dart';
 import 'stream_discovery_binding.dart';
-import 'stream_local_binding.dart';
 import 'work_detail_view.dart';
 
 enum StreamResumeState { none, ready, requiresSelection }
@@ -259,7 +258,7 @@ class StreamResumeWorkContext {
 /// or exposes media URLs/locators.
 final class StreamResumeBinding {
   StreamResumeBinding({
-    required Future<SqliteLibraryRepository?> Function() repositoryResolver,
+    required Future<LibraryCatalogRepository?> Function() repositoryResolver,
     StreamLocalBinding? localBinding,
     BangumiDiscoveryStore? metadataStore,
   })  : _repositoryResolver = repositoryResolver,
@@ -267,14 +266,14 @@ final class StreamResumeBinding {
         _metadataStore = metadataStore;
 
   StreamResumeBinding.repository(
-    SqliteLibraryRepository repository, {
+    LibraryCatalogRepository repository, {
     StreamLocalBinding? localBinding,
     BangumiDiscoveryStore? metadataStore,
   })  : _repositoryResolver = (() async => repository),
         _localBinding = localBinding,
         _metadataStore = metadataStore;
 
-  final Future<SqliteLibraryRepository?> Function() _repositoryResolver;
+  final Future<LibraryCatalogRepository?> Function() _repositoryResolver;
   final StreamLocalBinding? _localBinding;
   final BangumiDiscoveryStore? _metadataStore;
 
@@ -591,9 +590,9 @@ final class StreamResumeBinding {
     return entries.take(limit).toList(growable: false);
   }
 
-  Future<SqliteLibraryRepository?> _repository() async {
+  Future<WorkspaceResumeReader?> _repository() async {
     try {
-      return await _repositoryResolver();
+      return WorkspaceResumeReader.from(await _repositoryResolver());
     } catch (_) {
       return null;
     }
@@ -865,7 +864,7 @@ final class StreamResumeBinding {
   }
 
   Future<StreamResumeEntry?> _directEntryFromProgresses({
-    required SqliteLibraryRepository repo,
+    required WorkspaceResumeReader repo,
     required String workId,
     required List<StreamProgress> progresses,
     required int? subjectId,
@@ -937,7 +936,7 @@ final class StreamResumeBinding {
 
   Future<({bool available, String label, String? sourceId})>
       _directAvailability(
-    SqliteLibraryRepository repo,
+    WorkspaceResumeReader repo,
     StreamProgress progress,
   ) async {
     if (progress.timelineKind == StreamProgressTimelineKind.timeline) {

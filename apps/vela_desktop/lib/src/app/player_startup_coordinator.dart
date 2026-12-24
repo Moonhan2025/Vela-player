@@ -5,13 +5,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_runtime_config.dart';
+import '../config/index.dart';
 import '../media/bangumi/index.dart';
 import '../playback/gpu_compat.dart';
 import '../playback/win32_plan_b_surface_host.dart';
-import '../startup/local_startup_service.dart';
-import '../startup/startup_timing.dart';
-import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;

@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../app/vela_player_controller.dart';
+import '../app/playback_orchestrator/index.dart';
 import 'workspace/workspace_transition.dart';
 
 /// Stage loading state. Safe to place above the native video cutout.

@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../config/versioned_file_store.dart';
+import '../config/index.dart';
 
 final class DanmakuBlockRuleStore {
   DanmakuBlockRuleStore({

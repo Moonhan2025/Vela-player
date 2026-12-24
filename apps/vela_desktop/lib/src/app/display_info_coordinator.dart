@@ -5,7 +5,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
 import '../media/bangumi/index.dart' as catalog show normalizeLocator, seriesKeyFor;
-import '../ui/vela_toast.dart';
+import 'danmaku_session/search_index.dart' show VelaToastKind;
 import 'stream_discovery/session_models.dart';
 
 /// Owns display metadata and the matching work shared by playback and home.

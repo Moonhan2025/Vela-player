@@ -4,7 +4,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
-import '../../../quality/network_settings.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore, VelaProxyMode;
 import 'models.dart';
 import 'view_state.dart';
 import 'manage_tab.dart';

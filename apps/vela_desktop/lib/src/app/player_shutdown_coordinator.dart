@@ -3,12 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_runtime_config.dart';
+import '../config/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
-import '../update/vela_self_update_controller.dart';
-import '../update/windows_update_handoff.dart';
-import 'app_settings_store.dart';
+import '../update/index.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:vela_core/vela_core.dart' show PlaybackState, PlaybackStatus;
 
-import '../app/vela_player_controller.dart' show MediaOpeningState;
+import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_loading_indicator.dart';
 

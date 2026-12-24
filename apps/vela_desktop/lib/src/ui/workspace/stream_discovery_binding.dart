@@ -3,12 +3,15 @@ import 'dart:convert';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/stream_discovery/session_models.dart';
+import '../../app/playback_orchestrator/index.dart';
 import '../../media/bangumi/index.dart';
-import '../../quality/network_settings.dart';
+import '../../config/index.dart' show VelaNetworkSettingsStore;
 import 'stream_discovery_view.dart';
 import '../../app/stream_play/management_index.dart';
 import 'work_detail_view.dart';
+
+export '../../app/playback_orchestrator/index.dart'
+    show StreamEpisodeCatalog, streamSubjectSeason, streamSubjectYear, streamWorkChapterKey, resolveStreamSubject, StreamWorkLocalChaptersLoader;
 
 /// Retain graph exclusions across the list-based page loader.
 final class DiscoverySeriesMembers extends UnmodifiableListView<BangumiSubjectCandidate> {
@@ -16,35 +19,6 @@ final class DiscoverySeriesMembers extends UnmodifiableListView<BangumiSubjectCa
 
   // Keep the original SeriesRejections view, including its overflow flag.
   final Set<int> rejectedIds;
-}
-
-/// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
-/// (`StreamDiscoveryView`) and U1 (`WorkDetailView`). Keys embed the Bangumi
-/// subject ID so same-name works and movies never collide by title.
-BangumiSubjectCandidate resolveStreamSubject(
-  BangumiSubjectCandidate subject,
-  BangumiSubjectDetail? detail, {
-  int? minimumEpisodeCount,
-}) {
-  if (detail?.subjectId != subject.id || subject.id <= 0) detail = null;
-  var total = subject.episodeCount;
-  if (detail != null && detail.eps > (total ?? 0)) total = detail.eps;
-  if ((minimumEpisodeCount ?? 0) > (total ?? 0)) total = minimumEpisodeCount;
-  if (detail == null && total == subject.episodeCount) return subject;
-  final original = streamWorkTitle(detail?.name) ?? '';
-  final chinese = streamWorkTitle(detail?.nameCn) ?? '';
-  final hasName = original.isNotEmpty || chinese.isNotEmpty;
-  return BangumiSubjectCandidate(
-    id: subject.id,
-    name: hasName ? (original.isEmpty ? chinese : original) : subject.name,
-    nameCn: hasName ? chinese : subject.nameCn,
-    type: subject.type,
-    episodeCount: total,
-    aliases: List.unmodifiable({...?detail?.aliases, ...subject.aliases}),
-    coverUrl: detail?.coverUrl ?? subject.coverUrl,
-    score: subject.score,
-    rank: subject.rank,
-  );
 }
 
 BangumiSubjectDetail? resolveStreamDetail(
@@ -71,101 +45,6 @@ bool streamSingleFeature(WorkDetailViewModel model, int? authoritative, {require
 }
 
 String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
-
-String streamWorkChapterKey(int subjectId, int episodeId) =>
-    'bangumi:$subjectId:ep:$episodeId';
-
-int? streamSubjectSeason(BangumiSubjectCandidate subject, [
-  BangumiSubjectDetail? detail,
-  Iterable<BangumiEpisodeEntry> episodes = const [],
-  StreamSeasonRelations? relations,
-]) {
-  final primary = [subject.name, subject.nameCn, ?detail?.name, ?detail?.nameCn];
-  for (final titles in [
-    primary,
-    [...subject.aliases, ...?detail?.aliases],
-  ]) {
-    final hints = titles.expand(extractExplicitStreamSeasonNumbers).where((n) => n > 0).toSet();
-    if (hints.isNotEmpty) return hints.length == 1 ? hints.single : null;
-  }
-  if (relations?.hasPrequel == true || detail?.isMovie == true) return null;
-  final sequel = RegExp(
-    r'[续續続][集篇作編编]|^続|[后後]篇|最[终終]季|完[结結]篇|[Ⅱ-Ⅻ]|(?:part|cour|vol)[. _-]*[0-9]|部分|クール'
-    r'|\b(?:sequel|after story|final season|ii|iii|iv|v)\b',
-    caseSensitive: false,
-  );
-  if ([...primary, ...subject.aliases, ...?detail?.aliases].any(sequel.hasMatch)) {
-    return null;
-  }
-  final regular = episodes.where((e) => e.type == 0);
-  return regular.any((e) => e.rawSort == 1) &&
-          regular.every((e) => e.rawSort >= 1)
-      ? 1
-      : null;
-}
-
-String? streamSubjectYear(BangumiSubjectDetail? detail) =>
-    RegExp(r'^([1-9]\d{3})(?:-|$)').firstMatch(detail?.date.trim() ?? '')?.group(1);
-
-/// Carries completeness through the existing list-based loader contract.
-/// A bare list has no page evidence and only allows direct matches.
-final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntry> {
-  StreamEpisodeCatalog(List<BangumiEpisodeEntry> episodes, {
-    required int? season,
-    bool complete = false,
-    this.subject,
-    this.year,
-    this.relations,
-  }) : alignment = EpisodeAlignment(
-    catalog: episodes.map((e) => (externalEpisodeId: e.externalId, rawSort: e.rawSort, kind: e.type)),
-    isCatalogComplete: complete,
-    targetSeasonNumber: season,
-  ), super(List<BangumiEpisodeEntry>.unmodifiable(episodes));
-
-  factory StreamEpisodeCatalog.fromCatalog(BangumiEpisodeCatalog? catalog, {
-    required int subjectId, required int? season,
-    BangumiSubjectCandidate? subject,
-    String? year,
-    StreamSeasonRelations? relations,
-  }) {
-    final valid = catalog != null && catalog.subjectId == subjectId;
-    return StreamEpisodeCatalog(valid ? catalog.episodes : const [],
-      season: season,
-      subject: subject,
-      year: year,
-      relations: relations,
-      complete: valid && catalog.isComplete && catalog.issue == null &&
-          (catalog.expectedTotal == null || catalog.expectedTotal == catalog.episodes.length),
-    );
-  }
-
-  final EpisodeAlignment alignment;
-  final BangumiSubjectCandidate? subject;
-  final String? year;
-  final StreamSeasonRelations? relations;
-
-  String? verifiedYear(int? id) {
-    if (id == null || id <= 0 || subject?.id != id) return null;
-    final value = year;
-    return value != null && RegExp(r'^[1-9][0-9]{3}$').hasMatch(value) ? value : null;
-  }
-
-  // Row completeness describes pagination. It cannot override a larger
-  // subject total, or establish a new release year for the same ID.
-  StreamEpisodeCatalog withEvidence({
-    required BangumiSubjectCandidate candidate,
-    required String? confirmedYear,
-    required StreamSeasonRelations? links,
-  }) {
-    if (identical(candidate, subject) && confirmedYear == year && links == relations) {
-      return this;
-    }
-    return StreamEpisodeCatalog(this,
-      season: alignment.targetSeasonNumber, complete: alignment.catalogComplete,
-      subject: candidate, year: confirmedYear, relations: links,
-    );
-  }
-}
 
 /// Read the identifiers already projected by StreamLocalBinding. These keys
 /// are for display only. Opening media still requires resolvePlaybackTarget.
@@ -197,12 +76,6 @@ StreamLocalLink? streamLocalLink(
   }
   return null;
 }
-
-typedef StreamWorkLocalChaptersLoader = Future<List<WorkChapterViewData>> Function(
-  BangumiSubjectCandidate subject,
-  List<BangumiEpisodeEntry> catalog,
-  Future<void>? abortTrigger,
-);
 
 /// Local chapters match catalogue chapters only by [streamWorkChapterKey];
 /// chapters returned with new keys are appended as real local chapters.

@@ -5,8 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
-import '../config/versioned_file_store.dart';
+import '../config/index.dart';
 
 /// Owns the desktop audio preferences and serializes their application to mpv.
 final class AudioCoordinator {

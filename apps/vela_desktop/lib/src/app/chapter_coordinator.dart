@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../ui/vela_toast.dart';
+import 'danmaku_session/search_index.dart' show VelaToastKind;
 
 class ChapterCoordinator {
   ChapterCoordinator({

@@ -10,9 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
-import '../startup/session_events.dart';
-import '../quality/network_settings.dart';
+import '../config/index.dart';
 import 'bangumi_poster_catalog.dart';
 import '../quality/vela_http_client_factory.dart';
 import 'bangumi_search_client.dart';

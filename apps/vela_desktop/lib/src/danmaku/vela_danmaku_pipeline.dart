@@ -2,8 +2,7 @@ import 'dart:async';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../app/app_settings_store.dart';
-import '../config/vela_data_dir.dart';
+import '../config/index.dart';
 import '../storage/index.dart';
 import 'pipeline/archive_refresh.dart';
 import 'pipeline/archive_restore.dart';

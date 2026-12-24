@@ -8,7 +8,7 @@ import '../../../quality/vela_http_client_factory.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../../../config/vela_data_dir.dart';
+import '../../../config/index.dart';
 import '../auth/safe_redirect_guard.dart';
 
 typedef SubtitleIdentity = ({int generation, SourceItemKey sourceKey, String? version});

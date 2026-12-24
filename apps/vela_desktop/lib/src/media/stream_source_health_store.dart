@@ -2,8 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import '../config/versioned_file_store.dart';
-import '../quality/network_settings.dart';
+import '../config/index.dart';
 import '../quality/vela_http_client_factory.dart';
 
 enum StreamSourceFailure { catalogMiss, network, rule, playback, proxyUnavailable }

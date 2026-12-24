@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/shortcut_coordinator.dart' show resolveShortcutUsbHidUsage;
+import '../../config/index.dart' show resolveShortcutUsbHidUsage;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 

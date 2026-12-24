@@ -10,7 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../app/playback_orchestrator/index.dart';
 import '../../config/index.dart' show AppearanceStore;
 import '../../media/bangumi/index.dart';
-import '../../testing/vela_test_bridge.dart';
+import '../../testing/vela_test_bridge.dart' show WorkspaceBridgeState, VelaTestBridge;
 import '../workspace/stream_rule_binding.dart';
 import '../workspace/stream_source_snapshot_binding.dart';
 import '../workspace/workspace.dart';

@@ -51,8 +51,6 @@ final class StreamAttempt {
     }
   }
 
-  Future<StreamSessionResult> play(StreamPlayIntent intent) => _play(intent);
-
   Future<StreamSessionResult>? _settling;
   int _navigationSeq = 0;
 
@@ -61,7 +59,7 @@ final class StreamAttempt {
       (intent.sourceMode == StreamSourceMode.localFirst &&
           (intent.initialLocalTarget != null || (navigating && intent.manualRuleId == null)));
 
-  Future<StreamSessionResult> _play(StreamPlayIntent intent, {bool navigating = false}) {
+  Future<StreamSessionResult> play(StreamPlayIntent intent, {bool navigating = false}) {
     var online = !_tryLocalFirst(intent, navigating);
     if (!delivery.validIntent(intent, online: online)) {
       final result = StreamSessionResult(
@@ -396,7 +394,7 @@ final class StreamAttempt {
   // outcome separately so HUD, drawer and EOF all observe the same result.
   Future<StreamSessionResult> navigate(StreamPlayIntent intent) async {
     final expected = delivery.attempt + 1;
-    final operation = _play(intent, navigating: true);
+    final operation = play(intent, navigating: true);
     if (delivery.attempt < expected) return operation;
     final result = await operation;
     if (delivery.disposed) return result;

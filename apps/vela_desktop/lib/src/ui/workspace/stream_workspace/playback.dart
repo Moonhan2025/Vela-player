@@ -4,13 +4,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../app/stream_session_binding.dart';
-import '../../../app/stream_play/management_index.dart';
-import '../../../quality/network_settings.dart';
+import '../../../app/playback_orchestrator/index.dart';
+import '../../../app/stream_play/management_index.dart' hide StreamPlayChapter;
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
-import '../../../storage/sqlite_library_repository.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
 import '../work_detail_view.dart';
@@ -343,12 +342,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
       rejectStaleChoice();
       return [];
     }
-    final session = context
-        .findAncestorWidgetOfExactType<VelaShellPage>()
-        ?.controller
-        .streamPlaybackSession
-        .streamSessionBinding;
-    final previous = session?.lastIntent;
+    final controller = context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller;
+    final previous = controller?.lastStreamIntent;
     final cached =
         previous != null &&
             previous.ruleNetworkRevision == VelaNetworkSettingsStore.instance.ruleNetworkRevision &&
@@ -359,7 +354,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
                   catalogRuleRevision(r) == catalogRuleRevision(rule),
             ) &&
             (choice == null || identical(previous.manualWorkItem, choice.item))
-        ? session?.roads[source.ruleId]
+        ? controller?.cachedStreamRoads(source.ruleId)
         : null;
     final list =
         cached ??
@@ -474,7 +469,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           : StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
       if (!current()) return null;
       await shell.controller.openStreamPlay(
-        StreamPlayIntent(
+        PlaybackLaunchIntent.online(
           detailScope: detailScope,
           workId: model.workId,
           selectedEpisode: selected.episode,
@@ -597,7 +592,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     // A direct selection can precede the detail preheat that normally
     // installs the session reader. Keep the repository reader for that case.
     final read = snapshotBinding?.readRuleSnapshot ?? workspaceStore.readRuleSnapshot;
-    final intent = StreamPlayIntent(
+    final intent = PlaybackLaunchIntent.online(
       readEnabledRules: () async {
         final raw = await read();
         if (raw == null) return null;
@@ -663,7 +658,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           rejectStaleChoice();
           return;
         }
-        final ok = await StreamSessionBinding.verifyRule(selectedRule);
+        final ok = await verifyStreamRule(selectedRule);
         if (ok && current()) {
           await _playWork(request, verifiedRule: selectedRule);
         }

@@ -4,8 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../app/app_version.dart';
-import '../../startup/issue_feedback_helper.dart';
+import '../../config/index.dart' show kAppVersion, IssueFeedbackHelper;
 import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';

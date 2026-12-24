@@ -6,8 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../app/stream_discovery/session_models.dart';
-import '../app/vela_player_controller.dart';
+import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 

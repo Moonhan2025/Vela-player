@@ -1,16 +1,11 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_runtime_config.dart';
-import 'danmaku_session/index.dart' show DanmakuSessionCoordinator, VelaDanmakuPipeline;
+import '../config/index.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 import '../playback/libmpv_plan_b_player_backend.dart';
-import '../startup/startup_env_probe.dart';
-import '../startup/session_events.dart';
-import 'app_version.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'playback_queue_coordinator.dart';
@@ -19,7 +14,8 @@ import 'system_watch_aids_coordinator.dart';
 import 'chapter_coordinator.dart';
 import 'playback_stage_coordinator.dart';
 import 'track_presentation_coordinator.dart';
-import '../ui/vela_toast.dart';
+import 'danmaku_session/search_index.dart' show VelaToastKind;
+import 'playback_orchestrator/playback_evidence.dart';
 
 /// An immutable capture for a single backend sample. Synchronous listeners
 /// can start a new transaction before the sample has finished dispatching.
@@ -93,15 +89,7 @@ class PlaybackEventCoordinator {
 
   PlaybackState _playbackState = const PlaybackState();
   bool _completionLatched = false;
-  bool _outputConfirmed = false;
-  bool _hasObservedPosition = false;
-  Duration _lastObservedPosition = Duration.zero;
-  Duration _knownDuration = Duration.zero;
-  bool _seekDiscontinuity = false;
-  Duration? _tailAnchor;
-  bool _trustedTailProgress = false;
-  int? _admissionGeneration;
-  String? _admissionUri;
+  final _evidence = PlaybackEvidence();
   int? _acceptedNaturalEofGeneration;
   String? _acceptedNaturalEofUri;
   int? _onlineFailedGeneration;
@@ -120,15 +108,7 @@ class PlaybackEventCoordinator {
 
   void resetCompletion() {
     _completionLatched = false;
-    _outputConfirmed = false;
-    _hasObservedPosition = false;
-    _lastObservedPosition = Duration.zero;
-    _knownDuration = Duration.zero;
-    _seekDiscontinuity = false;
-    _tailAnchor = null;
-    _trustedTailProgress = false;
-    _admissionGeneration = null;
-    _admissionUri = null;
+    _evidence.reset();
     _acceptedNaturalEofGeneration = null;
     _acceptedNaturalEofUri = null;
     _onlineFailedGeneration = null;
@@ -145,12 +125,7 @@ class PlaybackEventCoordinator {
 
   void syncClock(Duration position, {double? rate, bool reset = false}) {
     if (!reset && rate == null) {
-      _seekDiscontinuity = true;
-      _tailAnchor = null;
-      _trustedTailProgress = false;
-      if (_hasObservedPosition) {
-        _lastObservedPosition = position;
-      }
+      _evidence.seek(position);
     }
     _clockPll.hardSync(
       position: reset ? Duration.zero : _clampClockPosition(position),
@@ -176,160 +151,6 @@ class PlaybackEventCoordinator {
       uri != null &&
       sessionUri != null &&
       uri == sessionUri;
-
-  void _ensureAdmissionKey(int generation, String uri) {
-    if (_admissionGeneration == generation && _admissionUri == uri) return;
-    _admissionGeneration = generation;
-    _admissionUri = uri;
-    _outputConfirmed = false;
-    _hasObservedPosition = false;
-    _lastObservedPosition = Duration.zero;
-    _knownDuration = Duration.zero;
-    _seekDiscontinuity = false;
-    _tailAnchor = null;
-    _trustedTailProgress = false;
-  }
-
-  Duration _tailWindow(Duration duration) {
-    final rawMs = (duration.inMilliseconds * 0.02).round();
-    final boundedMs = rawMs < 2000 ? 2000 : (rawMs > 30000 ? 30000 : rawMs);
-    return Duration(milliseconds: boundedMs);
-  }
-
-  Duration _maxTrustedJump(Duration duration) {
-    final rawMs = (duration.inMilliseconds * 0.05).round();
-    final boundedMs = rawMs < 5000 ? 5000 : (rawMs > 60000 ? 60000 : rawMs);
-    return Duration(milliseconds: boundedMs);
-  }
-
-  bool _durationCompatible(Duration duration, Duration known) {
-    if (known <= Duration.zero) return true;
-    final difference = (duration - known).abs();
-    final toleranceMs = math.max(2000, (known.inMilliseconds * 0.02).round());
-    return difference.inMilliseconds <= toleranceMs;
-  }
-
-  Duration _tailEofTolerance(Duration duration) {
-    final onePercentMs = (duration.inMilliseconds / 100).ceil();
-    // Allow a delayed final position sample only after continuous tail
-    // output. A lone seek, short clip or truncated stream gets no extra slack.
-    final boundedMs = math.min(_trustedTailProgress ? 2000 : 1000, math.max(500, onePercentMs));
-    return Duration(milliseconds: boundedMs);
-  }
-
-  bool _hasVideoOutputEvidence(PlaybackState state) =>
-      state.tracks.any((track) => track.type == TrackType.video) ||
-      (_telemetry.outputWidth > 0 && _telemetry.outputHeight > 0);
-
-  void _observePlaybackEvidence(
-    BackendSessionSnapshot session,
-    PlaybackState state, {
-    required bool matches,
-  }) {
-    if (!matches || state.currentUri == null) return;
-    _ensureAdmissionKey(session.generation, state.currentUri!);
-    if (state.duration > Duration.zero) {
-      _knownDuration = state.duration;
-    }
-    final duration =
-        state.duration > Duration.zero ? state.duration : _knownDuration;
-    final previous = _lastObservedPosition;
-    final hadPrevious = _hasObservedPosition;
-    if (state.isPlaying) {
-      if (hadPrevious) {
-        final delta = state.position - previous;
-        if (delta < -const Duration(milliseconds: 500) ||
-            delta > _maxTrustedJump(duration)) {
-          _seekDiscontinuity = true;
-          _tailAnchor = null;
-          _trustedTailProgress = false;
-        }
-      }
-      if (duration > Duration.zero &&
-          state.position >= Duration.zero &&
-          state.position < duration) {
-        final tailStart = duration - _tailWindow(duration);
-        if (state.position >= tailStart) {
-          final anchor = _tailAnchor;
-          if (anchor == null) {
-            _tailAnchor = state.position;
-          } else if (state.position > anchor) {
-            _trustedTailProgress = true;
-            _tailAnchor = state.position;
-          } else if (state.position < anchor) {
-            _tailAnchor = state.position;
-          }
-        } else {
-          _tailAnchor = null;
-          _trustedTailProgress = false;
-        }
-      }
-      if (_hasVideoOutputEvidence(state) && state.position > previous) {
-        _outputConfirmed = true;
-      }
-    }
-    _lastObservedPosition = state.position;
-    _hasObservedPosition = true;
-  }
-
-  ({bool admitted, String message}) _admitOnlineCompletion(
-    BackendSessionSnapshot session,
-    PlaybackState state, {
-    required bool current,
-    required bool matches,
-    required String? stateUri,
-  }) {
-    if (!current ||
-        !matches ||
-        !session.open ||
-        session.generation == 0 ||
-        stateUri == null ||
-        stateUri != session.uri) {
-      return (
-        admitted: false,
-        message: '当前播放会话已失效，已忽略过期的结束信号',
-      );
-    }
-    final rawError = state.errorMessage?.trim();
-    if (rawError != null && rawError.isNotEmpty) {
-      return (
-        admitted: false,
-        message: '播放被中断或读取不完整，已保留当前进度',
-      );
-    }
-    if (state.duration <= Duration.zero) {
-      return (
-        admitted: false,
-        message: '无法确认视频完整时长，已保留当前进度',
-      );
-    }
-    if (_knownDuration > Duration.zero &&
-        !_durationCompatible(state.duration, _knownDuration)) {
-      return (
-        admitted: false,
-        message: '视频时长信息异常，已保留当前进度',
-      );
-    }
-    if (!_outputConfirmed) {
-      return (
-        admitted: false,
-        message: '尚未确认在线视频有效输出，已保留当前进度',
-      );
-    }
-    if (state.position < state.duration - _tailEofTolerance(state.duration)) {
-      return (
-        admitted: false,
-        message: '尚未播放到可信尾段，已保留当前进度',
-      );
-    }
-    if (_seekDiscontinuity && !_trustedTailProgress) {
-      return (
-        admitted: false,
-        message: '跳转后尚未确认可靠尾段进展，已保留当前进度',
-      );
-    }
-    return (admitted: true, message: '');
-  }
 
   void _markOnlineFailed(int generation, String uri) {
     _onlineFailedGeneration = generation;
@@ -457,11 +278,11 @@ class PlaybackEventCoordinator {
           return;
         }
         if (matches && state.currentUri != null) {
-          _ensureAdmissionKey(session.generation, state.currentUri!);
+          _evidence.ensureAdmissionKey(session.generation, state.currentUri!);
           if (state.status != PlaybackStatus.completed &&
               state.status != PlaybackStatus.error &&
               state.status != PlaybackStatus.idle) {
-            _observePlaybackEvidence(session, state, matches: matches);
+            _evidence.observe(session, state, matches: matches, telemetry: _telemetry);
           }
         }
         if (online && state.status == PlaybackStatus.error && stateUri != null) {
@@ -480,7 +301,7 @@ class PlaybackEventCoordinator {
                 fresh.generation == session.generation &&
                 fresh.openingGeneration == fresh.generation &&
                 fresh.open;
-            final admission = _admitOnlineCompletion(
+            final admission = _evidence.admitOnlineCompletion(
               session,
               state,
               current: current && stillCurrent,
@@ -607,13 +428,7 @@ class PlaybackEventCoordinator {
       playerBackend.telemetryStream.listen((t) {
         if (_disposed) return;
         _telemetry = t;
-        if (t.outputWidth > 0 &&
-            t.outputHeight > 0 &&
-            _admissionGeneration != null &&
-            (_playbackState.isPlaying ||
-                _playbackState.status == PlaybackStatus.paused)) {
-          _outputConfirmed = true;
-        }
+        _evidence.observeTelemetry(t, _playbackState);
         final drops = (t.frameDropCount, t.decoderFrameDropCount);
         if (_lastDrops == null || (_lastDrops != drops && _sinceSample.elapsedMilliseconds >= 2000)) {
           SessionEvents.sample(t);
@@ -667,76 +482,28 @@ class PlaybackEventCoordinator {
     required Map<String, Object> downloadSource,
     required String? thumbnailDiagnostics,
   }) {
-    final activeSlot = enhancementCoordinator.activeSlot;
-    final activeSlotSpec = enhancementCoordinator.activeSlotSpec;
-    final lastSwitchMs = enhancementCoordinator.lastSwitchMs;
-    final qualityEngine = enhancementCoordinator.qualityEngine;
-    final danmakuPipeline = danmakuSessionCoordinator.danmakuPipeline;
-    final adapters = policy.adapters;
-    final effectiveHwdec = policy.effectiveHwdec;
-    final buf = StringBuffer()
-      ..writeln('=== Vela $kAppVersion · Plan B Vulkan wid + Flutter ===')
-      ..writeln('time: ${DateTime.now().toIso8601String()}')
-      ..writeln('uptime: ${_uptime.elapsed.inSeconds}s')
-      ..writeln('数据目录: $dataDirDisplay')
-      ..writeln('wid: ${nativeWid ?? 'null'}')
-      ..writeln('uiTickerFps: ${uiFps.toStringAsFixed(1)}')
-      ..writeln('activeSlot: $activeSlot (${activeSlotSpec.name})')
-      ..writeln('lastSwitchMs: ${lastSwitchMs ?? 'n/a'}')
-      ..write(enhancementCoordinator.formatDiagnostics())
-      ..writeln('filterAttached: ${qualityEngine.isFilterAttached}')
-      ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
-      ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() == null ? 'NOT FOUND' : 'present'}')
-      ..writeln(
-        'gpuAdapters: ${adapters.isEmpty ? 'n/a' : adapters.map((a) => a.label).join(' | ')}',
-      )
-      ..writeln(
-        'effectiveHwdec: ${effectiveHwdec.isEmpty ? runtimeConfig.defaultHwdec : effectiveHwdec}',
-      )
-      ..writeln('planBLog: ${p.join(dataDirDisplay, 'vela_planb.log')}')
-      ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
-      ..writeln('animejanai.conf: exists=${runtimeConfig.confExists}')
-      ..writeln('display = $displayDiagnostics')
-      ..writeln('thumbnail = ${thumbnailDiagnostics ?? 'inactive'}')
-      ..writeln('downloadSource = $downloadSource')
-      ..writeln('--- telemetry ---')
-      ..writeln('vo = ${_telemetry.vo}')
-      ..writeln('current-vo = ${_telemetry.currentVo}')
-      ..writeln('gpu-api = ${_telemetry.gpuApi}')
-      ..writeln('hwdec = ${_telemetry.hwdec}')
-      ..writeln('hwdec-current = ${_telemetry.hwdecCurrent}')
-      ..writeln('video-sync = ${_telemetry.videoSync}')
-      ..writeln('interpolation = ${_telemetry.interpolation}')
-      ..writeln(
-        'estimated-vf-fps = ${_telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a'}',
-      )
-      ..writeln('frame-drop-count = ${_telemetry.frameDropCount}')
-      ..writeln('decoder-frame-drop-count = ${_telemetry.decoderFrameDropCount}')
-      ..writeln(
-        'output = ${_telemetry.outputWidth}x${_telemetry.outputHeight}',
-      )
-      ..writeln(
-        'subtitleGuard = ${playerBackend is LibmpvPlanBPlayerBackend ? (playerBackend as LibmpvPlanBPlayerBackend).appliedSubtitleGuardOptions : "n/a"}',
-      )
-      ..writeln('danmakuRenderer = flutter overlay')
-      ..writeln(
-        'danmakuStyle = ${danmakuSessionCoordinator.danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(danmakuSessionCoordinator.danmakuFontScale * 100).round()}% · speed=${danmakuSessionCoordinator.danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=${danmakuSessionCoordinator.danmakuAvoidSubtitles} · colored=${danmakuSessionCoordinator.danmakuFilterConfig.showColored}',
-      )
-      ..writeln('danmuServerCount = ${runtimeConfig.danmuServers.length}')
-      ..writeln(
-        'danmuMatched = ${danmakuPipeline is VelaDanmakuPipeline ? danmakuPipeline.lastMatchedServerUrl.isNotEmpty : "n/a"}',
-      )
-      ..writeln('danmuSidecarError = ${danmakuSessionCoordinator.danmakuSidecarError}')
-      ..writeln('vf = ${enhancementCoordinator.redactDiagnostics(_telemetry.vf)}')
-      ..writeln('--- logs (${_logs.length}) ---');
-    for (final entry in _logs) {
-      buf.writeln(
-        enhancementCoordinator.redactDiagnostics(
-          '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
-        ),
-      );
-    }
-    return StartupDiagnosticsSummary.redact(buf.toString());
+    final backend = playerBackend;
+    return formatPlaybackDiagnostics(
+      uiFps: uiFps,
+      dataDirDisplay: dataDirDisplay,
+      nativeWid: nativeWid,
+      downloadSource: downloadSource,
+      thumbnailDiagnostics: thumbnailDiagnostics,
+      uptimeSeconds: _uptime.elapsed.inSeconds,
+      slot: '${enhancementCoordinator.activeSlot} (${enhancementCoordinator.activeSlotSpec.name})',
+      lastSwitchMs: enhancementCoordinator.lastSwitchMs,
+      formatEnhancement: enhancementCoordinator.formatDiagnostics,
+      qualityEngine: enhancementCoordinator.qualityEngine,
+      runtimeConfig: runtimeConfig,
+      adapters: policy.adapters.map((a) => a.label).toList(growable: false),
+      effectiveHwdec: policy.effectiveHwdec,
+      displayDiagnostics: displayDiagnostics,
+      telemetry: _telemetry,
+      subtitleGuard: backend is LibmpvPlanBPlayerBackend ? backend.appliedSubtitleGuardOptions : 'n/a',
+      danmakuSessionCoordinator: danmakuSessionCoordinator,
+      redact: enhancementCoordinator.redactDiagnostics,
+      logs: _logs,
+    );
   }
 
   void dispose() {
@@ -757,4 +524,28 @@ class PlaybackEventCoordinator {
     _playbackPositionNotifier.dispose();
     _telemetryNotifier.dispose();
   }
+}
+
+/// Immutable toast notification payload emitted by [VelaPlayerController].
+@immutable
+class VelaToastMessage {
+  const VelaToastMessage({
+    required this.id,
+    required this.title,
+    this.subtitle,
+    this.kind = VelaToastKind.info,
+    this.duration = const Duration(milliseconds: 2800),
+    this.actionLabel,
+    this.onAction,
+    this.actions = const [],
+  });
+
+  final int id;
+  final String title;
+  final String? subtitle;
+  final VelaToastKind kind;
+  final Duration duration;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final List<({String label, VoidCallback onPressed})> actions;
 }

@@ -3,8 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
-import '../../config/vela_data_dir.dart';
-import '../../config/versioned_file_store.dart';
+import '../../config/index.dart';
 
 typedef BangumiNegativeCacheKey = ({
   String seriesCanonicalId,

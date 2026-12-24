@@ -6,10 +6,9 @@ import 'package:flutter/foundation.dart' show ValueChanged, immutable;
 import 'package:vela_core/vela_core.dart'
     show CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
 
-import '../../app/stream_discovery/session_models.dart';
-import '../../app/vela_player_controller.dart';
+import '../../app/playback_orchestrator/index.dart';
 import '../../media/bangumi/index.dart' show RecentWatchEntry;
-import '../../config/vela_profile_backup_service.dart';
+import '../../config/index.dart' show VelaProfileBackupService, VelaProfileTransferResult, VelaProfileExportInspection;
 import '../control_center/control_center.dart';
 
 /// Optional workspace series item surfaced inside the Ctrl+K command palette.

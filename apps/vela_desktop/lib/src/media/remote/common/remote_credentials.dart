@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:vela_core/vela_core.dart';
 
-import '../../../app/app_version.dart';
+import '../../../config/index.dart';
 import '../../../storage/index.dart';
 import '../auth/safe_redirect_guard.dart';
 import '../webdav/webdav_path.dart';

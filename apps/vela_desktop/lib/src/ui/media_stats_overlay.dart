@@ -12,7 +12,7 @@ import 'package:vela_core/vela_core.dart'
         PlaybackState,
         PlaybackTelemetry;
 
-import '../app/vela_player_controller.dart';
+import '../app/playback_orchestrator/index.dart';
 import 'slot_labels.dart';
 import 'vela_overlay_transition.dart';
 import 'vela_toast.dart';

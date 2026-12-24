@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/playback_orchestrator/index.dart';
-import '../../../config/index.dart';
+import '../../../config/index.dart' show VersionedFileStore;
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../../workspace/workspace.dart';

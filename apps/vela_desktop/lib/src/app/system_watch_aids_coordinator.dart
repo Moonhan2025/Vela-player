@@ -7,11 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
-import '../platform/win32_system_events.dart';
-import '../platform/win32_wake_lock.dart';
-import '../ui/vela_toast.dart';
-import 'app_settings_store.dart';
+import '../config/index.dart';
+import 'danmaku_session/search_index.dart' show VelaToastKind;
 import 'audio_coordinator.dart';
 
 /// Owns desktop playback aids and window geometry persistence.

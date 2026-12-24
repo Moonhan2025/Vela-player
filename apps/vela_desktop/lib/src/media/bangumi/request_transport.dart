@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
-import '../../startup/session_events.dart';
+import '../../config/index.dart';
 import '../../app/stream_play/index.dart' show HttpHopClient, RequestContext, StreamAddressPolicy, TransportFailure;
 import 'catalog_models.dart';
 import 'proxy_transport.dart';

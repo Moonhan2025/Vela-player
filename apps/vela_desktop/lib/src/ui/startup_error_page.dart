@@ -4,8 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../app/vela_player_controller.dart';
-import '../startup/startup_env_probe.dart';
+import '../app/playback_orchestrator/index.dart';
+import '../config/index.dart' show StartupEnvironmentSnapshot, StartupDiagnosticsSummary;
 
 import 'appearance_tokens_ext.dart';
 import 'vela_loading_indicator.dart';

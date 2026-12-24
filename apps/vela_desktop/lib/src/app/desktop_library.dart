@@ -5,12 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_data_dir.dart';
-import '../config/vela_profile_backup_service.dart';
-import '../config/versioned_file_store.dart';
+import '../config/index.dart';
 import 'danmaku_session/index.dart' show DiskDanmakuBindingStore;
 import '../media/bangumi/index.dart';
-import '../startup/startup_timing.dart';
 import '../storage/index.dart';
 
 /// Owns the single connection for the lifetime of the desktop shell.

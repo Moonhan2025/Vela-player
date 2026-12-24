@@ -8,7 +8,7 @@ import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
-import '../startup/startup_timing.dart';
+import '../config/index.dart';
 import 'danmaku_session/archive_and_recovery.dart';
 import 'danmaku_session/binding_evidence.dart' as evidence;
 import 'danmaku_session/danmaku_preferences.dart';

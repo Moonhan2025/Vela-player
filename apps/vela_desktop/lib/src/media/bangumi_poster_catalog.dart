@@ -9,8 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../quality/network_acceleration_policy.dart';
-import '../quality/network_settings.dart';
-import '../startup/session_events.dart';
+import '../config/index.dart';
 import 'bangumi_search_client.dart';
 
 typedef _Index = Map<String, (int, String)?>;

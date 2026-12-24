@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-import '../config/vela_data_dir.dart';
+import '../config/index.dart';
 
 typedef EpisodeStillRow = ({
   String url, DateTime? date,

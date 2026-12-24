@@ -7,10 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/app_version.dart';
+import '../../config/index.dart';
 import '../../quality/vela_http_client_factory.dart';
 import '../../quality/network_acceleration_policy.dart';
-import '../../quality/network_settings.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../bangumi_data_fallback_client.dart';
 import 'catalog_models.dart';

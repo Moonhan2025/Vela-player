@@ -3,35 +3,14 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../app/playback_orchestrator/index.dart' as playback show VelaToastMessage;
 import '../app/danmaku_session/search_index.dart' as feedback show VelaToastKind;
 import 'appearance_tokens_ext.dart';
 
+typedef VelaToastMessage = playback.VelaToastMessage;
+
 /// Preserve the widget API and the exact enum used by notification callbacks.
 typedef VelaToastKind = feedback.VelaToastKind;
-
-/// Immutable toast notification payload emitted by [VelaPlayerController].
-@immutable
-class VelaToastMessage {
-  const VelaToastMessage({
-    required this.id,
-    required this.title,
-    this.subtitle,
-    this.kind = VelaToastKind.info,
-    this.duration = const Duration(milliseconds: 2800),
-    this.actionLabel,
-    this.onAction,
-    this.actions = const [],
-  });
-
-  final int id;
-  final String title;
-  final String? subtitle;
-  final VelaToastKind kind;
-  final Duration duration;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-  final List<({String label, VoidCallback onPressed})> actions;
-}
 
 /// Stage 0 (`uosc_danmaku/modules/render.lua`) style left-sliding translucent
 /// toast card placed cleanly below the 36dp custom title bar.

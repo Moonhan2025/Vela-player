@@ -7,16 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../app/stream_session_binding.dart';
+import '../../../app/playback_orchestrator/index.dart';
 import '../../../media/bangumi/index.dart';
-import '../../../quality/network_settings.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../app/stream_play/management_index.dart';
 import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../media/webview_media_sniffer.dart' show MethodChannelWebViewSniffer;
 import '../../../storage/sqlite_library_repository.dart';
 import '../../appearance_tokens_ext.dart';
 import '../stream_discovery_view.dart';
-import '../stream_local_binding.dart';
 import '../stream_repository_binding.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';

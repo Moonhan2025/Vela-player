@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/playback_orchestrator/index.dart';
-import '../../../config/index.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import '../../workspace/workspace.dart';
 import '../shell_command_palette_helper.dart';

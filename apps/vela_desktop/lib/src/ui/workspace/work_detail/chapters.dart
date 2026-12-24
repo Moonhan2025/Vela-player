@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../workspace_transition.dart';
-import '../../../app/stream_session_binding.dart';
+import '../../../app/playback_orchestrator/index.dart';
 import '../stream_cover_image.dart';
 import '../stream_workspace/session.dart';
 import '../../appearance_tokens_ext.dart';

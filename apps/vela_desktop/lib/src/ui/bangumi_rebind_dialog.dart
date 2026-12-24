@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../app/vela_player_controller.dart';
+import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_overlay_transition.dart';

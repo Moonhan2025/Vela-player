@@ -7,11 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/app_settings_store.dart';
-import '../../app/app_version.dart';
-import '../../app/release_update_check.dart';
-import '../../config/vela_profile_backup_service.dart';
-import '../../update/vela_self_update_controller.dart';
+import '../../config/index.dart' show AppSettingsStore, kAppVersion, kAppReleaseChannel, VelaProfileTransferResult;
+import '../../update/index.dart' show VelaSelfUpdateController, ReleaseUpdateChecker;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 import '../update_notice.dart';

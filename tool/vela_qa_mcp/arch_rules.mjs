@@ -16,6 +16,17 @@ const configModels = new Map([
 ]);
 const configExport = e => e.from === 'config/index.dart' && e.directive === 'export' &&
   e.show.length && e.show.every(name => configModels.get(e.to)?.includes(name));
+const playbackIndex = 'app/playback_orchestrator/index.dart';
+// Only these presentation values may pass through old workspace imports.
+const chapterExports = new Map([
+  ['ui/workspace/stream_local_binding.dart', ['StreamLocalBinding', 'StreamLocalPlaybackTarget']],
+  ['ui/workspace/stream_discovery_binding.dart', ['StreamEpisodeCatalog', 'streamSubjectSeason',
+    'streamSubjectYear', 'streamWorkChapterKey', 'resolveStreamSubject', 'StreamWorkLocalChaptersLoader']],
+  ['ui/workspace/work_detail/models.dart', ['WorkChapterKind', 'WorkPlayRouteViewData',
+    'WorkPlaySourceViewData', 'WorkChapterViewData', 'formatWorkTime']],
+]);
+const workspaceExport = edge => edge.directive === 'export' && edge.to === playbackIndex &&
+  edge.show.length && edge.show.every(name => chapterExports.get(edge.from)?.includes(name));
 const deferredDanmaku = new Set(['danmaku/danmu_api_sidecar_client.dart',
   'danmaku/vela_danmaku_pipeline.dart', 'danmaku/danmaku_layout_engine.dart']);
 const coverTransport = new Set(['StreamRequestCancellation', 'Cancelled', 'redirectStatuses']);
@@ -25,7 +36,7 @@ const catalogTransport = new Set(['HttpHopClient', 'RequestContext', 'RequestPol
   'TransportFailure', 'StreamTransportHostPolicy', 'stripStreamSeasonBaseAlias']);
 const denied = new Set(('openStreamPlayRequest resolveStream StreamResolveRequest StreamResolveResult ' +
   'StreamPlayRequest StreamOpenLifecycle StreamPlayHandoff StreamPlayOpenHandoff StreamPlayLeaseFactory ' +
-  'LeaseOwnership StreamSessionBinding StreamTransport StreamSessionCookieJar StreamRuleRoute ' +
+  'LeaseOwnership StreamSessionBinding StreamTransport StreamAddressPolicy StreamRuleHttpClient StreamSessionCookieJar StreamRuleRoute ' +
   'MethodChannelWebViewSniffer StreamRuleResolver DanmakuSessionCoordinator DanmakuSessionFacade ' +
   'VelaDanmakuPipeline DanmuApiSidecarClient DanmuMatchService DanmuMatchRun DiskDanmakuBindingStore ' +
   'advanceSessionGeneration advanceBindingRevision advanceSourceRevision advanceArchiveEpoch ' +
@@ -136,6 +147,12 @@ export function checkSources(files, budget, summary, fail, warnings) {
             directive === 'import' && show.length === 1 && show[0] === 'DiskDanmakuBindingStore';
           if ((!entry.allowedConsumers.includes(source) && !safety && !schema) || (source === ui && !uiAllowedBarrels.includes(to)))
             reject('Forbidden barrel consumer');
+          if (source === ui && to === 'config/index.dart' &&
+              files.get(to).edges.some(e => e.directive === 'export' && e.to?.startsWith('platform/') &&
+                (!show.length || e.show.some(name => show.includes(name))))) reject('Platform adapter is not a UI capability');
+          if (source === ui && to === 'update/index.dart' &&
+              files.get(to).edges.some(e => e.directive === 'export' && e.show.includes('WindowsUpdateHandoff')) &&
+              (!show.length || show.includes('WindowsUpdateHandoff'))) reject('Update handoff is not a UI capability');
           if (source === catalog && target === stream &&
               (!show.length || show.some(s => !catalogTransport.has(s) &&
                 !(from === 'media/stream_cover_cache.dart' && coverTransport.has(s)))))
@@ -148,7 +165,18 @@ export function checkSources(files, budget, summary, fail, warnings) {
             old?.removeBy === 'W6' && show.length && JSON.stringify(old.show) === JSON.stringify(show) &&
             ((target === stream && (to === 'media/remote/auth/stream_transport.dart' || to === 'media/webview_media_sniffer.dart')) ||
               (target === 'danmaku_engine' && deferredDanmaku.has(to)));
-          if (!pendingSql && !deferred) reject(required ? 'Barrel required' : 'New direct dependency');
+          const pendingPlayback = source === ui && directive === 'import' && old?.removeBy === 'W6' &&
+            old.reason === 'uiDirect' && old.disposition === 'migrate' && show.length === 1 &&
+            old.show?.length === 1 && old.show[0] === show[0] &&
+            ((from === 'ui/workspace/stream_repository/source_tabs.dart' &&
+              to === 'app/stream_session_binding.dart' && show[0] === 'StreamSessionBinding') ||
+             (from === 'ui/control_center/playback_settings_pane.dart' &&
+              to === 'update/windows_update_handoff.dart' && show[0] === 'WindowsUpdateHandoff'));
+          const pendingProbe = source === ui && directive === 'import' && old?.removeBy === 'W6' &&
+            old.disposition === 'migrate' && old.reason === 'uiDirect' &&
+            from === 'ui/shell/workspace_shell_coordinator.dart' && to === 'testing/vela_test_bridge.dart' &&
+            show.join(',') === 'WorkspaceBridgeState,VelaTestBridge' && JSON.stringify(show) === JSON.stringify(old.show);
+          if (!pendingSql && !deferred && !pendingPlayback && !pendingProbe) reject(required ? 'Barrel required' : 'New direct dependency');
         }
       }
       // An authorized entry only grants access to its own implementation. Walk
@@ -162,6 +190,9 @@ export function checkSources(files, budget, summary, fail, warnings) {
           const next = files.get(e.to).domain;
           const historical = knownExport(budget,e);
           if (configExport(e)) continue;
+          // The target barrel itself is checked against its manifest. Only
+          // allow these exact UI projections when reached from another UI file.
+          if (source === ui && target === ui && workspaceExport(e)) continue;
           // The O barrel shows only the controller and its constructor.
           // Its historical enhancement exports are invisible through this show.
           if (historical && via.from === 'app/playback_orchestrator/index.dart' &&

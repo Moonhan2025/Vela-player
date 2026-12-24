@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, immutable, visibl
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../app/appearance_store.dart';
+import '../config/index.dart';
 import '../app/vela_player_controller.dart';
 import '../media/bangumi/index.dart';
 

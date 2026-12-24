@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart'
     show ChapterSkipSuggestion, DisplayTitleSource, MediaDisplayInfo;
 
-import '../app/release_update_check.dart';
-import '../app/vela_player_controller.dart';
+import '../update/index.dart' show VelaReleaseInfo, ReleaseUpdateChecker;
+import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'update_notice.dart';
 import 'vela_micro_widgets.dart';

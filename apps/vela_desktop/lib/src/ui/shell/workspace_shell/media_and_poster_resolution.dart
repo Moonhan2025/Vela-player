@@ -4,7 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/playback_orchestrator/index.dart';
-import '../../../config/index.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import 'catalog_projection.dart';
 import 'workspace_history_and_labels.dart';

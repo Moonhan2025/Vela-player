@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/audio_coordinator.dart';
+import '../../app/playback_orchestrator/index.dart';
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 

@@ -6,13 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../immersive_scrollbar.dart';
-import '../../../app/stream_session_binding.dart';
+import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart';
-import '../../../quality/network_settings.dart';
+import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
 import '../stream_source_snapshot_binding.dart';
-import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';
 import '../stream_workspace/session.dart' show StreamPane;

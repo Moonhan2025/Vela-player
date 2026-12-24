@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../quality/network_settings.dart';
+import '../../config/index.dart' show VelaNetworkSettings, VelaNetworkSettingsStore, VelaProxyMode, StreamSourceNetworkRoute, StreamRuleProxyMode;
 import '../../app/stream_play/management_index.dart' as probe show catalogRuleRevision;
 import '../../app/stream_play/management_index.dart';
 import '../appearance_tokens_ext.dart';

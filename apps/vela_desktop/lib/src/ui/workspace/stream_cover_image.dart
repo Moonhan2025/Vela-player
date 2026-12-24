@@ -4,7 +4,7 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../quality/network_settings.dart';
+import '../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../app/stream_play/management_index.dart';
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';

@@ -8,8 +8,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
-import '../ui/vela_toast.dart';
-import 'app_settings_store.dart';
+import 'danmaku_session/search_index.dart' show VelaToastKind;
+import '../config/index.dart';
 import 'audio_coordinator.dart';
 import 'display_info_coordinator.dart';
 

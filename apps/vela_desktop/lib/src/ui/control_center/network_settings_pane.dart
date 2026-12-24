@@ -4,8 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../media/bangumi/index.dart';
-import '../../quality/network_settings.dart';
-import '../../quality/windows_proxy_resolver.dart';
+import '../../config/index.dart' show VelaNetworkSettings, VelaNetworkSettingsStore, VelaProxyMode, StreamRuleProxyMode, DiagnosticProxyMode;
+import '../../quality/windows_proxy_resolver.dart' show WindowsProxyResolver, ResolvedProxy;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 

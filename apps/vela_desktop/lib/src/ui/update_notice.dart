@@ -5,9 +5,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../app/app_version.dart';
-import '../app/vela_player_controller.dart';
-import '../app/release_update_check.dart';
+import '../config/index.dart' show kAppVersion;
+import '../app/playback_orchestrator/index.dart';
+import '../update/index.dart' show VelaReleaseInfo, isLaunchableReleaseUrl;
 import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/workspace_transition.dart';
