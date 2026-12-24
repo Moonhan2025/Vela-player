@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../bangumi_series_graph.dart';
-import '../stream_episode_match.dart' show stripStreamSeasonBaseAlias;
+import '../../app/stream_play/index.dart' show stripStreamSeasonBaseAlias;
 import 'catalog_models.dart';
 import 'proxy_transport.dart';
 import 'request_transport.dart';

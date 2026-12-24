@@ -1,8 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../../media/stream_repository_index.dart';
-import '../../../media/stream_rule_adapter.dart';
+import '../../../app/stream_play/management_index.dart';
 
 enum StreamRepositoryTab {
   discover('发现来源'),

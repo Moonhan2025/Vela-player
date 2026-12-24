@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/remote/common/remote_credentials.dart';
+import '../../app/stream_play/management_index.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';

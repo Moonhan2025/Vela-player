@@ -7,16 +7,11 @@ import 'package:vela_core/vela_core.dart';
 
 import '../immersive_scrollbar.dart';
 import '../../../app/stream_session_binding.dart';
-import '../../../app/stream_directory_discovery.dart';
-import '../../../app/stream_play/probe_coordinator.dart';
-import '../../../media/stream_episode_match.dart';
-import '../../../media/stream_source_health_store.dart';
+import '../../../app/stream_play/management_index.dart';
 import '../../../quality/network_settings.dart';
-import '../../../media/remote/auth/stream_transport.dart';
-import '../../../media/stream_rule_adapter.dart';
+import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
 import '../stream_source_snapshot_binding.dart';
-import '../../../media/stream_source_probe_pool.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';

@@ -17,6 +17,7 @@ import '../media/stream_search_query_planner.dart';
 import '../media/stream_source_probe_pool.dart';
 import '../media/webview_media_sniffer.dart';
 import 'stream_open_budget.dart';
+import 'stream_play/site_policy.dart' show pageRoute;
 import 'stream_discovery/episode_tokens.dart' show workParts;
 export '../media/stream_episode_match.dart' show stripStreamSeasonBaseAlias;
 
@@ -242,14 +243,13 @@ final class StreamEpisodeProbe {
           preloadedWorkItem: match.selectedItem,
           preloadedChapterRoads: match.chapterRoads,
         );
-    // With a sniffer installed the existing resolver bypasses HTTP for
-    // WebView-only rules. Give the static path one bounded chance first.
     if (silent) return run(null, false);
-    if (!force && rule.requiresWebview && sniffer != null) {
+    final route = pageRoute(rule, force: force, hasBrowser: sniffer != null);
+    if (route.tryStatic) {
       final staticResult = await run(null, false);
       if (staticResult.ok || cancellation.isCancelled) return staticResult;
     }
-    return runZoned(() => run(sniffer, force || rule.requiresWebview),
+    return runZoned(() => run(sniffer, route.sniff),
         zoneValues: {StreamAddressPolicy: b.addressPolicy});
   }
 

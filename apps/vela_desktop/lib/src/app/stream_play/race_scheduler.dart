@@ -13,37 +13,10 @@ import '../stream_open_budget.dart';
 import 'open_handoff.dart';
 import 'play_models.dart';
 import 'probe_coordinator.dart';
+import 'site_policy.dart';
 
-Future<StreamOpenResult> openStreamPlayRequest(StreamPlayRequest request) async {
-  final state = _OpenState(request, request.prefetcher?.take(request));
-  StreamOpenResult? result;
-  try {
-    result = await state.open();
-    final mapped = state.mapResult(result);
-    final winner = state.probes.matches[result.openedSource?.key];
-    if (mapped.opened && winner != null) {
-      state.probes.catalog.remember(state.probes.workKey, (
-        ruleId: winner.rule.document.id,
-        revision: catalogRuleRevision(winner.rule),
-        workUrl: winner.selectedItem.url,
-        roadIndex: winner.chapterSelection.roadIndex,
-      ));
-      request.onWinner?.call(winner);
-      request.prefetcher?.arm(request, winner.rule, selectedItem: winner.selectedItem);
-    }
-    return mapped;
-  } finally {
-    for (final b in state.probes.order) {
-      if (b.watch.isRunning && !b.session.hasTransferredLease) state.probes.cancel(b);
-    }
-    await state.releaseUntransferred();
-    state.closeUntransferredOwnedTransports();
-    unawaited(state.probes.health.flush());
-  }
-}
-
-final class _OpenState {
-  _OpenState(this.request, [this.prepared]) : probes = StreamProbeCoordinator(request) {
+final class StreamRace {
+  StreamRace(this.request, [this.prepared]) : probes = StreamProbeCoordinator(request) {
     final manual = request.manualRuleId?.trim() ?? '';
     probes.catalog.syncRules(request.ruleSetRevision ?? catalogRulesRevision(request.originalRules));
     for (final rule in request.rules) {
@@ -127,23 +100,6 @@ final class _OpenState {
     );
   }
 
-  StreamOpenResult mapResult(StreamOpenResult result) {
-    final opened = result.openedSource;
-    if (result.outcome != StreamOpenOutcome.opened || opened == null) {
-      return result;
-    }
-    final finalSource = probes.finalSourceFor(opened.key);
-    if (finalSource == null || finalSource.key == opened.key) return result;
-    return StreamOpenResult(
-      outcome: result.outcome,
-      stats: result.stats,
-      openedSource: finalSource,
-      businessFailures: result.businessFailures,
-      shardFailures: result.shardFailures,
-      failureHint: result.failureHint,
-    );
-  }
-
   // WebView calls may wait in a shared native queue. Keep the candidate's
   // route across awaits without parsing a session ID or looking up a host.
   Future<T> _withRoute<T>(SourceItemRef source, Future<T> Function() run) {
@@ -155,13 +111,13 @@ final class _OpenState {
     final policy = b.addressPolicy;
     final route = policy.ruleRoute;
     if (control.cancelled || b.cancel.isCancelled || route == null || !route.current) return false;
-    if (code != 'challenge_detected' && code != 'site_blocked') return false;
+    final failure = accessFailures[code];
+    if (failure == null) return false;
     StreamRuleRoute.restricted[route.id] = code!;
-    control.accessFailure = code == 'challenge_detected'
-        ? StreamOpenShardFailure.challengeRequired : StreamOpenShardFailure.siteBlocked;
+    control.accessFailure = failure;
     final verify = policy.manualVerification;
-    if (!policy.allowInteractiveChallenge || verify == null ||
-        request.manualRuleId != route.id || route.verificationAttempted) {
+    if (verify == null || !canVerifyRoute(interactive: policy.allowInteractiveChallenge,
+        manualRuleId: request.manualRuleId, routeId: route.id, attempted: route.verificationAttempted)) {
       return false;
     }
     route.verificationAttempted = true;
@@ -203,7 +159,7 @@ final class _OpenState {
       probes.cancel(b);
     });
     final index = probes.order.indexOf(b);
-    if (index > 0 && !b.rule.preferHttpApi && !probes.order.first.rule.requiresWebview) {
+    if (index > 0 && staggerProbe(b.rule, probes.order.first.rule)) {
       // A cached or fast incumbent gets a bounded lease head start. Never
       // queue behind a remote directory lookup or stagger HTTP APIs.
       final previous = probes.order[index - 1];
@@ -303,8 +259,8 @@ final class _OpenState {
       final diagnostic = capture?.diagnosticCode;
       if (capture != null && diagnostic != null) {
         control.recordProbeFailure(result.shardFailure ?? StreamOpenShardFailure.probeTransport,
-            diagnostic, _resolutionFailureHint(capture.status!, diagnosticCode: diagnostic),
-            _iframeDepth(diagnostic));
+            diagnostic, resolutionFailureHint(capture.status!, diagnosticCode: diagnostic),
+            streamIframeDepth(diagnostic));
       }
       probes.report(b, false, diagnostic ?? result.businessFailure?.name ?? result.shardFailure?.name);
     }
@@ -346,10 +302,9 @@ final class _OpenState {
       StreamResolutionMode? mode = prepared == null ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
       while (mode != null && !cancellation.isCancelled) {
         if (!await control.resumeStaticResolution() || cancellation.isCancelled) break;
-        if (mode == StreamResolutionMode.automatic && (!b.rule.requiresWebview || request.webViewSniffer == null)) {
-          probes.announce(b, '静态解析');
-        }
-        b.fastPath = b.rule.preferHttpApi && mode != StreamResolutionMode.staticOnly ? 'httpApi' : 'none';
+        final route = resolutionRoute(b.rule, mode, hasBrowser: request.webViewSniffer != null);
+        if (route.announceStatic) probes.announce(b, '静态解析');
+        b.fastPath = route.fastPath;
         if (mode != StreamResolutionMode.staticOnly) b.sniff.start();
         final result = mode == StreamResolutionMode.staticOnly
             ? prepared!
@@ -373,25 +328,17 @@ final class _OpenState {
         final primary = result.lease?.consume().grant;
         if (primary == null) {
           final code = result.diagnosticCode ?? result.status.name;
-          final access = switch (result.status) {
-            StreamRuleResolutionStatus.challengeDetected => 'challenge_detected',
-            StreamRuleResolutionStatus.siteBlocked => 'site_blocked',
-            _ => result.httpStatusCode == 403 ? 'site_blocked' : b.addressPolicy.ruleRoute?.accessCode,
-          };
+          final access = resolutionAccess(result, b.addressPolicy.ruleRoute?.accessCode);
           if (code.split(':').first != 'challenge_window_closed' && await _verify(b, control, access)) {
             mode = StreamResolutionMode.automatic;
             continue;
           }
-          final challenge = result.status == StreamRuleResolutionStatus.challengeDetected ||
-              code.split(':').first == 'challenge_window_closed' || access == 'challenge_detected';
-          final shard = challenge ? StreamOpenShardFailure.challengeRequired
-              : access == 'site_blocked' ? StreamOpenShardFailure.siteBlocked
-              : result.status == StreamRuleResolutionStatus.timeout ? StreamOpenShardFailure.resolveTimeout
-              : StreamOpenShardFailure.resolveTransport;
-          final depth = _iframeDepth(code);
+          final shard = roadFailure(result.status, code, access);
+          final challenge = shard == StreamOpenShardFailure.challengeRequired;
+          final depth = streamIframeDepth(code);
           control.recordRoadFailure((
             roadIndex: selection.roadIndex, code: code, iframeDepth: depth, shard: shard,
-            error: ResolveFailure(result.status, hint: _resolutionFailureHint(
+            error: ResolveFailure(result.status, hint: resolutionFailureHint(
               result.status, diagnosticCode: code, iframeDepth: depth, episodeNumber: request.work.episodeNumber,
             )),
           ));
@@ -439,10 +386,10 @@ final class _OpenState {
             if (cancellation.isCancelled) return null;
             b.failedMedia.add(grant.mediaUri);
             control.recordRoadFailure((
-              roadIndex: selection.roadIndex, code: _leaseFailureCode(error), iframeDepth: null,
+              roadIndex: selection.roadIndex, code: leaseFailureCode(error), iframeDepth: null,
               shard: StreamOpenShardFailure.leaseTransport,
               error: ResolveFailure(StreamRuleResolutionStatus.transportFailure,
-                  hint: _leaseFailureHint(error), leaseFailed: true),
+                  hint: leaseFailureHint(error), leaseFailed: true),
             ));
           } finally {
             if (!cancellation.isCancelled) {
@@ -554,78 +501,6 @@ final class _OpenState {
   }
 }
 
-int? _iframeDepth(String code) {
-  final value = RegExp(r':iframe:([0-9]|1[0-6])$').firstMatch(code)?[1];
-  return value == null ? null : int.parse(value);
-}
-
-String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnosticCode, int? iframeDepth, int? episodeNumber}) {
-  final depth = iframeDepth ?? _iframeDepth(diagnosticCode ?? '');
-  final code = diagnosticCode?.split(':').first;
-  final reason = switch (status) {
-    _ when code == 'webview_iframe_failed' => '播放器嵌套页连接失败',
-    _ when code == 'challenge_window_closed' => '人机验证未完成，请重试',
-    StreamRuleResolutionStatus.timeout => '嗅探超时',
-    StreamRuleResolutionStatus.challengeDetected => '人机验证未完成',
-    StreamRuleResolutionStatus.siteBlocked => '站点拦截（403/503），请切换节点或换源',
-    StreamRuleResolutionStatus.noWorkMatch => '片源未收录该番',
-    StreamRuleResolutionStatus.noChapters => episodeNumber != null ? '未匹配到第$episodeNumber集' : '片源未匹配到章节',
-    StreamRuleResolutionStatus.noMedia => '未嗅探到可用媒体',
-    StreamRuleResolutionStatus.unsafeMedia => '媒体地址受限',
-    StreamRuleResolutionStatus.httpError => '站点返回错误（403/503）',
-    StreamRuleResolutionStatus.parseFailed => '响应解析失败',
-    StreamRuleResolutionStatus.browserFailure => '浏览器执行失败',
-    StreamRuleResolutionStatus.transportFailure => '网络请求失败',
-    StreamRuleResolutionStatus.invalidRule => '规则无效',
-    StreamRuleResolutionStatus.invalidSelection => '章节选择无效',
-    StreamRuleResolutionStatus.cancelled => '',
-    StreamRuleResolutionStatus.ok => '',
-  };
-  return depth == null ? reason : '$reason（已跟进 $depth 层嵌套页）';
-}
-
-String _leaseFailureCode(Object error) {
-  if (error is StreamMediaLeaseException) {
-    final detail = error.detailCode?.trim();
-    if (detail != null && detail.isNotEmpty) return 'hls:$detail';
-    return 'hls:${error.error.name}';
-  }
-  if (error is StreamRangeLeaseException) {
-    return 'mp4:${error.reason.name}';
-  }
-  return 'lease_error';
-}
-
-String _leaseFailureHint(Object error) {
-  if (error is StreamMediaLeaseException) {
-    final detail = error.detailCode ?? '';
-    if (detail.startsWith('http:403')) return '拉流 403 防盗链拒绝';
-    if (detail.startsWith('http:')) return '流媒体上游拒绝';
-    if (detail.startsWith('playlist:')) return '播放列表格式不支持';
-    return switch (error.error) {
-      StreamMediaLeaseError.upstreamTimeout => '拉流超时',
-      StreamMediaLeaseError.unsupportedEncryption => '流媒体加密不受支持',
-      StreamMediaLeaseError.crossOriginReference => '流媒体跨域受限',
-      StreamMediaLeaseError.upstreamContentType => '播放列表格式不支持',
-      StreamMediaLeaseError.upstreamFailed => '流媒体上游拒绝',
-      StreamMediaLeaseError.sourceRejected => '播放源被拒绝',
-      _ => '流媒体租约失败',
-    };
-  }
-  if (error is StreamRangeLeaseException) {
-    return switch (error.reason) {
-      StreamRangeLeaseError.upstreamRejected => '拉流 403 防盗链拒绝',
-      StreamRangeLeaseError.timeout => '拉流超时',
-      StreamRangeLeaseError.blockedAddress ||
-      StreamRangeLeaseError.blockedHeader ||
-      StreamRangeLeaseError.forbiddenRequest => '媒体地址或请求头被拒绝',
-      StreamRangeLeaseError.entityChanged || StreamRangeLeaseError.protocolError || StreamRangeLeaseError.shortRead => '媒体分片响应异常',
-      _ => '固定媒体租约失败',
-    };
-  }
-  return '';
-}
-
 Future<StreamPlayIssuedLease> _defaultLeaseFactory(
   StreamMediaLeaseGrant grant, {
   required StreamTransport transport,
@@ -633,11 +508,11 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
   required StreamRequestCancellation cancellation,
   Future<ResolvedProxy> Function()? resolveProxyForTesting,
 }) async {
-  final publicCdn = !(addressPolicy.isLoopbackTest && grant.mediaUri.scheme.toLowerCase() == 'http');
+  final policy = leaseHostPolicy(addressPolicy, grant.mediaUri);
   final mediaTransport = StreamTransport(
-    allowedHosts: publicCdn ? const <String>{} : <String>{grant.mediaUri.host},
+    allowedHosts: policy == StreamTransportHostPolicy.publicHttpsMediaOnly ? const <String>{} : <String>{grant.mediaUri.host},
     addressPolicy: addressPolicy,
-    hostPolicy: publicCdn ? StreamTransportHostPolicy.publicHttpsMediaOnly : StreamTransportHostPolicy.explicitAllowlist,
+    hostPolicy: policy,
     resolveProxyForTesting: resolveProxyForTesting,
   );
   StreamRangeLeaseManager? rangeManager;

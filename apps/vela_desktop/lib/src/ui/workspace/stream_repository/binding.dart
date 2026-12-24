@@ -3,10 +3,8 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../../media/remote/auth/stream_transport.dart';
-import '../../../media/stream_repository_index.dart';
-import '../../../media/stream_source_collection.dart';
-import '../../../media/stream_source_collection/validation.dart';
+import '../../../media/remote/auth/stream_transport.dart' show StreamTransport, StreamAddressPolicy;
+import '../../../app/stream_play/management_index.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';

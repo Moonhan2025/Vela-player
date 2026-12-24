@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../quality/network_settings.dart';
-import '../../media/remote/auth/stream_transport/request_context.dart';
+import '../../app/stream_play/management_index.dart';
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 

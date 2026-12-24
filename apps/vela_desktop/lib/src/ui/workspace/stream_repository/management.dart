@@ -2,9 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 
-import '../../../media/remote/auth/stream_transport.dart';
-import '../../../media/stream_repository_index.dart';
-import '../../../media/stream_source_collection.dart';
+import '../../../app/stream_play/management_index.dart';
 import '../stream_repository_view.dart';
 import 'binding_state.dart';
 import 'install_preview.dart';

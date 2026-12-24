@@ -13,7 +13,7 @@ import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi/index.dart';
-import '../media/webview_media_sniffer.dart';
+import 'stream_play/index.dart';
 import '../platform/win32_wake_lock.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';

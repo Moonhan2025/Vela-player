@@ -5,18 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
-import '../../../app/stream_directory_discovery.dart';
-import '../../../app/stream_play/probe_coordinator.dart'
-    show catalogRuleRevision, discoverCatalog, catalogFor;
+import '../../../app/stream_play/management_index.dart';
 import '../../../quality/network_settings.dart';
 import '../../../media/bangumi/index.dart';
-import '../../../media/stream_catalog_cache.dart';
-import '../../../media/remote/auth/stream_transport.dart';
+import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../vela_shell_page.dart';
-import '../../../media/stream_episode_match.dart';
-import '../../../media/stream_rule_adapter.dart';
-import '../../../media/stream_source_probe_pool.dart';
-import '../../../media/stream_search_query_planner.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';

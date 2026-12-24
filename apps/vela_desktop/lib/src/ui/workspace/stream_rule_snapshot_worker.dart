@@ -4,8 +4,7 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 
-import '../../media/stream_rule_import.dart';
-import '../../media/stream_source_collection.dart';
+import '../../app/stream_play/management_index.dart';
 import 'stream_rule_binding.dart';
 import 'stream_source_snapshot_binding.dart';
 

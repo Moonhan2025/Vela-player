@@ -4,9 +4,9 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
-import '../../../media/stream_source_collection/validation.dart';
+import '../../../app/stream_play/management_index.dart';
 import '../../../app/stream_session_binding.dart';
-import '../../../media/remote/auth/stream_transport.dart';
+import '../../../media/remote/auth/stream_transport.dart' show StreamRuleRoute;
 import '../../../quality/network_settings.dart';
 import 'models.dart';
 import 'order_buttons.dart';

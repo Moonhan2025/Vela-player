@@ -169,6 +169,7 @@ test('enforced barrels, all six UI entries, explicit exports and transitive bypa
   }
   dart(panel,imports(budget.uiAllowedBarrels));
   dart('app/stream_play/model.dart','class DTO {}');
+  budget.barrels[management].exports['app/stream_play/model.dart'] = ['DTO'];
   dart(management,"export 'model.dart' show DTO;");
   passes(run());
   dart('storage/sqlite_library_repository.dart');
@@ -186,6 +187,86 @@ test('enforced barrels, all six UI entries, explicit exports and transitive bypa
   for (const n of [3,4,5,6,7]) assert.ok(bad.violations.some(v=>v.file===src+panel && v.line===n));
   dart(management, "export 'launch.dart' show openStreamPlayRequest;");
   assert.ok(run().violations.some(v=>v.file===src+management));
+});
+
+test('stream compatibility shows do not grant UI access to the business barrel', t => {
+  const {budget,dart,run} = fixture(t);
+  budget.wave = 'W3';
+  const binding = 'app/stream_session_binding.dart', panel = 'ui/panel.dart';
+  const uri = 'stream_play/index.dart';
+  budget.legacyExports[binding] = [[uri,'StreamPlayPhase']];
+  budget.uiLeakAllowlist.push({from:panel,to:binding,directive:'import',
+    uri:'../'+binding,disposition:'migrate',removeBy:'W6-c'});
+  dart(panel, "import '../app/stream_session_binding.dart';");
+  dart('app/stream_discovery/play_models.dart');
+  dart('app/'+uri, "export '../stream_discovery/play_models.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
+  dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase;");
+  passes(run());
+  dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
+  rejects(run(),'domainBoundaries','UI re-export');
+  dart(binding, "export 'stream_play/index.dart';");
+  rejects(run(),'domainBoundaries','UI re-export');
+});
+
+test('management denies playback capabilities even if added to the export manifest', t => {
+  const {budget,dart,run} = fixture(t);
+  const management = 'app/stream_play/management_index.dart';
+  const denied = ('openStreamPlayRequest resolveStream StreamResolveRequest StreamResolveResult ' +
+    'StreamPlayRequest StreamOpenLifecycle StreamPlayHandoff StreamPlayOpenHandoff StreamPlayLeaseFactory ' +
+    'LeaseOwnership StreamSessionBinding StreamTransport StreamSessionCookieJar StreamRuleRoute ' +
+    'MethodChannelWebViewSniffer StreamRuleResolver').split(' ');
+  budget.barrels[management].exports['app/stream_play/model.dart'] = denied;
+  dart('app/stream_play/model.dart');
+  dart(management,denied.map(name => "export 'model.dart' show " + name + ";").join('\n'));
+  const rejected = run().violations.filter(v => v.file === src+management && v.snippet === 'Unauthorized barrel export');
+  assert.deepEqual(rejected.map(v => v.line),denied.map((_,i) => i+1));
+});
+
+test('only a named, single-use W6 stream import survives until the UI deadline', t => {
+  const {budget,dart,run} = fixture(t);
+  budget.wave = 'W3';
+  const from = 'ui/workspace/stream_workspace/view.dart', to = 'media/webview_media_sniffer.dart';
+  const uri = '../../../'+to, name = 'MethodChannelWebViewSniffer';
+  const edge = {from,to,directive:'import',uri,disposition:'migrate',removeBy:'W6',show:[name]};
+  budget.uiLeakAllowlist.push(edge);
+  budget.uiCapabilities[from] = {[name]:1};
+  const scoped = "import '"+uri+"' show "+name+";\n";
+  dart(to);
+  dart(from,scoped+name+'? host;');
+  passes(run());
+  rejects(run({wave:'W6-c'}),'domainBoundaries','Expired');
+  dart(from,scoped+name+'? host; '+name+'? other;');
+  rejects(run(),'domainBoundaries','UI capability');
+  for (const replacement of [scoped+scoped, "import '"+uri+"';", scoped.replace(name,name+', StreamTransport')]) {
+    dart(from,replacement);
+    rejects(run(),'domainBoundaries','Barrel required');
+  }
+});
+
+test('storage validator and artwork transport can migrate without broader stream access', t => {
+  const {budget,dart,run} = fixture(t);
+  budget.wave = 'W3';
+  const from = 'storage/stream_repository/validation.dart', to = 'app/stream_play/index.dart';
+  const uri = '../../'+to, cover = 'media/stream_cover_cache.dart';
+  const prior = structuredClone(budget);
+  prior.wave = 'W2';
+  prior.barrels[to].barrelEnforced = false;
+  const edge = {from,to,directive:'import',uri,disposition:'legacy'};
+  prior.legacyEdges = [{...edge,to:'media/stream_rules/safety.dart',uri:'../../media/stream_rules/safety.dart'}];
+  budget.legacyEdges = [edge];
+  const errors = [];
+  compareBudget(prior,budget,(...args)=>errors.push(args));
+  assert.deepEqual(errors,[]);
+  compareBudget(prior,{...budget,legacyEdges:[edge,edge]},(...args)=>errors.push(args));
+  assert.equal(errors.length,1);
+  const artwork = "import '../"+to+"' show StreamRequestCancellation, Cancelled, redirectStatuses;";
+  dart(cover,artwork);
+  dart(from,"import '"+uri+"' show StreamRuleSafety;");
+  passes(run());
+  dart(from,"import '"+uri+"' show StreamRuleSafety, StreamTransport;");
+  rejects(run(),'domainBoundaries','Forbidden barrel consumer');
+  dart('media/bangumi_search_client.dart',artwork);
+  rejects(run(),'domainBoundaries','Catalog transport only');
 });
 
 test('diff base includes committed, index-only, dirty, renamed and untracked frozen paths', t => {

@@ -8,10 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/stream_rule_adapter.dart';
-import '../../media/stream_rule_import.dart';
-import '../../media/stream_source_collection.dart';
-import '../../media/stream_source_share.dart';
+import '../../app/stream_play/management_index.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import 'stream_source_snapshot_binding.dart';

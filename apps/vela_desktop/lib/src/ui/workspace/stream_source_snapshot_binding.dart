@@ -2,9 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import '../../media/stream_rule_adapter.dart';
-import '../../media/stream_rule_import.dart';
-import '../../media/stream_source_collection.dart';
+import '../../app/stream_play/management_index.dart';
 import '../../storage/sqlite_library_repository.dart';
 import 'stream_rule_binding.dart';
 import 'stream_rule_snapshot_worker.dart';

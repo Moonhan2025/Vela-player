@@ -5,11 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../quality/network_settings.dart';
-import '../../app/stream_play/probe_coordinator.dart' as probe show catalogRuleRevision;
-import '../../media/remote/auth/stream_transport.dart';
-import '../../media/stream_episode_match.dart';
-import '../../media/stream_rule_adapter.dart';
-import '../../media/stream_source_probe_pool.dart';
+import '../../app/stream_play/management_index.dart' as probe show catalogRuleRevision;
+import '../../app/stream_play/management_index.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 

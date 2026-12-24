@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../../media/stream_rules/safety.dart';
+import '../../app/stream_play/index.dart' show StreamRuleSafety;
 
 final class StreamStorageRejected implements Exception {
   const StreamStorageRejected(this.code, this.message);

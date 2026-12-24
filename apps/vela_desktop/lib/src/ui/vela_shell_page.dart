@@ -28,14 +28,13 @@ import 'package:vela_core/vela_core.dart'
 import '../app/appearance_store.dart';
 import '../app/shortcut_coordinator.dart';
 import '../app/stream_session_binding.dart';
-import '../media/stream_source_probe_pool.dart';
+import '../app/stream_play/management_index.dart';
 import 'workspace/work_source_probe_sheet.dart';
 import '../app/vela_player_controller.dart';
 import '../config/vela_profile_backup_service.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi/index.dart';
-import '../media/webview_media_sniffer.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';

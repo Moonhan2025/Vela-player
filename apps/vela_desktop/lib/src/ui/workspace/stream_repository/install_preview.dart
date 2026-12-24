@@ -3,9 +3,7 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 
-import '../../../media/remote/auth/stream_transport.dart';
-import '../../../media/stream_repository_index.dart';
-import '../../../media/stream_source_collection.dart';
+import '../../../app/stream_play/management_index.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../stream_repository_view.dart';
 import 'binding_state.dart';

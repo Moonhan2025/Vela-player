@@ -8,11 +8,10 @@ import 'package:flutter/gestures.dart' show SamplingClock;
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/stream_rule_adapter.dart';
-import '../../media/stream_rule_import.dart' as rule_import;
+import '../../app/stream_play/management_index.dart';
+import '../../app/stream_play/management_index.dart' as rule_import;
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
-import 'stream_rule_diagnostic.dart';
 import 'stream_rule_snapshot_worker.dart';
 import 'stream_rule_view.dart' as ui;
 import 'stream_source_snapshot_binding.dart';

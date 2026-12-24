@@ -2,10 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
-import '../../media/stream_rule_adapter.dart';
+import '../stream_play/index.dart';
 import '../../quality/network_settings.dart';
-import '../stream_next_episode_prefetcher.dart' show StreamPlayChapter;
-import '../stream_open_budget.dart';
 
 enum StreamSessionOutcome { opened, failed, cancelled, superseded, selectionRequired }
 

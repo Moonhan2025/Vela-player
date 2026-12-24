@@ -3,19 +3,16 @@ import 'package:vela_core/vela_core.dart';
 import '../media/bangumi/index.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'playback_session.dart';
-import 'stream_open_budget.dart';
+import 'stream_play/index.dart';
 import 'stream_partition_binding.dart';
 import 'stream_session_binding.dart';
 
-export '../media/remote/auth/stream_transport.dart'
-    show StreamAddressPolicy, StreamTransport;
-export '../media/stream_rule_resolution.dart'
-    show StreamRuleHttpClient;
+export 'stream_play/index.dart'
+    show StreamAddressPolicy, StreamTransport, StreamRuleHttpClient,
+        StreamOpenBudgetConfig, StreamOpenStats, StreamPlayLeaseFactory;
 export 'multi_source_playback_coordinator.dart'
     show StreamIdentityResolver;
-export 'stream_open_budget.dart' show StreamOpenBudgetConfig, StreamOpenStats;
 export 'stream_partition_binding.dart' show StreamPartitionBinding;
-export 'stream_play_request.dart' show StreamPlayLeaseFactory;
 export 'stream_session_binding.dart' show StreamPlayIntent, StreamSessionResult;
 
 mixin StreamControllerActions {

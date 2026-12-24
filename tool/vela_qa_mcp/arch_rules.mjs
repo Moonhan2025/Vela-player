@@ -2,6 +2,10 @@ import { pureData } from './arch_dart.mjs';
 
 const ui = 'workspace_ui', catalog = 'catalog_metadata', stream = 'stream_engine';
 const waves = ['W1','W2','W3','W4A','W4B','W5A','W5B','W6-a','W6-b','W6-c','W7'];
+const waveIndex = w => waves.indexOf(w === 'W6' ? 'W6-c' : w);
+const streamIndex = 'app/stream_play/index.dart';
+const validation = 'storage/stream_repository/validation.dart';
+const coverTransport = new Set(['StreamRequestCancellation', 'Cancelled', 'redirectStatuses']);
 const highRisk = new Set(['storage/sqlite_library_repository.dart', 'media/webview_media_sniffer.dart',
   'danmaku/danmu_api_sidecar_client.dart']);
 const catalogTransport = new Set(['HttpHopClient', 'RequestContext', 'RequestPolicy', 'StreamAddressPolicy',
@@ -21,7 +25,7 @@ function knownExport(budget, edge) {
 
 export function checkSources(files, budget, summary, fail, warnings) {
   const { domainRules, allowedImports, barrels, uiAllowedBarrels, wave } = budget;
-  const reached = w => waves.indexOf(wave) >= waves.indexOf(w);
+  const reached = w => waveIndex(wave) >= waveIndex(w);
   if (!waves.includes(wave)) fail('domainBoundaries', '', 'Unknown wave');
   const domains = summary.domains = {};
   const names = new Set();
@@ -58,8 +62,10 @@ export function checkSources(files, budget, summary, fail, warnings) {
     const source = info.domain;
     if (source === ui) {
       const limits = budget.uiCapabilities[from] ?? {};
+      // A narrowed import names the type once without adding a runtime use.
       const uses = {};
-      for (const [name] of info.words.matchAll(/\b(?:MethodChannelWebViewSniffer|StreamSessionCookieJar|StreamRuleRoute \. restricted|openStreamPlayRequest|StreamPlayLeaseFactory|SqliteLibraryRepository|DanmuApiSidecarClient|VelaDanmakuPipeline|streamSessionBinding|HttpClient)\b/g)) {
+      const body = info.words.replace(/\bimport show MethodChannelWebViewSniffer ;/g, '');
+      for (const [name] of body.matchAll(/\b(?:MethodChannelWebViewSniffer|StreamSessionCookieJar|StreamRuleRoute \. restricted|openStreamPlayRequest|StreamPlayLeaseFactory|SqliteLibraryRepository|DanmuApiSidecarClient|VelaDanmakuPipeline|streamSessionBinding|HttpClient)\b/g)) {
         uses[name] = (uses[name] ?? 0) + 1;
         if (uses[name] > (limits[name] ?? 0) || (reached('W6-c') && from !== 'ui/playback_osd_overlay.dart'))
           fail('domainBoundaries', from, 'UI capability: ' + name);
@@ -103,13 +109,20 @@ export function checkSources(files, budget, summary, fail, warnings) {
         if (!old && !allowedImports[source]?.includes(target)) reject('Forbidden DAG direction');
         if (directive === 'export' && old && !knownExport(budget,edge)) reject('Changed historical export');
         if (entry) {
-          if (!entry.allowedConsumers.includes(source) || (source === ui && !uiAllowedBarrels.includes(to)))
+          // Keep the single reverse storage edge restricted to its previous validator.
+          const safety = old?.disposition === 'legacy' && from === validation && to === streamIndex &&
+            directive === 'import' && show.length === 1 && show[0] === 'StreamRuleSafety';
+          if ((!entry.allowedConsumers.includes(source) && !safety) || (source === ui && !uiAllowedBarrels.includes(to)))
             reject('Forbidden barrel consumer');
           if (source === catalog && target === stream &&
-              (!show.length || show.some(s => !catalogTransport.has(s))))
+              (!show.length || show.some(s => !catalogTransport.has(s) &&
+                !(from === 'media/stream_cover_cache.dart' && coverTransport.has(s)))))
             reject('Catalog transport only');
         } else if (!old || (enforced.has(target) && old.disposition === 'migrate')) {
-          reject(enforced.has(target) ? 'Barrel required' : 'New direct dependency');
+          const deferred = source === ui && target === stream && directive === 'import' &&
+            old?.removeBy === 'W6' && show.length && JSON.stringify(old.show) === JSON.stringify(show) &&
+            (to === 'media/remote/auth/stream_transport.dart' || to === 'media/webview_media_sniffer.dart');
+          if (!deferred) reject(enforced.has(target) ? 'Barrel required' : 'New direct dependency');
         }
       }
       // An authorized entry only grants access to its own implementation. Walk
@@ -128,7 +141,11 @@ export function checkSources(files, budget, summary, fail, warnings) {
           if ((source === ui || uiAllowedBarrels.includes(from)) && next !== ui && !historical &&
               (!e.show.length || e.show.some(s => denied.has(s))))
             reject('UI re-export via ' + path + ' -> ' + e.to);
-          visit(e.to);
+          // Exact compatibility exports expose only their recorded show list.
+          // The barrel's own exports are checked separately against its manifest.
+          if (historical && e.show.length && barrels[e.to]?.domain === stream) {
+            if (source === ui && e.show.some(s => denied.has(s))) reject('UI re-export via ' + path + ' -> ' + e.to);
+          } else visit(e.to);
         }
       }
       visit(to);
@@ -239,6 +256,11 @@ export function compareBudget(previous, current, fail) {
     const prior = new Map(previous[key].map(e => [edgeKey(e),e]));
     for (const edge of current[key]) {
       let id = edgeKey(edge);
+      if (key === 'legacyEdges' && current.wave === 'W3' && !previous.barrels[streamIndex]?.barrelEnforced &&
+          current.barrels[streamIndex]?.barrelEnforced && edge.from === validation && edge.to === streamIndex &&
+          edge.uri === '../../' + streamIndex && edge.directive === 'import' && edge.disposition === 'legacy') {
+        id = edgeKey({...edge, to:'media/stream_rules/safety.dart', uri:'../../media/stream_rules/safety.dart'});
+      }
       if (splitting && !prior.has(id) && edge.directive === 'import' && edge.uri.startsWith('../')) {
         const owner = edge.to === 'media/stream_episode_match.dart' ? 'discovery_feeds' :
           edge.to === 'app/app_version.dart' || key === 'hostImports' ? 'proxy_transport' : 'request_transport';
@@ -248,7 +270,8 @@ export function compareBudget(previous, current, fail) {
       const old = prior.get(id);
       prior.delete(id);
       if (!old || edge.disposition !== old.disposition ||
-          waves.indexOf(edge.removeBy) > waves.indexOf(old.removeBy))
+          (old.show && JSON.stringify(edge.show) !== JSON.stringify(old.show)) ||
+          waveIndex(edge.removeBy) > waveIndex(old.removeBy))
         reject('domainBoundaries', 'Expanded ' + key + ' from ' + edge.from + ' to ' + edge.to);
     }
   }

@@ -12,6 +12,7 @@ import '../../media/webview_media_sniffer.dart';
 import '../stream_discovery/play_models.dart';
 import '../stream_next_episode_prefetcher.dart';
 import '../stream_open_budget.dart';
+import 'site_policy.dart';
 
 @immutable
 final class StreamPlayRequest extends StreamEpisodeProbeInput {
@@ -65,7 +66,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.next,
   }) : originalRules = List.unmodifiable(rules),
        super(
-         budgetConfig: (manualRuleId?.trim().isEmpty ?? true) && rules.length == 1 && rules.single.requiresWebview
+         budgetConfig: singleAutomaticWebView(manualRuleId, rules)
              ? budgetConfig.forAutomaticWebView()
              : budgetConfig,
          rules: (manualRuleId?.trim().isNotEmpty ?? false)

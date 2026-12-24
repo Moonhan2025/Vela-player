@@ -5,10 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
-import '../../../app/stream_directory_discovery.dart' show streamRuleWorkId;
+import '../../../app/stream_play/management_index.dart';
 import '../../../media/bangumi/index.dart';
 import '../../../quality/network_settings.dart';
-import '../../../media/stream_source_probe_pool.dart';
 import '../../vela_shell_page.dart';
 import '../work_source_probe_sheet.dart';
 import '../stream_discovery_binding.dart';

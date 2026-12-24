@@ -7,7 +7,7 @@ import '../../app/stream_discovery/session_models.dart';
 import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
 import 'stream_discovery_view.dart';
-import '../../media/stream_episode_match.dart';
+import '../../app/stream_play/management_index.dart';
 import 'work_detail_view.dart';
 
 /// Retain graph exclusions across the list-based page loader.

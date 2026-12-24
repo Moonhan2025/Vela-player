@@ -16,7 +16,7 @@ import '../../quality/network_settings.dart';
 import '../../media/bangumi/index.dart';
 import '../../app/stream_session_binding.dart';
 import '../../app/vela_player_controller.dart';
-import '../../media/remote/common/remote_credentials.dart';
+import '../../app/stream_play/management_index.dart';
 import '../../app/workspace_library_coordinator.dart';
 import '../../config/versioned_file_store.dart';
 import '../../storage/sqlite_library_repository.dart';
