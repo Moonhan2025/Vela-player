@@ -35,8 +35,8 @@ final class WorkspacePackageReview {
   Future<StreamBinding?> readStreamBinding(String id) => _repo.readStreamBinding(id);
 }
 
-// Keep the snapshot codec on the UI side until its W6 migration. It must
-// read from the same desktop library as the editor, even across a rebind.
+Future<storage.SqliteLibraryRepository?> Function() workspaceRepositoryResolver(VelaPlayerController Function() read) =>
+    () async => read().library?.resolveRepository();
 Future<String?> readWorkspaceRules(VelaPlayerController controller,
     Future<String?> Function(Future<storage.SqliteLibraryRepository?> Function()) read) {
   final library = controller.library;

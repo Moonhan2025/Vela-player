@@ -17,6 +17,18 @@ const configModels = new Map([
 const configExport = e => e.from === 'config/index.dart' && e.directive === 'export' &&
   e.show.length && e.show.every(name => configModels.get(e.to)?.includes(name));
 const playbackIndex = 'app/playback_orchestrator/index.dart';
+// One-time W6-c migration moving two host imports out of ui/vela_shell_page.dart
+// into the playback orchestrator composition root (without re-exporting them).
+const shellHostTransfers = new Map([
+  ['playback/thumbnail_preview_service.dart', ['ThumbnailPreviewService', 'DefaultThumbnailPreviewService']],
+  ['playback/win32_ime_guard.dart', ['PlatformImeGuard', 'Win32ImeGuard', 'NoopImeGuard']],
+]);
+const isShellHostTransfer = (files, edge) =>
+  edge.from === playbackIndex &&
+  edge.directive === 'import' &&
+  shellHostTransfers.has(edge.to) &&
+  JSON.stringify(edge.show) === JSON.stringify(shellHostTransfers.get(edge.to)) &&
+  !(files.get('ui/vela_shell_page.dart')?.edges ?? []).some(e => e.to === edge.to);
 // Only these presentation values may pass through old workspace imports.
 const chapterExports = new Map([
   ['ui/workspace/stream_local_binding.dart', ['StreamLocalBinding', 'StreamLocalPlaybackTarget']],
@@ -176,7 +188,8 @@ export function checkSources(files, budget, summary, fail, warnings) {
             old.disposition === 'migrate' && old.reason === 'uiDirect' &&
             from === 'ui/shell/workspace_shell_coordinator.dart' && to === 'testing/vela_test_bridge.dart' &&
             show.join(',') === 'WorkspaceBridgeState,VelaTestBridge' && JSON.stringify(show) === JSON.stringify(old.show);
-          if (!pendingSql && !deferred && !pendingPlayback && !pendingProbe) reject(required ? 'Barrel required' : 'New direct dependency');
+          if (!pendingSql && !deferred && !pendingPlayback && !pendingProbe && !isShellHostTransfer(files, edge))
+            reject(required ? 'Barrel required' : 'New direct dependency');
         }
       }
       // An authorized entry only grants access to its own implementation. Walk

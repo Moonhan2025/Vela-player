@@ -1,3 +1,14 @@
+import 'package:flutter/foundation.dart' show ValueListenable, VoidCallback;
+import 'package:vela_core/vela_core.dart' show LogicalEpisodeKey;
+
+import '../../playback/thumbnail_preview_service.dart' as preview
+    show ThumbnailPreviewService, DefaultThumbnailPreviewService;
+import '../../playback/win32_ime_guard.dart' as ime
+    show PlatformImeGuard, Win32ImeGuard, NoopImeGuard;
+import '../stream_play/management_index.dart' show CompiledStreamRule;
+import '../vela_player_controller.dart' show VelaPlayerController;
+import 'playback_launch_intent.dart' show StreamPlayIntent, StreamSessionResult;
+
 // Workspace and playback contracts. Session writers stay with their owners.
 export '../multi_source_playback_coordinator.dart'
     show MultiSourcePlaybackOutcome, MultiSourcePlaybackResult, MultiSourceSessionSnapshot;
@@ -19,7 +30,8 @@ export 'workspace_catalog_and_sources.dart'
         bindWorkspaceSubject, invalidateWorkspaceDanmaku, retryWorkspaceSources,
         StreamPlayChapter, StreamPlayPhase, StreamPlayPhaseState;
 export 'workspace_stream_store.dart'
-    show readWorkspaceRules, WorkspaceStreamStorage, WorkspacePackageReview, StreamBinding, StreamFavorite,
+    show workspaceRepositoryResolver, readWorkspaceRules, WorkspaceStreamStorage, WorkspacePackageReview,
+        StreamBinding, StreamFavorite,
         StreamPackageAssignmentAction, StreamPackageAssignmentItem, StreamPackageAssignmentState,
         StreamPackageAssignmentTarget, StreamPackageRevertResult, StreamPackageStoredItem,
         StreamRuleSnapshotSaveOutcome, StreamStorageRejected;
@@ -31,3 +43,47 @@ export 'stream_local_projection.dart' show StreamLocalBinding, StreamLocalPlayba
     WorkPlaySourceViewData, WorkChapterViewData, formatWorkTime;
 export '../playback_event_coordinator.dart' show VelaToastMessage;
 export '../audio_coordinator.dart' show AudioCoordinator;
+export 'series_guide_repository.dart'
+    show SeriesGuideConfirmedWork, SeriesGuideManualState, SeriesGuideSqliteRepositoryAdapter;
+
+// The injection points and the lifecycle type checks retain the host types.
+// Decoder construction stays inside the preview service.
+typedef PlatformImeGuard = ime.PlatformImeGuard;
+typedef Win32ImeGuard = ime.Win32ImeGuard;
+typedef ThumbnailPreviewService = preview.ThumbnailPreviewService;
+typedef DefaultThumbnailPreviewService = preview.DefaultThumbnailPreviewService;
+
+PlatformImeGuard createShellImeGuard({required bool useWin32}) =>
+    useWin32 ? ime.Win32ImeGuard() : const ime.NoopImeGuard();
+
+ThumbnailPreviewService createShellThumbnailService(String? libmpvPath) =>
+    preview.DefaultThumbnailPreviewService(libmpvPath: libmpvPath);
+
+/// Read the active attempt at dispatch time. Neither the session writer nor
+/// writable notifiers cross the boundary into the feedback and source panels.
+({
+  ValueListenable<StreamSessionResult?> navigationResult,
+  ValueListenable<Object?> challenge,
+  StreamPlayIntent? Function() lastIntent,
+  StreamPlayIntent? Function() confirmedIntent,
+  int Function() attempt,
+  Future<List<CompiledStreamRule>?> Function()? Function() readEnabledRules,
+  Future<StreamSessionResult> Function(StreamPlayIntent) navigate,
+  Future<bool> Function(LogicalEpisodeKey) openLogicalEpisode,
+  Future<void> Function() openWebViewChallengeWindow,
+  VoidCallback dismissNavigationResult,
+}) shellEpisodeNavigation(VelaPlayerController controller) {
+  final binding = controller.streamPlaybackSession.streamSessionBinding;
+  return (
+    navigationResult: binding.navigationResult,
+    challenge: binding.challenge,
+    lastIntent: () => binding.lastIntent,
+    confirmedIntent: () => binding.confirmedIntent,
+    attempt: () => binding.attempt,
+    readEnabledRules: () => binding.readEnabledRules,
+    navigate: binding.navigate,
+    openLogicalEpisode: (episode) => binding.openLogicalEpisode(episode, automatic: false),
+    openWebViewChallengeWindow: binding.openWebViewChallengeWindow,
+    dismissNavigationResult: binding.dismissNavigationResult,
+  );
+}

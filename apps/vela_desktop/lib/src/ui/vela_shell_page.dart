@@ -12,8 +12,6 @@ import 'package:vela_core/vela_core.dart'
         AppRuntimePreferences,
         AppearancePreferences,
         BangumiSubjectCandidate,
-        CommandPaletteEntry,
-        CommandPaletteEntryKind,
         DanmakuOutboundProxyConfig,
         DanmakuSourceStatusSnapshot,
         DisplayHdrState,
@@ -25,17 +23,10 @@ import 'package:vela_core/vela_core.dart'
         VelaVisualTokens,
         WorkspaceNavLayout;
 
-import '../config/index.dart' show AppearanceStore, ShortcutCoordinator, StartupTimingRecorder, VelaProfileBackupService, VelaProfileTransferResult;
+import '../config/index.dart' show AppearanceStore, ShortcutCoordinator, StartupTimingRecorder, VelaProfileBackupService;
 import '../app/playback_orchestrator/index.dart' hide VelaToastMessage;
 import '../app/stream_play/management_index.dart' hide StreamPlayChapter;
-import 'workspace/work_source_probe_sheet.dart';
-import '../danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient;
-import '../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
 import '../media/bangumi/index.dart';
-import '../playback/libmpv_thumbnail_worker.dart';
-import '../playback/thumbnail_preview_service.dart';
-import '../playback/win32_ime_guard.dart';
-import '../storage/sqlite_library_repository.dart';
 import 'appearance_tokens_ext.dart';
 import 'cinema_curtain_transition.dart';
 import 'command_palette_overlay.dart';
@@ -51,6 +42,9 @@ import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_loading_overlay.dart';
 import 'playback_osd_overlay.dart';
+import 'shell/episode_feedback.dart';
+import 'shell/profile_transfer_actions.dart';
+import 'shell/shell_stream_palette.dart';
 import 'shell/shell_command_palette_helper.dart';
 import 'shell/shell_cursor_controller.dart';
 import 'shell/shell_shortcut_dispatcher.dart';
@@ -432,7 +426,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       final useWin32 = !kIsWeb &&
           Platform.isWindows &&
           !Platform.environment.containsKey('FLUTTER_TEST');
-      _imeGuard = useWin32 ? Win32ImeGuard() : const NoopImeGuard();
+      _imeGuard = createShellImeGuard(useWin32: useWin32);
       _ownsImeGuard = true;
     }
   }
@@ -452,11 +446,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _thumbnailService = widget.thumbnailService!;
       _ownsThumbnailService = false;
     } else {
-      _thumbnailService = DefaultThumbnailPreviewService(
-        decoder: LibmpvThumbnailFrameDecoder(
-          libmpvPath: _thumbnailLibmpvPath,
-        ),
-      );
+      _thumbnailService = createShellThumbnailService(_thumbnailLibmpvPath);
       _ownsThumbnailService = true;
     }
   }
@@ -744,38 +734,27 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
   }
 
-  DanmuApiSidecarClient? get _danmakuSidecarClient {
-    final lifecycle = widget.controller.danmakuSessionCoordinator.sidecarLifecycle;
-    return lifecycle is DanmuApiSidecarClient ? lifecycle : null;
-  }
-
   Future<List<DanmakuSourceStatusSnapshot>>
   _loadDanmakuSourceStatuses() async {
-    final client = _danmakuSidecarClient;
-    if (client != null) return client.fetchSourceHealthSnapshots();
+    final snapshots = widget.controller.danmakuSessionCoordinator.sourceSettings.fetchSourceHealthSnapshots();
+    if (snapshots != null) return snapshots;
     return danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources);
   }
 
   Future<void> _setDanmakuSourceEnabled(String sourceKey, bool enabled) async {
-    await widget.controller.danmakuSessionCoordinator.toggleSourceEnabled(
-      sourceKey,
-      enabled,
-    );
-    final client = _danmakuSidecarClient;
-    if (client != null && !sourceKey.startsWith('endpoint:')) {
-      await client.setManagedSourceEnabled(sourceKey, enabled);
-    }
+    await widget.controller.danmakuSessionCoordinator.toggleSourceEnabled(sourceKey, enabled);
+    await widget.controller.danmakuSessionCoordinator.sourceSettings.syncManagedSource(sourceKey, enabled);
   }
 
   Future<DanmakuSourceResetOutcome> _resetDanmakuBreakers() async {
-    final client = _danmakuSidecarClient;
-    if (client == null) {
+    final reset = widget.controller.danmakuSessionCoordinator.sourceSettings.resetBreakersAndReadBack();
+    if (reset == null) {
       return const DanmakuSourceResetOutcome(
         clientReset: false,
         message: '弹幕服务暂时不可用，无法重置来源状态',
       );
     }
-    final report = await client.resetBreakersAndReadBack();
+    final report = await reset;
     return DanmakuSourceResetOutcome(
       clientReset: report.clientReset,
       serverReset: report.serverReset,
@@ -792,34 +771,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   Future<void> _applyDanmakuOutboundProxy(
     DanmakuOutboundProxyConfig config,
   ) async {
-    final validation = config.validate();
-    if (!validation.isValid) {
-      throw ArgumentError(validation.errorCode ?? 'invalid_proxy');
-    }
-    final client = _danmakuSidecarClient;
-    if (client != null) {
-      final result = await client.applyOutboundProxy(config);
-      const rejectedCodes = <String>{
-        'empty_proxy_url',
-        'invalid_characters',
-        'query_or_fragment_forbidden',
-        'invalid_proxy_url',
-        'unsupported_scheme',
-        'path_forbidden',
-        'userinfo_forbidden',
-        'proxy_credentials_forbidden',
-        'embedded_credentials_forbidden',
-        'invalid_port',
-        'missing_port',
-        'disposed',
-      };
-      if (!result.applied &&
-          result.warningCode != null &&
-          rejectedCodes.contains(result.warningCode)) {
-        throw StateError(result.warningCode!);
-      }
-    }
-    await widget.controller.settingsStore.setDanmakuOutboundProxy(config);
+    await widget.controller.danmakuSessionCoordinator.sourceSettings.applyValidatedProxy(
+      config,
+      persist: (value) => widget.controller.settingsStore.setDanmakuOutboundProxy(value),
+    );
     if (mounted) setState(() {});
   }
 
@@ -1214,45 +1169,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _workspaceCoordinator.selectTab(WorkspaceTab.sources);
   }
 
-  static const List<CommandPaletteEntry> _streamPaletteEntries =
-      <CommandPaletteEntry>[
-        CommandPaletteEntry(
-          id: 'stream:discovery',
-          kind: CommandPaletteEntryKind.recentWatch,
-          title: '发现 / 在线番剧',
-          subtitle: '打开在线番剧发现与系列指南',
-          keywords: <String>['发现', '在线', '番剧', 'stream', 'discover'],
-        ),
-        CommandPaletteEntry(
-          id: 'stream:rules',
-          kind: CommandPaletteEntryKind.controlCenterSection,
-          title: '播放来源设置（导入规则/仓库）',
-          subtitle: '导入兼容规则或 HTTPS 仓库',
-          keywords: <String>[
-            '播放来源',
-            '规则',
-            '仓库',
-            'HTTPS',
-            'Kazumi',
-            'stream',
-            'rules',
-          ],
-        ),
-      ];
-
-  void _handleStreamPaletteEntry(CommandPaletteEntry entry) {
-    if (entry.id == 'stream:discovery') {
-      _openDiscoveryTab();
-    } else if (entry.id == 'stream:rules') {
-      _openOnlineSourcesSegment();
-    }
-  }
-
-  Future<SqliteLibraryRepository?> _resolveStreamRepository() async {
-    final library = widget.controller.library;
-    if (library == null) return null;
-    return library.resolveRepository();
-  }
+  late final _resolveStreamRepository = workspaceRepositoryResolver(() => widget.controller);
 
   StreamLocalBinding get _streamLocalBinding =>
       StreamLocalBinding(workspaceLibrary: widget.controller.workspaceLibrary);
@@ -1373,67 +1290,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
-  Future<VelaProfileBackupService?> _profileService() async {
-    final library = widget.controller.library;
-    if (library == null) return widget.profileBackupService;
-    await library.ready();
-    return library.backup;
-  }
-
-  Future<VelaProfileTransferResult?> _exportProfile() async {
-    final service = await _profileService();
-    if (!mounted || (service == null && widget.controller.library != null)) return null;
-    return exportShellProfile(
-      profileBackupService: service,
-      picker: widget.profileExportPicker,
-      confirmLanEndpoints: (inspection) async {
-        if (!mounted) return false;
-        final names = inspection.lanEndpointNames.join('、');
-        final warning = inspection.warningMessage ??
-            '备份包含家庭内网/局域网远端片源地址，请仅在可信设备间分享。';
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('导出配置备份'),
-            content: Text(
-              names.isEmpty ? warning : '$warning\n包含：$names\n是否继续导出？',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('继续导出'),
-              ),
-            ],
-          ),
-        );
-        return confirmed == true;
-      },
-    );
-  }
-
-  Future<VelaProfileTransferResult?> _importProfile() async {
-    final service = await _profileService();
-    if (!mounted || (service == null && widget.controller.library != null)) return null;
-    return importShellProfile(
-      profileBackupService: service,
-      picker: widget.profileImportPicker,
-      onReload: () async {
-        // Hot refresh every persisted layer without restarting the app.
-        await _appearance.reload();
-        await _shortcuts.reload();
-        await widget.controller.reloadAfterProfileImport();
-        final pipeline = widget.controller.danmakuPipeline;
-        final library = widget.controller.library;
-        if (pipeline is VelaDanmakuPipeline && library != null) {
-          pipeline.applySourceStates(library.bindings.danmakuSourceStates);
-        }
-      },
-    );
-  }
+  late final _profileActions = ProfileTransferActions(
+    controller: () => widget.controller,
+    isMounted: () => mounted,
+    readContext: () => context,
+    backupService: () => widget.profileBackupService,
+    exportPicker: () => widget.profileExportPicker,
+    importPicker: () => widget.profileImportPicker,
+    reloadAppearance: () => _appearance.reload(),
+    reloadShortcuts: () => _shortcuts.reload(),
+  );
 
   void _syncFrameTicker() {
     final ctrl = widget.controller;
@@ -2011,8 +1877,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                         onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
                         onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
                         onSetProxyOverride: ctrl.setEnhancementProxyOverride,
-                        onExportProfile: _exportProfile,
-                        onImportProfile: _importProfile,
+                        onExportProfile: _profileActions.exportProfile,
+                        onImportProfile: _profileActions.importProfile,
                         availableChainOptions: ctrl.availableChainOptionsNotifier,
                         slotBindings: ctrl.slotBindingsNotifier,
                         onBindSlot: ctrl.setSlotBinding,
@@ -2065,7 +1931,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                         )
                       : const SizedBox.shrink(),
                 ),
-                _episodeFeedback(ctrl),
+                buildEpisodeFeedback(
+                  ctrl,
+                  shellContext: () => context,
+                  isCurrentController: () => mounted && widget.controller == ctrl,
+                ),
                 if (_commandPaletteOpen)
                   Positioned.fill(
                     child: CommandPaletteOverlay(
@@ -2073,7 +1943,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         ctrl,
                         seriesItems: _workspaceCoordinator.paletteSeries,
                         sourceItems: _workspaceCoordinator.paletteSources,
-                        extraEntries: _streamPaletteEntries,
+                        extraEntries: streamPaletteEntries,
                       ),
                       onSelected: (entry) => handleShellCommandPaletteSelected(
                         controller: ctrl,
@@ -2089,7 +1959,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                             endpointId,
                           ),
                         ),
-                        onUnhandledEntry: _handleStreamPaletteEntry,
+                        onUnhandledEntry: (entry) => handleStreamPaletteEntry(
+                          entry,
+                          openDiscoveryTab: _openDiscoveryTab,
+                          openOnlineSourcesSegment: _openOnlineSourcesSegment,
+                        ),
                       ),
                       onClose: _closeCommandPalette,
                     ),
@@ -2194,182 +2068,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
   }
 
-  Future<void> _chooseEpisodeSource(
-    VelaPlayerController ctrl,
-    StreamPlayIntent intent,
-    StreamPlayChapter chapter,
-  ) async {
-    final binding = ctrl.streamPlaybackSession.streamSessionBinding;
-    final attempt = binding.attempt;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => WorkSourceProbeSheet(
-        workTitle: chapter.seriesTitle,
-        target: chapter.query,
-        rules: intent.rules,
-        keywords: chapter.query.aliases,
-        probePool: const StreamSourceProbePool(),
-        onPlayItem: (choice) async {
-          bool current() =>
-              mounted &&
-              widget.controller == ctrl &&
-              binding.attempt == attempt &&
-              identical(binding.lastIntent, intent);
-          if (!current()) return;
-          final q = chapter.query;
-          bool? useSeason;
-          if (q.seasonEpisodeNumber != null && q.seasonEpisodeNumber != q.episodeNumber) {
-            useSeason = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => SimpleDialog(
-                title: const Text('确认此来源的集号'),
-                children: [
-                  for (final relative in [false, true])
-                    SimpleDialogOption(
-                      onPressed: () => Navigator.pop(ctx, relative),
-                      child: Text(
-                        '第${relative ? q.seasonEpisodeNumber : q.episodeNumber}集（${relative ? "本季" : "连续"}编号）',
-                      ),
-                    ),
-                ],
-              ),
-            );
-            if (useSeason == null || !current()) return;
-          }
-          await binding.navigate(
-            StreamPlayIntent(
-              useSeasonNumbering: useSeason,
-              workId: intent.workId,
-              chapters: intent.chapters,
-              selectedEpisode: intent.selectedEpisode,
-              rules: intent.rules,
-              sourceMode: intent.sourceMode,
-              manualRuleId: choice.ruleId,
-              manualWorkKeyword: choice.keyword,
-              manualWorkIndex: choice.workIndex,
-              ruleNetworkRevision: choice.ruleNetworkRevision,
-              readEnabledRules: binding.readEnabledRules ?? intent.readEnabledRules,
-              manualWorkItem: choice.item,
-              recentResumeGuard: intent.recentResumeGuard,
-              onVerifiedPlayback: intent.onVerifiedPlayback,
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _episodeFeedback(VelaPlayerController ctrl) {
-    final session = ctrl.streamPlaybackSession;
-    final binding = session.streamSessionBinding;
-    return ListenableBuilder(
-      listenable: Listenable.merge([session.streamPlayPhase, binding.navigationResult, binding.challenge]),
-      builder: (context, _) {
-        final phase = session.streamPlayPhase.value;
-        final result = binding.navigationResult.value;
-        final intent = binding.lastIntent;
-        final failed =
-            result?.outcome == StreamSessionOutcome.failed || result?.outcome == StreamSessionOutcome.selectionRequired;
-        final detached =
-            binding.confirmedIntent != null &&
-            (!ctrl.mediaVisible || ctrl.playbackState.status == PlaybackStatus.error);
-        final ended =
-            detached && intent?.automatic == true && (failed || result?.outcome == StreamSessionOutcome.cancelled);
-        if (intent == null || (!failed && !ended && (phase == null || (!ctrl.mediaVisible && !detached)))) {
-          return const SizedBox.shrink();
-        }
-        final chapter = intent.chapters.where((c) => c.episode == intent.selectedEpisode).firstOrNull;
-        if (chapter == null) return const SizedBox.shrink();
-        final tokens = VelaAppearanceScope.of(context);
-        final label =
-            phase?.label ??
-            result?.message ??
-            (result?.outcome == StreamSessionOutcome.cancelled ? '已取消切集' : '切集失败，请重试或换源');
-        final feedback = Align(
-          alignment: const Alignment(0, -0.65),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Material(
-              key: const ValueKey('stream-episode-feedback'),
-              color: tokens.insetSurfaceColor.withValues(alpha: .97),
-              borderRadius: BorderRadius.circular(24),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    if (phase != null)
-                      const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(
-                        '${chapter.displayTitle} · $label',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                    ),
-                    if (binding.challenge.value != null)
-                      TextButton(onPressed: binding.openWebViewChallengeWindow, child: const Text('打开验证')),
-                    if (phase != null) TextButton(onPressed: ctrl.cancelPendingStreamPlay, child: const Text('取消')),
-                    if (failed || ended) ...[
-                      TextButton(onPressed: () => binding.navigate(intent), child: const Text('重试')),
-                      if (intent.sourceMode != StreamSourceMode.localOnly && intent.rules.isNotEmpty)
-                        TextButton(
-                          onPressed: () => _chooseEpisodeSource(ctrl, intent, chapter),
-                          child: Text(result?.outcome == StreamSessionOutcome.selectionRequired ? '确认季集 / 换源' : '换源'),
-                        ),
-                      IconButton(
-                        tooltip: '关闭提示',
-                        onPressed: binding.dismissNavigationResult,
-                        icon: const Icon(Icons.close, size: 16),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-        if (!ended) return feedback;
-        // The backend stopped. Resolve fresh leases from the last confirmed catalogue.
-        final previous = binding.confirmedIntent!;
-        final finished = previous.chapters.firstWhere((c) => c.episode == previous.selectedEpisode);
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            PlaybackEndOverlay(
-              currentTitle: finished.displayTitle,
-              onReplay: () => binding.openLogicalEpisode(finished.episode, automatic: false),
-              onHome: () {
-                binding.dismissNavigationResult();
-                if (ctrl.mediaVisible) unawaited(ctrl.closeCurrentMedia());
-              },
-              onOpenQueue: () => showDialog<void>(
-                context: context,
-                builder: (ctx) => SimpleDialog(
-                  title: const Text('选集'),
-                  children: [
-                    for (final row in previous.chapters)
-                      SimpleDialogOption(
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          unawaited(binding.openLogicalEpisode(row.episode, automatic: false));
-                        },
-                        child: Text(row.displayTitle),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            feedback,
-          ],
-        );
-      },
-    );
-  }
-
   Widget _buildPlaybackStage(VelaPlayerController ctrl) {
     final state = ctrl.playbackState;
         final autoAdvance = _advancingKey != null;
@@ -2456,11 +2154,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                                 ? 12.0
                                 : 28.0,
                             maxVisibleLanes:
-                                ctrl.danmakuPipeline is VelaDanmakuPipeline
-                                ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
-                                    .filterConfig
-                                    .maxVisibleLanes
-                                : 12,
+                                ctrl.danmakuSessionCoordinator.sourceSettings.maxVisibleLanes,
                             inlineInteractionEnabled:
                                 ctrl
                                     .danmakuSessionCoordinator

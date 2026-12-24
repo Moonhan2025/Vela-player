@@ -214,6 +214,16 @@ final class SourceSettings {
     }
   }
 
+  int get maxVisibleLanes {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.filterConfig.maxVisibleLanes : 12;
+  }
+
+  void restoreSourceStates(List<DanmakuSourceStateEntry> states) {
+    final pipeline = _session.pipeline;
+    if (pipeline is VelaDanmakuPipeline) pipeline.applySourceStates(states);
+  }
+
   DanmuApiSidecarClient? get _client {
     final client = sidecarLifecycle;
     return client is DanmuApiSidecarClient ? client : null;
@@ -226,8 +236,46 @@ final class SourceSettings {
   Future<DanmuProxyApplyResult>? applyOutboundProxy(DanmakuOutboundProxyConfig config) =>
       _client?.applyOutboundProxy(config);
 
+  Future<void> applyValidatedProxy(
+    DanmakuOutboundProxyConfig config, {
+    required Future<void> Function(DanmakuOutboundProxyConfig) persist,
+  }) async {
+    final validation = config.validate();
+    if (!validation.isValid) {
+      throw ArgumentError(validation.errorCode ?? 'invalid_proxy');
+    }
+    final pending = applyOutboundProxy(config);
+    if (pending != null) {
+      final result = await pending;
+      const rejectedCodes = <String>{
+        'empty_proxy_url',
+        'invalid_characters',
+        'query_or_fragment_forbidden',
+        'invalid_proxy_url',
+        'unsupported_scheme',
+        'path_forbidden',
+        'userinfo_forbidden',
+        'proxy_credentials_forbidden',
+        'embedded_credentials_forbidden',
+        'invalid_port',
+        'missing_port',
+        'disposed',
+      };
+      if (!result.applied &&
+          result.warningCode != null &&
+          rejectedCodes.contains(result.warningCode)) {
+        throw StateError(result.warningCode!);
+      }
+    }
+    await persist(config);
+  }
+
   Future<void> setManagedSourceEnabled(String sourceKey, bool enabled) async {
     await toggleSourceEnabled(sourceKey, enabled);
+    await syncManagedSource(sourceKey, enabled);
+  }
+
+  Future<void> syncManagedSource(String sourceKey, bool enabled) async {
     final client = _client;
     if (client != null && !sourceKey.startsWith('endpoint:')) {
       await client.setManagedSourceEnabled(sourceKey, enabled);

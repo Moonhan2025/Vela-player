@@ -506,3 +506,20 @@ test('W5B keeps config platform adapters out of UI imports', t => {
     rejects(run(),'domainBoundaries','Platform adapter');
   }
 });
+
+test('W6A allows exact shell host import transfer only after UI import is removed', t => {
+  const {dart,run} = fixture(t);
+  dart('playback/thumbnail_preview_service.dart');
+  dart('playback/win32_ime_guard.dart');
+  dart('ui/vela_shell_page.dart');
+  dart('app/playback_orchestrator/index.dart',
+    "import '../../playback/thumbnail_preview_service.dart' show ThumbnailPreviewService, DefaultThumbnailPreviewService;\n" +
+    "import '../../playback/win32_ime_guard.dart' show PlatformImeGuard, Win32ImeGuard, NoopImeGuard;");
+  passes(run());
+  dart('ui/vela_shell_page.dart',"import '../playback/win32_ime_guard.dart';");
+  rejects(run(),'domainBoundaries','New direct dependency');
+  dart('ui/vela_shell_page.dart');
+  dart('app/playback_orchestrator/index.dart',
+    "import '../../playback/win32_ime_guard.dart' show PlatformImeGuard, Win32ImeGuard, NoopImeGuard, Extra;");
+  rejects(run(),'domainBoundaries','New direct dependency');
+});
