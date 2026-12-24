@@ -5,6 +5,10 @@ const waves = ['W1','W2','W3','W4A','W4B','W5A','W5B','W6-a','W6-b','W6-c','W7']
 const waveIndex = w => waves.indexOf(w === 'W6' ? 'W6-c' : w);
 const streamIndex = 'app/stream_play/index.dart';
 const validation = 'storage/stream_repository/validation.dart';
+const danmakuIndex = 'app/danmaku_session/index.dart';
+const profileBackup = 'config/vela_profile_backup_service.dart';
+const deferredDanmaku = new Set(['danmaku/danmu_api_sidecar_client.dart',
+  'danmaku/vela_danmaku_pipeline.dart', 'danmaku/danmaku_layout_engine.dart']);
 const coverTransport = new Set(['StreamRequestCancellation', 'Cancelled', 'redirectStatuses']);
 const highRisk = new Set(['storage/sqlite_library_repository.dart', 'media/webview_media_sniffer.dart',
   'danmaku/danmu_api_sidecar_client.dart']);
@@ -15,6 +19,8 @@ const denied = new Set(('openStreamPlayRequest resolveStream StreamResolveReques
   'LeaseOwnership StreamSessionBinding StreamTransport StreamSessionCookieJar StreamRuleRoute ' +
   'MethodChannelWebViewSniffer StreamRuleResolver DanmakuSessionCoordinator DanmakuSessionFacade ' +
   'VelaDanmakuPipeline DanmuApiSidecarClient DanmuMatchService DanmuMatchRun DiskDanmakuBindingStore ' +
+  'advanceSessionGeneration advanceBindingRevision advanceSourceRevision advanceArchiveEpoch ' +
+  'DanmakuLayoutEngine DanmakuLayoutItem ' +
   'SqliteLibraryRepository').split(' '));
 const edgeKey = ({from, to, directive, uri}) => JSON.stringify([from, to, directive, uri]);
 
@@ -64,7 +70,7 @@ export function checkSources(files, budget, summary, fail, warnings) {
       const limits = budget.uiCapabilities[from] ?? {};
       // A narrowed import names the type once without adding a runtime use.
       const uses = {};
-      const body = info.words.replace(/\bimport show MethodChannelWebViewSniffer ;/g, '');
+      const body = info.words.replace(/\bimport show (?:MethodChannelWebViewSniffer|DanmuApiSidecarClient|VelaDanmakuPipeline) ;/g, '');
       for (const [name] of body.matchAll(/\b(?:MethodChannelWebViewSniffer|StreamSessionCookieJar|StreamRuleRoute \. restricted|openStreamPlayRequest|StreamPlayLeaseFactory|SqliteLibraryRepository|DanmuApiSidecarClient|VelaDanmakuPipeline|streamSessionBinding|HttpClient)\b/g)) {
         uses[name] = (uses[name] ?? 0) + 1;
         if (uses[name] > (limits[name] ?? 0) || (reached('W6-c') && from !== 'ui/playback_osd_overlay.dart'))
@@ -109,19 +115,22 @@ export function checkSources(files, budget, summary, fail, warnings) {
         if (!old && !allowedImports[source]?.includes(target)) reject('Forbidden DAG direction');
         if (directive === 'export' && old && !knownExport(budget,edge)) reject('Changed historical export');
         if (entry) {
-          // Keep the single reverse storage edge restricted to its previous validator.
+          // Keep each reverse storage edge restricted to its original consumer and type.
           const safety = old?.disposition === 'legacy' && from === validation && to === streamIndex &&
             directive === 'import' && show.length === 1 && show[0] === 'StreamRuleSafety';
-          if ((!entry.allowedConsumers.includes(source) && !safety) || (source === ui && !uiAllowedBarrels.includes(to)))
+          const schema = old?.disposition === 'legacy' && from === profileBackup && to === danmakuIndex &&
+            directive === 'import' && show.length === 1 && show[0] === 'DiskDanmakuBindingStore';
+          if ((!entry.allowedConsumers.includes(source) && !safety && !schema) || (source === ui && !uiAllowedBarrels.includes(to)))
             reject('Forbidden barrel consumer');
           if (source === catalog && target === stream &&
               (!show.length || show.some(s => !catalogTransport.has(s) &&
                 !(from === 'media/stream_cover_cache.dart' && coverTransport.has(s)))))
             reject('Catalog transport only');
         } else if (!old || (enforced.has(target) && old.disposition === 'migrate')) {
-          const deferred = source === ui && target === stream && directive === 'import' &&
+          const deferred = source === ui && directive === 'import' &&
             old?.removeBy === 'W6' && show.length && JSON.stringify(old.show) === JSON.stringify(show) &&
-            (to === 'media/remote/auth/stream_transport.dart' || to === 'media/webview_media_sniffer.dart');
+            ((target === stream && (to === 'media/remote/auth/stream_transport.dart' || to === 'media/webview_media_sniffer.dart')) ||
+              (target === 'danmaku_engine' && deferredDanmaku.has(to)));
           if (!deferred) reject(enforced.has(target) ? 'Barrel required' : 'New direct dependency');
         }
       }
@@ -260,6 +269,11 @@ export function compareBudget(previous, current, fail) {
           current.barrels[streamIndex]?.barrelEnforced && edge.from === validation && edge.to === streamIndex &&
           edge.uri === '../../' + streamIndex && edge.directive === 'import' && edge.disposition === 'legacy') {
         id = edgeKey({...edge, to:'media/stream_rules/safety.dart', uri:'../../media/stream_rules/safety.dart'});
+      }
+      if (key === 'legacyEdges' && current.wave === 'W4B' && !previous.barrels[danmakuIndex]?.barrelEnforced &&
+          current.barrels[danmakuIndex]?.barrelEnforced && edge.from === profileBackup && edge.to === danmakuIndex &&
+          edge.uri === '../' + danmakuIndex && edge.directive === 'import' && edge.disposition === 'legacy') {
+        id = edgeKey({...edge, to:'danmaku/danmaku_binding_store.dart', uri:'../danmaku/danmaku_binding_store.dart'});
       }
       if (splitting && !prior.has(id) && edge.directive === 'import' && edge.uri.startsWith('../')) {
         const owner = edge.to === 'media/stream_episode_match.dart' ? 'discovery_feeds' :

@@ -98,6 +98,7 @@ test('physical and aggregate ratchets, dictionaries, real part directives and Ru
 
 test('DAG, conditional package URI, orphan, ambiguity and exact single-use history', t => {
   const {budget,dart,run} = fixture(t);
+  budget.wave = 'W3'; // Exercise the W4A migration on both sides of its deadline.
   const from = 'danmaku/load.dart', to = 'ui/panel.dart', uri = '../ui/panel.dart';
   budget.legacyEdges.push({from,to,directive:'import',uri,disposition:'migrate',removeBy:'W4A'});
   dart(to);
@@ -241,6 +242,70 @@ test('only a named, single-use W6 stream import survives until the UI deadline',
     dart(from,replacement);
     rejects(run(),'domainBoundaries','Barrel required');
   }
+});
+
+test('W4B permits only the exact outstanding W6 danmaku imports and counts real UI uses', t => {
+  const {budget,dart,run} = fixture(t);
+  const from = 'ui/danmaku_canvas_overlay.dart', to = 'danmaku/vela_danmaku_pipeline.dart';
+  const uri = '../'+to, name = 'VelaDanmakuPipeline';
+  const edge = {from,to,directive:'import',uri,disposition:'migrate',removeBy:'W6',show:[name]};
+  budget.uiLeakAllowlist.push(edge);
+  budget.uiCapabilities[from] = {[name]:1};
+  const scoped = "import '"+uri+"' show "+name+";\n";
+  dart(to);
+  dart(from,scoped+name+'? pipeline;');
+  passes(run());
+  rejects(run({wave:'W6-c'}),'domainBoundaries','Expired');
+  dart(from,scoped+name+'? pipeline; '+name+'? extra;');
+  rejects(run(),'domainBoundaries','UI capability');
+  for (const bad of [scoped+scoped, "import '"+uri+"';", scoped.replace(name,name+', DanmakuVersionFence')]) {
+    dart(from,bad);
+    rejects(run(),'domainBoundaries','Barrel required');
+  }
+  dart(from,scoped);
+  budget.uiLeakAllowlist = [];
+  rejects(run(),'domainBoundaries','Barrel required');
+});
+
+test('danmaku search denies engine and revision writers even in a changed manifest', t => {
+  const {budget,dart,run} = fixture(t);
+  const search = 'app/danmaku_session/search_index.dart';
+  const names = ('DanmakuSessionCoordinator DanmakuSessionFacade VelaDanmakuPipeline DanmuApiSidecarClient ' +
+    'DanmuMatchService DanmuMatchRun DiskDanmakuBindingStore advanceSessionGeneration ' +
+    'advanceBindingRevision advanceSourceRevision advanceArchiveEpoch DanmakuLayoutEngine DanmakuLayoutItem').split(' ');
+  budget.barrels[search].exports['app/danmaku_session/internal.dart'] = names;
+  dart('app/danmaku_session/internal.dart');
+  dart(search,names.map(s => "export 'internal.dart' show "+s+";").join('\n'));
+  const bad = run().violations.filter(v => v.file === src+search && v.snippet === 'Unauthorized barrel export');
+  assert.deepEqual(bad.map(v => v.line),names.map((_,i) => i+1));
+});
+
+test('only profile backup may move the binding schema dependency to the business barrel once', t => {
+  const {budget,dart,run} = fixture(t);
+  const from = 'config/vela_profile_backup_service.dart', to = 'app/danmaku_session/index.dart';
+  const before = 'danmaku/danmaku_binding_store.dart';
+  const edge = {from,to,directive:'import',uri:'../'+to,disposition:'legacy'};
+  const prior = structuredClone(budget);
+  prior.wave = 'W4A';
+  prior.barrels[to].barrelEnforced = false;
+  prior.legacyEdges = [{...edge,to:before,uri:'../'+before}];
+  budget.legacyEdges = [edge];
+  const errors = [];
+  compareBudget(prior,budget,(...args)=>errors.push(args));
+  assert.deepEqual(errors,[]);
+  compareBudget(prior,{...budget,legacyEdges:[edge,edge]},(...args)=>errors.push(args));
+  assert.equal(errors.length,1);
+  const good = "import '../"+to+"' show DiskDanmakuBindingStore;";
+  dart(from,good);
+  passes(run());
+  for (const bad of [good+good, good.replace(' show DiskDanmakuBindingStore',''),
+    good.replace(';',', VelaDanmakuPipeline;')]) {
+    dart(from,bad);
+    rejects(run(),'domainBoundaries','Forbidden barrel consumer');
+  }
+  dart(from,good);
+  dart('config/new.dart',good);
+  rejects(run(),'domainBoundaries','Forbidden DAG direction');
 });
 
 test('storage validator and artwork transport can migrate without broader stream access', t => {

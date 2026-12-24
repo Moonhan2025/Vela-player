@@ -11,7 +11,7 @@ import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
-import 'danmaku_session_coordinator.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 import 'playback_queue_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
 

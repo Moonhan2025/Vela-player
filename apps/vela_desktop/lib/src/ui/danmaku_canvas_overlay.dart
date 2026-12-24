@@ -10,9 +10,9 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, HardwareKeyboard;
 import 'package:vela_core/vela_core.dart';
 
-import '../danmaku/danmaku_layout_engine.dart';
-import '../danmaku/danmaku_style.dart';
-import '../danmaku/vela_danmaku_pipeline.dart';
+import '../danmaku/danmaku_layout_engine.dart' show DanmakuLayoutEngine, DanmakuLayoutItem;
+import '../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle, DanmakuHdrColorAdapter, defaultDanmakuHdrAdaptiveEnabled, defaultDanmakuInlineInteractionEnabled;
+import '../danmaku/vela_danmaku_pipeline.dart' show VelaDanmakuPipeline;
 import '../startup/startup_timing.dart';
 import 'appearance_tokens_ext.dart';
 import 'danmaku_inline_action_bar.dart';

@@ -8,7 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../config/vela_data_dir.dart';
 import '../../config/vela_runtime_config.dart';
-import '../../danmaku/danmaku_block_rule_store.dart';
+import '../danmaku_session/index.dart' show DanmakuBlockRuleStore, DanmakuSessionCoordinator;
 import '../../media/bangumi/index.dart';
 import '../stream_play/index.dart';
 import '../../playback/libmpv_plan_b_player_backend.dart';
@@ -26,7 +26,6 @@ import 'history_titles.dart';
 import '../app_settings_store.dart';
 import '../audio_coordinator.dart';
 import '../chapter_coordinator.dart';
-import '../danmaku_session_coordinator.dart';
 import '../desktop_library.dart';
 import '../display_info_coordinator.dart';
 import '../enhancement_coordinator.dart';

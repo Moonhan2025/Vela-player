@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:vela_core/vela_core.dart';
 
-import 'danmaku_session_coordinator.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 import 'enhancement_coordinator.dart';
 import 'track_presentation_coordinator.dart';
 import 'workspace_library_coordinator.dart';

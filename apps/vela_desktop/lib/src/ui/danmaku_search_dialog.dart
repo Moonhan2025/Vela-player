@@ -5,8 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
-import '../danmaku/danmu_search_terms.dart';
-import '../danmaku/danmu_api_sidecar_client.dart';
+import '../app/danmaku_session/search_index.dart' show DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuDirectUrlFetchResult, DanmuManualQuery, DanmuSearchTerms;
 import 'appearance_tokens_ext.dart';
 import 'control_center/control_center_widgets.dart';
 import 'danmaku_source_status_widgets.dart';

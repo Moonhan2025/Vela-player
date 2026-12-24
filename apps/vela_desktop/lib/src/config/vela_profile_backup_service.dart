@@ -8,7 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
-import '../danmaku/danmaku_binding_store.dart';
+import '../app/danmaku_session/index.dart' show DiskDanmakuBindingStore;
 import '../media/local_file_media_source_provider.dart';
 import '../startup/local_startup_service.dart';
 import '../startup/single_instance_ipc.dart';

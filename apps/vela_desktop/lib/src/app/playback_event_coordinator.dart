@@ -6,14 +6,13 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_runtime_config.dart';
-import '../danmaku/vela_danmaku_pipeline.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator, VelaDanmakuPipeline;
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../startup/startup_env_probe.dart';
 import '../startup/session_events.dart';
 import 'app_version.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
-import 'danmaku_session_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
 

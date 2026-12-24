@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
-import 'danmaku_session_coordinator.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 import 'display_info_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 

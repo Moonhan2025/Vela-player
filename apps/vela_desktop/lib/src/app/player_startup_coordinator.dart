@@ -14,7 +14,7 @@ import '../startup/startup_timing.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
-import 'danmaku_session_coordinator.dart';
+import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 
 import 'playback_event_coordinator.dart';
 import 'playback_stage_coordinator.dart';

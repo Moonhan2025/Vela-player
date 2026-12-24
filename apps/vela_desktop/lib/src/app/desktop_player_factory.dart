@@ -4,10 +4,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
-import '../danmaku/danmu_api_sidecar_client.dart';
-import '../danmaku/danmaku_binding_store.dart';
-import '../danmaku/danmaku_block_rule_store.dart';
-import '../danmaku/vela_danmaku_pipeline.dart';
+import 'danmaku_session/index.dart'
+    show DanmakuBlockRuleStore, DanmuApiSidecarClient, DiskDanmakuBindingStore, VelaDanmakuPipeline;
 import '../media/bangumi/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
