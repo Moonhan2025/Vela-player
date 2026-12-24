@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
+import '../media/bangumi/index.dart' as catalog show normalizeLocator, seriesKeyFor;
 import '../ui/vela_toast.dart';
 import 'stream_discovery/session_models.dart';
 
@@ -215,7 +216,7 @@ class DisplayInfoCoordinator {
   }
 
   static String normalizeLocator(String rawPath) =>
-      rawPath.trim().replaceAll('\\', '/').toLowerCase();
+      catalog.normalizeLocator(rawPath);
 
   /// Opaque same-folder cache key (normalized parent directory, lowercased).
   /// Local paths only; never transmitted over the network.
@@ -226,15 +227,7 @@ class DisplayInfoCoordinator {
     MediaItem item,
     MediaEpisodeIdentity? identity, {
     String? fallbackTitle,
-  }) {
-    final canonical = identity?.series.canonicalId.trim() ?? '';
-    if (canonical.isNotEmpty) return canonical.toLowerCase();
-    final title = (fallbackTitle ?? '').trim().toLowerCase();
-    if (title.isNotEmpty) return title;
-    final folder = seriesFolderKeyFor(item.locator);
-    if (folder != null && folder.isNotEmpty) return folder;
-    return item.id.trim().toLowerCase();
-  }
+  }) => catalog.seriesKeyFor(item, identity, fallbackTitle: fallbackTitle);
 
   void _putDisplayInfo(MediaDisplayInfo info) {
     if (_disposed) return;

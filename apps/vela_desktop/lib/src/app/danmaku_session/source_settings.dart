@@ -1,0 +1,236 @@
+import 'dart:async';
+
+import 'package:vela_core/vela_core.dart';
+
+import '../../danmaku/danmu_api_sidecar_client.dart';
+import '../../danmaku/danmaku_binding_store.dart';
+import '../../danmaku/vela_danmaku_pipeline.dart';
+
+import 'binding_evidence.dart';
+import 'danmaku_preferences.dart';
+import 'session_lifecycle.dart';
+
+/// Source status, feedback and user settings. Keep sidecar resets and proxy changes
+/// separate from automatic fetches and the playback generation.
+final class SourceSettings {
+  SourceSettings(this._session, this._preferences);
+
+  final SessionLifecycle _session;
+  final DanmakuPreferences _preferences;
+
+  SidecarLifecycle? get sidecarLifecycle {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarLifecycle : null;
+  }
+
+  /// Last danmu_api sidecar launch/probe error, empty when healthy.
+  String get danmakuSidecarError {
+    final reason = sidecarLifecycle?.lastError ?? '';
+    return reason.isEmpty ? '' : '弹幕服务启动失败，请稍后重试';
+  }
+
+  void reportRateLimit() {
+    _session.publishToast('弹幕请求过于频繁', subtitle: '请稍后重试，无需更换片名', kind: VelaToastKind.warning);
+  }
+
+  void reportManualFetchFailure() {
+    if (!reportStartupFailure()) {
+      _session.publishToast('暂时无法获取已绑定的弹幕', subtitle: '已保留手动绑定，请稍后重新获取', kind: VelaToastKind.warning);
+    }
+  }
+
+  void notifyStartupFailure() {
+    _session.publishToast('弹幕服务启动失败', subtitle: '弹幕服务未就绪，请稍后重试', kind: VelaToastKind.warning);
+  }
+
+  bool reportStartupFailure() {
+    final client = sidecarLifecycle;
+    if (client is! DanmuApiSidecarClient || client.lastFailureKind == SidecarFailureKind.none) {
+      return false;
+    }
+    notifyStartupFailure();
+    return true;
+  }
+
+  Map<String, DanmakuAlignmentResult> get danmakuAlignmentResults {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.alignmentResults : const {};
+  }
+
+  Duration? get firstTimelinePublishedDuration {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.firstTimelinePublishedDuration : null;
+  }
+
+  int get firstScreenRemoteRequestCount {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.firstScreenRemoteRequestCount : 0;
+  }
+
+  int get opportunisticRefreshCount {
+    final pipeline = _session.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.opportunisticRefreshCount : 0;
+  }
+
+  Future<OfflineDanmakuArchiveStats> getOfflineArchiveStats() async {
+    final pipeline = _session.pipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      return pipeline.getOfflineArchiveStats();
+    }
+    return OfflineDanmakuArchiveStats(
+      uniqueBodyCount: 0,
+      indexEntryCount: 0,
+      uniquePhysicalBytes: 0,
+      totalCommentCount: 0,
+      maxBytes: _preferences.offlineArchiveMaxBytes,
+    );
+  }
+
+  Future<void> clearOfflineArchive({bool protectActive = false}) async {
+    final pipeline = _session.pipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      await pipeline.clearOfflineArchive(protectActive: protectActive);
+    }
+    if (!_session.disposed) {
+      _session.settingsChanged();
+      _session.onChanged();
+    }
+  }
+
+  /// Adds a keyword block rule from inline selection and returns its created
+  /// `ruleId` for targeted undo.
+  Future<String?> blockDanmakuKeyword(String rawText, {String note = ''}) async {
+    if (_session.disposed) return null;
+    final outcome = await _session.blockRules.addRuleWithId(
+      pattern: stripDanmakuMergeSuffix(rawText),
+      kind: DanmakuBlockRuleKind.keyword,
+      note: note,
+    );
+    if (!outcome.result.isValid || outcome.ruleId == null) {
+      if (outcome.result.errorMessage != null) {
+        _session.publishToast(outcome.result.errorMessage!, kind: VelaToastKind.warning);
+      }
+      return null;
+    }
+    final ruleId = outcome.ruleId!;
+    _publishRuleUndoToast('已屏蔽关键词', subtitle: stripDanmakuMergeSuffix(rawText), ruleId: ruleId);
+    return ruleId;
+  }
+
+  /// Adds a similar-text block rule (`DanmakuBlockRuleKind.similar`) from
+  /// inline selection and returns its created `ruleId` for targeted undo.
+  Future<String?> blockDanmakuSimilar(
+    String rawText, {
+    double similarityThreshold = DanmakuBlockRule.defaultSimilarityThreshold,
+    String note = '',
+  }) async {
+    if (_session.disposed) return null;
+    final outcome = await _session.blockRules.addRuleWithId(
+      pattern: stripDanmakuMergeSuffix(rawText),
+      kind: DanmakuBlockRuleKind.similar,
+      similarityThreshold: similarityThreshold,
+      note: note,
+    );
+    if (!outcome.result.isValid || outcome.ruleId == null) {
+      if (outcome.result.errorMessage != null) {
+        _session.publishToast(outcome.result.errorMessage!, kind: VelaToastKind.warning);
+      }
+      return null;
+    }
+    final ruleId = outcome.ruleId!;
+    _publishRuleUndoToast('已屏蔽相似弹幕', subtitle: stripDanmakuMergeSuffix(rawText), ruleId: ruleId);
+    return ruleId;
+  }
+
+  /// Removes ONLY [ruleId], preserving any rules added between blocking and undo.
+  Future<void> undoBlockRule(String ruleId) async {
+    if (_session.disposed || ruleId.trim().isEmpty) return;
+    await _session.blockRules.removeRule(ruleId);
+  }
+
+  void _publishRuleUndoToast(String title, {String? subtitle, required String ruleId}) {
+    final actionToast = _session.publishActionToast;
+    if (actionToast != null) {
+      actionToast(
+        title,
+        subtitle: subtitle,
+        kind: VelaToastKind.info,
+        actionLabel: '撤销',
+        onAction: () => unawaited(undoBlockRule(ruleId)),
+      );
+      return;
+    }
+    _session.publishToast(title, subtitle: subtitle, kind: VelaToastKind.info);
+  }
+
+  Future<void> sendDanmaku({
+    required String text,
+    DanmakuMode mode = DanmakuMode.scrollRtl,
+    int colorArgb = 0xFFFFFFFF,
+    double fontSize = 25.0,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final generation = _session.generation;
+    final key = bindingKeyFor(_session.item, _session.identity);
+    final pipeline = _session.pipeline;
+    if (pipeline is VelaDanmakuPipeline && !pipeline.ownsPersonalKey(key)) {
+      _session.publishToast('弹幕尚未加载完成，请稍后重试', kind: VelaToastKind.warning);
+      return;
+    }
+    final episodeKey = key.episodeKey;
+    final res = await _session.pipeline.sendComment(
+      DanmakuSendRequest(
+        episodeKey: episodeKey,
+        timestamp: _session.readPosition(),
+        text: trimmed,
+        mode: mode,
+        colorArgb: colorArgb,
+        fontSize: fontSize,
+      ),
+    );
+    if (!_session.isCurrent(generation)) return;
+    _session.publishToast(
+      res.persistedLocally ? '已保存到本地' : '弹幕保存失败，请重试',
+      subtitle: trimmed,
+      kind: res.persistedLocally ? VelaToastKind.success : VelaToastKind.warning,
+    );
+  }
+
+  Future<void> toggleSourceEnabled(String sourceId, bool enabled) async {
+    await _session.pipeline.setSourceEnabled(sourceId, enabled);
+    if (sourceId == VelaDanmakuPipeline.supplementalSourceId) {
+      final pipeline = _session.pipeline;
+      if (!_session.disposed && pipeline is VelaDanmakuPipeline) {
+        _session.replaceSources(pipeline.currentSources);
+        _session.settingsChanged();
+        _session.onChanged();
+      }
+      return;
+    }
+    final store = _session.bindings;
+    if (store is DiskDanmakuBindingStore) {
+      await store.setDanmakuSourceEnabled(sourceId, enabled);
+    }
+  }
+
+  DanmuApiSidecarClient? get _client {
+    final client = sidecarLifecycle;
+    return client is DanmuApiSidecarClient ? client : null;
+  }
+
+  Future<List<DanmakuSourceStatusSnapshot>>? fetchSourceHealthSnapshots() => _client?.fetchSourceHealthSnapshots();
+
+  Future<DanmuBreakerResetReport>? resetBreakersAndReadBack() => _client?.resetBreakersAndReadBack();
+
+  Future<DanmuProxyApplyResult>? applyOutboundProxy(DanmakuOutboundProxyConfig config) =>
+      _client?.applyOutboundProxy(config);
+
+  Future<void> setManagedSourceEnabled(String sourceKey, bool enabled) async {
+    await toggleSourceEnabled(sourceKey, enabled);
+    final client = _client;
+    if (client != null && !sourceKey.startsWith('endpoint:')) {
+      await client.setManagedSourceEnabled(sourceKey, enabled);
+    }
+  }
+}

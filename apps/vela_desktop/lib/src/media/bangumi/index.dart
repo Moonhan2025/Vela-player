@@ -41,6 +41,7 @@ export 'discovery_store.dart'
         BangumiDiscoveryStore,
         StreamSeasonRelations,
         loadStreamSeasonRelations;
+export 'series_identity.dart' show normalizeLocator, seriesKeyFor;
 export 'subject_details.dart'
     show
         BangumiSubjectRating,

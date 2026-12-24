@@ -34,9 +34,16 @@
       "domain": "danmaku_engine",
       "kind": "logic",
       "baselineLines": 3847,
-      "maxLines": 3847,
-      "mode": "target",
+      "maxLines": 500,
+      "mode": "split",
       "deadline": "W4A"
+    },
+    "app/display_info_coordinator.dart": {
+      "domain": "playback_orchestrator",
+      "kind": "logic",
+      "baselineLines": 600,
+      "maxLines": 593,
+      "mode": "split"
     },
     "app/enhancement_coordinator.dart": {
       "domain": "core_playback_host",
@@ -682,6 +689,13 @@
       "mode": "target",
       "deadline": "W5A"
     },
+    "ui/vela_toast.dart": {
+      "domain": "workspace_ui",
+      "kind": "ui",
+      "baselineLines": 296,
+      "maxLines": 292,
+      "mode": "split"
+    },
     "ui/vela_shell_page.dart": {
       "domain": "workspace_ui",
       "kind": "ui",
@@ -1220,6 +1234,7 @@
         "media/stream_cover_cache.dart": ["StreamCoverCache", "streamDiscoveryCoverUrl"],
         "media/bangumi/catalog_models.dart": ["EpisodeStillTargets", "BangumiSubjectLookup", "BangumiFetchStatus", "BangumiFetchIssue", "BangumiEpisodeEntry", "BangumiEpisodeCatalog", "BangumiSubjectPage", "BangumiCalendarDay", "BangumiCalendarResult", "BangumiConnectivityResult", "BangumiSearchMetadata"],
         "media/bangumi/discovery_store.dart": ["BangumiDiscoverySnapshot", "BangumiDiscoveryRefresh", "BangumiDiscoveryScope", "BangumiDiscoveryStore", "StreamSeasonRelations", "loadStreamSeasonRelations"],
+        "media/bangumi/series_identity.dart": ["normalizeLocator", "seriesKeyFor"],
         "media/bangumi/subject_details.dart": ["BangumiSubjectRating", "BangumiSubjectTag", "BangumiSubjectCollectionStats", "BangumiSubjectDetail", "mergeSearchResults"]
       }
     },
@@ -1300,7 +1315,13 @@
       "allowedConsumers": [
         "playback_orchestrator"
       ],
-      "exports": {}
+      "exports": {
+        "app/danmaku_session_coordinator.dart": ["DanmakuSessionFacade", "DanmakuSessionCoordinator", "DanmakuRefreshResult"],
+        "danmaku/vela_danmaku_pipeline.dart": ["DanmakuVersionFence", "OfflineArchiveRestoreStatus", "OfflineArchiveRestoreDecision", "ExternalDanmakuSourceFetcher", "VelaDanmakuPipeline"],
+        "danmaku/danmu_api_sidecar_client.dart": ["DanmuApiSidecarClient"],
+        "danmaku/danmaku_binding_store.dart": ["DiskDanmakuBindingStore"],
+        "danmaku/danmaku_block_rule_store.dart": ["DanmakuBlockRuleStore"]
+      }
     },
     "app/danmaku_session/search_index.dart": {
       "domain": "danmaku_engine",
@@ -1310,7 +1331,14 @@
         "playback_orchestrator",
         "workspace_ui"
       ],
-      "exports": {}
+      "exports": {
+        "danmaku/danmu_request_policy.dart": ["DanmuManualQuery"],
+        "danmaku/danmu_api_models.dart": ["DanmuAnimeSearchResult", "DanmuEpisodeInfo", "DanmuDirectUrlFetchResult"],
+        "danmaku/danmu_search_terms.dart": ["DanmuSearchTerms"],
+        "app/danmaku_session/manual_danmaku_actions.dart": ["DanmakuRefreshResult"],
+        "app/danmaku_session/session_lifecycle.dart": ["VelaToastKind"],
+        "danmaku/danmaku_style.dart": ["DanmakuStrokeStyle", "defaultDanmakuInlineInteractionEnabled", "defaultDanmakuHdrAdaptiveEnabled", "DanmakuHdrColorAdapter"]
+      }
     },
     "app/playback_orchestrator/index.dart": {
       "domain": "playback_orchestrator",
@@ -2034,8 +2062,6 @@
     {"from":"app/audio_coordinator.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/chapter_coordinator.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/danmaku_session_coordinator.dart","to":"startup/startup_timing.dart","directive":"import","uri":"../startup/startup_timing.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
-    {"from":"app/danmaku_session_coordinator.dart","to":"ui/vela_toast.dart","directive":"import","uri":"../ui/vela_toast.dart","reason":"reverse","disposition":"migrate","removeBy":"W4A"},
-    {"from":"app/danmaku_session_coordinator.dart","to":"app/display_info_coordinator.dart","directive":"import","uri":"display_info_coordinator.dart","reason":"reverse","disposition":"migrate","removeBy":"W4A"},
     {"from":"app/desktop_library.dart","to":"config/vela_data_dir.dart","directive":"import","uri":"../config/vela_data_dir.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/desktop_library.dart","to":"config/vela_profile_backup_service.dart","directive":"import","uri":"../config/vela_profile_backup_service.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},
     {"from":"app/desktop_library.dart","to":"config/versioned_file_store.dart","directive":"import","uri":"../config/versioned_file_store.dart","reason":"direct","disposition":"migrate","removeBy":"W5B"},

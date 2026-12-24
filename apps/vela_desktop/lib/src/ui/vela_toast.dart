@@ -3,15 +3,11 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../app/danmaku_session/search_index.dart' as feedback show VelaToastKind;
 import 'appearance_tokens_ext.dart';
 
-/// Semantic status tone driving the left vertical accent bar of [VelaLeftSlideToast].
-enum VelaToastKind {
-  success,
-  info,
-  warning,
-  error,
-}
+/// Preserve the widget API and the exact enum used by notification callbacks.
+typedef VelaToastKind = feedback.VelaToastKind;
 
 /// Immutable toast notification payload emitted by [VelaPlayerController].
 @immutable
