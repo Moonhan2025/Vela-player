@@ -46,17 +46,26 @@ final class StreamCoverCache {
     return uri.replace(path: uri.path.replaceFirst('/original/', '/w500/'));
   }
 
-  static Uri _rewriteCover(Uri original) {
-    final policy = NetworkAccelerationPolicy(
+  static Uri? _rewriteCover(Uri original) {
+    final rewritten = NetworkAccelerationPolicy(
       VelaNetworkSettingsStore.instance.value,
-    );
-    return Uri.parse(policy.cover(original.toString())!);
+    ).cover(original.toString());
+    return rewritten == null ? null : Uri.tryParse(rewritten);
+  }
+
+  static String? _lastCoverDiagnostic;
+  static String get coverDiagnostics => _lastCoverDiagnostic ?? 'idle';
+  static bool _isImageContentType(String? value) =>
+      value != null && value.trim().toLowerCase().startsWith('image/');
+  static void _recordFailure(Uri? uri, int status, String reason) {
+    final host = (uri?.host ?? '').isEmpty ? 'unknown' : uri!.host;
+    _lastCoverDiagnostic = '$host status=$status reason=$reason';
   }
 
   static StreamCoverCache instance = StreamCoverCache();
 
   final VelaDataDir? dataDir;
-  final Uri Function(Uri)? urlRewriter;
+  final Uri? Function(Uri)? urlRewriter;
   final Future<http.Client> Function()? clientFactory;
   final ProxyAwareHttpClientProvider? _proxyProvider;
   final int maxConcurrentDownloads;
@@ -338,12 +347,20 @@ final class StreamCoverCache {
         network.revision == revision && network.canRequestBangumi &&
         network.value.allowsBangumiUri(target);
     final original = Uri.parse(url);
-    if (!VelaNetworkSettingsStore.instance.value.allowsBangumiUri(original)) throw const Cancelled();
     _policy.validateUri(original, headers);
-    var uri = urlRewriter?.call(original) ?? original;
+    final rewritten = urlRewriter != null ? urlRewriter!(original) : original;
+    if (rewritten == null ||
+        !VelaNetworkSettingsStore.instance.value.allowsBangumiUri(rewritten)) {
+      _recordFailure(original, 0, 'blocked');
+      throw const Cancelled();
+    }
+    var uri = rewritten;
     for (var hop = 0; hop <= 2; hop++) {
       final settings = VelaNetworkSettingsStore.instance.value;
-      if (!settings.allowsBangumiUri(uri)) throw const Cancelled();
+      if (!settings.allowsBangumiUri(uri)) {
+        _recordFailure(uri, 0, 'blocked');
+        throw const Cancelled();
+      }
       _policy.validateUri(uri, headers);
       if (abort.isCompleted) throw const Cancelled();
       final target = await _hops.resolveHopTarget(uri, context);
@@ -365,7 +382,18 @@ final class StreamCoverCache {
           range: null,
           allowShorterRange: false,
         );
-        if (!result.redirect) return result.bodyBytes ?? Uint8List(0);
+        if (!result.redirect) {
+          final isImage = _isImageContentType(result.headers?['content-type']);
+          if (result.statusCode < 200 || result.statusCode >= 300 || !isImage) {
+            _recordFailure(
+              uri,
+              result.statusCode,
+              isImage ? 'http-${result.statusCode}' : 'non-image',
+            );
+            return Uint8List(0);
+          }
+          return result.bodyBytes ?? Uint8List(0);
+        }
         location = result.location;
       } else {
         // Injected clients exercise cache cancellation and retry behavior.
@@ -378,7 +406,7 @@ final class StreamCoverCache {
               ..headers.addAll(headers);
         final response = await client.send(request);
         if (!redirectStatuses.contains(response.statusCode)) {
-          return _readCover(response);
+          return _readCover(response, uri);
         }
         await response.stream.listen(null).cancel();
         location = response.headers['location'];
@@ -389,11 +417,17 @@ final class StreamCoverCache {
     throw const FormatException();
   }
 
-  Future<Uint8List> _readCover(http.StreamedResponse response) async {
+  Future<Uint8List> _readCover(http.StreamedResponse response, Uri uri) async {
     if (response.statusCode < 200 ||
         response.statusCode >= 300 ||
         (response.contentLength ?? 0) > _maxBytes) {
       await response.stream.listen(null).cancel();
+      _recordFailure(uri, response.statusCode, 'http-${response.statusCode}');
+      return Uint8List(0);
+    }
+    if (!_isImageContentType(response.headers['content-type'])) {
+      await response.stream.listen(null).cancel();
+      _recordFailure(uri, response.statusCode, 'non-image');
       return Uint8List(0);
     }
     final builder = BytesBuilder(copy: false);
@@ -431,6 +465,9 @@ final class StreamCoverCache {
       await temp.rename(file.path);
       temp = null;
       return file;
+    } on TimeoutException {
+      _recordFailure(Uri.tryParse(url), 0, 'timeout');
+      return null;
     } catch (_) {
       return null;
     } finally {

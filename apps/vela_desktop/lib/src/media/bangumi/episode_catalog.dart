@@ -7,15 +7,49 @@ import 'proxy_transport.dart';
 import 'request_transport.dart';
 import 'subject_details.dart';
 
-enum _EpisodeApi { v0, next, legacy, mirror }
+enum _EpisodeApi { next, v0, legacy, mirror }
 
-/// Tracks cancellation across all pages and concurrent API attempts.
+/// Tracks cancellation across all pages and fallback API attempts.
 final class BangumiEpisodeRequests {
   BangumiEpisodeRequests(this._requests, this._details);
+
+  static const Duration nextCooldownDuration = Duration(seconds: 60);
 
   final BangumiRequests _requests;
   final BangumiSubjectDetails _details;
   final _episodeCancels = <void Function()>{};
+  DateTime? _nextUnhealthyUntil;
+  int _nextHealthRevision = -1;
+
+  bool _isNextHealthy(int revision) {
+    if (_nextHealthRevision != revision) {
+      _nextHealthRevision = revision;
+      _nextUnhealthyUntil = null;
+      return true;
+    }
+    final until = _nextUnhealthyUntil;
+    if (until == null) return true;
+    if (!_requests.clock().isBefore(until)) {
+      _nextUnhealthyUntil = null;
+      return true;
+    }
+    return false;
+  }
+
+  void _recordNextHealth(int revision, BangumiEpisodeCatalog result) {
+    _nextHealthRevision = revision;
+    if (result.isComplete && result.episodes.isNotEmpty) {
+      _nextUnhealthyUntil = null;
+      return;
+    }
+    final status = result.httpStatus ?? 0;
+    if (status >= 500 ||
+        result.issue == BangumiFetchIssue.timeout ||
+        result.issue == BangumiFetchIssue.offline ||
+        result.issue == BangumiFetchIssue.invalidPayload) {
+      _nextUnhealthyUntil = _requests.clock().add(nextCooldownDuration);
+    }
+  }
 
   void cancelAll() {
     for (final cancel in _episodeCancels) {
@@ -45,17 +79,21 @@ final class BangumiEpisodeRequests {
     }
     final revision = settings.bangumiScopeRevision;
     final root = _requests.baseUrl;
-    final hedge = _requests.officialDefault;
+    final official = _requests.officialDefault;
+    final route = official
+        ? [
+            if (_isNextHealthy(revision)) _EpisodeApi.next,
+            _EpisodeApi.v0,
+            _EpisodeApi.legacy,
+          ]
+        : const [_EpisodeApi.v0];
     final done = Completer<BangumiEpisodeCatalog>();
     final stop = Completer<void>();
     final attempts = <_EpisodeApi, BangumiEpisodeCatalog>{};
     final started = <_EpisodeApi>{};
-    BangumiEpisodeCatalog? denied;
     var observedTotal = trustedTotal;
-    Timer? timer;
     void finish(BangumiEpisodeCatalog result) {
       if (done.isCompleted) return;
-      timer?.cancel();
       stop.complete();
       done.complete(result);
     }
@@ -68,14 +106,61 @@ final class BangumiEpisodeRequests {
         issue: BangumiFetchIssue.cancelled,
       ),
     );
-    late final void Function() armHedge;
-    Future<void> start(_EpisodeApi api) async {
-      if (done.isCompleted || denied != null || !started.add(api)) return;
-      BangumiEpisodeCatalog result;
-      try {
-        result = await _episodePages(
+    Future<void> runRoute() async {
+      for (final api in route) {
+        if (done.isCompleted || !started.add(api)) return;
+        BangumiEpisodeCatalog result;
+        try {
+          result = await _episodePages(
+            subjectId,
+            api,
+            root,
+            pageSize: pageSize,
+            maxPages: maxPages,
+            knownCount: knownCount,
+            abortTrigger: stop.future,
+            mainOnly: mainOnly,
+            observedTotal: () => observedTotal,
+            observe: (count) {
+              if (count > observedTotal) observedTotal = count;
+            },
+          );
+        } catch (_) {
+          result = BangumiEpisodeCatalog(
+            subjectId: subjectId,
+            episodes: const [],
+            status: BangumiFetchStatus.failed,
+            issue: BangumiFetchIssue.invalidPayload,
+          );
+        }
+        if (done.isCompleted) return;
+        if (settings.bangumiScopeRevision != revision || watcher.cancelled) return cancel();
+        if (api == _EpisodeApi.next) _recordNextHealth(revision, result);
+        attempts[api] = result;
+        final status = result.httpStatus ?? 0;
+        if (!official || (result.isComplete && result.episodes.isNotEmpty)) {
+          finish(result);
+          return;
+        }
+        if (const [400, 401, 403, 429].contains(status)) {
+          finish(result);
+          return;
+        }
+      }
+      final results = route.map((a) => attempts[a]).nonNulls.toList();
+      if (official &&
+          !started.contains(_EpisodeApi.mirror) &&
+          bangumiBackup(settings) != null &&
+          results.any(
+            (r) =>
+                r.issue == BangumiFetchIssue.timeout ||
+                r.issue == BangumiFetchIssue.offline ||
+                (r.httpStatus ?? 0) >= 500,
+          )) {
+        started.add(_EpisodeApi.mirror);
+        final mirrorResult = await _episodePages(
           subjectId,
-          api,
+          _EpisodeApi.mirror,
           root,
           pageSize: pageSize,
           maxPages: maxPages,
@@ -86,53 +171,15 @@ final class BangumiEpisodeRequests {
           observe: (count) {
             if (count > observedTotal) observedTotal = count;
           },
-          onSend: api == _EpisodeApi.v0 && hedge ? armHedge : null,
         );
-      } catch (_) {
-        result = BangumiEpisodeCatalog(
-          subjectId: subjectId,
-          episodes: const [],
-          status: BangumiFetchStatus.failed,
-          issue: BangumiFetchIssue.invalidPayload,
-        );
-      }
-      if (done.isCompleted) return;
-      if (settings.bangumiScopeRevision != revision || watcher.cancelled) return cancel();
-      attempts[api] = result;
-      final status = result.httpStatus ?? 0;
-      if (!hedge || result.isComplete && result.episodes.isNotEmpty) {
-        finish(result);
-        return;
-      }
-      if (const [400, 401, 403, 429].contains(status)) denied ??= result;
-      if (denied != null) {
-        timer?.cancel();
-        if (attempts.length == started.length) finish(denied!);
-        return;
-      }
-      if (api == _EpisodeApi.v0) {
-        timer?.cancel();
-        if (status >= 500 ||
-            result.issue == BangumiFetchIssue.timeout ||
-            result.issue == BangumiFetchIssue.offline) {
-          unawaited(start(_EpisodeApi.next));
+        if (done.isCompleted) return;
+        if (settings.bangumiScopeRevision != revision || watcher.cancelled) return cancel();
+        attempts[_EpisodeApi.mirror] = mirrorResult;
+        if (mirrorResult.isComplete && mirrorResult.episodes.isNotEmpty) {
+          finish(mirrorResult);
+          return;
         }
-      } else if (api == _EpisodeApi.next) {
-        unawaited(start(_EpisodeApi.legacy));
-      }
-      if (attempts.length != started.length) return;
-      final results = _EpisodeApi.values.map((a) => attempts[a]).nonNulls;
-      if (!started.contains(_EpisodeApi.mirror) &&
-          attempts.containsKey(_EpisodeApi.legacy) &&
-          bangumiBackup(settings) != null &&
-          results.any(
-            (r) =>
-                r.issue == BangumiFetchIssue.timeout ||
-                r.issue == BangumiFetchIssue.offline ||
-                (r.httpStatus ?? 0) >= 500,
-          )) {
-        unawaited(start(_EpisodeApi.mirror));
-        return;
+        results.add(mirrorResult);
       }
       finish(
         results.where((r) => r.isPartial).firstOrNull ??
@@ -151,17 +198,11 @@ final class BangumiEpisodeRequests {
     settings.bangumiChanges.addListener(cancel);
     abortTrigger?.then((_) => cancel());
     try {
-      armHedge = () {
-        if (!done.isCompleted) {
-          timer ??= Timer(const Duration(milliseconds: 4500), () => start(_EpisodeApi.next));
-        }
-      };
-      unawaited(start(_EpisodeApi.v0));
+      unawaited(runRoute());
       return await done.future;
     } finally {
       _episodeCancels.remove(cancel);
       settings.bangumiChanges.removeListener(cancel);
-      timer?.cancel();
     }
   }
 
@@ -242,6 +283,10 @@ final class BangumiEpisodeRequests {
       final body = response.body;
       if (body is! Map<Object?, Object?>) {
         return failed(BangumiFetchIssue.invalidPayload, expectedTotal: expectedTotal);
+      }
+      final envStatus = jsonErrorEnvelopeStatus(body);
+      if (envStatus != null) {
+        return failed(BangumiFetchIssue.httpError, httpStatus: envStatus, expectedTotal: expectedTotal);
       }
       final legacy = api == _EpisodeApi.legacy;
       final data = body[legacy ? 'eps' : 'data'];

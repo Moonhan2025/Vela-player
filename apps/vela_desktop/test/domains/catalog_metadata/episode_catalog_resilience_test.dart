@@ -25,7 +25,6 @@ void main() {
         client: HttpBangumiSearchClient(
           client: MockClient((r) async {
             log.add(r.url);
-            if (log.length == 1) return http.Response('', 502);
             final offset = int.parse(r.url.queryParameters['offset']!);
             return _json({
               'total': 4,
@@ -48,19 +47,17 @@ void main() {
         ),
       );
       final result = await store.refreshEpisodeCatalog(12, pageSize: 2);
-      expect(log.skip(1).map((u) => u.host), ['next.bgm.tv', 'next.bgm.tv']);
-      expect(log.skip(1).map((u) => u.queryParameters['offset']), ['0', '2']);
+      expect(log.map((u) => u.host), ['next.bgm.tv', 'next.bgm.tv']);
+      expect(log.map((u) => u.queryParameters['offset']), ['0', '2']);
       expect(result.value?.episodes.map((e) => e.rawSort), [0, 1, 1.5, 1.5]);
       expect(store.readEpisodeCatalog(12)?.value.episodes.last.title, '译名3');
     });
 
-    testWidgets('B6-R02 P1 wins only at 4500ms and ignores late primary', (tester) async {
-      final slow = Completer<http.Response>();
+    test('B6-R02 P1 is primary without 4500ms wait', () async {
       final uris = <Uri>[];
       final client = HttpBangumiSearchClient(
         client: MockClient((r) async {
           uris.add(r.url);
-          if (uris.length == 1) return slow.future;
           return _json({
             'total': 1,
             'data': [
@@ -69,22 +66,10 @@ void main() {
           });
         }),
       );
-      BangumiEpisodeCatalog? value;
-      unawaited(
-        client.fetchEpisodeCatalog(12).then((v) {
-          value = v;
-        }),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 4499));
-      expect(uris, hasLength(1));
-      await tester.pump(const Duration(milliseconds: 1));
-      final winner = value;
-      slow.complete(_json({'total': 0, 'data': <Object>[]}));
-      await tester.pump();
-      expect(uris.last.toString(), 'https://next.bgm.tv/p1/subjects/12/episodes?limit=100&offset=0');
-      expect(winner?.episodes.single.title, '译名');
-      expect(winner?.episodes.single.rawSort, 13);
+      final winner = await client.fetchEpisodeCatalog(12);
+      expect(uris.single.toString(), 'https://next.bgm.tv/p1/subjects/12/episodes?limit=100&offset=0');
+      expect(winner.episodes.single.title, '译名');
+      expect(winner.episodes.single.rawSort, 13);
     });
     for (final code in [400, 401, 403, 429, 503]) {
       test('B6-R04 HTTP $code fallback policy', () async {
@@ -97,7 +82,7 @@ void main() {
               return _json({
                 'total': 1,
                 'data': [
-                  {..._ep(2), 'subjectID': 13},
+                  {..._ep(2), 'subject_id': 13},
                 ],
               });
             }
@@ -109,7 +94,9 @@ void main() {
         );
         final result = await client.fetchEpisodeCatalog(12);
         expect(uris, hasLength(code == 503 ? 3 : 1));
+        expect(uris.first.host, 'next.bgm.tv');
         if (code == 503) {
+          expect(uris[1].path, '/v0/episodes');
           expect(uris.last.path, '/subject/12/ep');
           expect(result.episodes.single.type, 1);
         } else {
@@ -134,8 +121,7 @@ void main() {
       final client = HttpBangumiSearchClient(
         client: MockClient((r) async {
           paths.add(r.url);
-          if (paths.length == 1) return http.Response('', 503);
-          if (paths.length == 2) {
+          if (paths.length == 1) {
             return _json({
               'total': 2,
               'data': [
@@ -143,7 +129,7 @@ void main() {
               ],
             });
           }
-          if (paths.length == 3) {
+          if (paths.length == 2) {
             return _json({
               'total': 2,
               'data': [
@@ -151,6 +137,7 @@ void main() {
               ],
             });
           }
+          if (paths.length == 3) return http.Response('', 503);
           return _json({
             'id': 12,
             'eps': [_ep(55)],
@@ -158,7 +145,8 @@ void main() {
         }),
       );
       final result = await client.fetchEpisodeCatalog(12, pageSize: 1, knownCount: 3);
-      expect(paths[2].queryParameters['offset'], '1');
+      expect(paths[1].queryParameters['offset'], '1');
+      expect(paths[2].path, '/v0/episodes');
       expect(result.isPartial, isTrue);
       expect(result.episodes.single.externalId, 55);
     });
@@ -174,7 +162,7 @@ void main() {
             await gate.future;
             return _json({
               'total': 1,
-              'data': [_ep(99)],
+              'data': [{..._ep(99), 'subjectID': 12}],
             });
           }),
         ),
@@ -315,12 +303,16 @@ void main() {
         clock: () => now,
         diskCache: BangumiDiscoveryCache(directory: dir, clock: () => now),
         client: HttpBangumiSearchClient(
-          client: MockClient(
-            (r) async => _json({
+          client: MockClient((r) async {
+            final idMatch = RegExp(r'/subjects/(\d+)/episodes').firstMatch(r.url.path);
+            final subjectId = idMatch != null
+                ? int.parse(idMatch.group(1)!)
+                : int.parse(r.url.queryParameters['subject_id']!);
+            return _json({
               'total': 1,
-              'data': [_ep(++calls)],
-            }),
-          ),
+              'data': [{..._ep(++calls), 'subjectID': subjectId}],
+            });
+          }),
         ),
       );
       for (var id = 1; id <= 257; id++) {

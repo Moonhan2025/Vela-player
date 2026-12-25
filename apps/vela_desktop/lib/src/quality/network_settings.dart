@@ -86,10 +86,87 @@ final class VelaNetworkSettings {
   final bool bangumiAutoFallback;
   final String bangumiFallbackBaseUrl;
 
+  static bool _hasTraversalOrEncodedSep(String raw) =>
+      RegExp(r'%(?:2f|5c|25|2e)', caseSensitive: false).hasMatch(raw) ||
+      RegExp(r'(?:^|[/\\])\.\.(?:[/\\]|$)').hasMatch(raw);
+
+  static String _validatedImageRoot(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || _hasTraversalOrEncodedSep(trimmed)) return '';
+    final normalized = validateBangumiBaseUrl(trimmed).normalizedUrl ?? '';
+    if (normalized.isEmpty || _hasTraversalOrEncodedSep(normalized)) return '';
+    return normalized;
+  }
+
+  /// Validated image mirror base URL derived from [bangumiImageFollowApi] or
+  /// [bangumiImageMirrorBaseUrl]; empty string when none is configured/valid.
+  String get effectiveBangumiImageBaseUrl {
+    if (bangumiImageFollowApi) {
+      final apiRoot = usesCustomBangumiBaseUrl
+          ? effectiveBangumiBaseUrl
+          : bangumiFallbackBaseUrl;
+      final api = Uri.tryParse(
+        validateBangumiBaseUrl(apiRoot).normalizedUrl ?? '',
+      );
+      if (api == null ||
+          api.host.isEmpty ||
+          api.host.contains(':') ||
+          InternetAddress.tryParse(api.host) != null) {
+        return '';
+      }
+      final derived = Uri(
+        scheme: 'https',
+        host: 'lain.${api.host}',
+        port: api.port,
+      ).toString();
+      return _validatedImageRoot(derived);
+    }
+    return _validatedImageRoot(bangumiImageMirrorBaseUrl);
+  }
+
+  /// Rewrites official `lain.bgm.tv` cover URLs through
+  /// [effectiveBangumiImageBaseUrl] while keeping custom API isolation strict.
+  String? rewriteBangumiCoverUrl(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority || uri.userInfo.isNotEmpty) {
+      return usesCustomBangumiBaseUrl ? null : raw;
+    }
+    final isLain = (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.toLowerCase() == 'lain.bgm.tv' &&
+        (!uri.hasPort || uri.port == (uri.scheme == 'https' ? 443 : 80));
+    if (isLain) {
+      if (_hasTraversalOrEncodedSep(trimmed) ||
+          _hasTraversalOrEncodedSep(uri.path)) {
+        return usesCustomBangumiBaseUrl ? null : raw;
+      }
+      final base = effectiveBangumiImageBaseUrl;
+      if (base.isEmpty) {
+        return usesCustomBangumiBaseUrl ? null : raw;
+      }
+      final rewritten =
+          '$base${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}${uri.hasFragment ? '#${uri.fragment}' : ''}';
+      final target = Uri.tryParse(rewritten);
+      if (target == null ||
+          (usesCustomBangumiBaseUrl && !allowsBangumiUri(target))) {
+        return null;
+      }
+      return rewritten;
+    }
+    if (usesCustomBangumiBaseUrl) {
+      return allowsBangumiUri(uri) ? raw : null;
+    }
+    return raw;
+  }
+
   /// Invalid custom settings stay isolated until explicitly repaired.
   bool allowsBangumiUri(Uri uri) {
     if (!usesCustomBangumiBaseUrl) return true;
-    return withinBangumiRoot(Uri.parse(effectiveBangumiBaseUrl), uri);
+    final apiRoot = Uri.tryParse(effectiveBangumiBaseUrl);
+    if (apiRoot != null && withinBangumiRoot(apiRoot, uri)) return true;
+    final imageRoot = effectiveBangumiImageBaseUrl;
+    return imageRoot.isNotEmpty && withinBangumiRoot(Uri.parse(imageRoot), uri);
   }
 
   static bool withinBangumiRoot(Uri root, Uri uri) {
@@ -414,8 +491,10 @@ final class VelaNetworkSettingsStore {
       value.effectiveBangumiBaseUrl != 'about:invalid';
 
   String? allowedCover(String? raw) {
-    final uri = Uri.tryParse(raw?.trim() ?? '');
-    if (!canRequestBangumi || uri == null || !uri.hasAuthority || !value.allowsBangumiUri(uri)) return null;
+    if (!canRequestBangumi) return null;
+    final rewritten = value.rewriteBangumiCoverUrl(raw);
+    final uri = Uri.tryParse(rewritten?.trim() ?? '');
+    if (uri == null || !uri.hasAuthority || !value.allowsBangumiUri(uri)) return null;
     return uri.toString();
   }
 

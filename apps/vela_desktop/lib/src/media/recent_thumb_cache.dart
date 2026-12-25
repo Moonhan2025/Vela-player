@@ -238,13 +238,14 @@ class RecentThumbCache {
   Future<File?> _downloadCover(String key, String coverUrl, {bool alternate = false}) async {
     final network = VelaNetworkSettingsStore.instance;
     if (network.loading) await network.ensureLoaded();
-    if (network.allowedCover(coverUrl) == null) return null;
+    final allowed = network.allowedCover(coverUrl);
+    if (allowed == null) return null;
     final revision = network.revision;
     final generation = BangumiPosterCatalog.generation;
     bool cancelled() => !identical(network, VelaNetworkSettingsStore.instance) || network.revision != revision || _closed || (alternate && (!alternatePostersEnabled ||
         generation != BangumiPosterCatalog.generation));
     if (cancelled()) return null;
-    final url = MediaDisplayInfo.normalizeCoverUrl(coverUrl);
+    final url = MediaDisplayInfo.normalizeCoverUrl(allowed);
     final file = _fileFor(key, bangumi: true);
     if (url == null || file == null) return null;
     final path = _officialPoster.firstMatch(url)?.group(1);
@@ -314,7 +315,7 @@ class RecentThumbCache {
             final bytes = response.bytes;
             if (bytes == null || bytes.isEmpty) {
               final status = response.status;
-              record(i, 'http-$status', shared: status == 429 || (i == 0 && status >= 500));
+              record(i, response.nonImage ? 'non-image' : 'http-$status', shared: status == 429 || (i == 0 && status >= 500));
               if (status == 429) break;
               continue;
             }
@@ -359,22 +360,23 @@ class RecentThumbCache {
     return cover;
   }
 
-  Future<({int status, Uint8List? bytes})> _readCover(
+  Future<({int status, Uint8List? bytes, bool nonImage})> _readCover(
     http.Client client, http.AbortableRequest request,
   ) async {
     final response = await client.send(request);
     final status = response.statusCode;
+    final isImage = (response.headers['content-type'] ?? '').trim().toLowerCase().startsWith('image/');
     const maxBytes = 16 * 1024 * 1024;
-    if (status != 200 || (response.contentLength ?? 0) > maxBytes) {
+    if (status != 200 || !isImage || (response.contentLength ?? 0) > maxBytes) {
       unawaited(response.stream.listen((_) {}).cancel());
-      return (status: status, bytes: null);
+      return (status: status, bytes: null, nonImage: status == 200 && !isImage);
     }
     final data = BytesBuilder(copy: false);
     await for (final chunk in response.stream) {
-      if (data.length + chunk.length > maxBytes) return (status: status, bytes: null);
+      if (data.length + chunk.length > maxBytes) return (status: status, bytes: null, nonImage: false);
       data.add(chunk);
     }
-    return (status: status, bytes: data.takeBytes());
+    return (status: status, bytes: data.takeBytes(), nonImage: false);
   }
 
   Future<File?> _store(

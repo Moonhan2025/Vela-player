@@ -103,8 +103,9 @@ void main() {
           unorderedEquals([
             'GET /calendar',
             'GET /v0/episodes',
+            'GET /p1/subjects/12/episodes',
             'POST /v0/search/subjects',
-            'GET /a.jpg',
+            'GET /covers/a.jpg',
           ]),
         );
         expect(result.ok, isFalse);
@@ -246,8 +247,10 @@ void main() {
       final probe = await client.testConnectivity();
       expect(probe.ok, isFalse);
       expect(probe.errorMessage, isNot(contains('sensitive')));
-      expect(hosts.last, 'api.bgm.tv');
-      expect(hosts.skip(2), ['api.bgm.tv', 'api.bgm.tv', 'api.bgm.tv']);
+      expect(
+        hosts.skip(2),
+        unorderedEquals(['api.bgm.tv', 'api.bgm.tv', 'api.bgm.tv', 'next.bgm.tv']),
+      );
     });
     for (final mode in [
       'timeout',
@@ -322,7 +325,11 @@ void main() {
           dataDir: VelaDataDir.resolve({'LOCALAPPDATA': dir.path}),
           clientFactory: () async => MockClient((r) async {
             calls.add(r.url.toString());
-            return http.Response('bytes', 200);
+            return http.Response(
+              'bytes',
+              200,
+              headers: const {'content-type': 'image/jpeg'},
+            );
           }),
         );
         addTearDown(cache.close);

@@ -399,25 +399,18 @@ void main() {
       expect(cancelled, greaterThan(0));
     });
     for (final code in [403, 429]) {
-      testWidgets('RT-09 keep V0 after Next $code', (tester) async {
+      test('RT-09 Next primary $code stops without cascading to V0', () async {
         final hits = <Uri>[];
         final c = HttpBangumiSearchClient(
           client: MockClient((r) async {
             hits.add(r.url);
-            if (r.url.host == 'next.bgm.tv') {
-              await Future<void>.delayed(const Duration(milliseconds: 100));
-              return http.Response('', code);
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 4700));
-            return page(12);
+            return http.Response('', code);
           }),
         );
-        final pending = c.fetchEpisodeCatalog(12);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 4500));
-        await tester.pump(const Duration(milliseconds: 200));
-        expect((await pending).isComplete, isTrue);
-        expect(hits, hasLength(2));
+        final result = await c.fetchEpisodeCatalog(12);
+        expect(result.isFailed, isTrue);
+        expect(result.httpStatus, code);
+        expect(hits.single.host, 'next.bgm.tv');
       });
     }
     for (final evidence in ['both', 'cache', 'V0', 'Next-invalid-row']) {
@@ -722,7 +715,7 @@ void main() {
       final sent = Completer<void>(), legacy = Completer<void>();
       final first = Completer<http.Response>(),
           second = Completer<http.Response>();
-      final rows = List.generate(100, (i) => ep(i + 1));
+      final rows = List.generate(100, (i) => {...ep(i + 1), 'subjectID': 12});
       final store = BangumiDiscoveryStore(
         client: HttpBangumiSearchClient(
           client: MockClient((r) async {
@@ -730,19 +723,19 @@ void main() {
               sent.complete();
               return first.future;
             }
+            if (r.url.host == 'next.bgm.tv' && r.url.queryParameters['offset'] == '100') {
+              return http.Response(
+                jsonEncode({
+                  'total': 200,
+                  'data': List.generate(100, (i) => {...ep(i + 101), 'subjectID': 12}),
+                }),
+                200,
+              );
+            }
             if (r.url.host == 'next.bgm.tv') return http.Response('{}', 200);
             if (r.url.path.endsWith('/ep')) {
               legacy.complete();
               return second.future;
-            }
-            if (r.url.queryParameters['offset'] == '100') {
-              return http.Response(
-                jsonEncode({
-                  'total': 200,
-                  'data': List.generate(100, (i) => ep(i + 101)),
-                }),
-                200,
-              );
             }
             return http.Response('', 503);
           }),
@@ -1081,7 +1074,15 @@ void main() {
             current.copyWith(streamRuleProxyMode: StreamRuleProxyMode.direct),
       );
       expect(store.scope, scope);
-      response.complete(page(1));
+      response.complete(
+        http.Response(
+          jsonEncode({
+            'total': 1,
+            'data': [{...ep(1), 'subjectID': 12}],
+          }),
+          200,
+        ),
+      );
       expect((await refresh).status, BangumiFetchStatus.complete);
       expect(store.readEpisodeCatalog(12)!.value.episodes.single.externalId, 1);
       await settings.setProxyMode(VelaProxyMode.direct);

@@ -19,6 +19,7 @@ final class BangumiRequests {
   String get baseUrl => _transport.baseUrl;
   bool get officialDefault => _transport.officialDefault;
   Duration get timeout => _transport.timeout;
+  DateTime Function() get clock => _transport.clock;
 
   // Share the production budget between search, subject and episode requests.
   static var _budget = BangumiBudget();
@@ -249,14 +250,25 @@ final class BangumiRequests {
                   ? null
                   : (key, value) {
                       if (key == 'images' && value is Map) {
+                        final settings = bangumiNetwork.value;
                         value.removeWhere((_, url) {
-                          final target = url is String ? Uri.tryParse(url) : null;
-                          return target == null || !_transport.allowsUri(target);
+                          if (url is! String) return true;
+                          if (!settings.usesCustomBangumiBaseUrl) {
+                            final target = Uri.tryParse(url);
+                            return target == null || !_transport.allowsUri(target);
+                          }
+                          final rewritten = settings.rewriteBangumiCoverUrl(url);
+                          final target = rewritten != null ? Uri.tryParse(rewritten) : null;
+                          return target == null || !settings.allowsBangumiUri(target);
                         });
                       }
                       return value;
                     },
             );
+            final errorStatus = jsonErrorEnvelopeStatus(decoded);
+            if (errorStatus != null) {
+              return (status: errorStatus, body: null);
+            }
             return (status: 200, body: decoded);
           })
           .timeout(timeout);

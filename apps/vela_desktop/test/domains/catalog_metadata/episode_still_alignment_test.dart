@@ -519,7 +519,11 @@ void main() {
         urlRewriter: (uri) => uri.replace(host: 'mirror.example.org'),
         clientFactory: () async => MockClient((request) async {
           requests.add(request.url);
-          return http.Response('not an image', 200);
+          return http.Response(
+            'not an image',
+            200,
+            headers: const {'content-type': 'image/jpeg'},
+          );
         }),
       );
       addTearDown(() {

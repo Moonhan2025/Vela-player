@@ -75,36 +75,7 @@ final class NetworkAccelerationPolicy {
     return failed(alternative) ? primary : alternative;
   }
 
-  String? cover(String? url) {
-    if (settings.usesCustomBangumiBaseUrl) {
-      final target = Uri.tryParse(url ?? '');
-      return target != null && settings.allowsBangumiUri(target) ? url : null;
-    }
-    if (url == null) return null;
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.originOrEmpty != 'https://lain.bgm.tv') return url;
-    var base = _root(settings.bangumiImageMirrorBaseUrl);
-    if (settings.bangumiImageFollowApi) {
-      final api = Uri.tryParse(
-        _root(
-          settings.usesCustomBangumiBaseUrl
-              ? settings.bangumiBaseUrl
-              : settings.bangumiFallbackBaseUrl,
-        ),
-      );
-      if (api == null || api.host.isEmpty || api.host.contains(':')) return url;
-      base = _root(
-        Uri(
-          scheme: 'https',
-          host: 'lain.${api.host}',
-          port: api.port,
-        ).toString(),
-      );
-    }
-    return base.isEmpty
-        ? url
-        : '$base${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}${uri.hasFragment ? '#${uri.fragment}' : ''}';
-  }
+  String? cover(String? url) => settings.rewriteBangumiCoverUrl(url);
 
   Uri repository(Uri uri) {
     final prefix = _root(settings.ruleRepositoryAcceleratorPrefix);

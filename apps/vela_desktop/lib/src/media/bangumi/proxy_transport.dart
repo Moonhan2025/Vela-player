@@ -255,6 +255,7 @@ final class BangumiProxyTransport {
   String get baseUrl => readBaseUrl();
   bool get officialDefault => isOfficial();
   Duration get timeout => requestTimeout();
+  DateTime Function() get clock => _clock;
   static const defaultRoot = VelaNetworkSettings.defaultBangumiBaseUrl;
 
   /// Descriptive User-Agent as required by the Bangumi API usage policy.
@@ -307,13 +308,38 @@ final class BangumiProxyTransport {
 
   Future<BangumiConnectivityResult> _probeConnectivity(Completer<void> stop, Duration? timeout) async {
     final watch = Stopwatch()..start();
-    final limit = timeout ?? this.timeout;
-    final details = List.filled(4, '', growable: true);
-    const labels = ['日历', '当季新番', '分集接口', '封面'];
+    final baseLimit = timeout ?? this.timeout;
+    final limit = timeout == null &&
+            !officialDefault &&
+            baseLimit >= const Duration(seconds: 3) &&
+            baseLimit < const Duration(seconds: 12)
+        ? const Duration(seconds: 12)
+        : baseLimit;
+    final labels = <String>[
+      '日历',
+      '当季新番',
+      '分集接口',
+      '封面',
+      if (officialDefault) '分集接口(next)',
+    ];
+    final details = List.filled(labels.length, '', growable: true);
     final failures = <String>[];
     Uri? cover;
     int? status;
-    Future<void> probe(String label, http.Request request, void Function(http.Response) check) async {
+    void checkEnvelope(Object? data) {
+      final code = jsonErrorEnvelopeStatus(data);
+      if (code != null) {
+        status ??= code;
+        throw HttpException('HTTP $code');
+      }
+    }
+
+    Future<void> probe(
+      String label,
+      http.Request request,
+      void Function(http.Response) check, {
+      bool allowImageMirror = false,
+    }) async {
       final slot = labels.indexOf(label);
       final timer = Stopwatch()..start();
       request.followRedirects = false;
@@ -321,7 +347,10 @@ final class BangumiProxyTransport {
       try {
         final response = await ensureClient()
             .then((client) {
-              if (stop.isCompleted || !allowsUri(request.url)) throw const FormatException();
+              final permitted = allowImageMirror
+                  ? bangumiNetwork.value.allowsBangumiUri(request.url)
+                  : allowsUri(request.url);
+              if (stop.isCompleted || !permitted) throw const FormatException();
               return client.send(
                 http.AbortableRequest(request.method, request.url, abortTrigger: stop.future)
                   ..followRedirects = false
@@ -338,16 +367,7 @@ final class BangumiProxyTransport {
         check(response);
         details[slot] = '$label ✓ 200 · ${timer.elapsedMilliseconds} ms';
       } catch (error) {
-        final reason = switch (error) {
-          TimeoutException() => 'Bangumi 服务响应超时',
-          TlsException() => 'TLS 握手失败',
-          SocketException(:final message) =>
-            message.toLowerCase().contains('lookup') ? 'DNS 解析失败' : 'TCP 连接失败',
-          HttpException(:final message) => message,
-          FormatException() => '数据解析失败或为空',
-          ProxyUnavailable() => '代理不可用',
-          _ => '网络连接失败',
-        };
+        final reason = classifyBangumiProbeError(error);
         failures.add('$label $reason');
         details[slot] = '$label ✗ $reason · ${timer.elapsedMilliseconds} ms';
       }
@@ -358,19 +378,19 @@ final class BangumiProxyTransport {
       if (parsed.isEmpty) throw const FormatException();
       for (final item in parsed) {
         final uri = Uri.tryParse(item.coverUrl ?? '');
-        if (uri != null &&
-            uri.userInfo.isEmpty &&
-            uri.port == 443 &&
-            uri.scheme == 'https' &&
-            (uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv'))) {
+        if (uri == null || uri.userInfo.isNotEmpty || uri.scheme != 'https') continue;
+        final isOfficialImg = uri.port == 443 &&
+            (uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv'));
+        if (isOfficialImg || bangumiNetwork.value.allowsBangumiUri(uri)) {
           cover ??= uri;
         }
       }
     }
 
-    await Future.wait([
-      probe('日历', http.Request('GET', Uri.parse('$baseUrl/calendar')), (r) {
+    final tasks = <Future<void> Function()>[
+      () => probe('日历', http.Request('GET', Uri.parse('$baseUrl/calendar')), (r) {
         final data = jsonDecode(utf8.decode(r.bodyBytes));
+        checkEnvelope(data);
         if (data is! List ||
             !data.every(
               (d) => d is Map && d['weekday'] is Map && d['weekday']['id'] is int && d['items'] is List,
@@ -379,23 +399,25 @@ final class BangumiProxyTransport {
         }
         validate(data.expand((d) => d['items'] as List));
       }),
-      probe(
+      () => probe(
         '当季新番',
         http.Request('POST', Uri.parse('$baseUrl/v0/search/subjects?limit=20&offset=0'))
           ..headers['Content-Type'] = 'application/json'
           ..body = jsonEncode(seasonBody(_clock())),
         (r) {
           final data = jsonDecode(utf8.decode(r.bodyBytes));
+          checkEnvelope(data);
           if (data is! Map || data['total'] is! int || data['data'] is! List) {
             throw const FormatException();
           }
           validate(data['data'] as List);
         },
       ),
-      probe('分集接口', http.Request('GET', Uri.parse('$baseUrl/v0/episodes?subject_id=12&limit=1&offset=0')), (
+      () => probe('分集接口', http.Request('GET', Uri.parse('$baseUrl/v0/episodes?subject_id=12&limit=1&offset=0')), (
         r,
       ) {
         final json = jsonDecode(utf8.decode(r.bodyBytes));
+        checkEnvelope(json);
         if (json is! Map ||
             json['total'] is! int ||
             (json['total'] as int) <= 0 ||
@@ -406,17 +428,55 @@ final class BangumiProxyTransport {
           throw const FormatException();
         }
       }),
-    ]);
-    if (!officialDefault) {
+      if (officialDefault)
+        () => probe(
+          '分集接口(next)',
+          http.Request('GET', Uri.parse('https://next.bgm.tv/p1/subjects/12/episodes?limit=1&offset=0')),
+          (r) {
+            final json = jsonDecode(utf8.decode(r.bodyBytes));
+            checkEnvelope(json);
+            if (json is! Map ||
+                json['total'] is! int ||
+                (json['total'] as int) <= 0 ||
+                json['data'] is! List ||
+                json['data'].length != 1 ||
+                json['data'][0] is! Map ||
+                json['data'][0]['subjectID'] != 12 ||
+                parseEpisodeEntry({...json['data'][0] as Map, 'name_cn': json['data'][0]['nameCN']}, 0) == null) {
+              throw const FormatException();
+            }
+          },
+        ),
+    ];
+    var nextTask = 0;
+    Future<void> worker() async {
+      while (!stop.isCompleted && nextTask < tasks.length) {
+        await tasks[nextTask++]();
+      }
+    }
+    await Future.wait([worker(), worker()]);
+    final settings = bangumiNetwork.value;
+    final hasCustomImageMirror = settings.usesCustomBangumiBaseUrl &&
+        settings.effectiveBangumiImageBaseUrl.isNotEmpty;
+    Uri? probeCover;
+    if ((officialDefault || hasCustomImageMirror) && cover != null) {
+      final rewritten = NetworkAccelerationPolicy(settings).cover(cover!.toString());
+      final candidate = rewritten == null ? null : Uri.tryParse(rewritten);
+      if (candidate != null && (officialDefault || settings.allowsBangumiUri(candidate))) {
+        probeCover = candidate;
+      }
+    }
+    if (!officialDefault && !hasCustomImageMirror) {
       details[3] = '封面未检测（当前仅允许访问自定义源）';
-    } else if (cover != null) {
-      await probe('封面', http.Request('GET', cover!), (r) {
-        if (r.bodyBytes.isEmpty || !(r.headers['content-type'] ?? '').startsWith('image/')) {
-          throw const FormatException();
+    } else if (probeCover != null) {
+      await probe('封面', http.Request('GET', probeCover), (r) {
+        final ct = (r.headers['content-type'] ?? '').trim().toLowerCase();
+        if (r.bodyBytes.isEmpty || !ct.startsWith('image/')) {
+          throw const FormatException('非图片响应');
         }
-      });
+      }, allowImageMirror: true);
     } else {
-      details[3] = '封面未检测（无官方图片地址）';
+      details[3] = officialDefault ? '封面未检测（无官方图片地址）' : '封面未检测（自定义源未返回图片地址）';
     }
     details.add('离线放送表 · ${await BangumiDataFallbackClient.shared.localStatus()}');
     return BangumiConnectivityResult(
@@ -447,6 +507,65 @@ final class BangumiProxyTransport {
   void close() {
     proxyProvider?.close();
     if (ownsClient) _client?.close();
+  }
+}
+
+/// Detects HTTP 200 responses that masquerade as an API error envelope
+/// (e.g. `{"code": 404, "error": "Not Found"}` or `{"status": 404}`).
+int? jsonErrorEnvelopeStatus(Object? body) {
+  if (body is! Map<Object?, Object?>) return null;
+  final code = body['code'] ?? body['status'];
+  if (code is! int || code < 400) return null;
+  final isEnvelope = body.containsKey('error') ||
+      body.containsKey('message') ||
+      body.containsKey('title') ||
+      body.containsKey('description') ||
+      (!body.containsKey('data') && !body.containsKey('eps'));
+  if (!isEnvelope) return null;
+  return code < 600 ? code : 404;
+}
+
+/// Classifies probe transport errors without mislabeling TLS/SNI resets as TCP.
+String classifyBangumiProbeError(Object error) {
+  bool matchesTls(String s) =>
+      s.contains('tls') ||
+      s.contains('ssl') ||
+      s.contains('sni') ||
+      s.contains('handshake') ||
+      s.contains('certificate');
+  bool matchesDns(String s) =>
+      s.contains('lookup') ||
+      s.contains('no such host') ||
+      s.contains('name or service not known') ||
+      s.contains('getaddrinfo') ||
+      s.contains('nodename nor servname');
+  switch (error) {
+    case TimeoutException():
+      return 'Bangumi 服务响应超时';
+    case HandshakeException():
+    case TlsException():
+      return 'TLS/SNI 握手失败或被阻断';
+    case SocketException(:final message, :final osError):
+      final lower = '$message ${osError?.message ?? ''}'.toLowerCase();
+      if (matchesDns(lower)) return 'DNS 解析失败';
+      if (matchesTls(lower) ||
+          (lower.contains('reset') && lower.contains('peer') && (lower.contains('443') || lower.contains('connect')))) {
+        return 'TLS/SNI 握手失败或被阻断';
+      }
+      return 'TCP 连接失败';
+    case http.ClientException(:final message):
+      final lower = message.toLowerCase();
+      if (matchesDns(lower)) return 'DNS 解析失败';
+      if (matchesTls(lower)) return 'TLS/SNI 握手失败或被阻断';
+      return 'TCP 连接失败';
+    case HttpException(:final message):
+      return message;
+    case FormatException(:final message):
+      return message.isNotEmpty ? message : '数据解析失败或为空';
+    case ProxyUnavailable():
+      return '代理不可用';
+    default:
+      return matchesTls(error.toString().toLowerCase()) ? 'TLS/SNI 握手失败或被阻断' : '网络连接失败';
   }
 }
 

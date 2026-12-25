@@ -32,6 +32,9 @@ void main() {
         if (request.url.path == '/v0/episodes') {
           return http.Response('{"total":1,"data":[{"id":1,"subject_id":12,"type":0,"sort":1,"name":"Show"}]}', 200);
         }
+        if (request.url.path == '/p1/subjects/12/episodes') {
+          return http.Response('{"total":1,"data":[{"id":1,"subjectID":12,"type":0,"sort":1,"name":"Show","nameCN":""}]}', 200);
+        }
         return http.Response(request.method == 'POST'
             ? '{"total":1,"data":$items}'
             : '[{"weekday":{"id":1},"items":$items}]', 200);
@@ -93,10 +96,12 @@ void main() {
         }),
       );
       final report = await client.testConnectivity();
-      expect(urls.where((e) => e.path.endsWith('/episodes')).single.query, 'subject_id=12&limit=1&offset=0');
+      expect(urls.where((e) => e.path == '/v0/episodes').single.query, 'subject_id=12&limit=1&offset=0');
+      expect(urls.where((e) => e.path == '/p1/subjects/12/episodes').single.query, 'limit=1&offset=0');
       expect(report.errorMessage, contains('部分接口异常'));
       expect(report.statusCode, isNull);
       expect(report.details[2], matches('分集接口.*超时.*ms'));
+      expect(report.details[4], matches('分集接口\\(next\\).*超时.*ms'));
       expect((await client.fetchEpisodeCatalog(12)).issue?.name, 'timeout');
     });
   });
