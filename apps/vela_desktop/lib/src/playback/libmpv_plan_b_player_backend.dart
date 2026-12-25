@@ -427,9 +427,9 @@ class LibmpvPlanBPlayerBackend
     }
     return const {
       'file-local-options/cache': 'yes',
-      'file-local-options/demuxer-max-bytes': '33554432',
-      'file-local-options/demuxer-readahead-secs': '4',
-      'file-local-options/network-timeout': '8',
+      'file-local-options/demuxer-max-bytes': '134217728',
+      'file-local-options/demuxer-readahead-secs': '25',
+      'file-local-options/network-timeout': '15',
     };
   }
 

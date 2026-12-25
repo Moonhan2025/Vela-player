@@ -44,8 +44,13 @@ class PlaybackStageCoordinator {
   Future<void>? _aspectWrite;
   bool _pausingForMinimize = false;
   Timer? _stageReassert;
+  int? _reassertedGeneration;
+  int _stageSyncSeq = 0;
   Rect? _lastStageRect;
   double? _lastStageDpr;
+  Rect? _lastSyncedRect;
+  double? _lastSyncedDpr;
+  bool? _lastSyncedVisible;
 
   WindowStateSnapshot get windowState => _windowState;
   int get windowGeometryRevision => _windowGeometryRevision;
@@ -110,8 +115,32 @@ class PlaybackStageCoordinator {
   /// Syncs the Flutter stage hole rectangle to the Plan B Win32 video host.
   Future<void> syncStageBounds(Rect logicalRect, double devicePixelRatio) async {
     if (isDisposed()) return;
+    if (!logicalRect.left.isFinite ||
+        !logicalRect.top.isFinite ||
+        !logicalRect.width.isFinite ||
+        !logicalRect.height.isFinite ||
+        !devicePixelRatio.isFinite ||
+        devicePixelRatio <= 0) {
+      return;
+    }
+    final visible = _mediaVisible ||
+        _stageOpeningGeneration == readGeneration();
+    // Ignore transient zero/negative stage rects during fullscreen or work-area
+    // transitions while video is visible so the native host does not flash.
+    if (visible &&
+        (logicalRect.width <= 0 || logicalRect.height <= 0) &&
+        _lastStageRect != null &&
+        !_lastStageRect!.isEmpty) {
+      return;
+    }
     _lastStageRect = logicalRect;
     _lastStageDpr = devicePixelRatio;
+    if (_lastSyncedRect == logicalRect &&
+        _lastSyncedDpr == devicePixelRatio &&
+        _lastSyncedVisible == visible) {
+      return;
+    }
+    final seq = ++_stageSyncSeq;
     await playerBackend.surfaceHost.syncStageRect(
       SurfaceRect(
         left: logicalRect.left,
@@ -120,9 +149,13 @@ class PlaybackStageCoordinator {
         height: logicalRect.height,
       ),
       devicePixelRatio,
-      visible: _mediaVisible ||
-          _stageOpeningGeneration == readGeneration(),
+      visible: visible,
     );
+    if (!isDisposed() && seq == _stageSyncSeq) {
+      _lastSyncedRect = logicalRect;
+      _lastSyncedDpr = devicePixelRatio;
+      _lastSyncedVisible = visible;
+    }
   }
 
   Future<void> reveal(int generation) async {
@@ -154,6 +187,8 @@ class PlaybackStageCoordinator {
   }
 
   Future<void> reassert(Win32PlanBSurfaceHost host, int generation) async {
+    if (!isCurrent(generation) || _reassertedGeneration == generation) return;
+    _reassertedGeneration = generation;
     await host.reassertStageRect();
     if (!isCurrent(generation)) return;
     cancelReassert();
@@ -167,6 +202,7 @@ class PlaybackStageCoordinator {
 
   void hide() {
     _mediaVisible = false;
+    _reassertedGeneration = null;
   }
 
   Future<void> leavePip(int generation) async {
@@ -186,6 +222,7 @@ class PlaybackStageCoordinator {
       if (!isCurrent(generation)) return;
     }
     _mediaVisible = false;
+    _reassertedGeneration = null;
   }
 
   Future<void> syncHome(int generation) async {

@@ -457,6 +457,7 @@ final class StreamRace {
         ..directories.addAll(old.directories);
       _bindHistory(b, match);
       b.failedMedia.addAll(old.failedMedia);
+      b.copyInPlaceRetriesFrom(old);
       b.watch.start();
       b.admitted.complete();
       probes.order[probes.order.indexOf(old)] = b;

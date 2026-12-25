@@ -279,7 +279,17 @@ Future<void> runStreamRuleDiagnostic({
       phases.addAll(browser.metrics.entries.map((e) => '${e.key}=${e.value}'));
     }
     emit(4, '嗅探/解析', matched ? phases.join('\n') : '跳过，未匹配章节');
-    emit(5, '租约校验', lease != null ? '租约已建立，未验证播放器输出' : '未建立租约，$failure');
+    final sourceLabel = StreamSourceHealthStore.sanitizeLabel(
+      rule.document.name,
+      fallback: rule.document.id,
+    );
+    emit(
+      5,
+      '租约校验',
+      lease != null
+          ? '来源：$sourceLabel · 租约已建立，未验证播放器输出'
+          : '来源：$sourceLabel · 未建立租约，$failure',
+    );
   } finally {
     await lease?.release();
     source.session.closeOwnedOnce();

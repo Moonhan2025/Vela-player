@@ -143,6 +143,22 @@ final class RuleCandidate extends StreamProbeSource {
     }
   }
 
+  static const int maxInPlaceRetries = 1;
+  final _inPlaceRetries = <int, int>{};
+
+  bool consumeInPlaceRetry(int roadIndex) {
+    final used = _inPlaceRetries[roadIndex] ?? 0;
+    if (used >= maxInPlaceRetries) return false;
+    _inPlaceRetries[roadIndex] = used + 1;
+    return true;
+  }
+
+  void copyInPlaceRetriesFrom(RuleCandidate other) {
+    _inPlaceRetries
+      ..clear()
+      ..addAll(other._inPlaceRetries);
+  }
+
   final cancel = StreamRequestCancellation();
   final nativeTime = Stopwatch(), queueTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();

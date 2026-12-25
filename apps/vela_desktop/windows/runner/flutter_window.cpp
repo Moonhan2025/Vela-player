@@ -739,8 +739,20 @@ void FlutterWindow::SetupSurfaceChannel() {
           return;
         }
         if (call.method_name() == "reassertStageRect") {
-          PlanBLog(L"reassertStageRect stage=%dx%d visible=%d", stage_width_,
-                   stage_height_, stage_visible_ ? 1 : 0);
+          static int last_reassert_width = -1;
+          static int last_reassert_height = -1;
+          static bool last_reassert_visible = false;
+          static bool has_last_reassert_log = false;
+          if (!has_last_reassert_log || last_reassert_width != stage_width_ ||
+              last_reassert_height != stage_height_ ||
+              last_reassert_visible != stage_visible_) {
+            has_last_reassert_log = true;
+            last_reassert_width = stage_width_;
+            last_reassert_height = stage_height_;
+            last_reassert_visible = stage_visible_;
+            PlanBLog(L"reassertStageRect stage=%dx%d visible=%d", stage_width_,
+                     stage_height_, stage_visible_ ? 1 : 0);
+          }
           SyncVideoHost();
           video_host_.NudgeSize();
           result->Success();

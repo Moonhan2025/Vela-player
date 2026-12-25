@@ -1,12 +1,15 @@
 #include "video_host_window.h"
 
-#include <cmath>
+#include <dwmapi.h>
 
 #include "utils.h"
 
 namespace {
 
 constexpr const wchar_t kVideoHostClassName[] = L"VELA_PLAN_B_VIDEO_HOST";
+constexpr DWORD kDwmwaWindowCornerPreference = 33;
+constexpr DWORD kDwmwcpDoNotRound = 1;
+constexpr DWORD kDwmwcpRound = 2;
 bool g_video_host_class_registered = false;
 
 void EnsureVideoHostClassRegistered() {
@@ -127,32 +130,14 @@ void VideoHostWindow::SyncToOwner(HWND flutter_hwnd,
           top_rect.bottom >= monitor_info.rcMonitor.bottom;
     }
     const bool should_round = !is_zoomed && !is_fullscreen;
-    if (should_round) {
-      const UINT raw_dpi = GetDpiForWindow(top_hwnd);
-      const UINT dpi = raw_dpi > 0 ? raw_dpi : 96;
-      const int diameter =
-          static_cast<int>(std::lround(16.0 * static_cast<double>(dpi) / 96.0));
-      if (!last_rgn_rounded_ || last_rgn_width_ != width_px ||
-          last_rgn_height_ != height_px || last_rgn_diameter_ != diameter) {
-        HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1,
-                                      diameter, diameter);
-        if (rgn != nullptr) {
-          if (SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
-            DeleteObject(rgn);
-          } else {
-            last_rgn_rounded_ = true;
-            last_rgn_width_ = width_px;
-            last_rgn_height_ = height_px;
-            last_rgn_diameter_ = diameter;
-          }
-        }
-      }
-    } else if (last_rgn_rounded_) {
-      SetWindowRgn(hwnd_, nullptr, TRUE);
-      last_rgn_rounded_ = false;
-      last_rgn_width_ = 0;
-      last_rgn_height_ = 0;
-      last_rgn_diameter_ = 0;
+    // Use non-destructive DWM corner preference instead of GDI window region
+    // clipping (safely ignored on Windows 10).
+    if (last_rgn_diameter_ == 0 || last_rgn_rounded_ != should_round) {
+      const DWORD preference = should_round ? kDwmwcpRound : kDwmwcpDoNotRound;
+      (void)DwmSetWindowAttribute(hwnd_, kDwmwaWindowCornerPreference,
+                                  &preference, sizeof(preference));
+      last_rgn_rounded_ = should_round;
+      last_rgn_diameter_ = 1;
     }
   } else {
     ShowWindow(hwnd_, SW_HIDE);
@@ -187,11 +172,12 @@ void VideoHostWindow::NudgeSize() {
   if (width <= 1 || height <= 1) {
     return;
   }
-  SetWindowPos(hwnd_, nullptr, 0, 0, width + 1, height,
-               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-  SetWindowPos(hwnd_, nullptr, 0, 0, width, height,
-               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-  PlanBLog(L"host nudge hwnd=%p size=%dx%d", hwnd_, width, height);
+  InvalidateRect(hwnd_, nullptr, FALSE);
+  if (last_rgn_width_ != width || last_rgn_height_ != height) {
+    last_rgn_width_ = width;
+    last_rgn_height_ = height;
+    PlanBLog(L"host refresh hwnd=%p size=%dx%d", hwnd_, width, height);
+  }
 }
 
 // static

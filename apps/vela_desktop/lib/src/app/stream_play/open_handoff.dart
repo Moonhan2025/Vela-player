@@ -80,20 +80,34 @@ final class StreamPlayHandoff {
         play.binding.recordPlayback();
         probes.report(play.binding, true);
       } else {
-        _failOutput(play.binding);
+        _failOutput(
+          play.binding,
+          transient: result.shardFailure == StreamOpenShardFailure.unexpected,
+        );
       }
     }
     return result;
   }
 
-  void _failOutput(RuleCandidate binding) {
-    binding.coolRoad(binding.match!.chapterSelection.roadIndex);
+  void _failOutput(RuleCandidate binding, {bool transient = false}) {
+    final previous = binding.match;
+    if (previous == null) return;
+    final roadIndex = previous.chapterSelection.roadIndex;
+    // Prioritize one bounded in-place retry of the current stream before
+    // cooling the road or switching away.
+    if ((transient || binding.frameAtMs != null) &&
+        binding.media != null &&
+        binding.consumeInPlaceRetry(roadIndex)) {
+      binding.cached = null;
+      binding.retry = true;
+      return;
+    }
+    binding.coolRoad(roadIndex);
     if (!binding.hasRemaining) {
       probes.report(binding, false, 'open_failed');
       return;
     }
     binding.failedMedia.add(binding.media!);
-    final previous = binding.match!;
     binding.cached = null;
     binding.match = probes.probeFor(binding).selectRoad(previous, previous.fallbackChapterSelections.first);
     probes.matches[binding.candidate.key] = binding.match!;

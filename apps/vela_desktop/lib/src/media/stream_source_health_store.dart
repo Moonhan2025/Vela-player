@@ -18,9 +18,88 @@ final class StreamSourceHealthStore {
   final DateTime Function() _clock;
   final VersionedFileStore? _storage;
   final _history = <String, _History>{};
+  final _labels = <String, String>{};
+  static final _sha256Hex = RegExp(r'^[a-f0-9]{64}$');
   Future<void>? _loading;
   bool _loaded = false;
   bool _dirty = false;
+
+  static String sanitizeLabel(String raw, {String? fallback}) {
+    final cleaned = StartupDiagnosticsSummary.redact(
+      raw.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' '),
+    ).trim();
+    if (cleaned.isNotEmpty) {
+      return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
+    }
+    final fb = fallback == null
+        ? ''
+        : StartupDiagnosticsSummary.redact(
+            fallback.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' '),
+          ).trim();
+    if (fb.isEmpty) return 'unknown';
+    return fb.length > 64 ? fb.substring(0, 64) : fb;
+  }
+
+  /// Registers an in-memory display label for diagnostics without persisting
+  /// imported rule IDs or names to disk.
+  void registerRuleName(String ruleId, String name) {
+    final trimmedId = ruleId.trim();
+    final trimmedName = name.trim();
+    if (trimmedId.isEmpty || trimmedName.isEmpty) return;
+    final key = _key(trimmedId);
+    _labels.remove(key);
+    if (_labels.length >= 2048) _labels.remove(_labels.keys.first);
+    _labels[key] = sanitizeLabel(trimmedName, fallback: trimmedId);
+  }
+
+  /// Maps a raw rule ID, persisted SHA-256 key, or `rule_<24hex>` timing key
+  /// back to a redacted human-readable source name when available.
+  String resolveSourceLabel(
+    String keyOrRuleId, {
+    Map<String, String> ruleNames = const <String, String>{},
+  }) {
+    final raw = keyOrRuleId.trim();
+    if (raw.isEmpty) return 'unknown';
+    final direct = ruleNames[raw];
+    if (direct != null && direct.trim().isNotEmpty) {
+      return sanitizeLabel(direct, fallback: raw);
+    }
+    for (final entry in ruleNames.entries) {
+      final name = entry.value.trim();
+      if (name.isEmpty) continue;
+      final digest = sha256.convert(utf8.encode(entry.key)).toString();
+      if (raw == digest || raw == 'rule_${digest.substring(0, 24)}') {
+        return sanitizeLabel(name, fallback: entry.key);
+      }
+    }
+    final registered = _labels[raw] ?? _labels[_key(raw)];
+    if (registered != null && registered.isNotEmpty) return registered;
+    if (_sha256Hex.hasMatch(raw)) return 'source:${raw.substring(0, 8)}';
+    return sanitizeLabel(raw);
+  }
+
+  /// Formats persisted or in-memory health entries with redacted source names.
+  List<String> formatDiagnostics({
+    Map<String, String> ruleNames = const <String, String>{},
+  }) {
+    final now = _clock();
+    final lines = <String>[];
+    for (final entry in _history.entries) {
+      final h = entry.value;
+      final times = h.samples.map((s) => s.ms).toList()..sort();
+      final n = times.length;
+      final median = n == 0 ? 0 : (times[(n - 1) ~/ 2] + times[n ~/ 2]) ~/ 2;
+      final ok = h.samples.where((s) => s.ok).length;
+      final until = h.until;
+      final cooldown = until != null && now.isBefore(until) ? 'active' : 'none';
+      final label = resolveSourceLabel(entry.key, ruleNames: ruleNames);
+      lines.add(
+        '$label: attempts=$n ok=$ok median=${median}ms fails=${h.failures} cooldown=$cooldown',
+      );
+    }
+    lines.sort();
+    return lines;
+  }
 
   // Imported rules may supply their own ids. Never write these in clear.
   String _key(String id) => _storage == null ? id : sha256.convert(utf8.encode(id)).toString();

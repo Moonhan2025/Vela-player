@@ -239,9 +239,9 @@ void main() {
       debugPrint('local=$before HTTP=$online restored=$after');
       expect(after, before);
       expect(online['cache'], 'yes');
-      expect(num.tryParse(online['demuxer-readahead-secs']!), 4);
-      expect(num.tryParse(online['network-timeout']!), 8);
-      expect(num.tryParse(online['demuxer-max-bytes']!), 33554432);
+      expect(num.tryParse(online['demuxer-readahead-secs']!), 25);
+      expect(num.tryParse(online['network-timeout']!), 15);
+      expect(num.tryParse(online['demuxer-max-bytes']!), 134217728);
     });
   }
 
@@ -491,9 +491,9 @@ void main() {
     for (final remote in ['http://127.0.0.1/lease', 'HTTPS://media.example.test/a']) {
       expect(LibmpvPlanBPlayerBackend.networkOptions(remote), {
         'file-local-options/cache': 'yes',
-        'file-local-options/demuxer-max-bytes': '33554432',
-        'file-local-options/demuxer-readahead-secs': '4',
-        'file-local-options/network-timeout': '8',
+        'file-local-options/demuxer-max-bytes': '134217728',
+        'file-local-options/demuxer-readahead-secs': '25',
+        'file-local-options/network-timeout': '15',
       });
     }
   });
