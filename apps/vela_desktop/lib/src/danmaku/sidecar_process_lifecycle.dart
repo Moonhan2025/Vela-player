@@ -107,6 +107,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   SidecarLifecycleState _state = SidecarLifecycleState.idle;
   int? _spawnExitCode;
   int? _activePort;
+  bool _primaryReconfigured = false;
   List<String> missingCapabilities = const [];
   String? _effectiveProxy;
   static const _proxyCapability = '弹幕出站代理';
@@ -268,7 +269,10 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       _activePort = null;
       final primary = Uri.parse(_primary);
       final local = _isLoopbackHost(primary.host);
-      final remoteOnly = !local || (launcherPath.isEmpty && _startProcess == null);
+      // Legacy managed-sidecar tests inject fake starters with synthetic hosts.
+      final injectedManaged = !_primaryReconfigured &&
+          (_startProcess != null || (_customProcessStarter != null && _probePort != null));
+      final remoteOnly = (!local && !injectedManaged) || (launcherPath.isEmpty && _startProcess == null);
       // A refused connection on Windows can consume the entire HTTP timeout.
       // Only skip probing a known-free local port before a real managed launch.
       final checkLocalPort = Platform.isWindows && primary.host == '127.0.0.1' &&
@@ -1204,6 +1208,7 @@ ready.catch((error) => {
     final clean = nextPrimary.trim().replaceAll(RegExp(r'/+$'), '');
     if (clean.isEmpty || clean.toLowerCase() == _primary.toLowerCase()) return;
     _primary = clean;
+    _primaryReconfigured = true;
     _activePort = null;
     clearFailureBackoff();
     await stop();

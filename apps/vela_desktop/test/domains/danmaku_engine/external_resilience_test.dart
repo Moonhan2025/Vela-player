@@ -327,5 +327,39 @@ void main() {
       expect(client.isManagedRunning, isFalse);
       expect(spawned, 0);
     });
+
+    test('production path without injected starters stays remote-only and resets state on switch back', () async {
+      final dir = await Directory.systemTemp.createTemp('vela_p1_1_prod_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final launcher = File('${dir.path}/start_hidden.vbs')..writeAsStringSync('stub');
+      var failExternal = false;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'https://danmu.example.com',
+        launcherPath: launcher.path,
+        httpClient: MockClient((request) async {
+          if (request.url.host == 'danmu.example.com') {
+            return failExternal
+                ? http.Response('down', 503)
+                : http.Response('not found', 404);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      addTearDown(client.dispose);
+
+      expect(await client.ensureSidecarAvailable(), isTrue);
+      expect(client.state, SidecarLifecycleState.external);
+      expect(client.isManagedRunning, isFalse);
+      expect(client.servers.first.url, 'https://danmu.example.com');
+
+      await client.switchActiveEndpoint('http://127.0.0.1:19321', const []);
+      expect(client.state, SidecarLifecycleState.idle);
+
+      failExternal = true;
+      await client.switchActiveEndpoint('https://danmu.example.com', const []);
+      expect(await client.ensureSidecarAvailable(), isFalse);
+      expect(client.lastFailureKind, SidecarFailureKind.timeout);
+      expect(client.isManagedRunning, isFalse);
+    });
   });
 }
