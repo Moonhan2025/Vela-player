@@ -59,6 +59,7 @@ void main() {
     var hits = 0;
     server.listen((r) {
       hits++;
+      r.response.headers.contentType = ContentType('image', 'png');
       r.response.add(_png);
       r.response.close();
     });
@@ -99,7 +100,7 @@ void main() {
           '/ok' => '/image.jpg',
           _ => null,
         };
-        return target == null ? http.Response.bytes(_png,200) :
+        return target == null ? http.Response.bytes(_png, 200, headers: {'content-type': 'image/png'}) :
           http.Response('',302,headers:{'location':target});
       }),
     );
@@ -329,7 +330,7 @@ void main() {
       if (active > peak) peak = active;
       await Future<void>.delayed(const Duration(milliseconds: 20));
       active--;
-      return http.Response.bytes(_png, 200);
+      return http.Response.bytes(_png, 200, headers: {'content-type': 'image/png'});
     });
     final cache = StreamCoverCache(
       resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
@@ -369,6 +370,7 @@ void main() {
             Stream<List<int>>.value(_png),
             200,
             contentLength: _png.length,
+            headers: const {'content-type': 'image/png'},
           );
         });
         created.add(client);

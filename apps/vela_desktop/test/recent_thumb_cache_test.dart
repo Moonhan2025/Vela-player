@@ -136,7 +136,7 @@ void main() {
     await started.future;
     final second = cache.ensureRemoteCover(key, _coverUrl);
     expect(await target.exists(), isFalse);
-    response.complete(http.Response.bytes(_jpeg, 200));
+    response.complete(http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'}));
     expect((await first)?.path, target.path);
     expect((await second)?.path, target.path);
 
@@ -160,7 +160,7 @@ void main() {
         }
         expect(request.followRedirects, isFalse);
         if (request.url.host == 'bgm.tv') return http.Response('<html>blocked</html>', 200);
-        return http.Response.bytes(_jpeg, 200);
+        return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
       }),
     );
     final key = deriveThumbnailCacheKey(url);
@@ -180,7 +180,7 @@ void main() {
     const original = 'https://lain.bgm.tv$path';
     const resized = 'https://lain.bgm.tv/r/400$path';
     final cache = RecentThumbCache(dataDir: dataDir, coverClient: MockClient((r) async {
-      if (r.url.toString() == resized) return http.Response.bytes(_jpeg, 200);
+      if (r.url.toString() == resized) return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
       return http.Response('', 404);
     }));
     expect(await cache.ensureRemoteCover(deriveThumbnailCacheKey(original), original), isNull);
@@ -224,7 +224,7 @@ void main() {
     final pending = cache.matchedPoster(entry, online: true);
     await started.future;
     RecentThumbCache.alternatePostersEnabled = false;
-    response.complete(http.Response.bytes(_jpeg, 200));
+    response.complete(http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'}));
     expect(await pending, isNull);
     expect(await cache.matchedPoster(entry, online: true), isNull);
     expect(await cache.matchedPoster(entry, online: false), isNull);
@@ -263,7 +263,7 @@ void main() {
     final cache = RecentThumbCache(dataDir: dataDir, coverClient: MockClient((r) async {
       if (++sent == 4) occupied.complete();
       await release.future;
-      return http.Response.bytes(_jpeg, 200);
+      return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
     }));
     final running = Future.wait([for (var i = 0; i < 5; i++)
       cache.ensureRemoteCover(deriveThumbnailCacheKey('id$i'), 'https://images.example/$i.jpg')]);
@@ -281,7 +281,7 @@ void main() {
     var sent = 0;
     final cache = RecentThumbCache(dataDir: dataDir, coverClient: MockClient((r) async {
       sent++;
-      return http.Response.bytes(_jpeg, 200);
+      return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
     }));
     const hint = 'https://assets.anixplayer.net/image/poster/medium/3-00000000000000000000000000000000.jpg';
     RecentWatchEntry request(String path, {int? rejected}) => RecentWatchEntry(
@@ -312,7 +312,7 @@ void main() {
       requests++;
       expect(r.followRedirects, isFalse);
       expect(r.url.toString(), url);
-      return http.Response.bytes(_jpeg, 200);
+      return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
     }));
     cache.rememberMatchedPoster(entry, url);
     expect(await cache.matchedPoster(entry, online: false), isNull);
@@ -443,7 +443,7 @@ void main() {
         return http.Response('<html>404</html>', 404);
       }
       downloads++;
-      return http.Response.bytes(_jpeg, 200);
+      return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
     });
     VelaPlayerController createController() => VelaPlayerController(
       runtimeConfig: kTestRuntimeConfig,
@@ -617,7 +617,7 @@ void main() {
         dataDir,
         coverClient: MockClient((_) async {
           downloads++;
-          return http.Response.bytes(_jpeg, 200);
+          return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
         }),
       );
       final controller = VelaPlayerController(
