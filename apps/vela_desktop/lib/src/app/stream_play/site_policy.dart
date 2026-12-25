@@ -4,6 +4,7 @@ import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
 import '../../media/stream_source_collection/validation.dart';
+import '../../media/stream_webview_runtime_support.dart';
 import '../stream_open_budget.dart';
 
 // Decisions only. Route evidence and cookies remain with StreamRuleRoute.
@@ -77,6 +78,7 @@ String resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagnos
   final depth = iframeDepth ?? streamIframeDepth(diagnosticCode ?? '');
   final code = diagnosticCode?.split(':').first;
   final reason = switch (status) {
+    _ when code == kWebViewRuntimeMissingErrorCode => kWebViewRuntimeMissingHint,
     _ when code == 'webview_iframe_failed' => '播放器嵌套页连接失败',
     _ when code == 'challenge_window_closed' => '人机验证未完成，请重试',
     StreamRuleResolutionStatus.timeout => '嗅探超时',
@@ -144,7 +146,12 @@ String streamFailureMessage(StreamOpenResult result, {int? episodeNumber}) {
   final raw = result.failureHint?.trim();
   final depth = RegExp(r':iframe:([0-9]|1[0-6])$').firstMatch(raw ?? '')?[1] ??
       RegExp(r'已跟进 ([0-9]|1[0-6]) 层嵌套页').firstMatch(raw ?? '')?[1];
-  final hint = depth == null || raw!.contains('已跟进') ? raw : '播放器位于第$depth层页面';
+  final isRuntimeMissing = raw != null &&
+      (raw.split(':').first == kWebViewRuntimeMissingErrorCode ||
+          raw.contains('WebView2'));
+  final hint = isRuntimeMissing
+      ? (raw.contains('WebView2') ? raw : kWebViewRuntimeMissingHint)
+      : (depth == null || raw!.contains('已跟进') ? raw : '播放器位于第$depth层页面');
   final business = result.businessFailures.toSet();
   if (business.length > 1) business.remove(StreamOpenBusinessFailure.rejected);
   final page = depth == null ? '' : '（已跟进 $depth 层嵌套页）';
@@ -152,6 +159,14 @@ String streamFailureMessage(StreamOpenResult result, {int? episodeNumber}) {
   if (failure == StreamOpenShardFailure.outputTimeout) return '播放器输出超时，请重试';
   if (failure == StreamOpenShardFailure.outputInvalid) return '播放器输出异常，请重试或换源';
   if (failure == StreamOpenShardFailure.unloadBarrierFailed) return '播放器卸载失败，请重试';
+  if (isRuntimeMissing &&
+      (failure == null ||
+          failure == StreamOpenShardFailure.resolveTransport ||
+          failure == StreamOpenShardFailure.probeTransport ||
+          failure == StreamOpenShardFailure.resolveTimeout ||
+          failure == StreamOpenShardFailure.totalTimeout)) {
+    return hint!.contains('已跟进') || depth == null ? hint : '$hint$page';
+  }
   if (failure == StreamOpenShardFailure.leaseTransport) {
     return hint == null || hint.isEmpty ? '播放来源暂时不可用，请重试或换源' : '播放来源暂时不可用（$hint），请重试或换源';
   }

@@ -119,11 +119,17 @@ abstract class RepositoryBindingState
     unawaited(_reload());
   }
 
+  final List<void Function()> _legacySessionClosers = <void Function()>[];
+
   @override
   void dispose() {
     backgroundTimer?.cancel();
     backgroundToken?.cancel();
     healthToken?.cancel();
+    for (final close in _legacySessionClosers) {
+      close();
+    }
+    _legacySessionClosers.clear();
     repoSnapshotBinding.cache.dispose();
     repoDisposed = true;
     repoGeneration += 1;
@@ -131,17 +137,38 @@ abstract class RepositoryBindingState
     super.dispose();
   }
 
-  StreamRepositoryFetcher _fetcherFor(StreamRepositoryLocation location) {
-    final injected = widget.repositoryFetcher;
-    if (injected != null) return injected;
-    return StreamRepositoryBindingView.defaultTransportForHost(location.host).fetcher;
+  ({StreamRepositoryFetcher fetcher, void Function() close}) _openSession(String host) {
+    final override = widget.transportForTesting;
+    if (override != null) return override(host);
+    final session = StreamRepositoryBindingView.defaultTransportForHost(host);
+    return (fetcher: session.fetcher, close: session.close);
   }
 
-  StreamRepositoryClient clientFor(StreamRepositoryLocation location) =>
-      StreamRepositoryClient(
-        fetcher: _fetcherFor(location),
-        capabilities: widget.repositoryCapabilities,
-      );
+  StreamRepositoryClient clientFor(StreamRepositoryLocation location) {
+    final injected = widget.repositoryFetcher;
+    if (injected != null) return StreamRepositoryClient(fetcher: injected, capabilities: widget.repositoryCapabilities);
+    final session = _openSession(location.host);
+    _legacySessionClosers.add(session.close);
+    return StreamRepositoryClient(fetcher: session.fetcher, capabilities: widget.repositoryCapabilities);
+  }
+
+  Future<T> _withClient<T>(
+    StreamRepositoryLocation location,
+    Future<T> Function(StreamRepositoryClient client) action, {
+    StreamRepositoryClient? sharedClient,
+  }) async {
+    if (sharedClient != null) return action(sharedClient);
+    final injected = widget.repositoryFetcher;
+    if (injected != null) {
+      return action(StreamRepositoryClient(fetcher: injected, capabilities: widget.repositoryCapabilities));
+    }
+    final session = _openSession(location.host);
+    try {
+      return await action(StreamRepositoryClient(fetcher: session.fetcher, capabilities: widget.repositoryCapabilities));
+    } finally {
+      session.close();
+    }
+  }
 
   Future<void> _reload() async {
     final token = repoGeneration;
@@ -312,18 +339,13 @@ abstract class RepositoryBindingState
         ),
         title: Text(
           title ?? '确认网络访问范围',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: VelaTypographyTokens.display,
-            fontWeight: FontWeight.w700,
-          ),
+          style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700),
         ),
         content: SizedBox(
           width: 420,
           child: SingleChildScrollView(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 ...lines,
                 const Text(
@@ -336,22 +358,14 @@ abstract class RepositoryBindingState
           ),
         ),
         actions: <Widget>[
-          TextButton(
-            key: const ValueKey<String>('repository-network-cancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
+          TextButton(key: const ValueKey<String>('repository-network-cancel'), onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('取消')),
           FilledButton(
             key: const ValueKey<String>('repository-network-confirm'),
             style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentColor,
-              foregroundColor: tokens.onAccentColor,
-              shape: const RoundedRectangleBorder(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              ),
+              backgroundColor: tokens.accentColor, foregroundColor: tokens.onAccentColor,
+              shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('确认范围并访问'),
+            onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('确认范围并访问'),
           ),
         ],
       ),
@@ -387,11 +401,9 @@ abstract class RepositoryBindingState
         repoStatus[repositoryId] = StreamRepositoryStatus.refreshing;
       }
     }
-    final client = sharedClient ?? clientFor(location);
     try {
-      final preview = await client.loadPreview(
-        location,
-        cancellation: cancellation,
+      final preview = await _withClient(
+        location, (c) => c.loadPreview(location, cancellation: cancellation), sharedClient: sharedClient,
       );
       if (repoDisposed || token != repoGeneration) return;
       final index = preview.index;
@@ -646,8 +658,7 @@ abstract class RepositoryBindingState
       if (repoCollection.repositoryOrNull(repo.repositoryId) != repo) continue;
       try {
         final location = StreamRepositoryLocation.parse(repo.upstreamId!);
-        final index = await clientFor(location)
-            .loadIndex(repo.upstreamId!, cancellation: token);
+        final index = await _withClient(location, (c) => c.loadIndex(repo.upstreamId!, cancellation: token));
         if (repoDisposed ||
             token.isCancelled ||
             repoBusy ||
@@ -736,8 +747,7 @@ abstract class RepositoryBindingState
       repoLoadingStage = '正在检查订阅…';
     });
     try {
-      final preview = await clientFor(location)
-          .loadPreview(location, cancellation: cancel);
+      final preview = await _withClient(location, (c) => c.loadPreview(location, cancellation: cancel));
       if (repoDisposed || token != repoGeneration) return;
       if (base != repoDocument) {
         finishBusy(error: '配置已改变，请重试。');
@@ -902,50 +912,28 @@ abstract class RepositoryBindingState
               .trimRight();
   }
 
-  Widget healthPanel(
-    StreamRuleBindingSnapshot snapshot, {
-    bool showResults = true,
-  }) {
-    final targets = {
-      for (final r in snapshot.rules)
-        if (r.enabled) r.ruleId: r,
-    };
-
+  Widget healthPanel(StreamRuleBindingSnapshot snapshot, {bool showResults = true}) {
+    final targets = {for (final r in snapshot.rules) if (r.enabled) r.ruleId: r};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          '仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。',
-          style: controlCenterSecondaryText,
-        ),
+        const Text('仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。', style: controlCenterSecondaryText),
         if (healthToken != null) ...[
           Text('正在检查 ${targets.length} 个来源', style: controlCenterSecondaryText),
           const LinearProgressIndicator(),
         ],
-        Wrap(
-          children: [
-            FilledButton(
-              onPressed:
-                  healthToken?.cancel ??
-                  (targets.isEmpty || repoBusy
-                      ? null
-                      : () => runHealth({
-                          for (final r in targets.values)
-                            r.ruleId: r.compiled.baseUri,
-                        })),
-              child: Text(healthToken == null ? '一键本地测活' : '取消测活'),
-            ),
-            if (health.values.any((r) => r.status == SourceHealth.dead))
-              TextButton(onPressed: disableDead, child: const Text('停用全部失效来源')),
-          ],
-        ),
+        Wrap(children: [
+          FilledButton(
+            onPressed: healthToken?.cancel ?? (targets.isEmpty || repoBusy ? null : () => runHealth({for (final r in targets.values) r.ruleId: r.compiled.baseUri})),
+            child: Text(healthToken == null ? '一键本地测活' : '取消测活'),
+          ),
+          if (health.values.any((r) => r.status == SourceHealth.dead))
+            TextButton(onPressed: disableDead, child: const Text('停用全部失效来源')),
+        ]),
         if (showResults)
           for (final e in health.entries)
             if (targets.containsKey(e.key))
-              Text(
-                '${targets[e.key]!.document.name} · ${healthLabel(e.key)}',
-                style: controlCenterSecondaryText,
-              ),
+              Text('${targets[e.key]!.document.name} · ${healthLabel(e.key)}', style: controlCenterSecondaryText),
       ],
     );
   }

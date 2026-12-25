@@ -12,8 +12,9 @@ import '../quality/windows_proxy_resolver.dart';
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
 import 'stream_session_cookie_jar.dart';
+import 'stream_webview_runtime_support.dart';
 
-const String kWebViewRuntimeMissingErrorCode = 'webview_runtime_missing';
+export 'stream_webview_runtime_support.dart' show kWebViewRuntimeMissingErrorCode;
 
 bool _isBlockedWebViewHost(String rawHost) {
   var host = rawHost.trim().toLowerCase();
@@ -654,54 +655,49 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
 
   @override
   Future<void> prewarm() async {
+    scheduleStartupWebViewSniffCleanupOnce();
     if (_disposed) return;
-    try {
-      await _channel.invokeMethod<Object?>('prewarm');
-    } on MissingPluginException {
-      return;
-    } on PlatformException {
-      return;
-    } catch (_) {
-      return;
+    try { await _channel.invokeMethod<Object?>('prewarm'); }
+    on MissingPluginException { return; }
+    on PlatformException { return; }
+    catch (_) { return; }
+  }
+
+  WebViewSniffResult _logSniffError(WebViewSniffResult result) {
+    if (!result.found) {
+      recordWebViewSniffDiagnostic(
+        operation: 'sniff', code: result.errorCode ?? 'unknown', iframeDepth: result.iframeDepth,
+      );
     }
+    return result;
   }
 
   @override
   Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
     if (!_validSessionId(request.sessionId)) {
-      return const WebViewSniffResult.error(errorCode: 'invalid_session');
+      return _logSniffError(const WebViewSniffResult.error(errorCode: 'invalid_session'));
     }
     if (_invalidCustomProxy) {
-      return const WebViewSniffResult.error(
-        errorCode: 'invalid_proxy',
-        message: _proxyMessage,
-      );
+      return _logSniffError(const WebViewSniffResult.error(errorCode: 'invalid_proxy', message: _proxyMessage));
     }
     final sniffScheme = request.url.scheme.toLowerCase();
     if ((sniffScheme != 'http' && sniffScheme != 'https') ||
         request.url.host.isEmpty ||
         request.url.userInfo.isNotEmpty ||
         _isBlockedWebViewHost(request.url.host)) {
-      return const WebViewSniffResult.error(errorCode: 'invalid_url');
+      return _logSniffError(const WebViewSniffResult.error(errorCode: 'invalid_url'));
     }
     try {
-      final raw = await _invoke(
-        request.sessionId,
-        'sniffMediaPage',
-        request.toChannelArguments(),
-      );
-      return _parsePlatformResult(raw, request.excludedUrls);
+      final raw = await _invoke(request.sessionId, 'sniffMediaPage', request.toChannelArguments());
+      return _logSniffError(_parsePlatformResult(raw, request.excludedUrls));
     } on MissingPluginException {
-      return const WebViewSniffResult.error(
-        errorCode: kWebViewRuntimeMissingErrorCode,
-        message: 'WebView2 runtime or host is unavailable',
-      );
+      return _logSniffError(const WebViewSniffResult.error(
+        errorCode: kWebViewRuntimeMissingErrorCode, message: 'WebView2 runtime or host is unavailable',
+      ));
     } on PlatformException catch (error) {
-      return WebViewSniffResult.error(
-        errorCode: _formatPlatformErrorCode(error.code, null, null),
-      );
+      return _logSniffError(WebViewSniffResult.error(errorCode: _formatPlatformErrorCode(error.code, null, null)));
     } catch (_) {
-      return const WebViewSniffResult.error(errorCode: 'platform_error');
+      return _logSniffError(const WebViewSniffResult.error(errorCode: 'platform_error'));
     }
   }
 
@@ -802,49 +798,45 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
     final iframeDepth = _depth(raw['iframeDepth']);
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
     return WebViewSniffResult.error(
-      errorCode: resolvedCode,
-
-      diagnostics: diagnostics,
-      iframeDepth: iframeDepth,
+      errorCode: resolvedCode, diagnostics: diagnostics, iframeDepth: iframeDepth,
     );
+  }
+
+  WebViewPageResult _logPageError(WebViewPageResult result) {
+    if (!result.ok) {
+      recordWebViewSniffDiagnostic(
+        operation: 'capturePage', code: result.errorCode ?? 'unknown', iframeDepth: result.iframeDepth,
+      );
+    }
+    return result;
   }
 
   @override
   Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
     if (!_validSessionId(request.sessionId)) {
-      return const WebViewPageResult.error(errorCode: 'invalid_session');
+      return _logPageError(const WebViewPageResult.error(errorCode: 'invalid_session'));
     }
     if (_invalidCustomProxy) {
-      return const WebViewPageResult.error(
-        errorCode: 'invalid_proxy',
-        message: _proxyMessage,
-      );
+      return _logPageError(const WebViewPageResult.error(errorCode: 'invalid_proxy', message: _proxyMessage));
     }
     final captureScheme = request.url.scheme.toLowerCase();
     if ((captureScheme != 'http' && captureScheme != 'https') ||
         request.url.host.isEmpty ||
         request.url.userInfo.isNotEmpty ||
         _isBlockedWebViewHost(request.url.host)) {
-      return const WebViewPageResult.error(errorCode: 'invalid_url');
+      return _logPageError(const WebViewPageResult.error(errorCode: 'invalid_url'));
     }
     try {
-      final raw = await _invoke(
-        request.sessionId,
-        'capturePage',
-        request.toChannelArguments(),
-      );
-      return _parsePlatformPageResult(raw);
+      final raw = await _invoke(request.sessionId, 'capturePage', request.toChannelArguments());
+      return _logPageError(_parsePlatformPageResult(raw));
     } on MissingPluginException {
-      return const WebViewPageResult.error(
-        errorCode: kWebViewRuntimeMissingErrorCode,
-        message: 'WebView2 runtime or host is unavailable',
-      );
+      return _logPageError(const WebViewPageResult.error(
+        errorCode: kWebViewRuntimeMissingErrorCode, message: 'WebView2 runtime or host is unavailable',
+      ));
     } on PlatformException catch (error) {
-      return WebViewPageResult.error(
-        errorCode: _formatPlatformErrorCode(error.code, null, null),
-      );
+      return _logPageError(WebViewPageResult.error(errorCode: _formatPlatformErrorCode(error.code, null, null)));
     } catch (_) {
-      return const WebViewPageResult.error(errorCode: 'platform_error');
+      return _logPageError(const WebViewPageResult.error(errorCode: 'platform_error'));
     }
   }
 
@@ -981,6 +973,11 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer implements 
 
 /// One-shot background prewarm scheduler for the shared WebView2 environment.
 final class WebViewPrewarmScheduler {
+  static const String officialInstallerUrl = kWebView2BootstrapperUrl;
+  static Future<WebView2RuntimeSummary> probeRuntime() async => (await probeWebView2Runtime()).toSummary();
+  static Future<bool> openOfficialInstaller() => launchWebView2OfficialInstaller();
+  static String get recentDiagnostics => formatWebViewSniffDiagnostics();
+
   Timer? _timer;
   bool _scheduled = false;
   final _cancelled = Completer<void>();
@@ -992,6 +989,7 @@ final class WebViewPrewarmScheduler {
   }) {
     if (!enabled || _scheduled) return;
     _scheduled = true;
+    scheduleStartupWebViewSniffCleanupOnce();
     _timer = Timer(delay, () {
       _timer = null;
       if (prewarm is Future<void> Function([Future<void>?])) {

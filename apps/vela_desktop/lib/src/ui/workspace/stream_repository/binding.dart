@@ -21,6 +21,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
     required this.repositoryResolver,
     this.onSaved,
     this.repositoryFetcher,
+    this.transportForTesting,
     this.healthRequestForTesting,
     this.repositoryCapabilities = const StreamRepositoryCapabilities.standard(),
     this.pickDirectRuleFiles,
@@ -39,6 +40,11 @@ class StreamRepositoryBindingView extends StatefulWidget {
   final WorkspaceRepositoryResolver repositoryResolver;
   final VoidCallback? onSaved;
   final StreamRepositoryFetcher? repositoryFetcher;
+  /// Test seam for verifying that default per-host download sessions are closed.
+  final ({StreamRepositoryFetcher fetcher, void Function() close}) Function(
+    String host,
+  )?
+  transportForTesting;
   final Future<int> Function(Uri, StreamRequestCancellation)?
   healthRequestForTesting;
   final StreamRepositoryCapabilities repositoryCapabilities;
