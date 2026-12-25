@@ -1500,26 +1500,9 @@ export default class BahamutSource extends BaseSource {
 '@
 
 Patch-JsFile -RelativePath 'danmu_api/sources/animeko.js' `
-    -Marker '// [Vela portable hardening] animeko-outbound-proxy' `
-    -OldVariants @(@'
-    // 依据代理配置状态构建查询队列
-    if (proxyOfficialBase !== officialBase) {
-      // 代理状态：Animeko(V2) > 官方/用户反代(V0) > 镜像(V0)
-      return [
-        ...animekoNodes,
-        { type: 'V0', url: proxyOfficialBase },
-        { type: 'V0', url: mirrorBase, mirror: true }
-      ];
-    } else {
-      // 常规直连：Animeko(V2) > 镜像(V0) > 官方(V0)
-      return [
-        ...animekoNodes,
-        { type: 'V0', url: mirrorBase, mirror: true },
-        { type: 'V0', url: officialBase }
-      ];
-    }
-'@) `
-    -New @'
+    -Marker '// [Vela portable hardening] animeko-outbound-proxy-v2' `
+    -OldVariants @(
+@'
     // [Vela portable hardening] animeko-outbound-proxy
     // 依据代理配置状态构建查询队列（含 VELA_OUTBOUND_PROXY_URL 统一出站代理）
     const hasManagedOutboundProxy = globals.hasOutboundProxy?.() || Boolean((process.env.VELA_OUTBOUND_PROXY_URL || '').trim());
@@ -1538,11 +1521,87 @@ Patch-JsFile -RelativePath 'danmu_api/sources/animeko.js' `
         { type: 'V0', url: officialBase }
       ];
     }
+'@,
+@'
+    // 依据代理配置状态构建查询队列
+    if (proxyOfficialBase !== officialBase) {
+      // 代理状态：Animeko(V2) > 官方/用户反代(V0) > 镜像(V0)
+      return [
+        ...animekoNodes,
+        { type: 'V0', url: proxyOfficialBase },
+        { type: 'V0', url: mirrorBase, mirror: true }
+      ];
+    } else {
+      // 常规直连：Animeko(V2) > 镜像(V0) > 官方(V0)
+      return [
+        ...animekoNodes,
+        { type: 'V0', url: mirrorBase, mirror: true },
+        { type: 'V0', url: officialBase }
+      ];
+    }
+'@) `
+    -New @'
+    // [Vela portable hardening] animeko-outbound-proxy-v2
+    // 依据代理配置状态与主应用自定义 Bangumi 地址构建查询队列（无内置第三方镜像域名）
+    const hasManagedOutboundProxy = globals.hasOutboundProxy?.() || Boolean((process.env.VELA_OUTBOUND_PROXY_URL || '').trim());
+    const velaBangumiBase = (() => {
+      const raw = String(process.env.VELA_BANGUMI_BASE_URL || '').trim();
+      if (!raw) return '';
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) return '';
+        const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (!host || !host.includes('.') || host === 'localhost' || host.includes(':') ||
+            /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+            ['.localhost', '.local', '.lan', '.internal', '.home.arpa', '.intranet', '.arpa'].some(s => host.endsWith(s))) {
+          return '';
+        }
+        return parsed.toString().replace(/\/+$/, '');
+      } catch {
+        return '';
+      }
+    })();
+    const customBangumiNodes = velaBangumiBase ? [{ type: 'V0', url: velaBangumiBase }] : [];
+    if (proxyOfficialBase !== officialBase || hasManagedOutboundProxy) {
+      // 代理状态：Animeko(V2) > 用户自定义 Bangumi(V0) > 官方/用户反代(V0) > 镜像(V0)
+      return [
+        ...animekoNodes,
+        ...customBangumiNodes,
+        { type: 'V0', url: proxyOfficialBase },
+        { type: 'V0', url: mirrorBase, mirror: true }
+      ];
+    } else {
+      // 常规直连：Animeko(V2) > 用户自定义 Bangumi(V0) > 镜像(V0) > 官方(V0)
+      return [
+        ...animekoNodes,
+        ...customBangumiNodes,
+        { type: 'V0', url: mirrorBase, mirror: true },
+        { type: 'V0', url: officialBase }
+      ];
+    }
 '@
 
 Patch-JsFile -RelativePath 'danmu_api/sources/animeko.js' `
-    -Marker '// [Vela portable hardening] animeko-search-outbound-proxy' `
-    -OldVariants @(@'
+    -Marker '// [Vela portable hardening] animeko-search-outbound-proxy-v2' `
+    -OldVariants @(
+@'
+        // [Vela portable hardening] animeko-search-outbound-proxy
+        // 依据代理配置状态构建查询队列（含 VELA_OUTBOUND_PROXY_URL 统一出站代理）
+        const hasManagedOutboundProxy = globals.hasOutboundProxy?.() || Boolean((process.env.VELA_OUTBOUND_PROXY_URL || '').trim());
+        let endpointQueue = [];
+        if (proxySearchUrl !== officialUrl || hasManagedOutboundProxy) {
+          endpointQueue = [
+            { id: 'PROXY_OFFICIAL', url: proxySearchUrl },
+            { id: 'MIRROR', mirror: true }
+          ];
+        } else {
+          endpointQueue = [
+            { id: 'MIRROR', mirror: true },
+            { id: 'OFFICIAL', url: officialUrl }
+          ];
+        }
+'@,
+@'
         // 依据代理配置状态构建查询队列
         // 代理状态：优先使用被代理的官方节点，降级至无代理的镜像节点
         // 直连状态：优先使用无代理的镜像节点，降级至无代理的官方节点
@@ -1560,9 +1619,26 @@ Patch-JsFile -RelativePath 'danmu_api/sources/animeko.js' `
         }
 '@) `
     -New @'
-        // [Vela portable hardening] animeko-search-outbound-proxy
-        // 依据代理配置状态构建查询队列（含 VELA_OUTBOUND_PROXY_URL 统一出站代理）
+        // [Vela portable hardening] animeko-search-outbound-proxy-v2
+        // 依据代理配置状态与主应用自定义 Bangumi 地址构建查询队列（无内置第三方镜像域名）
         const hasManagedOutboundProxy = globals.hasOutboundProxy?.() || Boolean((process.env.VELA_OUTBOUND_PROXY_URL || '').trim());
+        const velaBangumiBase = (() => {
+          const raw = String(process.env.VELA_BANGUMI_BASE_URL || '').trim();
+          if (!raw) return '';
+          try {
+            const parsed = new URL(raw);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) return '';
+            const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+            if (!host || !host.includes('.') || host === 'localhost' || host.includes(':') ||
+                /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+                ['.localhost', '.local', '.lan', '.internal', '.home.arpa', '.intranet', '.arpa'].some(s => host.endsWith(s))) {
+              return '';
+            }
+            return parsed.toString().replace(/\/+$/, '');
+          } catch {
+            return '';
+          }
+        })();
         let endpointQueue = [];
         if (proxySearchUrl !== officialUrl || hasManagedOutboundProxy) {
           endpointQueue = [
@@ -1574,6 +1650,9 @@ Patch-JsFile -RelativePath 'danmu_api/sources/animeko.js' `
             { id: 'MIRROR', mirror: true },
             { id: 'OFFICIAL', url: officialUrl }
           ];
+        }
+        if (velaBangumiBase) {
+          endpointQueue.unshift({ id: 'VELA_CUSTOM_BANGUMI', url: `${velaBangumiBase}${searchPath}` });
         }
 '@
 
@@ -1690,6 +1769,81 @@ Patch-JsFile -RelativePath 'danmu_api/sources/bilibili.js' `
       if (timeoutId) clearTimeout(timeoutId);
     }
   }
+'@
+
+# 6b. Bilibili WBI unauthenticated /nav fix (code -101 still ships valid wbi_img)
+Patch-JsFile -RelativePath 'danmu_api/sources/bilibili.js' `
+    -Marker '// [Vela portable hardening] bilibili-wbi-unauth' `
+    -OldVariants @(@'
+      const data = typeof navResp.data === "string" ? JSON.parse(navResp.data) : navResp.data;
+
+      if (data.code !== 0) {
+        log("error", "[bilibili] 获取 WBI 密钥失败:", data.message);
+        return "dba4a5925b345b4598b7452c75070bca"; // Fallback
+      }
+
+      const wbiImg = data.data?.wbi_img || {};
+      const imgUrl = wbiImg.img_url || "";
+      const subUrl = wbiImg.sub_url || "";
+
+      const imgKey = imgUrl.split('/').pop()?.split('.')[0] || "";
+      const subKey = subUrl.split('/').pop()?.split('.')[0] || "";
+
+      const mixinKey = BilibiliSource.WBI_MIXIN_KEY_TABLE
+        .map(i => (imgKey + subKey)[i])
+        .join('')
+        .substring(0, 32);
+
+      cache.key = mixinKey;
+      cache.timestamp = now;
+
+      log("info", "[bilibili] 成功获取新的 WBI mixin key");
+      return mixinKey;
+    } catch (error) {
+      log("error", "[bilibili] 获取 WBI 密钥失败:", error.message);
+      return "dba4a5925b345b4598b7452c75070bca"; // Fallback
+    }
+'@) `
+    -New @'
+      // [Vela portable hardening] bilibili-wbi-unauth
+      const data = typeof navResp.data === "string" ? JSON.parse(navResp.data) : navResp.data;
+      const wbiImg = data?.data?.wbi_img || {};
+      const imgUrl = String(wbiImg.img_url || "").trim();
+      const subUrl = String(wbiImg.sub_url || "").trim();
+      const imgKey = imgUrl ? (imgUrl.split('/').pop()?.split('.')[0] || "") : "";
+      const subKey = subUrl ? (subUrl.split('/').pop()?.split('.')[0] || "") : "";
+      const fallbackKey = "dba4a5925b345b4598b7452c75070bca";
+      const ttl = Number(BilibiliSource.WBI_MIXIN_KEY_CACHE_TTL) || 3600;
+      const cacheFallback = () => {
+        cache.key = fallbackKey;
+        cache.timestamp = now - Math.max(0, ttl - 60);
+        return fallbackKey;
+      };
+
+      if (imgKey && subKey) {
+        const mixinKey = BilibiliSource.WBI_MIXIN_KEY_TABLE
+          .map(i => (imgKey + subKey)[i])
+          .join('')
+          .substring(0, 32);
+
+        if (mixinKey.length === 32) {
+          cache.key = mixinKey;
+          cache.timestamp = now;
+          log("info", `[bilibili] 成功获取新的 WBI mixin key${data?.code && data.code !== 0 ? ` (code=${data.code})` : ""}`);
+          return mixinKey;
+        }
+      }
+
+      log("error", "[bilibili] 获取 WBI 密钥失败:", data?.message || "missing_wbi_img");
+      return cacheFallback();
+    } catch (error) {
+      log("error", "[bilibili] 获取 WBI 密钥失败:", error.message);
+      const fallbackKey = "dba4a5925b345b4598b7452c75070bca";
+      const ttl = Number(BilibiliSource.WBI_MIXIN_KEY_CACHE_TTL) || 3600;
+      cache.key = fallbackKey;
+      cache.timestamp = now - Math.max(0, ttl - 60);
+      return fallbackKey;
+    }
 '@
 
 # 7. server.js: strict 5321 gate, peer-ip header from socket, global fetch proxy

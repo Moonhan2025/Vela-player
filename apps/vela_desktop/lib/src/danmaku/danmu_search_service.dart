@@ -1093,9 +1093,9 @@ class DanmuSearchService {
           ]
         : _servers;
     final startedAt = _policy.clock();
-    const manualLimit = Duration(seconds: 8);
-    final limit = query != null && _policy.searchDeadline > manualLimit
-        ? manualLimit : _policy.searchDeadline;
+    final hasExt = targets.any((t) => DanmuRequestPolicy.isExternalEndpointUrl(t.url));
+    final effLimit = _policy.searchDeadlineFor(targets);
+    final limit = query != null && !hasExt && effLimit > const Duration(seconds: 8) ? const Duration(seconds: 8) : effLimit;
     final deadline = query?.cap(limit) ?? limit;
     final plan = DanmuSearchTerms.buildSearchPlan(trimmed, '', query?.aliases ?? const []);
     final words = {trimmed, ...plan.tier1, ...plan.tier2}.take(6);
@@ -1104,7 +1104,7 @@ class DanmuSearchService {
       final seen = <String>{};
       for (final word in words) {
         if (!_policy.isCurrent(generation) || query?.active == false) break;
-        final budget = _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeout);
+        final budget = _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeoutFor(target.url));
         var partial = false;
         final outcome = await _policy.guarded(
           generation, target, budget,

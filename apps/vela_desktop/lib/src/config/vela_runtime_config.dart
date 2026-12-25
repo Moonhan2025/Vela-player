@@ -331,4 +331,159 @@ class VelaRuntimeConfig {
     }
     return null;
   }
+
+  /// Resolves the target `vela_runtime.json` path for persisting settings.
+  String resolvePersistPath({String? resolvedExecutable}) {
+    if (sourcePath != null && sourcePath!.trim().isNotEmpty) {
+      return sourcePath!.trim();
+    }
+    final exeDir = File(resolvedExecutable ?? Platform.resolvedExecutable).parent.path;
+    return normalizePath(p.join(exeDir, fileName));
+  }
+
+  static final RegExp _controlOrSpace = RegExp(r'[\x00-\x20\x7f\\]');
+  static final RegExp _ipv4Literal = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$');
+  static const List<String> _forbiddenHostSuffixes = <String>[
+    '.localhost',
+    '.local',
+    '.lan',
+    '.internal',
+    '.home.arpa',
+    '.intranet',
+    '.arpa',
+  ];
+
+  /// Validates a user-supplied external danmaku service endpoint URL.
+  ///
+  /// Allows public `https://` URLs or explicit loopback `http://127.0.0.1:<port>`
+  /// / `http://localhost:<port>` / `http://[::1]:<port>` for local self-hosted
+  /// services. Rejects non-loopback plain HTTP, userinfo, control chars,
+  /// query/fragment, and private/internal HTTPS hosts.
+  static ({bool isValid, String? normalizedUrl, String? errorMessage})
+      validateExternalDanmakuServiceUrl(String raw) {
+    if (raw.contains('\n') || raw.contains('\r')) {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '服务地址不能包含空格、反斜杠或控制字符',
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return (isValid: false, normalizedUrl: null, errorMessage: '请输入服务地址');
+    }
+    if (_controlOrSpace.hasMatch(trimmed)) {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '服务地址不能包含空格、反斜杠或控制字符',
+      );
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority || uri.host.trim().isEmpty) {
+      return (isValid: false, normalizedUrl: null, errorMessage: '请输入合法的服务地址');
+    }
+    if (uri.userInfo.isNotEmpty || trimmed.contains('@')) {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '服务地址不允许包含用户名或密码',
+      );
+    }
+    if (uri.hasQuery || uri.hasFragment) {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '服务地址不能包含查询参数或锚点',
+      );
+    }
+    if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '端口必须在 1 到 65535 之间',
+      );
+    }
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase().replaceAll(RegExp(r'^\[|\]$'), '');
+    final isLoopback = host == '127.0.0.1' || host == 'localhost' || host == '::1';
+    if (scheme == 'http') {
+      if (!isLoopback) {
+        return (
+          isValid: false,
+          normalizedUrl: null,
+          errorMessage: '外置服务必须使用 https:// 协议（仅本机回环地址允许 http://）',
+        );
+      }
+      if (!uri.hasPort) {
+        return (
+          isValid: false,
+          normalizedUrl: null,
+          errorMessage: '本机回环服务地址必须显式指定端口',
+        );
+      }
+    } else if (scheme == 'https') {
+      if (isLoopback ||
+          !host.contains('.') ||
+          host.contains(':') ||
+          _ipv4Literal.hasMatch(host) ||
+          _forbiddenHostSuffixes.any(host.endsWith)) {
+        return (
+          isValid: false,
+          normalizedUrl: null,
+          errorMessage: '出于安全限制，https:// 地址必须是公开域名',
+        );
+      }
+    } else {
+      return (
+        isValid: false,
+        normalizedUrl: null,
+        errorMessage: '仅支持 https:// 或本机回环 http:// 协议',
+      );
+    }
+    final cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    final normalized = uri.replace(scheme: scheme, path: cleanPath).toString();
+    return (isValid: true, normalizedUrl: normalized, errorMessage: null);
+  }
+
+  /// Persists `danmuApiEndpoint` and `danmuApiServers` into `vela_runtime.json`
+  /// while preserving all unrelated keys already on disk.
+  static Future<File> persistDanmakuServices({
+    required String filePath,
+    required String activeEndpoint,
+    required List<DanmakuSourcePreset> servers,
+  }) async {
+    final target = File(filePath);
+    Map<String, dynamic> map = <String, dynamic>{};
+    if (target.existsSync()) {
+      try {
+        final decoded = jsonDecode(await target.readAsString());
+        if (decoded is Map<String, dynamic>) {
+          map = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        // Malformed local override falls back to writing clean danmaku fields.
+      }
+    }
+    final normalizedActive = normalizePath(activeEndpoint)
+        .replaceFirst(RegExp(r'/+$'), '');
+    map['danmuApiEndpoint'] = normalizedActive.isEmpty
+        ? localSidecar.endpointUrl
+        : normalizedActive;
+    map['danmuApiServers'] = <Map<String, Object?>>[
+      for (final server in servers)
+        if (!server.isDefault) server.toJson(),
+    ];
+    await target.parent.create(recursive: true);
+    final tmp = File('${target.path}.tmp');
+    const encoder = JsonEncoder.withIndent('  ');
+    await tmp.writeAsString('${encoder.convert(map)}\n', flush: true);
+    try {
+      await tmp.rename(target.path);
+    } on FileSystemException {
+      await target.writeAsString('${encoder.convert(map)}\n', flush: true);
+      if (tmp.existsSync()) await tmp.delete();
+    }
+    return target;
+  }
 }

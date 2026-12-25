@@ -303,6 +303,28 @@ final class DanmakuSourceControls {
   Future<DanmuBreakerResetReport> resetBreakersAndReadBack() => _client.resetBreakersAndReadBack();
   Future<DanmuProxyApplyResult> applyOutboundProxy(DanmakuOutboundProxyConfig config) =>
       _client.applyOutboundProxy(config);
+
+  Future<({bool ok, int latencyMs, String? message})> testExternalEndpoint(String endpointUrl) async {
+    final watch = Stopwatch()..start();
+    try {
+      final ok = await _client.probeEndpointHealth(endpointUrl);
+      watch.stop();
+      return (
+        ok: ok,
+        latencyMs: watch.elapsedMilliseconds,
+        message: ok ? '连通成功（${watch.elapsedMilliseconds} ms）' : '服务未响应或接口不兼容',
+      );
+    } catch (_) {
+      watch.stop();
+      return (ok: false, latencyMs: watch.elapsedMilliseconds, message: '连接失败，请检查地址与网络');
+    }
+  }
+
+  Future<void> switchActiveEndpoint(String activeEndpoint, List<DanmakuSourcePreset> remoteServers) =>
+      _client.switchActiveEndpoint(
+        activeEndpoint,
+        [for (final server in remoteServers) if (!server.isDefault && server.enabled) (url: server.endpointUrl, label: server.name)],
+      );
 }
 
 /// Invalidate pending loads synchronously before the optimistic UI update.

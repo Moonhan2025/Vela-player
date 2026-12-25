@@ -133,10 +133,16 @@ final class DanmuManualQuery extends DanmuMatchRun {
   bool unknownProtection = false;
   bool timedOut = false;
   bool failed = false;
+  bool partialCooldown = false;
+  bool allSourcesInCooldown = false;
+  bool hasHealthyEndpoint = false;
   int cooldownMs = 0;
 
   void observe(DanmuServerOutcome<Object?> outcome, DanmuEndpointBreakerSnapshot snapshot) {
-    if (outcome.value != null) return;
+    if (outcome.value != null) {
+      hasHealthyEndpoint = true;
+      return;
+    }
     if (snapshot.isOpen) recordCooldown(snapshot.cooldownRemainingMs);
     if (outcome.errorCode == 'timeout') {
       timedOut = true;
@@ -144,6 +150,38 @@ final class DanmuManualQuery extends DanmuMatchRun {
       rateLimited = true;
     } else {
       failed = true;
+    }
+  }
+
+  /// Evaluates per-source health readback without emitting a global lockout
+  /// when at least one enabled source remains healthy.
+  void observeManagedSources(List<DanmuManagedSourceStatus> sources) {
+    final enabled = sources.where((s) => s.enabled).toList();
+    if (enabled.isEmpty) return;
+    var cooling = 0;
+    var healthy = 0;
+    var maxCooldown = 0;
+    for (final source in enabled) {
+      if (source.state == DanmakuSourceHealthState.timeout) timedOut = true;
+      if (source.state == DanmakuSourceHealthState.unavailable) failed = true;
+      final isCooling = source.state == DanmakuSourceHealthState.cooldown ||
+          source.cooldownRemainingMs > 0;
+      if (isCooling) {
+        cooling++;
+        if (source.cooldownRemainingMs > maxCooldown) {
+          maxCooldown = source.cooldownRemainingMs;
+        }
+      } else {
+        healthy++;
+      }
+    }
+    if (cooling > 0) {
+      if (healthy == 0) {
+        allSourcesInCooldown = true;
+        recordCooldown(maxCooldown);
+      } else {
+        partialCooldown = true;
+      }
     }
   }
 
@@ -160,6 +198,11 @@ final class DanmuManualQuery extends DanmuMatchRun {
     } else if (unknownProtection) {
       messages.add('无法确认外部弹幕服务是否支持来源超时保护，请检查服务版本');
     }
+    final globalCooldown = !hasResults &&
+        (allSourcesInCooldown ||
+            (cooldownMs > 0 && !partialCooldown && !hasHealthyEndpoint));
+    final showPartialCooldown =
+        (partialCooldown || (cooldownMs > 0 && !globalCooldown)) && !timedOut;
     if (startupFailure != null) {
       messages.add(switch (startupFailure!) {
         SidecarFailureKind.rateLimited => '弹幕服务请求过于频繁，请稍后重试',
@@ -171,11 +214,13 @@ final class DanmuManualQuery extends DanmuMatchRun {
       messages.add('弹幕服务请求过于频繁，请稍后重试');
     } else if (timedOut) {
       messages.add(hasResults ? '部分弹幕来源超时，已显示可用结果' : '弹幕来源请求超时，请检查弹幕代理或稍后重试');
-    } else if (failed && cooldownMs == 0) {
+    } else if (failed && !globalCooldown) {
       messages.add(hasResults ? '部分弹幕来源暂不可用，已显示可用结果' : '弹幕服务暂不可用：请稍后重试');
     }
-    if (cooldownMs > 0) {
+    if (globalCooldown && cooldownMs > 0) {
       messages.add('弹幕来源暂不可用，请在 ${(cooldownMs / 1000).ceil()} 秒后重试');
+    } else if (showPartialCooldown && !failed) {
+      messages.add(hasResults ? '部分弹幕来源冷却中，已显示可用结果' : '部分弹幕来源冷却中，其余来源暂未找到结果');
     }
     return messages.isEmpty ? null : messages.join('。');
   }
@@ -255,8 +300,44 @@ class DanmuRequestPolicy {
         : commentRequestTimeout;
   }
 
+  static const Duration externalSearchRequestTimeout = Duration(seconds: 20);
+  static const Duration externalSearchDeadline = Duration(seconds: 25);
+
   static String normalizeUrl(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
+
+  static bool isLoopbackUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.host.isEmpty) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'localhost' || host == '127.0.0.1' || host == '::1' || host == '[::1]';
+  }
+
+  /// True for non-loopback external endpoints (excludes RFC 6761 test suffixes).
+  static bool isExternalEndpointUrl(String rawUrl) {
+    final normalized = normalizeUrl(rawUrl);
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || uri.host.isEmpty || isLoopbackUrl(normalized)) return false;
+    final host = uri.host.toLowerCase();
+    return !host.endsWith('.invalid') && !host.endsWith('.test');
+  }
+
+  Duration searchRequestTimeoutFor(String serverUrl) {
+    if (searchRequestTimeout >= externalSearchRequestTimeout) return searchRequestTimeout;
+    if (isExternalEndpointUrl(serverUrl) && searchRequestTimeout >= const Duration(seconds: 15)) {
+      return externalSearchRequestTimeout;
+    }
+    return searchRequestTimeout;
+  }
+
+  Duration searchDeadlineFor(Iterable<DanmuServer> targets) {
+    if (searchDeadline >= externalSearchDeadline) return searchDeadline;
+    if (searchDeadline >= const Duration(seconds: 15) &&
+        targets.any((t) => isExternalEndpointUrl(t.url))) {
+      return externalSearchDeadline;
+    }
+    return searchDeadline;
+  }
 
   String _breakerKey(String url) =>
       _lifecycle.endpointFor(normalizeUrl(url)).toLowerCase();

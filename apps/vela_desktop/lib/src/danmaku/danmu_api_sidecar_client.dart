@@ -578,11 +578,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         cancelled: query.cancelled,
       );
       if (!query.active || token != adminToken) return;
-      for (final source in snapshot.sources.where((s) => s.enabled)) {
-        if (source.state == DanmakuSourceHealthState.timeout) query.timedOut = true;
-        if (source.state == DanmakuSourceHealthState.unavailable) query.failed = true;
-        query.recordCooldown(source.cooldownRemainingMs);
-      }
+      query.observeManagedSources(snapshot.sources);
     } on DanmuAdminCapabilityUnsupportedException {
       if (token == adminToken) query.unknownProtection = true;
     } catch (_) {
@@ -824,15 +820,14 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     return out;
   }
 
-  static String _sanitizedHost(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty) return 'local';
-    return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  static String _sanitizedHost(String url) { final u = Uri.tryParse(url); return u == null || u.host.isEmpty ? 'local' : (u.hasPort ? '${u.host}:${u.port}' : u.host); }
+  Future<bool> probeEndpointHealth(String url) => _transport.probeHealth(DanmuRequestPolicy.normalizeUrl(url), requireApi: false);
+  Future<void> switchActiveEndpoint(String activeUrl, List<DanmuServer> remoteServers) async {
+    final next = _normalizeServers(remoteServers, activeUrl);
+    if (next.isEmpty) return;
+    _servers..clear()..addAll(next);
+    await _lifecycle.reconfigurePrimary(next.first.url);
   }
-
-  /// Withdraw the current startup or reap this client's child. A listening
-  /// endpoint discovered without an owned handle stays available to its owner.
   Future<void> stop() => _lifecycle.stop();
-
   Future<void> dispose() => _lifecycle.dispose();
 }

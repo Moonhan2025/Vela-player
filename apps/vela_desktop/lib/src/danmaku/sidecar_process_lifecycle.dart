@@ -70,7 +70,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
        _customLogSinkFactory = logSinkFactory,
        _sidecarLogPath = sidecarLogPathOverride ?? '';
 
-  final String _primary;
+  String _primary;
   final Iterable<DanmuServer> _otherServers;
   final String launcherPath;
   final DanmuApiTransport _transport;
@@ -157,14 +157,9 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   String? _lastProxyNotice;
 
   static const Set<String> _inheritedProxyEnvKeys = <String>{
-    'HTTP_PROXY',
-    'HTTPS_PROXY',
-    'ALL_PROXY',
-    'NO_PROXY',
-    'PROXY_URL',
-    'VELA_OUTBOUND_PROXY_URL',
-    'VELA_ADMIN_TOKEN',
-    'DANMU_API_ENABLE_PROXY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'PROXY_URL',
+    'VELA_OUTBOUND_PROXY_URL', 'VELA_ADMIN_TOKEN', 'DANMU_API_ENABLE_PROXY',
+    'VELA_BANGUMI_BASE_URL',
   };
 
   int get generation => _generation;
@@ -1000,19 +995,9 @@ ready.catch((error) => {
     final env = <String, String>{};
     final parent = _parentEnvOverride ?? Platform.environment;
     for (final existingKey in parent.keys) {
-      if (_inheritedProxyEnvKeys.contains(existingKey.toUpperCase())) {
-        env[existingKey] = '';
-      }
+      if (_inheritedProxyEnvKeys.contains(existingKey.toUpperCase())) env[existingKey] = '';
     }
-    for (final key in const <String>[
-      'HTTP_PROXY',
-      'http_proxy',
-      'HTTPS_PROXY',
-      'https_proxy',
-      'ALL_PROXY',
-      'all_proxy',
-      'proxy_url',
-    ]) {
+    for (final key in const <String>['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'proxy_url']) {
       env[key] = '';
     }
     env['NO_PROXY'] = '127.0.0.1,localhost,::1';
@@ -1021,6 +1006,11 @@ ready.catch((error) => {
     env['PROXY_URL'] = '';
     env['DANMU_API_HOST'] = '127.0.0.1';
     env['DANMU_API_PORT'] = '$port';
+    final customBangumi = VelaNetworkSettingsStore.instance.value.bangumiBaseUrl.trim();
+    if (customBangumi.isNotEmpty) {
+      final validBangumi = VelaNetworkSettings.validateBangumiBaseUrl(customBangumi);
+      if (validBangumi.isValid && (validBangumi.normalizedUrl ?? '').isNotEmpty) env['VELA_BANGUMI_BASE_URL'] = validBangumi.normalizedUrl!;
+    }
     // The bundled API caches the whole aggregate, including partial searches.
     // It has no per-result TTL switch. Use its shortest supported interval.
     env['SEARCH_CACHE_MINUTES'] = '1';
@@ -1215,6 +1205,14 @@ ready.catch((error) => {
       _stopOwnedProcess(),
       if (starting != null) starting.then<void>((_) {}),
     ]).then<void>((_) {}).whenComplete(() => _stopFuture = null);
+  }
+
+  Future<void> reconfigurePrimary(String nextPrimary) async {
+    final clean = nextPrimary.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty || clean.toLowerCase() == _primary.toLowerCase()) return;
+    _primary = clean;
+    clearFailureBackoff();
+    await stop();
   }
 
   Future<void> dispose() => _disposeFuture ??= _dispose();

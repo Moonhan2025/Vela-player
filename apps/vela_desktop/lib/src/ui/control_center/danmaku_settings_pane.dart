@@ -9,6 +9,7 @@ import '../../app/danmaku_session/search_index.dart' show DanmakuStrokeStyle, Da
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
 import 'control_center_widgets.dart';
+import 'danmaku_external_service_card.dart';
 
 /// Shell-less danmaku settings pane.
 ///
@@ -805,9 +806,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ControlCenterSwitchRow(
                   label: '弹幕随屏幕缩放',
                   value: controller.danmakuScaleWithScreen,
-                  switchKey: const ValueKey<String>(
-                    'danmaku-scale-screen-switch',
-                  ),
+                  switchKey: const ValueKey<String>('danmaku-scale-screen-switch'),
                   card: false,
                   contentPadding: switchPadding,
                   onChanged: controller.setDanmakuScaleWithScreen,
@@ -834,33 +833,21 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            const Text(
-                              '当前占用 / 上限',
-                              style: controlCenterSettingLabel,
-                            ),
+                            const Text('当前占用 / 上限', style: controlCenterSettingLabel),
                             const SizedBox(height: 2),
-                            Text(
-                              '共 ${archiveStats.indexEntryCount} 个缓存条目 · '
-                              '${archiveStats.totalCommentCount} 条弹幕',
-                              style: controlCenterSecondaryText,
-                            ),
+                            Text('共 ${archiveStats.indexEntryCount} 个缓存条目 · ${archiveStats.totalCommentCount} 条弹幕', style: controlCenterSecondaryText),
                           ],
                         ),
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        '${_formatBytes(archiveStats.uniquePhysicalBytes)} / '
-                        '${_formatBytes(archiveMaxBytes)}',
-                        key: const ValueKey<String>(
-                          'danmaku-offline-archive-usage',
-                        ),
+                        '${_formatBytes(archiveStats.uniquePhysicalBytes)} / ${_formatBytes(archiveMaxBytes)}',
+                        key: const ValueKey<String>('danmaku-offline-archive-usage'),
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: VelaTypographyTokens.label,
                           fontWeight: FontWeight.w600,
-                          fontFeatures: <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
+                          fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
@@ -871,20 +858,11 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                   child: VelaSettingRow(
                     label: '容量上限',
                     control: ControlCenterDropdown<int>(
-                      key: const ValueKey<String>(
-                        'danmaku-offline-archive-max-dropdown',
-                      ),
+                      key: const ValueKey<String>('danmaku-offline-archive-max-dropdown'),
                       label: '容量上限',
                       value: archiveMaxBytes,
-                      items: [
-                        for (final bytes in limitOptions)
-                          ControlCenterOption<int>(
-                            bytes,
-                            _formatLimitLabel(bytes),
-                          ),
-                      ],
-                      onChanged: (bytes) =>
-                          unawaited(_changeArchiveMaxBytes(bytes)),
+                      items: [for (final bytes in limitOptions) ControlCenterOption<int>(bytes, _formatLimitLabel(bytes))],
+                      onChanged: (bytes) => unawaited(_changeArchiveMaxBytes(bytes)),
                     ),
                   ),
                 ),
@@ -894,26 +872,16 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       ControlCenterActionButton(
-                        buttonKey: const ValueKey<String>(
-                          'danmaku-offline-archive-clear',
-                        ),
+                        buttonKey: const ValueKey<String>('danmaku-offline-archive-clear'),
                         variant: ControlCenterActionVariant.secondary,
                         icon: Icons.delete_sweep_outlined,
                         label: _archiveBusy ? '正在清理…' : '一键清理',
                         minimumSize: const Size.fromHeight(36),
-                        onPressed: _archiveBusy
-                            ? null
-                            : () => unawaited(_clearArchive()),
+                        onPressed: _archiveBusy ? null : () => unawaited(_clearArchive()),
                       ),
                       if (_archiveNotice != null) ...<Widget>[
                         const SizedBox(height: 6),
-                        Text(
-                          _archiveNotice!,
-                          key: const ValueKey<String>(
-                            'danmaku-offline-archive-notice',
-                          ),
-                          style: controlCenterSecondaryText,
-                        ),
+                        Text(_archiveNotice!, key: const ValueKey<String>('danmaku-offline-archive-notice'), style: controlCenterSecondaryText),
                       ],
                     ],
                   ),
@@ -922,6 +890,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             ),
             const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '弹幕服务与来源'),
+            DanmakuExternalServiceCard(controls: _fallbackControls),
+            const SizedBox(height: 12),
             DanmakuSourceStatusPanel(
               key: const ValueKey<String>('danmaku-source-status-panel'),
               snapshots: snapshots,

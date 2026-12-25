@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:vela_core/vela_core.dart';
 
 import '../../danmaku/danmu_api_sidecar_client.dart';
+import '../../danmaku/danmu_request_policy.dart' show DanmuRequestPolicy;
 import '../../danmaku/danmu_search_terms.dart';
 import '../../danmaku/danmu_match_service.dart';
 import '../../danmaku/danmaku_binding_store.dart';
@@ -117,8 +118,13 @@ final class ManualDanmakuActions {
     }
     final media = _session.generation;
     final lifecycle = _sources.sidecarLifecycle;
+    final hasExternal = lifecycle is DanmuApiSidecarClient &&
+        ((lifecycle.state == SidecarLifecycleState.external && !lifecycle.isManagedRunning) ||
+            lifecycle.servers.any((s) => DanmuRequestPolicy.isExternalEndpointUrl(s.url)));
     final warm = lifecycle is DanmuApiSidecarClient && lifecycle.isRunningOrExternal;
-    final budget = Duration(seconds: warm ? 8 : 15);
+    final budget = hasExternal
+        ? const Duration(seconds: 25)
+        : Duration(seconds: warm ? 8 : 15);
     run.start(budget);
     _manualQueries.add(run);
     try {
