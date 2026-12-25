@@ -44,8 +44,7 @@ class DanmuApiTransport {
     void Function()? onRateLimited,
   }) async {
     try {
-      final resp = await _sendUri(Uri.parse('$primary/api/v2/favorite/list'),
-          const Duration(milliseconds: 1500), followRedirects: false);
+      final resp = await _sendUri(Uri.parse('$primary/api/v2/favorite/list'), requireApi ? const Duration(milliseconds: 1500) : const Duration(seconds: 5), followRedirects: false);
       if (resp.statusCode == 429) onRateLimited?.call();
       // Remote dandanplay-compatible providers may omit the favorites API.
       if (!requireApi && resp.statusCode == 404) return true;

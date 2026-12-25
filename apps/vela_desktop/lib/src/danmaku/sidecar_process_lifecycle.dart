@@ -120,13 +120,13 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   bool get inFailureBackoff => _retryAt?.isAfter(_clock()) ?? false;
   SidecarFailureKind get lastFailureKind => _failureKind;
 
-  // Keep configured URLs stable in bindings. Resolve the wire address only
-  // when dispatching a request, including requests from the binding cache.
+  static bool _isLoopbackHost(String h) => h == 'localhost' || InternetAddress.tryParse(h)?.isLoopback == true;
+
+  // Keep configured URLs stable in bindings. Resolve wire address only on dispatch.
   String endpointFor(String url) {
     final port = _activePort;
-    if (port == null || _spawnedProcess == null || url.toLowerCase() != _primary.toLowerCase()) {
-      return url;
-    }
+    final p = Uri.tryParse(_primary);
+    if (p == null || !_isLoopbackHost(p.host) || port == null || _spawnedProcess == null || url.toLowerCase() != _primary.toLowerCase()) return url;
     return _managedEndpoint(port);
   }
 
@@ -267,20 +267,13 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       _failureKind = SidecarFailureKind.none;
       _activePort = null;
       final primary = Uri.parse(_primary);
-      final local = primary.host == 'localhost' || InternetAddress.tryParse(primary.host)?.isLoopback == true;
-      final remoteOnly = !local && launcherPath.isEmpty && _startProcess == null;
+      final local = _isLoopbackHost(primary.host);
+      final remoteOnly = !local || (launcherPath.isEmpty && _startProcess == null);
       // A refused connection on Windows can consume the entire HTTP timeout.
       // Only skip probing a known-free local port before a real managed launch.
-      final checkLocalPort =
-          Platform.isWindows &&
-          primary.host == '127.0.0.1' &&
-          launcherPath.isNotEmpty &&
-          _startProcess == null &&
-          _customProcessStarter == null &&
-          _portOccupied == null &&
-          _probePort == null &&
-          primary.port > 0 &&
-          primary.port != 5321;
+      final checkLocalPort = Platform.isWindows && primary.host == '127.0.0.1' &&
+          launcherPath.isNotEmpty && _startProcess == null && _customProcessStarter == null &&
+          _portOccupied == null && _probePort == null && primary.port > 0 && primary.port != 5321;
       final knownFree = checkLocalPort && !await _isOccupied(primary.port);
       if (!isCurrent(generation)) return false;
       String? healthyEndpoint;
@@ -317,7 +310,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
         _recordFailure(SidecarFailureKind.rateLimited, '弹幕服务请求过于频繁，请稍后重试');
         return false;
       }
-      if (launcherPath.isEmpty && _startProcess == null) {
+      if (remoteOnly) {
         _recordFailure(SidecarFailureKind.timeout, '弹幕服务未通过健康检查');
         return false;
       }
@@ -1211,8 +1204,10 @@ ready.catch((error) => {
     final clean = nextPrimary.trim().replaceAll(RegExp(r'/+$'), '');
     if (clean.isEmpty || clean.toLowerCase() == _primary.toLowerCase()) return;
     _primary = clean;
+    _activePort = null;
     clearFailureBackoff();
     await stop();
+    if (!_disposed && _state == SidecarLifecycleState.external) _setState(SidecarLifecycleState.idle);
   }
 
   Future<void> dispose() => _disposeFuture ??= _dispose();

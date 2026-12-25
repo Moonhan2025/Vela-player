@@ -282,4 +282,50 @@ void main() {
       expect((list.single as Map<String, dynamic>)['endpointUrl'], 'https://danmu.example.com');
     });
   });
+
+  group('SidecarProcessLifecycle external HTTPS switch with non-empty launcherPath (P1-1)', () {
+    test('uses requireApi:false health check, never spawns local sidecar, and resets state on switch back', () async {
+      final dir = await Directory.systemTemp.createTemp('vela_p1_1_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final launcher = File('${dir.path}/start_hidden.vbs')..writeAsStringSync('stub');
+      var spawned = 0;
+      var failExternal = false;
+      final probedUris = <Uri>[];
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://127.0.0.1:19321',
+        launcherPath: launcher.path,
+        httpClient: MockClient((request) async {
+          probedUris.add(request.url);
+          if (request.url.host == 'danmu.example.com') {
+            if (failExternal) return http.Response('down', 503);
+            // Remote provider omits /api/v2/favorite/list (returns 404) -> valid when requireApi: false
+            return http.Response('not found', 404);
+          }
+          return http.Response('[]', 200);
+        }),
+        processStarter: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
+          spawned++;
+          return null;
+        },
+      );
+      addTearDown(client.dispose);
+
+      // Switch to public HTTPS external service while launcherPath is non-empty.
+      await client.switchActiveEndpoint('https://danmu.example.com', const []);
+      expect(await client.ensureSidecarAvailable(), isTrue);
+      expect(client.state, SidecarLifecycleState.external);
+      expect(client.isManagedRunning, isFalse);
+      expect(spawned, 0);
+      expect(probedUris.any((u) => u.host == 'danmu.example.com'), isTrue);
+
+      // If the external service later fails health check, NEVER fall through to spawning local sidecar.
+      failExternal = true;
+      await client.switchActiveEndpoint('https://danmu2.example.com', const []);
+      expect(client.state, SidecarLifecycleState.idle);
+      await client.switchActiveEndpoint('https://danmu.example.com', const []);
+      expect(await client.ensureSidecarAvailable(), isFalse);
+      expect(client.isManagedRunning, isFalse);
+      expect(spawned, 0);
+    });
+  });
 }
