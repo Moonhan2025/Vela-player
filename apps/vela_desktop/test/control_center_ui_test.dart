@@ -12,7 +12,6 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
-import 'package:vela_desktop/src/app/release_update_check.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
@@ -20,6 +19,7 @@ import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/update/index.dart';
 
 const VelaRuntimeConfig kTestRuntimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -172,12 +172,7 @@ void main() {
       await tester.tap(find.byTooltip('关闭 (Esc)'));
       await tester.pump();
       expect(closed, 1);
-      for (var i = 0; i < 10; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
-        await tester.pump();
-      }
+      await _drainSelfUpdateLoad(tester, controller);
     });
 
     testWidgets('initial diagnostics section mounts directly', (
@@ -209,12 +204,7 @@ void main() {
         find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
         findsOneWidget,
       );
-      for (var i = 0; i < 10; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
-        await tester.pump();
-      }
+      await _drainSelfUpdateLoad(tester, controller);
     });
 
     testWidgets('Escape and Ctrl+Shift+D route to onClose', (
@@ -356,12 +346,7 @@ void main() {
           reason: '${section.name} must not overflow at 640x480',
         );
       }
-      for (var i = 0; i < 10; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
-        await tester.pump();
-      }
+      await _drainSelfUpdateLoad(tester, controller);
     });
   });
 
@@ -1607,11 +1592,23 @@ group('PlaybackSettingsPane (standalone)', () {
         currentVersion: '0.7.2',
       );
 
+      final tempDir = Directory.systemTemp.createTempSync('vela_cc_update_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final selfUpdate = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        checker: checker,
+        windows: WindowsUpdateHandoff(dataRoot: tempDir.path),
+        currentVersion: '0.7.2',
+      );
+      addTearDown(selfUpdate.dispose);
+
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: GeneralUpdatePane(
-              checker: checker,
+              controller: selfUpdate,
               currentVersion: '0.7.2',
               channel: 'm5',
             ),
@@ -1651,9 +1648,20 @@ group('PlaybackSettingsPane (standalone)', () {
         client: MockClient((request) async => http.Response('', 500)),
         currentVersion: '0.7.2',
       );
+      final tempDir = Directory.systemTemp.createTempSync('vela_cc_update_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final selfUpdate = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        checker: checker,
+        windows: WindowsUpdateHandoff(dataRoot: tempDir.path),
+        currentVersion: '0.7.2',
+      );
+      addTearDown(selfUpdate.dispose);
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: GeneralUpdatePane(checker: checker)),
+          home: Scaffold(body: GeneralUpdatePane(controller: selfUpdate)),
         ),
       );
       await tester.pump();
@@ -1684,6 +1692,30 @@ group('PlaybackSettingsPane (standalone)', () {
 /// ---------------------------------------------------------------------------
 /// Shared fake harness (public so the other two UI test files can import it).
 /// ---------------------------------------------------------------------------
+
+/// Waits for `controller.selfUpdate.load()` to finish inside the current
+/// test's `FakeAsync` zone. Otherwise an in-flight `VersionedFileStore.read()`
+/// on host `installer_attempt.json` / `installer_failure.json` leaves an
+/// orphaned future in the static `_pendingWrite` queue that deadlocks later
+/// tests in the same isolate.
+Future<void> _drainSelfUpdateLoad(
+  WidgetTester tester,
+  VelaPlayerController controller,
+) async {
+  var settled = false;
+  unawaited(controller.selfUpdate.load().whenComplete(() => settled = true));
+  for (var i = 0; i < 200 && !settled; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+  expect(
+    settled,
+    isTrue,
+    reason: 'selfUpdate.load() must settle before test teardown',
+  );
+}
 
 VelaPlayerController createControlCenterTestController({
   QualityProfileEngine? qualityEngine,
