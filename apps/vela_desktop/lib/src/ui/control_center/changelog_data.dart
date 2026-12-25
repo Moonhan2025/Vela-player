@@ -5,6 +5,17 @@ const changelog = <({
   Map<String, List<String>> groups,
 })>[
   (
+    version: "1.1.5",
+    date: "2026-12-25",
+    groups: {
+      "架构收敛与核心模块解耦": [
+        "完成七域单向依赖边界治理与门禁升级",
+        "深度拆分八大核心巨石模块",
+        "重构测试体系与长期工程纪律",
+      ],
+    },
+  ),
+  (
     version: "1.1.4",
     date: "2026-12-23",
     groups: {
