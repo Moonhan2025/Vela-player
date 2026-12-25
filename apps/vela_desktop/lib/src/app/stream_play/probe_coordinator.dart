@@ -79,12 +79,9 @@ final class StreamProbeCoordinator {
         'open_failed' => StreamSourceFailure.playback,
         _ => StreamSourceFailure.network,
       };
-      health.record(
-        id,
-        succeeded: success,
-        elapsedMs: b.watch.elapsedMilliseconds - b.queueTime.elapsedMilliseconds,
-        failure: failure,
-      );
+      health
+        ..registerRuleName(id, b.rule.document.name)
+        ..record(id, succeeded: success, elapsedMs: b.watch.elapsedMilliseconds - b.queueTime.elapsedMilliseconds, failure: failure);
     }
     try {
       request.onStartupTiming?.call(

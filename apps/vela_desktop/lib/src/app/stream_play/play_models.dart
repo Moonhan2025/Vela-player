@@ -72,7 +72,12 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
          rules: (manualRuleId?.trim().isNotEmpty ?? false)
              ? rules
              : (healthStore ?? StreamSourceHealthStore.shared).rank(rules, (r) => r.document.id, preferredRuleId: preferredRuleId),
-       );
+       ) {
+    final store = healthStore ?? StreamSourceHealthStore.shared;
+    for (final rule in originalRules) {
+      store.registerRuleName(rule.document.id, rule.document.name);
+    }
+  }
 
   final void Function(StreamEpisodeProbeMatch)? onWinner;
   final String? preferredRuleId, ruleSetRevision;

@@ -51,6 +51,7 @@ void main() {
     expect(leases.releaseCalls, 1);
     expect(health.read(rule.document.id).successes, 1);
     expect(health.read(rule.document.id).consecutiveFailures, 0);
+    expect(health.formatDiagnostics().single, startsWith('Transient Retry Rule:'));
   });
 
   test('bounded in-place retry stops after 1 retry on repeated transient errors', () async {
