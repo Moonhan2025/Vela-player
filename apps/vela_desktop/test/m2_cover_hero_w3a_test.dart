@@ -183,7 +183,7 @@ void main() {
       coverClient: MockClient((request) async {
         posterRequests++;
         expect(request.url.toString(), posterUrl);
-        return http.Response.bytes(posterBytes, 200);
+        return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
       }),
     );
     final decoder = _FakeFrameDecoder(

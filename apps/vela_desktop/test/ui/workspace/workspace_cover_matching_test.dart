@@ -379,7 +379,7 @@ void main() {
     final h = await createHarness(searchClient: _FakeBangumiSearchClient((_) async => []),
       coverHttpClient: MockClient((req) async {
         expect(req.url.path, '/pic/cover/l/ab/cd/47_pic.jpg');
-        return http.Response.bytes(bytes, 200);
+        return http.Response.bytes(bytes, 200, headers: {'content-type': 'image/jpeg'});
       }), frameDecoder: decoder, allowFrameExtraction: true);
     addTearDown(() async {
       h.shell.dispose();
@@ -513,7 +513,7 @@ void main() {
         return http.Response('<a href="/subject/12" property="v:itemreviewed">Chobits</a>'
             '<a href="//lain.bgm.tv/pic/cover/l/c2/0a/12_a.jpg">', 200);
       }
-      return http.Response.bytes(image, 200);
+      return http.Response.bytes(image, 200, headers: {'content-type': 'image/jpeg'});
     }));
     addTearDown(() async {
       h.shell.dispose();
@@ -557,7 +557,7 @@ void main() {
     const url = 'https://assets.anixplayer.net/image/poster/medium/3-00000000000000000000000000000000.jpg';
     final h = await createHarness(searchClient: search, coverHttpClient: MockClient((r) async {
       expect(r.url.toString(), url);
-      return http.Response.bytes(bytes, 200);
+      return http.Response.bytes(bytes, 200, headers: {'content-type': 'image/jpeg'});
     }));
     addTearDown(() async {
       h.shell.dispose();
@@ -806,7 +806,7 @@ void main() {
 
       final coverClient = MockClient((req) async {
         if (req.url.toString() == bangumiPosterUrl) {
-          return http.Response.bytes(posterBytes, 200);
+          return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
         }
         return http.Response('not found', 404);
       });
@@ -971,7 +971,7 @@ void main() {
         dataDir: dataDir,
         coverClient: MockClient((_) async {
           networkRequests++;
-          return http.Response.bytes(posterBytes, 200);
+          return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
         }),
       );
       // Pre-seed bgm_* on disk as HomeShelfCoverCoordinator would have done.
@@ -1125,10 +1125,10 @@ void main() {
           }
           await downloadGate.future;
           activeDownloads--;
-          return http.Response.bytes(posterBytes, 200);
+          return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
         }
         if (url == rebindPosterUrl) {
-          return http.Response.bytes(posterBytes, 200);
+          return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
         }
         return http.Response('not found', 404);
       });
@@ -1304,7 +1304,7 @@ void main() {
               if (req.headers['X-Emby-Token'] != secretToken) {
                 return http.Response('Unauthorized', 401);
               }
-              return http.Response.bytes(posterBytes, 200);
+              return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
             }),
           );
         },
@@ -1384,7 +1384,7 @@ void main() {
         dataDir: dataDir,
         coverClient: MockClient((req) async {
           if (req.url.toString() == lookupCoverUrl) {
-            return http.Response.bytes(posterBytes, 200);
+            return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
           }
           return http.Response('not found', 404);
         }),

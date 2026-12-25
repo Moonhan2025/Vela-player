@@ -82,7 +82,7 @@ void main() {
             if (r.url.path.endsWith('/subjects/12')) return detail.future;
             if (!r.url.path.endsWith('/episodes')) return http.Response('', 404);
             if (++calls == 2) return next.future;
-            return http.Response('{"total":1,"data":[{"id":10,"name":"Old","type":0,"sort":1}]}', 200);
+            return http.Response('{"total":1,"data":[{"id":10,"subjectID":12,"name":"Old","type":0,"sort":1}]}', 200);
           }),
         ),
       );
@@ -108,7 +108,7 @@ void main() {
       detail.complete(http.Response('', 404));
       await tester.pump();
       expect(key(), 'bangumi:12:ep:10');
-      next.complete(http.Response('{"total":1,"data":[{"id":20,"name":"New","type":0,"sort":1}]}', 200));
+      next.complete(http.Response('{"total":1,"data":[{"id":20,"subjectID":12,"name":"New","type":0,"sort":1}]}', 200));
       await tester.pump();
       await tester.pump();
       expect(key(), 'bangumi:12:ep:20');

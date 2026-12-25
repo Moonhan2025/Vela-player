@@ -13,13 +13,15 @@ http.Response _json(Object body, {int status = 200}) => http.Response.bytes(
     );
 
 Map<String, Object?> _ep(int id,
-    {int type = 0, num sort = 1, String name = 'ep', String nameCn = ''}) =>
+    {int type = 0, num sort = 1, String name = 'ep', String nameCn = '', int? subjectId}) =>
     <String, Object?>{
       'id': id,
+      'subjectID': ?subjectId,
       'type': type,
       'sort': sort,
       'name': name,
       'name_cn': nameCn,
+      'nameCN': nameCn,
     };
 
 Map<String, Object?> _subject(int id, {String name = 'Title', String nameCn = '标题'}) =>
@@ -101,7 +103,9 @@ void main() {
           requests.add(offset);
           return _json(<String, Object?>{
             'total': offset == 0 ? 4 : 6,
-            'data': offset == 0 ? <Object?>[_ep(1), _ep(2)] : <Object?>[_ep(3), _ep(4)],
+            'data': offset == 0
+                ? <Object?>[_ep(1, subjectId: 42), _ep(2, subjectId: 42)]
+                : <Object?>[_ep(3, subjectId: 42), _ep(4, subjectId: 42)],
           });
         }),
       );
@@ -150,8 +154,8 @@ void main() {
           return _json(<String, Object?>{
             'total': 5,
             'data': <Object?>[
-              _ep(offset + 1),
-              _ep(offset + 2),
+              _ep(offset + 1, subjectId: 42),
+              _ep(offset + 2, subjectId: 42),
             ],
           });
         }),
@@ -236,16 +240,15 @@ void main() {
           return _json(<String, Object?>{
             'total': 3,
             'data': offset == 0
-                ? <Object?>[_ep(1), _ep(2)]
-                : <Object?>[_ep(3)],
+                ? <Object?>[_ep(1, subjectId: 7), _ep(2, subjectId: 7)]
+                : <Object?>[_ep(3, subjectId: 7)],
           });
         }),
       );
       final result = await client.fetchEpisodeCatalog(7, pageSize: 2);
       expect(result.status, BangumiFetchStatus.complete);
       expect(result.episodes.map((e) => e.order), [0, 1, 2]);
-      expect(requests.map((u) => u.path), ['/v0/episodes', '/v0/episodes']);
-      expect(requests.map((u) => u.queryParameters['subject_id']), ['7', '7']);
+      expect(requests.map((u) => u.path), ['/p1/subjects/7/episodes', '/p1/subjects/7/episodes']);
       expect(requests.map((u) => u.queryParameters['limit']), ['2', '2']);
       expect(requests.map((u) => u.queryParameters['offset']), ['0', '2']);
       expect(requests.every((u) => !u.queryParameters.containsKey('type')), isTrue);
@@ -263,6 +266,7 @@ void main() {
     test('episodeTitles keeps legacy strict behavior and query', () async {
       final requests = <Uri>[];
       final client = HttpBangumiSearchClient(
+        baseUrl: 'https://api.bgm.tv',
         client: MockClient((request) async {
           requests.add(request.url);
           return _json(<String, Object?>{

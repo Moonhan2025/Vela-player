@@ -50,13 +50,16 @@ Map<String, Object?> _ep(
   num sort = 1,
   String name = 'ep',
   String nameCn = '',
+  int? subjectId,
 }) =>
     <String, Object?>{
       'id': id,
+      'subjectID': ?subjectId,
       'type': type,
       'sort': sort,
       'name': name,
       'name_cn': nameCn,
+      'nameCN': nameCn,
     };
 
 StreamDiscoveryPageRequest _request(
@@ -262,7 +265,7 @@ void main() {
         return _json({
           'total': 2000,
           'data': [
-            for (var i = offset + 1; i <= offset + 100; i++) _ep(i, sort: i),
+            for (var i = offset + 1; i <= offset + 100; i++) _ep(i, sort: i, subjectId: 11),
           ],
         });
       }));
@@ -305,12 +308,12 @@ void main() {
             'total': 4,
             'data': offset == 0
                 ? <Object?>[
-                    _ep(101, sort: 1, nameCn: '第一话'),
-                    _ep(102, sort: 1, nameCn: '重复sort'),
+                    _ep(101, sort: 1, nameCn: '第一话', subjectId: 42),
+                    _ep(102, sort: 1, nameCn: '重复sort', subjectId: 42),
                   ]
                 : <Object?>[
-                    _ep(103, sort: 0.5, name: 'Fraction'),
-                    _ep(104, type: 1, sort: 1, nameCn: '特别篇'),
+                    _ep(103, sort: 0.5, name: 'Fraction', subjectId: 42),
+                    _ep(104, type: 1, sort: 1, nameCn: '特别篇', subjectId: 42),
                   ],
           });
         }),
@@ -398,9 +401,9 @@ void main() {
       );
 
       expect(requests, hasLength(2));
+      expect(requests.map((u) => u.path), ['/p1/subjects/42/episodes', '/p1/subjects/42/episodes']);
       expect(requests.map((u) => u.queryParameters['offset']), ['0', '2']);
       expect(requests.map((u) => u.queryParameters['limit']), ['2', '2']);
-      expect(requests.every((u) => u.queryParameters['subject_id'] == '42'), isTrue);
       expect(requests.every((u) => !u.queryParameters.containsKey('type')), isTrue);
 
       expect(model.workId, 'bangumi:42');

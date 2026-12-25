@@ -110,7 +110,7 @@ void main() {
         dataDir: dataDir,
         coverClient: MockClient((request) async {
           expect(request.url.toString(), posterUrl);
-          return http.Response.bytes(posterBytes, 200);
+          return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
         }),
       );
       final decoder = _FakeFrameDecoder(
@@ -299,7 +299,7 @@ void main() {
               if (observedHeaderToken != tokenSentinel) {
                 return http.Response('Unauthorized', 401);
               }
-              return http.Response.bytes(posterBytes, 200);
+              return http.Response.bytes(posterBytes, 200, headers: {'content-type': 'image/jpeg'});
             }),
           );
         },

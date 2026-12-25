@@ -113,7 +113,7 @@ void main() {
 
       final coverClient = MockClient((_) async {
         downloads++;
-        return http.Response.bytes(_jpeg, 200);
+        return http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'});
       });
       final searchClient = MockClient((_) async => http.Response('{"data":[]}', 200));
 

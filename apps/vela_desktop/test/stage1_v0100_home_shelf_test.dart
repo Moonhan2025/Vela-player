@@ -182,7 +182,7 @@ void main() {
     await corrupt.writeAsBytes(const <int>[0xFF, 0xD8, 0, 0xFF, 0xD9]);
     final remote = RecentThumbCache(
       dataDir: dataDir,
-      coverClient: MockClient((_) async => http.Response.bytes(_jpeg, 200)),
+      coverClient: MockClient((_) async => http.Response.bytes(_jpeg, 200, headers: {'content-type': 'image/jpeg'})),
     ).ensureRemoteCover(
       deriveThumbnailCacheKey(_coverUrl),
       _coverUrl,

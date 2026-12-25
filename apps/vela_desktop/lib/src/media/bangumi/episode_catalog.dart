@@ -142,7 +142,10 @@ final class BangumiEpisodeRequests {
           finish(result);
           return;
         }
-        if (const [400, 401, 403, 429].contains(status)) {
+        if (const [400, 401, 403, 429].contains(status) ||
+            result.issue == BangumiFetchIssue.pageBudget ||
+            result.issue == BangumiFetchIssue.totalChanged ||
+            result.issue == BangumiFetchIssue.duplicatePage) {
           finish(result);
           return;
         }
@@ -183,6 +186,13 @@ final class BangumiEpisodeRequests {
       }
       finish(
         results.where((r) => r.isPartial).firstOrNull ??
+            results
+                .where(
+                  (r) =>
+                      r.issue == BangumiFetchIssue.totalChanged ||
+                      r.issue == BangumiFetchIssue.duplicatePage,
+                )
+                .firstOrNull ??
             results.where((r) => (r.httpStatus ?? 0) >= 500).firstOrNull ??
             results.where((r) => r.issue == BangumiFetchIssue.httpError).firstOrNull ??
             results.where((r) => r.issue == BangumiFetchIssue.timeout).firstOrNull ??
