@@ -429,9 +429,13 @@ test('diff base includes committed, index-only, dirty, renamed and untracked fro
 
 test('test naming is exact by package and path, business names stay valid', t => {
   const {put,budget,run} = fixture(t);
+  const pending = tests+'v114_sample_pending_test.dart';
+  budget.wave = 'W6-c';
+  budget.pendingMigrationTests = {[pending]:[tests+'domains/stream_engine/transport_test.dart']};
   put(budget.legacyTestAllowlist[0]);
-  put(Object.keys(budget.pendingMigrationTests)[0]);
+  put(pending);
   put(tests+'domains/stream_engine/transport_test.dart');
+  put(tests+'domains/stream_engine/fixtures/shared_probe.dart');
   put(tests+'stream_v113_recovery_test.dart');
   put(tests+'stream_fix1_v112_test.dart');
   put('packages/vela_core/test/clock_fixture_test.dart');
