@@ -165,6 +165,20 @@ class BangumiDiscoveryStore {
   BangumiDiscoverySnapshot<BangumiSubjectPage>? readPopular({int limit = 20, int offset = 0}) =>
       _cache['popular:$limit:$offset'] as BangumiDiscoverySnapshot<BangumiSubjectPage>?;
 
+  BangumiSubjectCandidate? cachedSubject(int id) {
+    for (final snapshot in _cache.values.toList().reversed) {
+      final items = switch (snapshot) {
+        BangumiDiscoverySnapshot<BangumiSubjectPage>() => snapshot.value.items,
+        BangumiDiscoverySnapshot<BangumiCalendarResult>() => snapshot.value.days.expand((d) => d.items),
+        _ => const <BangumiSubjectCandidate>[],
+      };
+      for (final item in items) {
+        if (item.id == id && item.type == 2) return item;
+      }
+    }
+    return null;
+  }
+
   BangumiDiscoverySnapshot<BangumiCalendarResult>? readCalendar() =>
       _cache['calendar'] as BangumiDiscoverySnapshot<BangumiCalendarResult>?;
 
@@ -303,6 +317,12 @@ class BangumiDiscoveryStore {
     ]);
   }
 
+  static ({BangumiSubjectPage? attemptedValue, BangumiFetchStatus status,
+    BangumiFetchIssue? issue, int? httpStatus}) _pageResult(BangumiSubjectPage page) => (
+    attemptedValue: page.status == BangumiFetchStatus.failed ? null : page,
+    status: page.status, issue: page.issue, httpStatus: page.httpStatus,
+  );
+
   Future<BangumiDiscoveryRefresh<BangumiSubjectPage>> refreshCurrentSeason({
     int limit = 20,
     int offset = 0,
@@ -320,20 +340,9 @@ class BangumiDiscoveryStore {
       writeDisk: cache == null
           ? null
           : (value, stamp) => cache.writeSubjectPage(key, value, policy: _feedPolicy, requestStamp: stamp),
-      fetch: () async {
-        final result = await client.fetchCurrentSeason(
-          limit: limit,
-          offset: offset,
-          now: date,
-          abortTrigger: abortTrigger,
-        );
-        return (
-          attemptedValue: result.status == BangumiFetchStatus.failed ? null : result,
-          status: result.status,
-          issue: result.issue,
-          httpStatus: result.httpStatus,
-        );
-      },
+      fetch: () => client.fetchCurrentSeason(
+        limit: limit, offset: offset, now: date, abortTrigger: abortTrigger,
+      ).then(_pageResult),
     );
   }
 
@@ -352,15 +361,7 @@ class BangumiDiscoveryStore {
       writeDisk: cache == null
           ? null
           : (value, stamp) => cache.writeSubjectPage(key, value, policy: _feedPolicy, requestStamp: stamp),
-      fetch: () async {
-        final result = await client.fetchPopular(limit: limit, offset: offset, abortTrigger: abortTrigger);
-        return (
-          attemptedValue: result.status == BangumiFetchStatus.failed ? null : result,
-          status: result.status,
-          issue: result.issue,
-          httpStatus: result.httpStatus,
-        );
-      },
+      fetch: () => client.fetchPopular(limit: limit, offset: offset, abortTrigger: abortTrigger).then(_pageResult),
     );
   }
 
@@ -398,21 +399,9 @@ class BangumiDiscoveryStore {
   }) {
     return _refresh<BangumiSubjectPage>(
       key: _searchKey(keyword, limit, offset),
-      fetch: () async {
-        final result = await client.searchAnimeBasePage(
-          keyword,
-          bypassCache: bypassCache,
-          limit: limit,
-          offset: offset,
-          abortTrigger: abortTrigger,
-        );
-        return (
-          attemptedValue: result.status == BangumiFetchStatus.failed ? null : result,
-          status: result.status,
-          issue: result.issue,
-          httpStatus: result.httpStatus,
-        );
-      },
+      fetch: () => client.searchAnimeBasePage(
+        keyword, bypassCache: bypassCache, limit: limit, offset: offset, abortTrigger: abortTrigger,
+      ).then(_pageResult),
     );
   }
 

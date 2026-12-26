@@ -15,6 +15,11 @@ final class BangumiEpisodeRequests {
 
   static const Duration nextCooldownDuration = Duration(seconds: 60);
 
+  static Uri nextSubjectUri(int id) {
+    final api = Uri.parse(BangumiProxyTransport.defaultRoot);
+    return api.replace(host: api.host.replaceFirst('api.', 'next.'), path: '/p1/subjects/$id');
+  }
+
   final BangumiRequests _requests;
   final BangumiSubjectDetails _details;
   final _episodeCancels = <void Function()>{};
@@ -267,7 +272,7 @@ final class BangumiEpisodeRequests {
           _EpisodeApi.v0 || _EpisodeApi.mirror =>
             '$root/v0/episodes?subject_id=$subjectId${mainOnly ? '&type=0' : ''}&limit=$pageSize&offset=$offset',
           _EpisodeApi.next =>
-            'https://next.bgm.tv/p1/subjects/$subjectId/episodes?limit=$pageSize&offset=$offset',
+            '${nextSubjectUri(subjectId)}/episodes?limit=$pageSize&offset=$offset',
           _EpisodeApi.legacy => '$root/subject/$subjectId/ep',
         }),
         abortTrigger: abortTrigger,
@@ -297,6 +302,11 @@ final class BangumiEpisodeRequests {
       final envStatus = jsonErrorEnvelopeStatus(body);
       if (envStatus != null) {
         return failed(BangumiFetchIssue.httpError, httpStatus: envStatus, expectedTotal: expectedTotal);
+      }
+      if (hasBangumiError(body) ||
+          (body.containsKey('subject_id') && body['subject_id'] != subjectId) ||
+          (body.containsKey('subjectID') && body['subjectID'] != subjectId)) {
+        return failed(BangumiFetchIssue.invalidPayload);
       }
       final legacy = api == _EpisodeApi.legacy;
       final data = body[legacy ? 'eps' : 'data'];

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
@@ -7,6 +8,13 @@ import '../bangumi_discovery_cache.dart';
 import 'catalog_models.dart';
 import 'proxy_transport.dart';
 import 'request_transport.dart';
+
+bool hasBangumiError(Map<Object?, Object?> raw) =>
+    raw['success'] == false || raw['ok'] == false ||
+    (raw['error'] != null && raw['error'] != false) || raw['errors'] != null ||
+    jsonErrorEnvelopeStatus(raw) != null ||
+    const ['code', 'status'].any((key) => raw.containsKey(key) &&
+        !const {0, 200, '0', '200', 'ok', 'success'}.contains(raw[key]));
 
 /// Rating distribution returned by Bangumi `/v0/subjects/{id}`.
 class BangumiSubjectRating {
@@ -109,6 +117,19 @@ class BangumiSubjectDetail {
   final BangumiSubjectRating? rating;
   final List<BangumiSubjectTag> tags;
   final BangumiSubjectCollectionStats collection;
+
+  /// Only a keyed anime response can supply display fields. Identity-only
+  /// responses (e.g. an infobox with a MAL link) are handled separately.
+  static bool matchesSubject(Map<Object?, Object?> raw, int id) {
+    if (raw['id'] is! int || raw['id'] != id || id <= 0 ||
+        (raw.containsKey('type') && (raw['type'] is! int || raw['type'] != 2)) ||
+        hasBangumiError(raw) ||
+        (raw['images'] != null && raw['images'] is! Map) ||
+        (raw.containsKey('key') && raw['key'] != '$id' && raw['key'] != 'bangumi:$id')) {
+      return false;
+    }
+    return const ['name', 'name_cn', 'nameCN', 'summary'].every((k) => raw[k] == null || raw[k] is String);
+  }
 
   static BangumiSubjectDetail? tryParse(Map<Object?, Object?>? raw) {
     if (raw == null) return null;
@@ -246,6 +267,7 @@ BangumiSubjectCandidate? parseCandidate(Object? raw) {
     final String value => value.trim(),
     _ => '',
   };
+  if (name.trim().isEmpty && nameCn.isEmpty) return null;
   final aliases = <String>{};
   void addAlias(Object? value) {
     if (value is! String) return;
@@ -336,14 +358,64 @@ BangumiSubjectCandidate? parseCandidate(Object? raw) {
 
 /// Rich subject requests and the identities established by their responses.
 final class BangumiSubjectDetails {
-  BangumiSubjectDetails(this._requests, this._clock);
+  BangumiSubjectDetails(this._requests, this._clock, this._transport);
 
   final BangumiRequests _requests;
+  final BangumiProxyTransport _transport;
   final DateTime Function() _clock;
   String get baseUrl => _requests.baseUrl;
 
-  int? malId(String root, int id) => _malIds[(root, id)];
-  int episodeCount(String root, int id) => _sessionDetailCache[(root, id)]?.$2.eps ?? 0;
+  (String, int, int) _key(String root, int id) => (root, bangumiNetwork.bangumiScopeRevision, id);
+  int? malId(String root, int id) => _malIds[_key(root, id)];
+  int episodeCount(String root, int id) => _sessionDetailCache[_key(root, id)]?.$2.eps ?? 0;
+  BangumiSubjectDetail? cachedDetail(int id) => _sessionDetailCache[_key(baseUrl, id)]?.$2;
+
+  // The rich detail API can retry and collapses transport and envelope errors
+  // into null. A chain attempt must preserve those failures and cannot write.
+  // Use one GET on the same proxy-selected client and cancel only that request.
+  Future<BangumiSubjectDetail> readMetadata(
+    String key, int id, Uri uri, Future<void> abort, {
+    required bool Function() closed,
+  }) async {
+    final watcher = BangumiAbortWatcher(abort);
+    final client = await _transport.ensureClient();
+    if (closed()) {
+      _transport.close();
+      throw MetadataFailure.cancelled;
+    }
+    if (await watcher.settled() || !_transport.allowsUri(uri)) {
+      throw MetadataFailure.cancelled;
+    }
+    final request = http.AbortableRequest('GET', uri, abortTrigger: abort)
+      ..followRedirects = false
+      ..headers.addAll(const {
+        'User-Agent': BangumiProxyTransport.userAgent,
+        'Accept': 'application/json',
+      });
+    final response = await client.send(request);
+    final mime = response.headers['content-type']?.split(';').first.trim().toLowerCase();
+    if (response.statusCode != 200 || (mime != null && mime != 'application/json' &&
+        !(mime.startsWith('application/') && mime.endsWith('+json')))) {
+      unawaited(response.stream.listen((_) {}).cancel());
+      throw response.statusCode == 200 ? MetadataFailure.invalid : MetadataFailure.http;
+    }
+    final body = jsonDecode(utf8.decode(await response.stream.toBytes()));
+    if (body is! Map<String, Object?> || !BangumiSubjectDetail.matchesSubject(body, id) ||
+        (body.containsKey('key') && body['key'] != key)) {
+      throw MetadataFailure.invalid;
+    }
+    final detail = BangumiSubjectDetail.tryParse({
+      'id': id,
+      'name': body['name'],
+      'name_cn': body['name_cn'] ?? body['nameCN'],
+      'images': body['images'],
+      'summary': body['summary'],
+    });
+    if (detail == null || (detail.name.isEmpty && detail.nameCn.isEmpty)) {
+      throw MetadataFailure.invalid;
+    }
+    return detail;
+  }
 
   /// Redirects are evidence of an obsolete binding. Never follow Location.
   Future<BangumiSubjectLookup> lookupAnimeSubject(int id, {Future<void>? abortTrigger}) async {
@@ -385,7 +457,9 @@ final class BangumiSubjectDetails {
     if (actualId is int && actualId != id) {
       return (subject: null, failureReason: 'bangumi_subject_id_mismatch', invalid: true);
     }
-    final subject = parseCandidate(response.body);
+    final body = response.body;
+    final subject = response.status == 200 && body != null && BangumiSubjectDetail.matchesSubject(body, id)
+        ? parseCandidate(body) : null;
     return (
       subject: subject,
       failureReason: subject == null ? 'bangumi_subject_unavailable' : null,
@@ -393,7 +467,7 @@ final class BangumiSubjectDetails {
     );
   }
 
-  final _malIds = <(String, int), int>{};
+  final _malIds = <(String, int, int), int>{};
   static int? _linkedMalId(Map<Object?, Object?> body) {
     final fields = body['infobox'];
     if (fields is! List) return null;
@@ -412,7 +486,7 @@ final class BangumiSubjectDetails {
     return ids.length == 1 ? ids.single : null;
   }
 
-  final _sessionDetailCache = <(String, int), (DateTime, BangumiSubjectDetail)>{};
+  final _sessionDetailCache = <(String, int, int), (DateTime, BangumiSubjectDetail)>{};
   final _detailFlights = <(String, int, int), Future<BangumiSubjectDetail?>>{};
 
   // Rich requests must never subscribe to history's title-only projection.
@@ -446,7 +520,7 @@ final class BangumiSubjectDetails {
   }) async {
     if (bangumiNetwork.loading) await bangumiNetwork.ensureLoaded();
     if (subjectId <= 0) return null;
-    final key = (baseUrl, subjectId);
+    final key = _key(baseUrl, subjectId);
     final cached = _sessionDetailCache[key];
     if (!bypassCache && cached != null && _clock().difference(cached.$1) < const Duration(minutes: 10)) {
       return cached.$2;
@@ -460,20 +534,27 @@ final class BangumiSubjectDetails {
       final response = await _requests.readResponse(request);
       if (response.status != 200 || response.body == null) return null;
       final body = response.body!;
-      if (body['id'] != subjectId || (body.containsKey('type') && body['type'] != 2)) {
+      if (!BangumiSubjectDetail.matchesSubject(body, subjectId) ||
+          await BangumiAbortWatcher(abortTrigger).settled() || key != _key(baseUrl, subjectId)) {
         return null;
       }
       final detail = BangumiSubjectDetail.tryParse(body);
       if (detail != null && detail.subjectId == subjectId) {
+        final named = detail.name.isNotEmpty || detail.nameCn.isNotEmpty;
         if (bypassCache || identical(_sessionDetailCache[key], cached)) {
-          _malIds.remove(key);
           final mal = _linkedMalId(response.body!);
-          if (mal != null) _malIds[key] = mal;
+          if (named) _malIds.remove(key);
+          if (mal != null) {
+            if (_malIds.length >= 256) _malIds.remove(_malIds.keys.first);
+            _malIds[key] = mal;
+          }
+          if (!named) return null;
           if (_sessionDetailCache.length >= 256) {
             _sessionDetailCache.remove(_sessionDetailCache.keys.first);
           }
           _sessionDetailCache[key] = (_clock(), detail);
         }
+        if (!named) return null;
       }
       return detail;
     } catch (_) {

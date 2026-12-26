@@ -9,10 +9,18 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/index.dart';
 import '../quality/vela_http_client_factory.dart';
+import 'bangumi/catalog_models.dart';
+import 'bangumi/offline_catalog.dart';
+import 'bangumi/subject_details.dart' show hasBangumiError;
+import 'bangumi_series_graph.dart';
 
 typedef BangumiExternalIds = ({int? malId, int? aniDbId});
-typedef _Index = (Map<int, BangumiSubjectCandidate>, Map<int, BangumiExternalIds>);
-const _Index _emptyIndex = ({}, {});
+typedef _Index = (
+  Map<int, BangumiSubjectCandidate>,
+  Map<int, BangumiExternalIds>,
+  OfflineCatalog,
+);
+typedef _Stamp = (String, int, DateTime);
 
 typedef BroadcastEntry = ({int weekday, BangumiSubjectCandidate subject});
 
@@ -32,57 +40,107 @@ final class BangumiDataFallbackClient {
       cache ?? File(VelaDataDir.current().child('bangumi_data.json'));
 
   Future<_Index>? _index;
-  (String, int, DateTime)? _indexedFile;
+  _Stamp? _indexedFile;
+  var _evidence = OfflineEvidence(1);
 
-  /// All seasons and movies. Never invokes the broadcast updater.
+  /// Replace the whole revision, including withdrawals. Never contacts a provider.
+  void replaceOfflineEvidence({
+    required int identityVersion,
+    BangumiSeriesGraph? graph,
+    Iterable<BangumiEpisodeCatalog> catalogs = const [],
+  }) {
+    final evidence = OfflineEvidence(
+      identityVersion,
+      graph: graph,
+      catalogs: catalogs,
+    );
+    _invalidateIndex(evidence);
+  }
+
+  void _invalidateIndex([OfflineEvidence? replacement]) {
+    // A file replacement may reuse IDs. Never transfer verified chapters
+    // into another snapshot until its owner installs fresh evidence.
+    _evidence = replacement ?? OfflineEvidence(_evidence.version);
+    _indexedFile = null;
+    _index = null;
+  }
+
+  Future<OfflineCatalog> offlineCatalog() async => (await _offlineIndex()).$3;
+
   Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async =>
       (await _offlineIndex()).$1;
 
   Future<BangumiExternalIds?> offlineExternalIds(int subjectId) async =>
       (await _offlineIndex()).$2[subjectId];
 
+  static Future<_Stamp?> _stamp(File file) async {
+    final stat = await file.stat();
+    if (stat.size <= 0 || stat.size > _limit) return null;
+    return (file.path, stat.size, stat.modified);
+  }
+
   Future<_Index> _offlineIndex() async {
+    final evidence = _evidence;
+    _Index empty() => (const {}, const {}, emptyCatalog(_evidence.version));
+    Future<_Index>? pending;
     try {
       final file = _file;
-      final stat = await file.stat();
-      if (stat.size <= 0 || stat.size > _limit) return _emptyIndex;
-      final stamp = (file.path, stat.size, stat.modified);
-      if (stamp != _indexedFile) {
-        _indexedFile = stamp;
-        _index = _readIndex(file);
+      final stamp = await _stamp(file);
+      if (evidence != _evidence) return empty();
+      if (stamp == null) {
+        _invalidateIndex();
+        return empty();
       }
-      return await _index!;
-    } catch (_) {
-      return _emptyIndex;
+      if (stamp != _indexedFile) {
+        if (_indexedFile != null) _invalidateIndex();
+        _indexedFile = stamp;
+        _index = _readIndex(file, _evidence);
+      }
+      pending = _index!;
+      final result = await pending;
+      if (stamp != await _stamp(file) || pending != _index) {
+        if (pending == _index) _invalidateIndex();
+        return empty();
+      }
+      return result;
+    } on FileSystemException {
+      if (pending == _index) _invalidateIndex();
+      return empty();
+    } on FormatException {
+      return empty();
     }
   }
 
-  static Future<_Index> _readIndex(File file) async {
+  static Future<_Index> _readIndex(File file, OfflineEvidence evidence) async {
     final bytes = await file.readAsBytes();
-    if (bytes.length > _limit) return _emptyIndex;
+    if (bytes.length > _limit) throw const FormatException('oversize');
     return Isolate.run(() {
       final data = jsonDecode(utf8.decode(bytes));
-      if (data is! Map || data['items'] is! List) {
-        return _emptyIndex;
+      if (data is! Map || data['items'] is! List || hasBangumiError(data)) {
+        throw const FormatException('Missing bangumi-data items');
       }
+      final rows = <int, OfflineSubject>{};
+      final conflicts = <int>{};
       final result = <int, BangumiSubjectCandidate>{};
       final external = <int, (Set<int>, Set<int>)>{};
       for (final item
           in (data['items'] as List).whereType<Map<String, Object?>>()) {
         final sites = item['sites'];
         if (sites is! List) continue;
-        Set<int> ids(String key) => {
-          for (final site in sites.whereType<Map<Object?, Object?>>())
-            if (site['site'] == key)
-              if (int.tryParse(site['id'].toString()) case final int id)
-                if (id > 0 && '$id' == site['id'].toString()) id,
-        };
-        final subjects = ids('bangumi');
-        if (subjects.length == 1) {
-          final pair = external.putIfAbsent(subjects.single, () => (<int>{}, <int>{}));
-          pair.$1.addAll(ids('mal'));
-          pair.$2.addAll(ids('anidb'));
+        Set<int> ids(String key) {
+          final values = <int>{};
+          for (final site in sites.whereType<Map<Object?, Object?>>()) {
+            if (site['site'] != key) continue;
+            final raw = site['id'].toString();
+            final id = int.tryParse(raw);
+            if (id == null || id <= 0 || '$id' != raw) return {};
+            values.add(id);
+          }
+          return values;
         }
+
+        final id = ids('bangumi').singleOrNull;
+        if (id == null || conflicts.contains(id)) continue;
         final translations = item['titleTranslate'];
         final names = <String>[
           if (translations is Map)
@@ -93,36 +151,79 @@ final class BangumiDataFallbackClient {
         ];
         final original = item['title'];
         final title = original is String ? original.trim() : '';
-        if (title.isEmpty && names.isEmpty) continue;
-        for (final site in sites.whereType<Map<String, Object?>>()) {
-          if (site['site'] != 'bangumi') continue;
-          final raw = site['id'].toString();
-          final id = int.tryParse(raw);
-          if (id == null || id <= 0 || '$id' != raw) continue;
-          final previous = result[id];
-          result[id] = BangumiSubjectCandidate(
-            id: id,
-            name: previous?.name ?? title,
-            nameCn: previous?.nameCn ?? names.firstOrNull ?? '',
-            aliases: List.unmodifiable({
-              ...?previous?.aliases,
-              ...names.skip(previous == null ? 1 : 0),
-              if (previous != null &&
-                  previous.name != title &&
-                  title.isNotEmpty)
-                title,
-            }),
-            episodeCount: item['type'] == 'movie' ? 1 : previous?.episodeCount,
-          );
+        final aliases = <String>{
+          if (title.isNotEmpty) title,
+          ...names,
+          if (translations is Map)
+            for (final list in translations.values.whereType<List<Object?>>())
+              ...list.whereType<String>(),
+          if (item['aliases'] case final List<Object?> list)
+            ...list.whereType<String>(),
+        }..removeWhere((name) => name.trim().isEmpty);
+        if (aliases.isEmpty) continue;
+        final previous = rows[id];
+        final label = TitleEvidence.parse(aliases.first);
+        final feature = switch (item['type']) {
+          'movie' => Feature.movie,
+          'ova' => Feature.ova,
+          'oad' => Feature.oad,
+          'sp' => Feature.sp,
+          'tv' || 'web' || null => label.feature,
+          _ => Feature.extra,
+        };
+        final year = parseBangumiDate(item['begin'])?.year;
+        if (label.conflict ||
+            (previous != null &&
+                (previous.year != year ||
+                    previous.title != aliases.first ||
+                    previous.feature != feature))) {
+          conflicts.add(id);
+          result.remove(id);
+          external.remove(id);
+          rows.remove(id);
+          continue;
         }
+        final pair = external.putIfAbsent(id, () => (<int>{}, <int>{}));
+        pair.$1.addAll(ids('mal'));
+        pair.$2.addAll(ids('anidb'));
+        final old = result[id];
+        result[id] = BangumiSubjectCandidate(
+          id: id,
+          name: title.isEmpty ? aliases.first : title,
+          nameCn: old?.nameCn ?? names.firstOrNull ?? '',
+          aliases: List.unmodifiable({
+            ...?old?.aliases,
+            ...names.skip(old == null ? 1 : 0),
+          }),
+          episodeCount: feature == Feature.movie ? 1 : null,
+        );
+        rows[id] = OfflineSubject(
+          id: id,
+          title: aliases.first,
+          year: year,
+          series: 'bgm:$id',
+          season: label.season ?? 1,
+          part: label.part,
+          feature: feature,
+          count: feature == Feature.movie ? 1 : null,
+          aliases: {
+            ...?previous?.aliases,
+            ...aliases,
+            if (label.base.isNotEmpty) label.base,
+          },
+        );
       }
       return (
         Map<int, BangumiSubjectCandidate>.unmodifiable(result),
         <int, BangumiExternalIds>{
           for (final e in external.entries)
             if (e.value.$1.length == 1 || e.value.$2.length == 1)
-              e.key: (malId: e.value.$1.singleOrNull, aniDbId: e.value.$2.singleOrNull),
+              e.key: (
+                malId: e.value.$1.singleOrNull,
+                aniDbId: e.value.$2.singleOrNull,
+              ),
         },
+        evidence.project(rows),
       );
     });
   }
@@ -212,7 +313,7 @@ final class BangumiDataFallbackClient {
           return [];
         }
         temp.renameSync(file.path);
-        _indexedFile = null;
+        _invalidateIndex();
       } on FileSystemException {
         // Read-only profiles can still use the downloaded schedule.
       }
@@ -267,7 +368,7 @@ final class BangumiDataFallbackClient {
   static Future<List<BroadcastEntry>> _decode(Uint8List bytes, DateTime now) =>
       Isolate.run(() {
         final data = jsonDecode(utf8.decode(bytes));
-        if (data is! Map || data['items'] is! List) {
+        if (data is! Map || data['items'] is! List || hasBangumiError(data)) {
           throw const FormatException();
         }
         return parse(data, now);

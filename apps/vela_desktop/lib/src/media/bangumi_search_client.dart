@@ -5,8 +5,10 @@ import 'package:vela_core/vela_core.dart';
 
 import 'bangumi/catalog_models.dart';
 import 'bangumi/discovery_feeds.dart';
+import 'bangumi/discovery_store.dart' show BangumiDiscoveryStore;
 import 'bangumi/episode_catalog.dart';
 import 'bangumi/episode_stills.dart';
+import 'bangumi/metadata_readers.dart';
 import 'bangumi/proxy_transport.dart';
 import 'bangumi/request_transport.dart';
 import 'bangumi/subject_details.dart';
@@ -85,12 +87,14 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       proxyClientProvider: proxyClientProvider,
     );
     final requests = BangumiRequests(_transport);
-    _details = BangumiSubjectDetails(requests, now);
+    _details = BangumiSubjectDetails(requests, now, _transport);
     _feeds = BangumiDiscoveryFeeds(requests, now, () => searchUri, cachedSeriesGraph);
     _episodes = BangumiEpisodeRequests(requests, _details);
     _stills = BangumiEpisodeStills(requests, _details, now, source, disk);
+    _metadata = BangumiMetadataReaders(_transport, _details, source);
   }
 
+  late final BangumiMetadataReaders _metadata;
   late final BangumiProxyTransport _transport;
   late final BangumiSubjectDetails _details;
   late final BangumiDiscoveryFeeds _feeds;
@@ -118,6 +122,30 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   Future<BangumiConnectivityResult> testConnectivity({Duration? timeout}) =>
       _transport.testConnectivity(timeout: timeout);
+
+  /// Create once per policy/session, after network settings have loaded.
+  /// Subject keys are `bangumi:<id>` or canonical positive decimal IDs.
+  /// Episode chains use `bangumi:<subjectId>:episode:<externalId>`.
+  /// [source] must only inspect the already available media catalogue.
+  MetadataChain metadataChain({
+    BangumiDiscoveryStore? store,
+    bool episodes = false,
+    MetadataPatch? Function(String key)? source,
+    MetadataRead? secondary,
+    Duration budget = const Duration(seconds: 2),
+  }) {
+    if (store != null && !identical(store.client, this)) {
+      throw ArgumentError('The discovery store belongs to another client');
+    }
+    return _metadata.chain(
+      client: this,
+      store: store,
+      episodes: episodes,
+      source: source,
+      secondary: secondary,
+      budget: budget,
+    );
+  }
 
   @override
   Future<List<BangumiSubjectCandidate>> searchAnime(
@@ -267,6 +295,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   /// Releases the client owned by this adapter (no-op for injected clients).
   void close() {
+    _metadata.close();
     _episodes.cancelAll();
     _feeds.cancelSeriesFlights();
     _transport.close();
