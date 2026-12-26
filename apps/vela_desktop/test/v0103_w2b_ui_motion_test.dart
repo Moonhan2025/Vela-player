@@ -561,6 +561,9 @@ void main() {
 
       final card = find.text('Test Show');
       expect(card, findsOneWidget);
+      await tester.ensureVisible(card);
+      await tester.pump();
+      expect(card.hitTestable(), findsOneWidget);
       await tester.tap(card);
       // 0ms synchronous trigger before any duration pump.
       expect(controller.openedEntries, [entry]);

@@ -234,7 +234,10 @@ class EmptyStageHome extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          ChromaticMistBackground(tokens: tokens, mediaVisible: false),
+          ChromaticMistBackground(
+            tokens: tokens,
+            allowCoverTint: appearancePreferences.effectiveHomeAmbientTint,
+          ),
           if (!oled && !tokens.isLight)
             if (tint != null)
               ValueListenableBuilder<int?>(

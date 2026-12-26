@@ -611,10 +611,12 @@ void main() {
     checkGrid(5);
     await pumpAt(const Size(1920, 1080));
     expect(tester.takeException(), isNull);
-    checkGrid(7);
-    expect(workspaceHomeContinueColumns(1920), 7);
-    expect(workspaceHomeLibraryColumns(1920), 7);
+    checkGrid(6);
+    expect(workspaceHomeContinueColumns(1920), 6);
+    expect(workspaceHomeLibraryColumns(1920), 6);
     expect(recent, findsNWidgets(7));
+    expect(cover(recent.at(6)).left, cover(recent.first).left);
+    expect(cover(recent.at(6)).top, greaterThan(cover(recent.first).bottom));
     expect(tester.binding.transientCallbackCount, 0);
 
     continueItems

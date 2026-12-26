@@ -108,7 +108,7 @@ Uint8List _solidRgba(int r, int g, int b, {int width = 8, int height = 8}) {
 void main() {
   group('W2B Red-Green Dead-End Repros', () {
     testWidgets(
-      'Dead-end 1: 5x2 grid in 1536x864 and 1920x1000 fits completely inside viewport without clipping',
+      'Dead-end 1: two-row grid in 1536x864 and 1920x1000 fits completely inside viewport without clipping',
       (tester) async {
         for (final size in const <Size>[Size(1536, 864), Size(1920, 1000)]) {
           await tester.binding.setSurfaceSize(size);
@@ -193,8 +193,16 @@ void main() {
           ),
         );
         final offGlows = _extractStageGlows(tester);
-        expect(offGlows, hasLength(2));
-        final offPrimary = offGlows.first.colors.first;
+        final mist = VelaVisualTokens.fromPreferences(
+          const AppearancePreferences(accent: VelaAccentPalette.sakuraPink),
+        ).ambientBlobColors;
+        final neutral = AmbientTintColor.resolveHomeGlowPalette(ambientTintArgb: null);
+        expect(offGlows.map((glow) => glow.colors.first), [
+          for (final argb in mist) Color(argb).withValues(alpha: .84),
+          Color(neutral.primaryGlowArgb),
+          Color(neutral.secondaryGlowArgb),
+        ]);
+        final offPrimary = offGlows[3].colors.first;
         expect(
           _rgbChroma(offPrimary),
           lessThanOrEqualTo(0x14),
@@ -226,8 +234,9 @@ void main() {
           ),
         );
         final onGlows = _extractStageGlows(tester);
-        expect(onGlows, hasLength(2));
-        final onPrimary = onGlows.first.colors.first;
+        expect(onGlows, hasLength(5));
+        expect(onGlows.take(3), offGlows.take(3));
+        final onPrimary = onGlows[3].colors.first;
         expect(
           (onPrimary.toARGB32() >> 24) & 0xFF,
           greaterThan((offPrimary.toARGB32() >> 24) & 0xFF),
@@ -422,7 +431,7 @@ void main() {
     });
 
     testWidgets(
-      'EmptyStageHome renders centered 5x2 grid without bottom clipping at 1920x1080, 1706x960, and 1536x864',
+      'EmptyStageHome renders centered two-row grid without bottom clipping at 1920x1080, 1706x960, and 1536x864',
       (tester) async {
         for (final size in const <Size>[
           Size(1920, 1080),
@@ -458,16 +467,17 @@ void main() {
           final topYs = rects.map((r) => r.top.round()).toSet();
           final leftXs = rects.map((r) => r.left.round()).toSet();
           expect(topYs, hasLength(2));
-          expect(leftXs, hasLength(5));
+          final columns = size.width >= 1560 ? 6 : 5;
+          expect(leftXs, hasLength(columns));
           expect(rects.last.bottom, lessThanOrEqualTo(size.height - 20.0));
 
           final rowLeft = rects.first.left;
-          final rowRight = rects[4].right;
+          final rowRight = rects[columns - 1].right;
           final rightMargin = size.width - rowRight;
           expect(
             (rowLeft - rightMargin).abs(),
             lessThanOrEqualTo(2.0),
-            reason: '5x2 grid must stay horizontally centered at $size',
+            reason: 'Two-row grid must stay horizontally centered at $size',
           );
 
           await tester.pumpWidget(const SizedBox.shrink());
@@ -478,7 +488,7 @@ void main() {
     );
 
     testWidgets(
-      'EmptyStageHome renders 5x1 for 5 entries and 5+3 for 8 entries at 1920x1080',
+      'EmptyStageHome renders 5x1 for 5 entries and 6+2 for 8 entries at 1920x1080',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1920, 1080));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -510,7 +520,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         c5.dispose();
 
-        // 8 entries -> 5+3 two rows
+        // 8 entries -> 6+2 two rows
         final c8 = _TestWindowController();
         for (var i = 1; i <= 8; i++) {
           await c8.historyStore.upsert(_makeRecentEntry(i));
@@ -534,8 +544,8 @@ void main() {
         final rowTops8 = rects8.map((r) => r.top.round()).toList();
         final uniqueTops8 = rowTops8.toSet().toList()..sort();
         expect(uniqueTops8, hasLength(2));
-        expect(rowTops8.where((y) => y == uniqueTops8.first), hasLength(5));
-        expect(rowTops8.where((y) => y == uniqueTops8.last), hasLength(3));
+        expect(rowTops8.where((y) => y == uniqueTops8.first), hasLength(6));
+        expect(rowTops8.where((y) => y == uniqueTops8.last), hasLength(2));
         expect(rects8.last.bottom, lessThanOrEqualTo(1080.0 - 20.0));
         await tester.pumpWidget(const SizedBox.shrink());
         c8.dispose();

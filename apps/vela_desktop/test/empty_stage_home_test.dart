@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
 import 'package:vela_desktop/src/ui/control_center/appearance_settings_pane.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/home_landing_slot.dart';
@@ -101,9 +102,12 @@ void main() {
     final offPalette = AmbientTintColor.resolveHomeGlowPalette(
       ambientTintArgb: null,
     );
+    final mist = VelaVisualTokens.fromPreferences(AppearancePreferences.defaults)
+        .ambientBlobColors.map((argb) => Color(argb).withValues(alpha: .84));
     final baseline = _stageGradients(tester);
     expect(_mask(tester), const Color(0xFF0D0D0D));
     expect(baseline.map((gradient) => gradient.colors.first), <Color>[
+      ...mist,
       Color(offPalette.primaryGlowArgb),
       Color(offPalette.secondaryGlowArgb),
     ]);
@@ -115,6 +119,7 @@ void main() {
     await tester.pump();
     expect(_stageGradients(tester).map((gradient) => gradient.colors.first),
         <Color>[
+          ...mist,
           Color(onPalette.primaryGlowArgb),
           Color(onPalette.secondaryGlowArgb),
         ]);
@@ -127,6 +132,46 @@ void main() {
     await tester.pump();
     expect(_mask(tester), const Color(0xFF000000));
     expect(_stageGradients(tester), isEmpty);
+  });
+
+  testWidgets('cinema mist ignores legacy cover updates immediately when tint is off',
+      (tester) async {
+    final controller = createControlCenterTestController();
+    final ambient = ChromaticAmbientController()..setLegacyAmbientTint(_tint);
+    addTearDown(controller.dispose);
+    addTearDown(ambient.dispose);
+    const prefs = AppearancePreferences(qualityTier: VisualQualityTier.cinema);
+    final accent = prefs.accent.primaryArgb;
+    Widget host(bool enabled) => MaterialApp(
+      home: ChromaticAmbientScope(
+        controller: ambient,
+        child: Scaffold(body: EmptyStageHome(
+          controller: controller,
+          backgroundTexture: HomeBackgroundTexture.pure,
+          appearancePreferences: prefs.copyWith(homeAmbientTintEnabled: enabled),
+        )),
+      ),
+    );
+    void expectMist(int seed) {
+      final colors = projectCinemaMistColors(
+        seedArgb: seed,
+        isLight: false,
+        accentArgb: accent,
+      );
+      expect(_stageGradients(tester).take(3).map((gradient) => gradient.colors.first),
+          colors.map((argb) => Color(argb).withValues(alpha: .84)));
+    }
+    await tester.pumpWidget(host(true));
+    expectMist(_tint);
+    await tester.pumpWidget(host(false));
+    expectMist(accent);
+    ambient.setLegacyAmbientTint(0xFF00FF00);
+    await tester.pump();
+    expectMist(accent);
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pumpWidget(host(true));
+    await tester.pumpAndSettle();
+    expectMist(0xFF00FF00);
   });
 
   testWidgets('appearance switch disables under OLED and retains preference',

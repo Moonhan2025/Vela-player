@@ -49,7 +49,8 @@ class AppearanceSettingsPane extends StatelessWidget {
         final tokens = resolveLiveVelaVisualTokens(
           context,
           prefs,
-          effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
+          // Preview the preference locally without overriding runtime motion elsewhere.
+          effectiveReduceMotion: prefs.reduceMotion || (inheritedScope?.tokens.reduceMotion ?? false),
         );
         final cardColor = tokens.insetSurfaceColor;
         const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);

@@ -2,9 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/bangumi/index.dart' show StreamCoverCache;
 import '../../appearance_tokens_ext.dart';
-import '../../motion/vela_matched_poster_flight.dart';
 import '../stream_cover_image.dart';
 import 'models.dart';
 
@@ -79,12 +77,11 @@ class _RelatedCardState extends State<_RelatedCard> {
               : () {
                   final source = poster.currentContext;
                   if (source != null) {
-                    final file = StreamCoverCache.instance.peek(cover);
-                    VelaPosterFlightScope.maybeOf(source)?.captureSource(
-                      workKey: 'bangumi:${subject.id}',
-                      sourceContext: source,
-                      imageProvider: file == null ? null : FileImage(file),
-                      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    StreamCoverImage.captureSource(
+                      source,
+                      workKey: StreamCoverImage.workKeyFor(subject),
+                      url: cover,
+                      cacheWidth: 144,
                     );
                   }
                   open(subject);

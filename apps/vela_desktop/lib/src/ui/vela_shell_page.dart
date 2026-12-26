@@ -1068,14 +1068,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     builder: (context, content) {
       final prefs = _appearance.preferences;
       final outer = context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
-      if (outer != null && !prefs.oledPureBlack && !prefs.followSystemBrightness) {
-        return VelaAppearanceScope(tokens: outer.tokens, child: content!);
-      }
-      final tokens = resolveLiveVelaVisualTokens(
-        context,
-        prefs,
-        runtimePreferences: widget.controller.runtimePreferencesListenable.value,
-      );
+      final tokens = outer != null && !prefs.oledPureBlack && !prefs.followSystemBrightness
+          ? outer.tokens
+          : resolveLiveVelaVisualTokens(
+              context,
+              prefs,
+              runtimePreferences: widget.controller.runtimePreferencesListenable.value,
+            );
       return VelaAppearanceScope(tokens: tokens, child: content!);
     },
     child: child,
@@ -1799,6 +1798,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                           listenable: _workspaceCoordinator,
                           builder: (context, _) => WorkspaceNavigationChrome(
                             layout: appearance.navLayout,
+                            allowCoverTint: appearance.effectiveHomeAmbientTint,
                             activeTab: _workspaceCoordinator.activeTab,
                             brandTarget: _topBrandKey,
                             hideBrand: hideBrand,

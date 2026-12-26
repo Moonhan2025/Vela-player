@@ -513,7 +513,14 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
         return Stack(
           fit: StackFit.expand,
           children: [
-            if (_visible) playback(),
+            if (widget.mediaVisibleListenable case final visibility?)
+              ValueListenableBuilder<bool>(
+                valueListenable: visibility,
+                builder: (_, visible, _) =>
+                    visible ? playback() : const SizedBox.shrink(),
+              )
+            else if (_visible)
+              playback(),
             if (lifting)
               IgnorePointer(
                 child: FadeTransition(opacity: _lift, child: curtain),

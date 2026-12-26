@@ -504,7 +504,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('离线放送表'), findsOneWidget);
     expect(find.text('中文名'), findsWidgets);
-    await tester.tap(find.text('在线搜索').first);
+    await tester.tap(find.text('番剧索引'));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('stream-discovery-search-field')),

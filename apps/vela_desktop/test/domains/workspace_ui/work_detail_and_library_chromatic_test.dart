@@ -434,7 +434,7 @@ void main() {
         );
         final origin = t.getSize(flyingPoster);
         if (mode == WorkspaceLibraryViewMode.grid) {
-          expect(origin.aspectRatio, closeTo(.72, .001));
+          expect(origin.aspectRatio, closeTo(2 / 3, .001));
         } else {
           expect(origin, const Size(42, 58));
         }

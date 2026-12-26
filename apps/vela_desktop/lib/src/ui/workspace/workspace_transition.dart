@@ -102,7 +102,21 @@ class WorkspacePill extends StatelessWidget {
     required this.vertical,
     required this.decoration,
     this.padding = EdgeInsets.zero,
-  });
+  }) : _builder = null, _child = null;
+
+  /// Let unequal-width segments interpolate their actual button bounds.
+  const WorkspacePill.measured({
+    super.key,
+    required this.index,
+    required this.count,
+    required Widget Function(double, Widget) this._builder,
+    required Widget this._child,
+  }) : vertical = false,
+       padding = EdgeInsets.zero,
+       decoration = const BoxDecoration();
+
+  final Widget Function(double, Widget)? _builder;
+  final Widget? _child;
   final int index;
   final int count;
   final bool vertical;
@@ -160,6 +174,17 @@ class _PillSlideState extends State<_PillSlide>
   @override
   Widget build(BuildContext context) {
     final pill = widget.pill;
+    final measured = pill._builder;
+    if (measured != null) {
+      return AnimatedBuilder(
+        animation: _position,
+        child: pill._child,
+        builder: (_, child) => measured(
+          (_position.value + 1) * (pill.count - 1) / 2,
+          child!,
+        ),
+      );
+    }
     return AnimatedBuilder(
       animation: _position,
       child: Padding(

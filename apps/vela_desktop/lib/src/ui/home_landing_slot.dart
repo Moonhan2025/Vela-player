@@ -333,7 +333,10 @@ class HomeLandingSlot extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  ChromaticMistBackground(tokens: tokens, mediaVisible: false),
+                  ChromaticMistBackground(
+                    tokens: tokens,
+                    allowCoverTint: prefs.effectiveHomeAmbientTint,
+                  ),
                   if (isSidebar)
                     Padding(
                       padding: const EdgeInsets.only(left: WorkspaceSidebar.barWidth),
@@ -479,12 +482,9 @@ class SourcesSegmentStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final disabled = workspaceMotionDisabled(context);
-    return TweenAnimationBuilder<double>(
-      key: ValueKey(disabled),
-      duration: disabled ? Duration.zero : const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      tween: Tween(end: segment.index.toDouble()),
+    return WorkspacePill.measured(
+      index: segment.index,
+      count: WorkspaceSourcesSegment.values.length,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -498,8 +498,7 @@ class SourcesSegmentStrip extends StatelessWidget {
             ),
         ],
       ),
-      builder: (context, position, child) =>
-          _SegmentBackground(position, tokens.accentColor, child!),
+      builder: (position, child) => _SegmentBackground(position, tokens.accentColor, child),
     );
   }
 }

@@ -18,6 +18,7 @@ class WorkspaceNavigationChrome extends StatelessWidget {
   const WorkspaceNavigationChrome({
     super.key,
     required this.layout,
+    this.allowCoverTint = true,
     required this.activeTab,
     required this.brandTarget,
     required this.hideBrand,
@@ -35,6 +36,7 @@ class WorkspaceNavigationChrome extends StatelessWidget {
   });
 
   final WorkspaceNavLayout layout;
+  final bool allowCoverTint;
   final WorkspaceTab activeTab;
   final GlobalKey brandTarget;
   final ValueChanged<WorkspaceTab> onTabSelected;
@@ -64,6 +66,7 @@ class WorkspaceNavigationChrome extends StatelessWidget {
             child: IgnorePointer(
               child: ChromaticMistBackground(
                 tokens: VelaAppearanceScope.of(context),
+                allowCoverTint: allowCoverTint,
               ),
             ),
           ),

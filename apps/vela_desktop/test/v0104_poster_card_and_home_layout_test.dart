@@ -65,7 +65,7 @@ class _WindowStateController extends VelaPlayerController {
 void main() {
   group('VelaPosterCard', () {
     testWidgets(
-      'renders edge-to-edge 3:4 poster without outer padding, supports posterFile and fallbackThumbnailFile vignette',
+      'renders edge-to-edge 2:3 poster without outer padding, supports posterFile and fallbackThumbnailFile vignette',
       (tester) async {
         final dir = Directory.systemTemp.createTempSync('vela_poster_card_');
         addTearDown(() => dir.deleteSync(recursive: true));
@@ -98,7 +98,7 @@ void main() {
         final posterRect = tester.getRect(find.byType(AspectRatio));
         expect(posterRect.topLeft, cardRect.topLeft);
         expect(posterRect.width, cardRect.width);
-        expect(posterRect.width / posterRect.height, closeTo(0.72, 0.01));
+        expect(posterRect.width / posterRect.height, closeTo(2 / 3, 0.01));
 
         final posterImg = tester.widget<Image>(find.byType(Image));
         expect(posterImg.fit, BoxFit.cover);

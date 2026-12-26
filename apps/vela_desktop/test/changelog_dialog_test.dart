@@ -56,7 +56,7 @@ void main() {
     expect(Theme.of(context).colorScheme.primary, tokens.accentColor);
     final timeline = find.byType(SingleChildScrollView);
     final line = find.descendant(of: timeline, matching: find.byWidgetPredicate(
-      (w) => w is ColoredBox && w.color == Colors.white24,
+      (w) => w is ColoredBox && w.color == tokens.hairlineBorderColor,
     )).last;
     final dot = find.descendant(of: timeline, matching: find.byIcon(Icons.circle)).last;
     expect(tester.getBottomLeft(line).dy, closeTo(tester.getCenter(dot).dy, 1));

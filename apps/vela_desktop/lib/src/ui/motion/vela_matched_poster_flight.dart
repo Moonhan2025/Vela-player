@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
@@ -63,7 +64,13 @@ class VelaPosterFlightController extends ChangeNotifier
     Color? placeholderColor,
   }) {
     cancelActiveFlight();
+    // Keyboard activation still supersedes a pending pointer capture, but
+    // has no pointer origin. Leave the page entrance to WorkspaceEntrance.
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
     if (_disposed ||
+        keys.contains(LogicalKeyboardKey.enter) ||
+        keys.contains(LogicalKeyboardKey.numpadEnter) ||
+        keys.contains(LogicalKeyboardKey.space) ||
         workKey.isEmpty ||
         !sourceContext.mounted ||
         !VelaMotionPolicy.of(sourceContext).allowMatchedFlight) {

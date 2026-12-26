@@ -12,6 +12,7 @@ import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/playback_loading_overlay.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/cards.dart';
@@ -136,7 +137,17 @@ void main() {
       check(reduced ? 1 : 0);
       if (reduced) expect(t.binding.transientCallbackCount, 0);
       await t.pump(ms(90));
-      check(reduced ? 1 : Curves.easeOutCubic.transform(.5));
+      const rate = 400 / 180;
+      const spec = VelaMotionTokens.snappy;
+      final spring = SpringSimulation(
+        SpringDescription(
+          mass: spec.mass,
+          stiffness: spec.stiffness * rate * rate,
+          damping: spec.damping * rate,
+        ),
+        -1, 1, 0,
+      );
+      check(reduced ? 1 : (spring.x(.09) + 1) / 2);
       await t.pump(ms(90));
       check(1);
       await quiet(t);
@@ -409,7 +420,7 @@ void main() {
         final frame = find
             .descendant(
               of: find.byWidget(card),
-              matching: find.byType(AnimatedContainer),
+              matching: find.byType(VelaTactilePress),
             )
             .first;
         final clip = find
@@ -419,15 +430,19 @@ void main() {
         final start = y();
         await mouse.moveTo(t.getCenter(clip));
         await t.pump();
-        final container = t.widget<AnimatedContainer>(frame);
-        expect(container.duration, reduced ? Duration.zero : ms(140));
-        final decoration =
-            (container.foregroundDecoration ?? container.decoration)
-                as BoxDecoration;
-        expect(
-          decoration.border!.top.color.withAlpha(255),
-          tokens.accentColor.withAlpha(255),
+        final policy = VelaMotionPolicy.of(t.element(frame));
+        expect(policy.hoverDuration, reduced ? Duration.zero : ms(140));
+        final rim = t.widget<Container>(
+          find.descendant(
+            of: frame,
+            matching: find.byWidgetPredicate(
+              (w) => w is Container && w.foregroundDecoration is BoxDecoration,
+            ),
+          ).first,
         );
+        final decoration = rim.foregroundDecoration! as BoxDecoration;
+        expect(decoration.border!.top.width, 1);
+        expect(decoration.border!.top.color, tokens.cardInnerBorderColor);
         if (reduced) expect(t.binding.transientCallbackCount, 0);
         await t.pump(ms(70));
         expect(start - y(), reduced ? equals(0) : inExclusiveRange(0, 2));

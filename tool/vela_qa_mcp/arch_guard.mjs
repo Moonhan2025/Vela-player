@@ -12,6 +12,18 @@ const forbidden = /^(?:dart:(?:io|ffi|html)$|package:(?:flutter\/|http\/|vela_de
 const jargon = /VelaDataDir|\bBYOR\b|Plan\s+B\b|侧车|conf\s+overlay|DPAPI|\brehost\b|\bM5b\b|backend=TensorRT|（Reduce Motion）|（Pre-release \/ RC \/ Beta）/i;
 const secret = /(?<!\w)(?:[a-z]:[\\/]|[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b)/gi;
 
+// parseDart emits the leading zero and the rest of a hex literal separately.
+function checkThemeWhites(tokens, report) {
+  for (const [i, {word, offset}] of tokens.entries()) {
+    if (word === 'Colors' && tokens[i+1]?.word === '.' &&
+        /^white(?:70|60|54|38|24|12|10)?$/.test(tokens[i+2]?.word)) report(offset);
+    if (word !== 'Color' || tokens[i+1]?.word !== '(' || tokens[i+2]?.word !== '0') continue;
+    const hex = tokens[i+3]?.word?.replaceAll('_', '');
+    const end = tokens[i+4]?.word === ',' ? i+5 : i+4;
+    if (/^x(?:ff0a0b0e|ff0d0d0d|ffffffff)$/i.test(hex) && tokens[end]?.word === ')') report(offset);
+  }
+}
+
 function dependencies(lines, report) {
   let active = false, indent;
   for (const [n, raw] of lines.entries()) {
@@ -95,7 +107,7 @@ export function runArchGuard({ repoRoot = defaultRoot, diffBase, allowFrozenReas
   // Older API consumers use tiny, pre-budget, non-repository fixtures.
   const budget = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : null;
   const violations = [];
-  const checks = { corePurity: 'PASS', noBackdropFilter: 'PASS', noUiJargon: 'PASS',
+  const checks = { corePurity: 'PASS', noBackdropFilter: 'PASS', noUiJargon: 'PASS', noHardcodedThemeWhite: 'PASS',
     noHardcodedSecretsOrDrives: 'PASS', controllerLineGuard: { lines: null, warnThreshold: 1200, failThreshold: 1350 } };
   function scan(file) {
     const src = readFileSync(join(repoRoot, file), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -139,11 +151,14 @@ export function runArchGuard({ repoRoot = defaultRoot, diffBase, allowFrozenReas
     let directive = false;
     const lineAt = offset => src.slice(0, offset).split('\n').length;
     const from = file.slice(sourceRoot.length);
+    const themeTokens = ui && /^ui\/(workspace|control_center)\//.test(from) ? [] : null;
     const info = parseDart(src, from, (word, offset) => {
+      themeTokens?.push({word, offset});
       if (word === 'import' || word === 'export') directive = true;
       if (word === ';') directive = false;
       if (ui && word === 'BackdropFilter') report('noBackdropFilter', lineAt(offset));
     }, (value, offset) => {
+      themeTokens?.push({word: '#', offset});
       if (directive && file.startsWith(core + '/') && forbidden.test(value)) report('corePurity', lineAt(offset));
       if (value.search(secret) < 0 && !(labels && jargon.test(value))) return;
       const before = src.slice(Math.max(0, offset-180), offset);
@@ -160,6 +175,7 @@ export function runArchGuard({ repoRoot = defaultRoot, diffBase, allowFrozenReas
         if (labels && !internal && jargon.test(s)) report('noUiJargon', start+i);
       });
     }, !!budget?.constDataAllowlist[from]);
+    if (themeTokens) checkThemeWhites(themeTokens, offset => report('noHardcodedThemeWhite', lineAt(offset)));
     if (file.startsWith(sourceRoot)) files.set(from, { ...info, lines:lines.length,
       text:from === budget?.shellProtection.file ? src : undefined });
     else if (budget) {

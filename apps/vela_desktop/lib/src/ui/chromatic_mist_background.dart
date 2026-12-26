@@ -222,12 +222,14 @@ class ChromaticMistBackground extends StatelessWidget {
     super.key,
     required this.tokens,
     this.mediaVisible = false,
+    this.allowCoverTint = true,
     this.controller,
     this.activeTabIndex = 0,
     this.fallbackAmbientTintArgb,
   });
   final VelaVisualTokens tokens;
   final bool mediaVisible;
+  final bool allowCoverTint;
   final ChromaticAmbientController? controller;
   final int activeTabIndex;
   final int? fallbackAmbientTintArgb;
@@ -256,16 +258,19 @@ class ChromaticMistBackground extends StatelessWidget {
     }
     final source = controller ?? ChromaticAmbientScope.maybeOf(context);
     return _CinemaMist(
+      // Drop the previous spring immediately when cover tint is disabled.
+      key: ValueKey(allowCoverTint),
       tokens: tokens,
-      controller: source,
-      tab: activeTabIndex,
-      fallback: fallbackAmbientTintArgb,
+      controller: allowCoverTint ? source : null,
+      tab: source?.activeTabIndex ?? activeTabIndex,
+      fallback: allowCoverTint ? fallbackAmbientTintArgb : null,
     );
   }
 }
 
 class _CinemaMist extends StatefulWidget {
   const _CinemaMist({
+    required super.key,
     required this.tokens,
     required this.controller,
     required this.tab,

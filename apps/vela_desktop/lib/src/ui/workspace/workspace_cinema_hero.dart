@@ -219,7 +219,18 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
     final label = Theme.of(context).textTheme.labelLarge
         ?.copyWith(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700);
     final ink = tokens.playbackForeground;
-    void open() => widget.onOpenDrawer(item);
+    void open({bool play = false}) {
+      final subject = item.discoverySubject;
+      final file = item.posterOrThumbFile ?? item.landscapeBackdropFile;
+      StreamCoverImage.captureSource(
+        context,
+        workKey: subject == null ? item.seriesCanonicalId : StreamCoverImage.workKeyFor(subject),
+        url: item.remoteCoverUrl,
+        imageProvider: file == null ? null : FileImage(file),
+        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+      );
+      (play ? widget.onPlay : widget.onOpenDrawer)(item);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -284,7 +295,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                 shape: shape,
                 textStyle: label,
               ),
-              onPressed: () => widget.onPlay(item),
+              onPressed: () => item.isOnlineDiscovery ? open(play: true) : widget.onPlay(item),
               icon: const Icon(Icons.play_arrow_rounded, size: 18),
               label: Text(item.primaryButtonLabel),
             ),

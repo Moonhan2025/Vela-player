@@ -5,9 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/bangumi/index.dart' show StreamCoverCache;
 import '../appearance_tokens_ext.dart';
-import '../motion/vela_matched_poster_flight.dart';
 import '../motion/vela_smooth_wheel_scroll.dart';
 import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
@@ -283,7 +281,6 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
   }
 
   int _columnsForWidth(double width) {
-    if (width >= 1860) return 7;
     if (width >= 1560) return 6;
     if (width >= 960) return 5;
     if (width >= 680) return 4;
@@ -308,29 +305,26 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
         : WorkspaceSourceFilter.all;
     final filteredItems = _filteredAndSorted();
 
-    const posterRatio = .72;
+    const posterRatio = 2 / 3;
     Widget buildItem(BuildContext context, int index) {
       final item = filteredItems[index];
       catalog?.markVisible([item.canonicalId]);
       final list = viewMode == WorkspaceLibraryViewMode.list;
+      final subject = item.discoverySubject;
+      final workKey = subject == null ? item.canonicalId : StreamCoverImage.workKeyFor(subject);
       final thumbnail = GlobalKey();
       void capture() {
         final source = thumbnail.currentContext;
         if (source == null || !source.mounted) return;
-        final flight = VelaPosterFlightScope.maybeOf(source);
-        if (flight == null) return;
-        final subject = item.discoverySubject;
-        final remote = item.posterFile == null && item.remoteCoverUrl != null
-            ? StreamCoverCache.instance.peek(item.remoteCoverUrl)
-            : null;
-        final file = item.posterFile ?? remote ?? item.fallbackThumbnailFile;
-        flight.captureSource(
-          workKey: subject == null ? item.canonicalId : 'bangumi:${subject.id}',
-          sourceContext: source,
+        final file = item.posterFile;
+        final fallback = item.fallbackThumbnailFile;
+        StreamCoverImage.captureSource(
+          source,
+          workKey: workKey,
+          url: item.remoteCoverUrl,
           borderRadius: list ? VelaVisualTokensFlutterX.badgeRadius : VelaVisualTokensFlutterX.cardRadius,
-          imageProvider: file == null ? null : ResizeImage.resizeIfNeeded(
-            remote == null ? null : 640, null, FileImage(file),
-          ),
+          imageProvider: file == null ? null : FileImage(file),
+          fallback: fallback == null ? null : FileImage(fallback),
         );
       }
 
@@ -343,10 +337,10 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
         context,
         item: item,
         onPlaySeries: (item) {
-          capture();
+          if (list) capture();
           widget.onPlaySeries(item);
         },
-        onOpenDrawer: openDrawer,
+        onOpenDrawer: list ? openDrawer : widget.onOpenDrawer,
         onRetryUnavailable: widget.onRetryUnavailable,
       );
       final card = list
@@ -370,6 +364,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
             )),
             VelaPosterCard(
               key: ValueKey('workspace-library-poster-${item.canonicalId}'),
+              workKey: workKey,
               posterAspectRatio: posterRatio,
               title: item.title,
               subtitle: item.librarySubtitle,
@@ -381,7 +376,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
               progress: null,
               onTap: tap,
               onMorePressed: () => openDrawer(item),
-              onSecondaryTapUp: (_) => openDrawer(item),
+              onSecondaryTapUp: (_) => widget.onOpenDrawer(item),
             ),
           ]);
       if (index >= VelaFirstScreenStagger.maxAnimatedIndex) return card;

@@ -335,7 +335,6 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         child: child,
         builder: (context, runtime, panel) {
           final effectiveReduceMotion =
-              preferences.reduceMotion ||
               (inheritedScope?.tokens.reduceMotion ?? false) ||
               runtime.effectiveReduceMotion;
           final tokens = store == null && !_hasTemporaryAppearance && inheritedScope != null

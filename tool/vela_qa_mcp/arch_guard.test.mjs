@@ -54,6 +54,44 @@ function rejects(result, rule, part) {
     JSON.stringify(result.violations));
 }
 
+test('workspace and control center reject hardcoded theme whites in executable Dart', t => {
+  const {dart, run} = fixture(t);
+  const cards = 'ui/workspace/stream_discovery/cards.dart';
+  const settings = 'ui/control_center/nested/settings.dart';
+  const curtain = 'final overlay = tokens.curtainColor.withValues(alpha: .68);';
+  dart(cards, curtain);
+  dart(settings, [
+    'final foreground = tokens.textPrimaryColor;',
+    '// Colors.white70',
+    '/* Colors.white /* Color(0xFFFFFFFF) */ Colors.white54 */',
+    "const label = 'Colors.white60 Color(0xFF0D0D0D)';",
+    "const raw = r'${Colors.white38}';",
+    'const mask = 0xffffffff;',
+    'const other = CupertinoColors.white;',
+  ].join('\n'));
+  dart('ui/workspace_extra/view.dart', 'const color = Colors.white;');
+  const clean = run();
+  passes(clean);
+  assert.equal(clean.checks.noHardcodedThemeWhite, 'PASS');
+
+  dart(cards, curtain + "\nfinal label = '${Colors.white}';");
+  dart(settings, [
+    ...[70,60,54,38,24,12,10].map(n => 'final c' + n + ' = Colors.white' + n + ';'),
+    'const c = Color(0xFF0A0B0E);',
+    'const d = Color(/* shade */ 0xff0d0d0d,);',
+    'const e = Color(',
+    '  0xFFFFFFFF);',
+    'final f = Colors /* inline */ .',
+    '  white.withValues(alpha: .6);',
+  ].join('\n'));
+  const result = run();
+  rejects(result, 'noHardcodedThemeWhite', cards);
+  const hits = result.violations.filter(v => v.rule === 'noHardcodedThemeWhite');
+  assert.deepEqual(hits.filter(v => v.file === src + cards).map(v => v.line), [2]);
+  assert.deepEqual(hits.filter(v => v.file === src + settings).map(v => v.line),
+    [1,2,3,4,5,6,7,8,9,10,12]);
+});
+
 test('physical and aggregate ratchets, dictionaries, real part directives and Rule of Two', t => {
   const {budget,dart,run} = fixture(t);
   const owner = 'storage/main.dart', part = 'storage/item.dart';

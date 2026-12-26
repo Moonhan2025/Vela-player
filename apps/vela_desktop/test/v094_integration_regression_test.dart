@@ -112,8 +112,11 @@ void main() {
       of: pane,
       matching: find.textContaining('系统标题栏', skipOffstage: false),
     ), findsNothing);
-    // OLED pure black, home ambient tint, and minimalHideTopBar switches.
-    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(3));
+    // OLED moved to the theme selector.
+    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(4));
+    for (final label in ['跟随系统', '减少动态效果', '主页封面环境光微渗色', '极简模式隐藏顶栏']) {
+      expect(find.descendant(of: pane, matching: find.text(label)), findsOneWidget);
+    }
 
     await tester.runAsync(() => appearance.setOledPureBlack(true));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);

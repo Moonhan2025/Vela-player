@@ -247,6 +247,8 @@ void main() {
     expect(tester.widget<ColoredBox>(cutout).color, const Color(0x01000000));
 
     await controller.closeCurrentMedia();
+    // Mount the returning shelf before measuring its first-screen animation.
+    await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     final mask = tester.widget<ColoredBox>(
       find.byKey(const ValueKey<String>('empty-stage-mask')),
