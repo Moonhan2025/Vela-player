@@ -13,17 +13,18 @@ import '../../app/stream_play/management_index.dart' as rule_import;
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import 'stream_rule_snapshot_worker.dart';
+import 'stream_workspace/store.dart';
 import 'stream_rule_view.dart' as ui;
 import 'stream_source_snapshot_binding.dart';
 
 const String streamRuleBindingSnapshotSchema = 'vela.stream_rule_binding.v1';
 
-// Keep the existing string-only store callbacks, including wrappers. The
-// scope is per operation, never attached to shared cache entries or JSON.
+// Operation-local state never enters shared cache entries or JSON.
 typedef RuleEditorBase = ({Object repository, String? snapshotId, String digest});
 typedef RuleEditorOperation = ({
   RuleEditorBase? base,
   void Function(RuleEditorBase) capture,
+  void Function(String) reject,
 });
 RuleEditorOperation? get currentRuleEditor =>
     Zone.current[#velaRuleEditor] as RuleEditorOperation?;
@@ -277,6 +278,7 @@ final class StreamRuleBindingSnapshot {
     if (batch.entries.length != 1) return null;
     final entry = batch.entries.single;
     if (entry.disposition != rule_import.StreamRuleImportDisposition.added) {
+      currentRuleEditor?.reject(ruleImportFailureCode(entry));
       return null;
     }
     final document = entry.rule;
@@ -285,9 +287,7 @@ final class StreamRuleBindingSnapshot {
     final storedId = documentRaw['id'];
     final storedVersion = documentRaw['version'];
     if (storedId is String && storedId != document.id) return null;
-    if (storedVersion is String && storedVersion != document.version) {
-      return null;
-    }
+    if (storedVersion is String && storedVersion != document.version) return null;
     if (expectedId != null && document.id != expectedId) return null;
     final enabledRaw = raw['enabled'];
     final documentEnabledRaw = documentRaw['enabled'];
@@ -594,6 +594,7 @@ class StreamRuleBindingController extends ChangeNotifier {
       RuleEditorBase? captured;
       final RuleEditorOperation operation = (
         base: null,
+        reject: (_) {},
         capture: (base) => captured = base,
       );
       final raw = await runZoned(readSnapshot, zoneValues: {#velaRuleEditor: operation});
@@ -625,10 +626,7 @@ class StreamRuleBindingController extends ChangeNotifier {
                 group.collectionId,
               ),
         for (final item in collection.directItems)
-          StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId): (
-            '',
-            '',
-          ),
+          StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId): ('', ''),
       };
       _editorBase = captured;
       _snapshot = loaded?.top ?? StreamRuleBindingSnapshot.empty();
@@ -931,30 +929,30 @@ class StreamRuleBindingController extends ChangeNotifier {
     _saving = true;
     _notify();
     final previousSignature = _enabledSnapshotSignature(_snapshot);
+    final token = _loadToken;
+    String? failureCode;
+    RuleEditorBase? committed;
+    final RuleEditorOperation operation = (
+      base: _editorBase,
+      capture: (base) => committed = base,
+      reject: (code) => failureCode = firstRuleSaveFailure(failureCode, code),
+    );
     var ok = false;
     try {
-      RuleEditorBase? committed;
-      final RuleEditorOperation operation = (
-        base: _editorBase,
-        capture: (base) => committed = base,
-      );
-      ok = await runZoned(
-        () => writeSnapshot(next.toJsonString()),
-        zoneValues: {#velaRuleEditor: operation},
-      );
-      if (ok && committed != null) _editorBase = committed;
-    } catch (_) {
-      ok = false;
+      ok = await runZoned(() => writeSnapshot(next.toJsonString()),
+          zoneValues: {#velaRuleEditor: operation});
+    } catch (error) {
+      operation.reject(ruleSaveFailureCode(error));
+    } finally {
+      _saving = false;
     }
-    _saving = false;
-    if (_disposed) return false;
+    if (_disposed || token != _loadToken) return false;
     if (!ok) {
-      _errorMessage = _editorBase == null
-          ? '保存播放来源配置失败，已保留原配置。'
-          : '播放来源配置可能已变化，已保留原配置，请刷新后重试。';
+      _errorMessage = ruleSaveMessage(failureCode);
       _notify();
       return false;
     }
+    if (committed != null) _editorBase = committed;
     _snapshot = next;
     if (clearPreview) _pendingImport = null;
     _errorMessage = null;

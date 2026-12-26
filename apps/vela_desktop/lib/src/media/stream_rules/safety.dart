@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import '../remote/auth/safe_redirect_guard.dart';
 import '../remote/auth/stream_transport/transport_types.dart'
     show StreamAddressPolicy;
+import 'declarative_headers.dart';
 import 'diagnostics.dart';
 import 'selectors.dart';
 import 'xpath_parser.dart';
@@ -200,15 +201,6 @@ abstract final class StreamRuleSafety {
     r'(?:javascript\s*:|vbscript\s*:|data\s*:\s*text/html|file\s*:|<script\b|document\.cookie|\beval\s*\()',
     caseSensitive: false,
   );
-  static final RegExp _headerName = RegExp(r'^[A-Za-z0-9-]{1,64}$');
-  static final RegExp _controlOrBreak = RegExp(r'[\x00-\x1f\x7f]');
-
-  static const Set<String> _forbiddenHeaders = <String>{
-    'host', 'range', 'if-range', 'content-range', 'expect', 'content-length',
-    'transfer-encoding', 'connection', 'proxy-connection', 'upgrade', 'te', 'trailer',
-    'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key',
-  };
-
   static const Set<String> _dangerousKeyTokens = <String>{
     'script', 'scripts', 'javascript', 'eval', 'exec', 'execute',
     'command', 'commands', 'cmd', 'shell', 'powershell', 'bash',
@@ -309,8 +301,8 @@ abstract final class StreamRuleSafety {
     }
 
     void visit(Object? value, int depth, String parent,
-        {bool header = false, bool credentials = false, bool selectors = false, bool inPayload = false}) {
-      if (depth > 40) throw const StreamRuleFormatException('dangerous_field');
+        {bool header = false, bool credentials = false, bool selectors = false, Uri? base, bool inPayload = false}) {
+      if (depth > 40) throw StreamRuleFormatException(snapshot ? 'payload_too_deep' : 'dangerous_field');
       if (++nodes > 10000) {
         throw const StreamRuleFormatException('payload_too_large');
       }
@@ -338,9 +330,15 @@ abstract final class StreamRuleSafety {
         }
       } else if (value is List) {
         for (final item in value) {
-          visit(item, depth + 1, '', header: header, credentials: credentials, inPayload: inPayload);
+          final row = snapshot && (depth == 0 || parent == 'rules' || parent == 'history');
+          visit(item, depth + 1, row ? 'rules' : '', base: row ? null : base,
+              header: header, credentials: credentials, inPayload: inPayload);
         }
       } else if (value is Map) {
+        // A nested request cannot replace its owning rule's origin.
+        final ruleRoot = snapshot && !header && (depth == 0 ||
+            const {'rule', 'document', 'rules', 'history'}.contains(parent));
+        if (ruleRoot) base = DeclarativeHeaders.ruleBase(value);
         for (final entry in value.entries) {
           final key = entry.key;
           if (key is! String || key.length > 128) {
@@ -370,14 +368,27 @@ abstract final class StreamRuleSafety {
             }
           }
           final lower = key.toLowerCase();
+          if (ruleRoot && child != null && child != '') {
+            final name = DeclarativeHeaders.defaultName(lower);
+            if (name != null) {
+              final code = declarativeHeaderRejectionCode({name: child}, ruleBaseUri: base);
+              if (code != null) record(code);
+            }
+          }
+          final headers = snapshot && DeclarativeHeaders.isHeaderMap(key);
+          if (headers) {
+            final code = declarativeHeaderRejectionCode(child, ruleBaseUri: base);
+            if (code != null) record(code);
+          }
           final isPayload = snapshot && key == 'rule' && !header && !credentials &&
               (parent.isEmpty && depth == 0 ||
                   (parent == 'document' || parent == 'rule') &&
                   value['schema'] == 'vela.stream_rule.v1') && !inPayload;
           final childDepth = isPayload ? 0 : depth == -1 ? (key == 'rule' ? 0 : 1) : depth + 1;
           visit(child, childDepth, key,
+              base: const {'rule', 'rules', 'document', 'history'}.contains(lower) ? null : base,
               inPayload: inPayload || isPayload,
-              header: header || lower == 'headers' || lower == 'header',
+              header: headers || header || lower == 'headers' || lower == 'header',
               credentials: credentials || const {
                 'auth', 'login', 'credentials', 'body', 'data', 'query',
               }.contains(lower),
@@ -644,56 +655,27 @@ abstract final class StreamRuleSafety {
   static bool containsDangerousValue(String value) =>
       _dangerousValue.hasMatch(value);
 
-  static bool isForbiddenHeaderName(String name) {
-    final lower = name.toLowerCase();
-    return _forbiddenHeaders.contains(lower) ||
-        lower.startsWith('proxy-') ||
-        lower.startsWith('sec-') ||
-        lower.startsWith('x-forwarded-') ||
-        const {
-          'forwarded',
-          'via',
-          'x-real-ip',
-          'client-ip',
-          'true-client-ip',
-          'cf-connecting-ip',
-          'x-original-url',
-          'x-rewrite-url',
-          'x-http-method-override',
-        }.contains(lower) ||
-        isSensitiveKey(name);
-  }
+  static final _headers = DeclarativeHeaders((word) => _isRandomToken(word, inPhrase: true));
 
-  static bool canStoreHeader(String name, String value) {
-    try {
-      validateHeader(name, value);
-    } on StreamRuleFormatException {
-      return false;
-    }
-    return const {'accept', 'accept-language', 'content-type',
-      'x-bangumi-app', 'referer'}.contains(name.toLowerCase()) &&
-        (name.toLowerCase() != 'referer' || _publicOrigin(value));
-  }
+  static bool isForbiddenHeaderName(String name) =>
+      DeclarativeHeaders.forbidden(name);
 
-  static bool _publicOrigin(String value) {
-    final uri = Uri.tryParse(value);
-    return uri != null && uri.scheme == 'https' && StreamRuleUrlGuard.isSafeUri(uri) &&
-        (value == uri.origin || value == '${uri.origin}/');
-  }
+  static bool canStoreHeader(String name, String value, {Uri? ruleBaseUri}) =>
+      declarativeHeaderRejectionCode({name: value}, ruleBaseUri: ruleBaseUri) == null;
+
+  static String? declarativeHeaderRejectionCode(
+    Object? rawHeaders, {
+    required Uri? ruleBaseUri,
+    bool expanded = false,
+  }) => _headers.check(rawHeaders, ruleBaseUri, expanded: expanded);
+
+  static String? snapshotRejectionCode(Object? root) => rejectionCode(root, snapshot: true);
+
+  static bool containsUnsafeContent(Object? root) => snapshotRejectionCode(root) != null;
 
   static void validateHeader(String name, String value) {
-    if (!_headerName.hasMatch(name) || isForbiddenHeaderName(name)) {
-      throw const StreamRuleFormatException('forbidden_header');
-    }
-    if (value.isEmpty ||
-        name.toLowerCase() == 'x-bangumi-app' &&
-            !RegExp(r'^[a-zA-Z0-9._-]{1,64}$').hasMatch(value) ||
-        value.length > 512 ||
-        _controlOrBreak.hasMatch(value) ||
-        containsSecretValue(value, headerContext: true) ||
-        containsDangerousValue(value)) {
-      throw const StreamRuleFormatException('invalid_header');
-    }
+    final code = _headers.validate(name, value);
+    if (code != null) throw StreamRuleFormatException(code);
   }
 }
 
