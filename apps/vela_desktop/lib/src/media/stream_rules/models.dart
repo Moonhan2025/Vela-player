@@ -186,6 +186,13 @@ final class CompiledStagePlan {
 }
 
 final class StreamRuleChapterConfig {
+  static final _unsafeEscape = RegExp(
+    r'%(?![0-9a-f]{2})|%(?:25)*(?:0[0-9a-f]|1[0-9a-f]|7f|5c)',
+    caseSensitive: false,
+  );
+
+  static bool hasUnsafeEscape(String url) => _unsafeEscape.hasMatch(url);
+
   const StreamRuleChapterConfig({
     required this.layout,
     this.episodeSelectorPlan,
