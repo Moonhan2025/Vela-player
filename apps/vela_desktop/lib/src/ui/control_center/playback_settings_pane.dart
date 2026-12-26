@@ -358,13 +358,13 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                         ),
                         if (hwdec.forcedByEnhancement &&
                             controller.activeSlot != 0)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 8),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
                             child: Text(
                               'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
-                              key: ValueKey('playback-hwdec-r1'),
+                              key: const ValueKey('playback-hwdec-r1'),
                               style: TextStyle(
-                                color: kControlCenterWarning,
+                                color: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                                 fontSize: VelaTypographyTokens.label,
                               ),
                             ),
@@ -439,11 +439,11 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       highlight: controller.speedLocked,
                     ),
                     if (controller.speedLocked)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
                         child: Text(
                           '增强槽位激活时锁定 1.0x，可在上方开启「允许增强时倍速」',
-                          style: controlCenterSecondaryText,
+                          style: controlCenterTextTheme(context).bodySmall,
                         ),
                       ),
                   ],
@@ -517,10 +517,10 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 ],
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
                 style: TextStyle(
-                  color: Colors.white54,
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),
@@ -557,10 +557,10 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 ],
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
                 style: TextStyle(
-                  color: Colors.white54,
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),

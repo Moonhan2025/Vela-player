@@ -33,8 +33,10 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   String _query = '';
   int _selectedIndex = 0;
   bool _finished = false;
-  late List<CommandPaletteEntry> _matches =
-      CommandPaletteMatcher.filter(_combinedEntries(), _query);
+  late List<CommandPaletteEntry> _matches = CommandPaletteMatcher.filter(
+    _combinedEntries(),
+    _query,
+  );
 
   List<CommandPaletteEntry> _combinedEntries() => widget.extraEntries.isEmpty
       ? widget.entries
@@ -111,7 +113,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
           VelaOverlayTransition(
             opacityOnly: true,
             child: ModalBarrier(
-              color: Colors.black54,
+              color: tokens.scrimColor,
               dismissible: true,
               semanticsLabel: '关闭快捷命令面板',
               onDismiss: _finish,
@@ -122,7 +124,10 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560, maxHeight: 420),
+                  constraints: const BoxConstraints(
+                    maxWidth: 560,
+                    maxHeight: 420,
+                  ),
                   child: FocusScope(
                     onKeyEvent: _handleKey,
                     child: Material(
@@ -139,38 +144,50 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                           children: [
                             TextField(
                               autofocus: true,
-                              cursorColor: tokens.accentColor,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              cursorColor: tokens.focusRingColor,
+                              style: TextStyle(
+                                color: tokens.textPrimaryColor,
                                 fontSize: VelaTypographyTokens.body,
                               ),
-                              onChanged: (query) => setState(() => _filter(query)),
+                              onChanged: (query) =>
+                                  setState(() => _filter(query)),
                               decoration: InputDecoration(
-                                hintText: widget.hintText ??
+                                hintText:
+                                    widget.hintText ??
                                     (widget.extraEntries.isEmpty
                                         ? '搜索最近观看、画质槽或设置'
                                         : '搜索番剧、片源或命令'),
-                                hintStyle: const TextStyle(color: Colors.white60),
+                                hintStyle: TextStyle(
+                                  color: tokens.textSecondaryColor,
+                                ),
                                 filled: true,
                                 fillColor: tokens.insetSurfaceColor,
                                 enabledBorder: OutlineInputBorder(
-                                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                                  borderSide: BorderSide(color: tokens.hairlineBorderColor),
+                                  borderRadius:
+                                      VelaVisualTokensFlutterX.controlRadius,
+                                  borderSide: BorderSide(
+                                    color: tokens.hairlineBorderColor,
+                                  ),
                                 ),
                                 focusedBorder: OutlineInputBorder(
-                                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                                  borderSide: BorderSide(color: tokens.accentColor),
+                                  borderRadius:
+                                      VelaVisualTokensFlutterX.controlRadius,
+                                  borderSide: BorderSide(
+                                    color: tokens.focusRingColor,
+                                  ),
                                 ),
                               ),
                             ),
                             const SizedBox(height: 8),
                             Flexible(
                               child: _matches.isEmpty
-                                  ? const Padding(
-                                      padding: EdgeInsets.all(12),
+                                  ? Padding(
+                                      padding: const EdgeInsets.all(12),
                                       child: Text(
                                         '没有匹配的命令',
-                                        style: TextStyle(color: Colors.white60),
+                                        style: TextStyle(
+                                          color: tokens.textSecondaryColor,
+                                        ),
                                       ),
                                     )
                                   : ExcludeFocus(
@@ -178,7 +195,11 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                                         controller: _scroll,
                                         child: Column(
                                           children: [
-                                            for (var i = 0; i < _matches.length; i++)
+                                            for (
+                                              var i = 0;
+                                              i < _matches.length;
+                                              i++
+                                            )
                                               _buildEntry(tokens, i),
                                           ],
                                         ),
@@ -201,6 +222,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
 
   Widget _buildEntry(VelaVisualTokens tokens, int index) {
     final entry = _matches[index];
+    final badge = tokens.statusColors(tokens.accentColor);
     final selected = index == _selectedIndex;
     return Semantics(
       key: selected ? _selectionKey : null,
@@ -208,21 +230,38 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
       child: ListTile(
         dense: true,
         selected: selected,
-        selectedTileColor: tokens.accentColor.withAlpha(0x24),
-        selectedColor: tokens.accentColor,
-        textColor: Colors.white,
+        selectedTileColor: tokens.statusBg(tokens.accentColor),
+        selectedColor: tokens.focusRingColor,
+        textColor: tokens.textPrimaryColor,
         shape: const RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
         ),
         title: Text(entry.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: entry.subtitle.isEmpty
             ? null
-            : Text(entry.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+            : Text(
+                entry.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
         trailing: entry.badge != null
-            ? Text(entry.badge!, style: TextStyle(color: tokens.accentColor))
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  color: badge.bg,
+                  border: Border.all(color: badge.border),
+                  borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  child: Text(entry.badge!, style: TextStyle(color: badge.fg)),
+                ),
+              )
             : entry.isActive
-                ? Icon(Icons.check, size: 16, color: tokens.accentColor)
-                : null,
+            ? Icon(Icons.check, size: 16, color: tokens.focusRingColor)
+            : null,
         onTap: () => _finish(entry),
       ),
     );

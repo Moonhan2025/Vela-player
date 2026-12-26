@@ -14,6 +14,9 @@ class AppearanceSettingsPane extends StatelessWidget {
     required this.preferencesListenable,
     required this.onAccentChanged,
     required this.onOledPureBlackChanged,
+    this.onSurfaceThemeChanged,
+    this.onFollowSystemBrightnessChanged,
+    this.onQualityTierChanged,
     this.onReduceMotionChanged,
     required this.onBackgroundTextureChanged,
     this.onHomeAmbientTintChanged,
@@ -26,6 +29,9 @@ class AppearanceSettingsPane extends StatelessWidget {
   final ValueListenable<AppearancePreferences> preferencesListenable;
   final ValueChanged<VelaAccentPalette> onAccentChanged;
   final ValueChanged<bool> onOledPureBlackChanged;
+  final ValueChanged<VelaSurfaceTheme>? onSurfaceThemeChanged;
+  final ValueChanged<bool>? onFollowSystemBrightnessChanged;
+  final ValueChanged<VisualQualityTier>? onQualityTierChanged;
   final ValueChanged<bool>? onReduceMotionChanged;
   final ValueChanged<HomeBackgroundTexture> onBackgroundTextureChanged;
   final ValueChanged<bool>? onHomeAmbientTintChanged;
@@ -36,12 +42,12 @@ class AppearanceSettingsPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final inheritedScope =
-        context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+    final inheritedScope = context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
     return ValueListenableBuilder(
       valueListenable: preferencesListenable,
       builder: (context, prefs, _) {
-        final tokens = VelaVisualTokens.fromPreferences(
+        final tokens = resolveLiveVelaVisualTokens(
+          context,
           prefs,
           effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
         );
@@ -72,9 +78,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                                 ? Icon(
                                     Icons.check,
                                     color: Color(
-                                      computeAccessibleOnAccentArgb(
-                                        palette.primaryArgb,
-                                      ),
+                                      computeAccessibleOnAccentArgb(palette.primaryArgb),
                                     ),
                                     size: 16,
                                   )
@@ -84,13 +88,11 @@ class AppearanceSettingsPane extends StatelessWidget {
                           shape: const RoundedRectangleBorder(
                             borderRadius: VelaVisualTokensFlutterX.controlRadius,
                           ),
-                          color: WidgetStatePropertyAll(
-                            Color(palette.primaryArgb),
-                          ),
+                          color: WidgetStatePropertyAll(Color(palette.primaryArgb)),
                           showCheckmark: false,
                           side: BorderSide(
                             color: prefs.accent == palette
-                                ? Colors.white
+                                ? tokens.textPrimaryColor
                                 : tokens.hairlineBorderColor,
                             width: prefs.accent == palette ? 2 : 1,
                           ),
@@ -107,14 +109,80 @@ class AppearanceSettingsPane extends StatelessWidget {
                 color: cardColor,
                 borderColor: tokens.hairlineBorderColor,
                 children: [
-                  ControlCenterSwitchRow(
-                    label: 'OLED 纯黑模式',
-                    description: '空态和控制中心使用纯黑底色',
-                    value: prefs.oledPureBlack,
-                    card: false,
-                    contentPadding: switchPadding,
-                    onChanged: onOledPureBlackChanged,
-                  ),
+                  if (onSurfaceThemeChanged case final change?)
+                    Padding(
+                      padding: rowPadding,
+                      child: VelaSettingRow(
+                        label: '表面主题',
+                        control: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final theme in VelaSurfaceTheme.values)
+                              _appearanceChip(
+                                label: switch (theme) {
+                                  VelaSurfaceTheme.chromaticDark => '黑苹果',
+                                  VelaSurfaceTheme.chromaticLight => '白苹果',
+                                  VelaSurfaceTheme.oledBlack => 'OLED 纯黑模式',
+                                },
+                                selected: prefs.surfaceTheme == theme,
+                                tokens: tokens,
+                                onSelected: () => change(theme),
+                              ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    ControlCenterSwitchRow(
+                      label: 'OLED 纯黑模式',
+                      description: '空态和控制中心使用纯黑底色',
+                      value: prefs.oledPureBlack,
+                      card: false,
+                      contentPadding: switchPadding,
+                      onChanged: onOledPureBlackChanged,
+                    ),
+                  if (onFollowSystemBrightnessChanged case final change?)
+                    ControlCenterSwitchRow(
+                      label: '跟随系统',
+                      description: '随系统切换明暗，OLED 纯黑模式始终优先',
+                      value: prefs.followSystemBrightness,
+                      card: false,
+                      contentPadding: switchPadding,
+                      onChanged: change,
+                    ),
+                  if (onQualityTierChanged case final change?)
+                    Padding(
+                      padding: rowPadding,
+                      child: VelaSettingRow(
+                        label: '视觉画质档位',
+                        control: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final tier in VisualQualityTier.values)
+                              _appearanceChip(
+                                label: switch (tier) {
+                                  VisualQualityTier.balanced => '均衡',
+                                  VisualQualityTier.cinema => '影院',
+                                  VisualQualityTier.lite => '轻快',
+                                },
+                                selected: prefs.qualityTier == tier,
+                                tokens: tokens,
+                                onSelected: () => change(tier),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (onSurfaceThemeChanged != null && onReduceMotionChanged != null)
+                    ControlCenterSwitchRow(
+                      label: '减少动态效果',
+                      value: prefs.reduceMotion,
+                      card: false,
+                      contentPadding: switchPadding,
+                      onChanged: onReduceMotionChanged!,
+                    ),
                   Padding(
                     padding: rowPadding,
                     child: VelaSettingRow(
@@ -129,8 +197,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                               label: texture.displayLabel,
                               selected: prefs.backgroundTexture == texture,
                               tokens: tokens,
-                              onSelected: () =>
-                                  onBackgroundTextureChanged(texture),
+                              onSelected: () => onBackgroundTextureChanged(texture),
                             ),
                         ],
                       ),
@@ -170,21 +237,15 @@ class AppearanceSettingsPane extends StatelessWidget {
                             children: [
                               _appearanceChip(
                                 label: '侧边栏（默认）',
-                                selected:
-                                    prefs.navLayout ==
-                                    WorkspaceNavLayout.sidebar,
+                                selected: prefs.navLayout == WorkspaceNavLayout.sidebar,
                                 tokens: tokens,
-                                onSelected: () =>
-                                    onNavChanged(WorkspaceNavLayout.sidebar),
+                                onSelected: () => onNavChanged(WorkspaceNavLayout.sidebar),
                               ),
                               _appearanceChip(
                                 label: '顶部栏',
-                                selected:
-                                    prefs.navLayout ==
-                                    WorkspaceNavLayout.topBar,
+                                selected: prefs.navLayout == WorkspaceNavLayout.topBar,
                                 tokens: tokens,
-                                onSelected: () =>
-                                    onNavChanged(WorkspaceNavLayout.topBar),
+                                onSelected: () => onNavChanged(WorkspaceNavLayout.topBar),
                               ),
                             ],
                           ),
@@ -202,22 +263,17 @@ class AppearanceSettingsPane extends StatelessWidget {
                             children: [
                               _appearanceChip(
                                 label: '影院焦点',
-                                selected:
-                                    prefs.homeLayoutMode ==
-                                    HomeLayoutMode.cinemaFocus,
+                                selected: prefs.homeLayoutMode == HomeLayoutMode.cinemaFocus,
                                 tokens: tokens,
-                                onSelected: () =>
-                                    onLayoutChanged(HomeLayoutMode.cinemaFocus),
+                                onSelected: () => onLayoutChanged(HomeLayoutMode.cinemaFocus),
                               ),
                               _appearanceChip(
                                 label: '效率平铺',
                                 selected:
-                                    prefs.homeLayoutMode ==
-                                    HomeLayoutMode.efficiencyGrid,
+                                    prefs.homeLayoutMode == HomeLayoutMode.efficiencyGrid,
                                 tokens: tokens,
-                                onSelected: () => onLayoutChanged(
-                                  HomeLayoutMode.efficiencyGrid,
-                                ),
+                                onSelected: () =>
+                                    onLayoutChanged(HomeLayoutMode.efficiencyGrid),
                               ),
                             ],
                           ),
@@ -249,8 +305,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                           ),
                         ),
                       ),
-                    if (onMinimalHideTopBarChanged
-                        case final onHideTopBarChanged?)
+                    if (onMinimalHideTopBarChanged case final onHideTopBarChanged?)
                       ControlCenterSwitchRow(
                         label: '极简模式隐藏顶栏',
                         description: '默认隐藏工作台顶栏，悬停顶部边缘时显示',
@@ -278,23 +333,19 @@ class AppearanceSettingsPane extends StatelessWidget {
     label: Text(
       label,
       style: TextStyle(
-        color: selected ? Colors.white : Colors.white70,
+        color: selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
         fontSize: VelaTypographyTokens.body,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
     ),
     selected: selected,
-    shape: const RoundedRectangleBorder(
-      borderRadius: VelaVisualTokensFlutterX.controlRadius,
-    ),
+    shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
     side: BorderSide(
-      color: selected
-          ? tokens.accentColor.withValues(alpha: 0.7)
-          : tokens.hairlineBorderColor,
+      color: selected ? tokens.accentColor.withValues(alpha: 0.7) : tokens.hairlineBorderColor,
     ),
     chipAnimationStyle: controlCenterChipAnimation(tokens),
     selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-    checkmarkColor: tokens.accentColor,
+    checkmarkColor: tokens.focusRingColor,
     onSelected: (_) => onSelected(),
   );
 }

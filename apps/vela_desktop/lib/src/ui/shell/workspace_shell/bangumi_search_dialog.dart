@@ -104,9 +104,9 @@ class _WorkspaceBangumiSearchDialogState
         }
         return KeyEventResult.ignored;
       },
-      child: VelaOverlayTransition(
+      child: VelaOverlayTransition(followRoute: true,
         child: Dialog(
-          backgroundColor: Colors.transparent,
+          backgroundColor: tokens.surfaceColor.withAlpha(0),
           child: Container(
             width: 520,
             constraints: const BoxConstraints(maxHeight: 540),
@@ -128,11 +128,11 @@ class _WorkspaceBangumiSearchDialogState
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '修正 Bangumi 匹配',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: tokens.textPrimaryColor,
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                         ),
@@ -140,7 +140,7 @@ class _WorkspaceBangumiSearchDialogState
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, color: Colors.white60),
+                      icon: Icon(Icons.close_rounded, color: tokens.textSecondaryColor),
                     ),
                   ],
                 ),
@@ -150,14 +150,14 @@ class _WorkspaceBangumiSearchDialogState
                     Expanded(
                       child: TextField(
                         controller: _keywordCtrl,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
                         onSubmitted: (_) => unawaited(_search()),
                         decoration: InputDecoration(
                           isDense: true,
                           filled: true,
                           fillColor: tokens.insetSurfaceColor,
                           hintText: '输入番剧名称…',
-                          hintStyle: const TextStyle(color: Colors.white38),
+                          hintStyle: TextStyle(color: tokens.textMutedColor),
                           border: OutlineInputBorder(
                             borderRadius: VelaVisualTokensFlutterX.controlRadius,
                             borderSide: BorderSide(
@@ -184,8 +184,8 @@ class _WorkspaceBangumiSearchDialogState
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Text(
                       _error!,
-                      style: const TextStyle(
-                        color: kControlCenterWarning,
+                      style: TextStyle(
+                        color: tokens.statusFg(kControlCenterWarning),
                         fontSize: 12,
                       ),
                     ),
@@ -217,20 +217,20 @@ class _WorkspaceBangumiSearchDialogState
                               ),
                               title: Text(
                                 title,
-                                style: const TextStyle(color: Colors.white),
+                                style: TextStyle(color: tokens.textPrimaryColor),
                               ),
                               subtitle: item.name.trim() != title
                                   ? Text(
                                       item.name,
-                                      style: const TextStyle(
-                                        color: Colors.white54,
+                                      style: TextStyle(
+                                        color: tokens.textSecondaryColor,
                                         fontSize: 12,
                                       ),
                                     )
                                   : null,
                               trailing: Text(
                                 '#${item.id}',
-                                style: const TextStyle(color: Colors.white38),
+                                style: TextStyle(color: tokens.textMutedColor),
                               ),
                               onTap: () => Navigator.of(context).pop(item),
                             );

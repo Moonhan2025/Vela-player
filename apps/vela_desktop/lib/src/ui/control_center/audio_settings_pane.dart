@@ -270,10 +270,10 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
           displayValue: '${(seconds * 1000).round()} ms',
           onChanged: (value) => unawaited(_audio.setAudioDelay(value)),
         ),
-        const Text(
+        Text(
           '延迟按当前设备记忆',
           style: TextStyle(
-            color: Colors.white54,
+            color: VelaAppearanceScope.of(context).textMutedColor,
             fontSize: VelaTypographyTokens.label,
           ),
         ),
@@ -366,6 +366,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
     required Future<void> Function()? onSelected,
   }) {
     final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
     return ChoiceChip(
       label: Text(label),
       selected: selected,
@@ -374,10 +375,14 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
       ),
       side: BorderSide(
         color: selected
-            ? tokens.accentColor.withValues(alpha: 0.7)
+            ? badge.border
             : tokens.hairlineBorderColor,
       ),
-      selectedColor: tokens.accentColor.withValues(alpha: 0.20),
+      selectedColor: badge.bg,
+      checkmarkColor: badge.fg,
+      labelStyle: TextStyle(
+        color: selected ? badge.fg : onSelected == null ? tokens.textMutedColor : tokens.textPrimaryColor,
+      ),
       chipAnimationStyle: controlCenterChipAnimation(tokens),
       onSelected: onSelected == null ? null : (_) => unawaited(onSelected()),
     );
@@ -385,7 +390,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
 
   Widget _status(String message) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-    child: Text(message, style: const TextStyle(color: Colors.white70)),
+    child: Text(message, style: TextStyle(color: VelaAppearanceScope.of(context).textSecondaryColor)),
   );
 }
 

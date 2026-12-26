@@ -47,7 +47,7 @@ class AboutVelaPane extends StatelessWidget {
         'Vela',
         textAlign: TextAlign.center,
         style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-          color: Colors.white,
+          color: VelaAppearanceScope.of(context).textPrimaryColor,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -57,7 +57,7 @@ class AboutVelaPane extends StatelessWidget {
       Text(
         '片源无关 × 弹幕永存 × 画质越级',
         textAlign: TextAlign.center,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Colors.white70),
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(color: VelaAppearanceScope.of(context).textSecondaryColor),
       ),
       const SizedBox(height: 22),
       Row(
@@ -69,9 +69,9 @@ class AboutVelaPane extends StatelessWidget {
             label: '更新日志',
             onPressed: onShowChangelog,
           )),
-          const SizedBox(
+          SizedBox(
             height: 16,
-            child: VerticalDivider(width: 16, thickness: 1, color: Colors.white24),
+            child: VerticalDivider(width: 16, thickness: 1, color: VelaAppearanceScope.of(context).hairlineBorderColor),
           ),
           Flexible(child: _AboutShortcut(
             buttonKey: const ValueKey('about-report-issue'),
@@ -197,7 +197,7 @@ class _VersionLabelState extends State<_VersionLabel> {
         child: Text(
           _version,
           textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white60),
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: VelaAppearanceScope.of(context).textSecondaryColor),
         ),
       ),
       SizedBox.square(
@@ -207,7 +207,7 @@ class _VersionLabelState extends State<_VersionLabel> {
           tooltip: _copied ? '已复制' : '复制版本号',
           onPressed: _copy,
           padding: EdgeInsets.zero,
-          color: _copied ? VelaAppearanceScope.of(context).accentColor : Colors.white60,
+          color: _copied ? VelaAppearanceScope.of(context).focusRingColor : VelaAppearanceScope.of(context).textSecondaryColor,
           icon: Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 15),
         ),
       ),
@@ -233,8 +233,8 @@ class _AboutShortcut extends StatelessWidget {
     final tokens = VelaAppearanceScope.of(context);
     final color = WidgetStateProperty.resolveWith<Color>((states) {
       return states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)
-          ? tokens.accentColor
-          : Colors.white70;
+          ? tokens.focusRingColor
+          : tokens.textSecondaryColor;
     });
     return TextButton(
       key: buttonKey,
@@ -299,7 +299,7 @@ class _AboutAction extends StatelessWidget {
     return TextButton(
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor: tokens.isLight ? tokens.textPrimaryColor : tokens.playbackForeground,
         textStyle: Theme.of(context).textTheme.titleSmall,
         minimumSize: const Size(0, 48),
         visualDensity: VisualDensity.standard,
@@ -310,8 +310,10 @@ class _AboutAction extends StatelessWidget {
         iconColor: WidgetStateProperty.resolveWith((states) {
           return states.contains(WidgetState.hovered) ||
                   states.contains(WidgetState.focused)
-              ? tokens.accentColor
-              : Colors.white54;
+              ? tokens.focusRingColor
+              : tokens.isLight
+                  ? tokens.iconMutedColor
+                  : tokens.playbackForeground.withAlpha(138);
         }),
       ),
       child: Row(

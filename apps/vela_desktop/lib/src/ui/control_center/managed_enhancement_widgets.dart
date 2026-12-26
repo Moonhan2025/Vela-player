@@ -41,7 +41,7 @@ class EnhancementSlotBindingCard extends StatelessWidget {
         (!missing && slot != EnhancementConfigurableSlot.upscale);
     final origin = current?.origin ?? activeOrigin;
     final summary = current?.modelSummary ?? '';
-    final color = missing ? kControlCenterWarning : Colors.white70;
+    final color = missing ? VelaAppearanceScope.of(context).statusFg(kControlCenterWarning) : VelaAppearanceScope.of(context).textSecondaryColor;
     final canChoose = onChanged != null && (options.isNotEmpty || optionId != null);
 
     return ControlCenterCard(
@@ -51,8 +51,8 @@ class EnhancementSlotBindingCard extends StatelessWidget {
         children: <Widget>[
           Text(
             title,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: VelaAppearanceScope.of(context).textPrimaryColor,
               fontSize: 14,
               fontWeight: FontWeight.w500,
             ),
@@ -115,14 +115,16 @@ class _SlotBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.textMutedColor);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.white10,
+        color: badge.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        child: Text(label, style: TextStyle(color: badge.fg, fontSize: 12)),
       ),
     );
   }
@@ -204,8 +206,8 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
               '官方内置组件与本地自备目录均已就绪；当前生效：'
               '${active == EnhancementRuntimeSource.managed ? '官方内置组件' : active == EnhancementRuntimeSource.byor ? '本地自备目录' : '未激活'}',
               key: const ValueKey<String>('enhancement-source-both-note'),
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: VelaAppearanceScope.of(context).textMutedColor,
                 fontSize: 12,
                 height: 1.5,
               ),
@@ -249,12 +251,11 @@ class _SourceOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
     final borderColor = active
         ? tokens.accentColor
-        : (available ? Colors.white24 : Colors.white12);
-    final background = active
-        ? tokens.accentColor.withValues(alpha: 0.12)
-        : tokens.surfaceColor;
+        : (available ? tokens.hairlineBorderColor : tokens.controlHoverFillColor);
+    final background = active ? badge.bg : tokens.surfaceColor;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
@@ -276,7 +277,7 @@ class _SourceOptionTile extends StatelessWidget {
                     child: Text(
                       title,
                       style: TextStyle(
-                        color: active ? Colors.white : Colors.white70,
+                        color: active ? tokens.textPrimaryColor : tokens.textSecondaryColor,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
                       ),
@@ -289,13 +290,13 @@ class _SourceOptionTile extends StatelessWidget {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: tokens.accentColor.withValues(alpha: 0.20),
+                        color: badge.bg,
                         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                       ),
                       child: Text(
                         '当前生效',
                         style: TextStyle(
-                          color: tokens.accentColor,
+                          color: badge.fg,
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
                         ),
@@ -306,8 +307,8 @@ class _SourceOptionTile extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 subtitle,
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: tokens.textMutedColor,
                   fontSize: 12,
                   height: 1.5,
                 ),
@@ -359,6 +360,10 @@ class ManagedRuntimeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final warning = tokens.statusColors(kControlCenterWarning);
+    final danger = tokens.statusColors(kControlCenterDanger);
+    final active = tokens.statusColors(tokens.accentColor);
     final manifest = EnhancementManifest.official;
     final baseComponents = EnhancementDownloadPolicy.selectComponents(
       manifest: manifest,
@@ -425,19 +430,17 @@ class ManagedRuntimeCard extends StatelessWidget {
               key: const ValueKey<String>('managed-previous-location-notice'),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: kControlCenterWarning.withValues(alpha: 0.10),
+                color: warning.bg,
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                border: Border.all(
-                  color: kControlCenterWarning.withValues(alpha: 0.42),
-                ),
+                border: Border.all(color: warning.border),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '原保存位置仍保留已安装的旧版本官方组件，可一键清理以释放原磁盘空间。',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: tokens.textSecondaryColor,
                       fontSize: 12,
                       height: 1.5,
                     ),
@@ -462,8 +465,8 @@ class ManagedRuntimeCard extends StatelessWidget {
           if (!managedRuntime.isInstalled) ...<Widget>[
             Text(
               '基础超分包（必选）：约 $baseSizeText，支持${QualityTierLabels.upscale}。',
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
                 height: 1.5,
@@ -477,12 +480,12 @@ class ManagedRuntimeCard extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
-                  color: VelaAppearanceScope.of(context).surfaceColor,
+                  color: tokens.surfaceColor,
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
                   border: Border.all(
                     color: includeRife
-                        ? VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.55)
-                        : VelaAppearanceScope.of(context).hairlineBorderColor,
+                        ? tokens.accentColor.withValues(alpha: 0.55)
+                        : tokens.hairlineBorderColor,
                   ),
                 ),
                 child: Row(
@@ -490,8 +493,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                   children: <Widget>[
                     Checkbox(
                       value: includeRife,
-                      activeColor: VelaAppearanceScope.of(context).accentColor,
-                      checkColor: VelaAppearanceScope.of(context).onAccentColor,
+                      activeColor: tokens.accentColor,
+                      checkColor: tokens.onAccentColor,
                       visualDensity: VisualDensity.compact,
                       onChanged: taskBusy
                           ? null
@@ -506,17 +509,17 @@ class ManagedRuntimeCard extends StatelessWidget {
                           children: <Widget>[
                             Text(
                               '同时安装 RIFE 4.26 补帧模型包（约 $rifeSizeText）',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: tokens.textPrimaryColor,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
                             const SizedBox(height: 2),
-                            const Text(
+                            Text(
                               '安装后可使用${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}的默认链，也可稍后补装。',
                               style: TextStyle(
-                                color: Colors.white54,
+                                color: tokens.textMutedColor,
                                 fontSize: 12,
                                 height: 1.5,
                               ),
@@ -534,20 +537,20 @@ class ManagedRuntimeCard extends StatelessWidget {
               '预计下载：${formatControlCenterBytes(selectedDownloadBytes)} · '
               '所需可用空间：${formatControlCenterBytes(requiredDiskBytes)} · '
               '下载完成后自动校验 SHA-256 摘要',
-              style: const TextStyle(
-                color: Colors.white70,
+              style: TextStyle(
+                color: tokens.textSecondaryColor,
                 fontSize: 12,
                 height: 1.5,
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               '许可声明：animejanai_overlay 为 GPL-2.0；trt_runtime_windows_x64 与 '
               'component_rife 的上游许可状态仍为 unresolved（未取得可复核 SPDX 声明），'
               '仅在你主动点击安装后从官方 GitHub Releases 直接下载。',
               key: ValueKey<String>('managed-license-notice'),
               style: TextStyle(
-                color: Colors.white54,
+                color: tokens.textMutedColor,
                 fontSize: 12,
                 height: 1.5,
               ),
@@ -613,19 +616,17 @@ class ManagedRuntimeCard extends StatelessWidget {
                 key: const ValueKey<String>('managed-rife-addon-card'),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.10),
+                  color: active.bg,
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  border: Border.all(
-                    color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.38),
-                  ),
+                  border: Border.all(color: active.border),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Text(
+                    Text(
                       '已安装基础超分包（${QualityTierLabels.upscale}可用，${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}默认链需 RIFE 4.26）',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: tokens.textPrimaryColor,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
                       ),
@@ -633,8 +634,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       '增量下载 RIFE 4.26 模型包（约 $rifeSizeText，自动校验摘要；component_rife 许可为 unresolved）。',
-                      style: const TextStyle(
-                        color: Colors.white60,
+                      style: TextStyle(
+                        color: tokens.textSecondaryColor,
                         fontSize: 12,
                         height: 1.5,
                       ),
@@ -661,11 +662,9 @@ class ManagedRuntimeCard extends StatelessWidget {
                 key: const ValueKey<String>('managed-update-card'),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.10),
+                  color: active.bg,
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  border: Border.all(
-                    color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.42),
-                  ),
+                  border: Border.all(color: active.border),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -673,7 +672,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                     Text(
                       '发现新版本：${managedRuntime.installedBundleVersion} → ${managedRuntime.targetBundleVersion}',
                       style: TextStyle(
-                        color: VelaAppearanceScope.of(context).accentColor,
+                        color: active.fg,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
                       ),
@@ -771,19 +770,17 @@ class ManagedRuntimeCard extends StatelessWidget {
               key: const ValueKey<String>('managed-uninstall-confirm-bar'),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: kControlCenterDanger.withValues(alpha: 0.10),
+                color: danger.bg,
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                border: Border.all(
-                  color: kControlCenterDanger.withValues(alpha: 0.45),
-                ),
+                border: Border.all(color: danger.border),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '确认卸载官方内置组件？此操作将删除当前保存位置内的官方组件文件，不会影响本地自备目录。',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: tokens.textPrimaryColor,
                       fontSize: 12,
                       height: 1.5,
                     ),
@@ -798,8 +795,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                           'managed-uninstall-confirm',
                         ),
                         variant: ControlCenterActionVariant.primary,
-                        backgroundColor: kControlCenterDanger,
-                        foregroundColor: Colors.white,
+                        backgroundColor: tokens.dangerColor,
+                        foregroundColor: tokens.playbackForeground,
                         label: '确认卸载',
                         onPressed: busy ? null : onConfirmUninstall,
                       ),
@@ -843,7 +840,8 @@ class DownloadProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final phase = downloadState.phase;
-    final phaseColor = _phaseColor(context, phase);
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(_phaseColor(context, phase));
     final progress = _progressValue();
     final activeFileName = _resolveActiveFileName();
     final showRetry = phase == EnhancementDownloadPhase.failed ||
@@ -851,7 +849,7 @@ class DownloadProgressCard extends StatelessWidget {
 
     return ControlCenterCard(
       key: const ValueKey<String>('managed-download-progress-card'),
-      borderColor: phaseColor.withValues(alpha: 0.45),
+      borderColor: badge.border,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -864,14 +862,14 @@ class DownloadProgressCard extends StatelessWidget {
                 key: const ValueKey<String>('managed-download-phase-badge'),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: phaseColor.withValues(alpha: 0.16),
+                  color: badge.bg,
                   borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                  border: Border.all(color: phaseColor.withValues(alpha: 0.45)),
+                  border: Border.all(color: badge.border),
                 ),
                 child: Text(
                   _phaseLabel(phase),
                   style: TextStyle(
-                    color: phaseColor,
+                    color: badge.fg,
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -879,8 +877,8 @@ class DownloadProgressCard extends StatelessWidget {
               ),
               Text(
                 _profileLabel(downloadState.profile),
-                style: const TextStyle(
-                  color: Colors.white70,
+                style: TextStyle(
+                  color: tokens.textSecondaryColor,
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -893,8 +891,8 @@ class DownloadProgressCard extends StatelessWidget {
               '当前组件：$activeFileName',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: 12,
               ),
             ),
@@ -906,8 +904,8 @@ class DownloadProgressCard extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: progress,
                 minHeight: 6,
-                backgroundColor: Colors.white12,
-                valueColor: AlwaysStoppedAnimation<Color>(phaseColor),
+                backgroundColor: tokens.controlHoverFillColor,
+                valueColor: AlwaysStoppedAnimation<Color>(badge.fg),
               ),
             ),
           ],
@@ -918,15 +916,15 @@ class DownloadProgressCard extends StatelessWidget {
             children: <Widget>[
               Text(
                 _progressMetricText(),
-                style: const TextStyle(
-                  color: Colors.white70,
+                style: TextStyle(
+                  color: tokens.textSecondaryColor,
                   fontSize: 12,
                 ),
               ),
               if (downloadState.proxyDisplay.trim().isNotEmpty)
                 Text(
                   '通道：${downloadState.proxyDisplay.trim()}',
-                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: tokens.textMutedColor, fontSize: 12),
                 ),
             ],
           ),
@@ -935,31 +933,29 @@ class DownloadProgressCard extends StatelessWidget {
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: <Widget>[
-                for (final comp in downloadState.components)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: VelaAppearanceScope.of(context).surfaceColor,
-                      borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                      border: Border.all(
-                        color: VelaAppearanceScope.of(context).hairlineBorderColor,
-                      ),
-                    ),
-                    child: Text(
-                      '${comp.fileName} · ${_phaseLabel(comp.phase)}'
-                      '${comp.resumed ? '（断点续传）' : ''}'
-                      '${comp.source == null ? '' : ' · ${comp.source!.label}'}',
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
-                      ),
+              children: downloadState.components.map((comp) {
+                final tone = tokens.statusColors(_phaseColor(context, comp.phase));
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tone.bg,
+                    borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                    border: Border.all(color: tone.border),
+                  ),
+                  child: Text(
+                    '${comp.fileName} · ${_phaseLabel(comp.phase)}'
+                    '${comp.resumed ? '（断点续传）' : ''}'
+                    '${comp.source == null ? '' : ' · ${comp.source!.label}'}',
+                    style: TextStyle(
+                      color: tone.fg,
+                      fontSize: 12,
                     ),
                   ),
-              ],
+                );
+              }).toList(growable: false),
             ),
           ],
           if (phase == EnhancementDownloadPhase.failed) ...<Widget>[
@@ -985,7 +981,7 @@ class DownloadProgressCard extends StatelessWidget {
                   ControlCenterActionButton(
                     buttonKey: const ValueKey<String>('managed-download-pause'),
                     variant: ControlCenterActionVariant.secondary,
-                    foregroundColor: Colors.white,
+                    foregroundColor: tokens.textPrimaryColor,
                     icon: Icons.pause_rounded,
                     label: '暂停',
                     onPressed: onPause == null ? null : () => unawaited(onPause!()),
@@ -1098,7 +1094,6 @@ class DownloadProgressCard extends StatelessWidget {
 
   Color _phaseColor(BuildContext context, EnhancementDownloadPhase phase) {
     return switch (phase) {
-      EnhancementDownloadPhase.completed => VelaAppearanceScope.of(context).accentColor,
       EnhancementDownloadPhase.failed => kControlCenterDanger,
       EnhancementDownloadPhase.paused ||
       EnhancementDownloadPhase.cancelled => kControlCenterWarning,
@@ -1183,11 +1178,11 @@ class ProxyOverrideCard extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
                   '下载代理设置（可选）',
                   style: TextStyle(
-                    color: Colors.white70,
+                    color: VelaAppearanceScope.of(context).textSecondaryColor,
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -1206,11 +1201,11 @@ class ProxyOverrideCard extends StatelessWidget {
                       ? Icons.expand_more_rounded
                       : Icons.expand_less_rounded,
                   size: 16,
-                  color: Colors.white54,
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                 ),
                 label: Text(
                   collapsed ? '展开' : '收起',
-                  style: const TextStyle(color: Colors.white54, fontSize: 13),
+                  style: TextStyle(color: VelaAppearanceScope.of(context).textMutedColor, fontSize: 13),
                 ),
               ),
             ],
@@ -1294,18 +1289,19 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = ok ? VelaAppearanceScope.of(context).accentColor : kControlCenterWarning;
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(ok ? tokens.accentColor : kControlCenterWarning);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: badge.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: color.withValues(alpha: 0.40)),
+        border: Border.all(color: badge.border),
       ),
       child: Text(
         label,
         style: TextStyle(
-          color: color,
+          color: badge.fg,
           fontSize: 13,
           fontWeight: FontWeight.w500,
         ),
@@ -1330,17 +1326,18 @@ class _InlineAlertBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final badge = VelaAppearanceScope.of(context).statusColors(color);
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: badge.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.42)),
+        border: Border.all(color: badge.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(icon, size: 16, color: color),
+          Icon(icon, size: 16, color: badge.fg),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -1349,7 +1346,7 @@ class _InlineAlertBanner extends StatelessWidget {
                 Text(
                   title,
                   style: TextStyle(
-                    color: color,
+                    color: badge.fg,
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -1357,8 +1354,8 @@ class _InlineAlertBanner extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   body,
-                  style: const TextStyle(
-                    color: Colors.white70,
+                  style: TextStyle(
+                    color: VelaAppearanceScope.of(context).textSecondaryColor,
                     fontSize: 12,
                     height: 1.5,
                   ),
@@ -1452,7 +1449,7 @@ class _StorageLocationRow extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const Text('保存位置', style: controlCenterSecondaryText),
+            Text('保存位置', style: controlCenterTextTheme(context).bodySmall),
             const SizedBox(width: 6),
             Flexible(
               child: Tooltip(
@@ -1462,7 +1459,7 @@ class _StorageLocationRow extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: Colors.white,
+                    color: VelaAppearanceScope.of(context).textPrimaryColor,
                     fontSize: 12,
                     height: 1.5,
                   ),

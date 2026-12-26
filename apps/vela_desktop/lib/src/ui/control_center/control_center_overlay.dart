@@ -7,16 +7,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../config/index.dart' show kAppVersion, AppearanceStore, ShortcutCoordinator, IssueFeedbackHelper, StartupEnvironmentSnapshot, StartupEnvironmentProbe, VelaProfileTransferResult;
+import '../../config/index.dart'
+    show
+        kAppVersion,
+        AppearanceStore,
+        ShortcutCoordinator,
+        IssueFeedbackHelper,
+        StartupEnvironmentSnapshot,
+        StartupEnvironmentProbe,
+        VelaProfileTransferResult;
 import '../../app/playback_orchestrator/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
+import '../motion/vela_smooth_wheel_scroll.dart';
 import '../vela_overlay_transition.dart';
 import '../workspace/workspace_transition.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
 import 'audio_settings_pane.dart';
 import 'changelog_dialog.dart';
+import 'control_center_search_bar.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
@@ -26,72 +36,7 @@ import 'network_settings_pane.dart';
 import 'playback_settings_pane.dart';
 import 'shortcuts_settings_pane.dart';
 
-/// The left-rail destinations of the Vela control centre.
-enum ControlCenterSection {
-  playback,
-  startup,
-  appearance,
-  video,
-  enhancement,
-  audio,
-  subtitles,
-  danmaku,
-  shortcuts,
-  library,
-  network,
-  updatesAndDiagnostics,
-  about,
-}
-
-extension ControlCenterSectionInfo on ControlCenterSection {
-  String get label => switch (this) {
-    ControlCenterSection.enhancement => '画质增强',
-    ControlCenterSection.playback => '播放',
-    ControlCenterSection.startup => '启动与窗口',
-    ControlCenterSection.video => '视频',
-    ControlCenterSection.subtitles => '字幕',
-    ControlCenterSection.library => '媒体库与历史',
-    ControlCenterSection.network => '网络与数据源',
-    ControlCenterSection.audio => '音频',
-    ControlCenterSection.danmaku => '弹幕',
-    ControlCenterSection.shortcuts => '操作与快捷键',
-    ControlCenterSection.appearance => '界面与外观',
-    ControlCenterSection.updatesAndDiagnostics => '更新与诊断',
-    ControlCenterSection.about => '关于',
-  };
-
-  String get keywords => switch (this) {
-    ControlCenterSection.playback => '自动续播上次位置 连播下一集 自动暂停 最小化 锁屏 断开 预览 进度条 缩略图 跳过片头 片尾 非正片',
-    ControlCenterSection.startup => '双开 启动动画 低内存 默认应用 多实例',
-    ControlCenterSection.appearance => '字体 主题 首页 布局 背景 强调色 黑色 OLED 动画',
-    ControlCenterSection.video => '硬解 硬件解码 画面比例 截图 倍速 槽位',
-    ControlCenterSection.enhancement => '超分 补帧 RIFE 模型 运行时 性能',
-    ControlCenterSection.audio => '声音 输出 音量 声道 均衡器 音轨语言',
-    ControlCenterSection.subtitles => '字幕语言 字体 Fonts',
-    ControlCenterSection.danmaku => '弹幕源 密度 透明度 屏蔽 缓存 代理 离线',
-    ControlCenterSection.shortcuts => '鼠标 键盘 快进 快退 热键',
-    ControlCenterSection.library => '最近观看 记录 番剧库 封面 备用来源 隐私 重置自动匹配 Bangumi',
-    ControlCenterSection.network => '网络 代理 直连 镜像 Bangumi 缓存',
-    ControlCenterSection.updatesAndDiagnostics => '升级 日志 检查更新',
-    ControlCenterSection.about => '版本 许可 开源',
-  };
-
-  IconData get icon => switch (this) {
-    ControlCenterSection.startup => Icons.power_settings_new_rounded,
-    ControlCenterSection.video => Icons.ondemand_video_rounded,
-    ControlCenterSection.library => Icons.video_library_outlined,
-    ControlCenterSection.network => Icons.public_rounded,
-    ControlCenterSection.subtitles => Icons.closed_caption_outlined,
-    ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
-    ControlCenterSection.playback => Icons.play_circle_outline_rounded,
-    ControlCenterSection.audio => Icons.graphic_eq_rounded,
-    ControlCenterSection.danmaku => Icons.forum_outlined,
-    ControlCenterSection.shortcuts => Icons.keyboard_outlined,
-    ControlCenterSection.appearance => Icons.palette_outlined,
-    ControlCenterSection.updatesAndDiagnostics => Icons.system_update_alt_rounded,
-    ControlCenterSection.about => Icons.info_outline_rounded,
-  };
-}
+export 'control_center_search_bar.dart' show ControlCenterSection, ControlCenterSectionInfo;
 
 /// Centered split control center shell.
 ///
@@ -167,8 +112,7 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function(bool enabled) onSetEnhancementEnabled;
   final VoidCallback? onHistory;
   final VoidCallback? onResetMatches;
-  final Future<void> Function(EnhancementPreset preset)
-      onSelectEnhancementPreset;
+  final Future<void> Function(EnhancementPreset preset) onSelectEnhancementPreset;
   final Future<void> Function() onRefreshPreflight;
   final ValueListenable<double>? uiFps;
   final Future<void> Function(Uri)? onOpenProjectLink;
@@ -178,18 +122,14 @@ class ControlCenterOverlay extends StatefulWidget {
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
   final DanmakuOutboundProxyConfig? danmakuProxyConfig;
-  final Future<void> Function(DanmakuOutboundProxyConfig config)?
-  onApplyDanmakuProxy;
+  final Future<void> Function(DanmakuOutboundProxyConfig config)? onApplyDanmakuProxy;
   final int? offlineArchiveMaxBytes;
   final Future<void> Function(int maxBytes)? onSetOfflineArchiveMaxBytes;
   final Future<void> Function()? onClearOfflineArchive;
-  final Future<OfflineDanmakuArchiveStats> Function()?
-  onRefreshOfflineArchiveStats;
-  final Future<void> Function(String sourceKey, bool enabled)?
-  onSetDanmakuSourceEnabled;
+  final Future<OfflineDanmakuArchiveStats> Function()? onRefreshOfflineArchiveStats;
+  final Future<void> Function(String sourceKey, bool enabled)? onSetDanmakuSourceEnabled;
   final Future<DanmakuSourceResetOutcome> Function()? onResetDanmakuBreakers;
-  final Future<List<DanmakuSourceStatusSnapshot>> Function()?
-  onRefreshDanmakuSourceStatuses;
+  final Future<List<DanmakuSourceStatusSnapshot>> Function()? onRefreshDanmakuSourceStatuses;
   final bool? externalDanmakuService;
 
   final ValueListenable<ManagedRuntimeSnapshot>? managedRuntimeState;
@@ -199,8 +139,7 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function()? onPauseManagedDownload;
   final Future<void> Function()? onResumeManagedDownload;
   final Future<void> Function()? onCancelManagedDownload;
-  final Future<void> Function(EnhancementRuntimeSource source)?
-      onSwitchRuntimeSource;
+  final Future<void> Function(EnhancementRuntimeSource source)? onSwitchRuntimeSource;
   final Future<void> Function()? onUninstallManagedRuntime;
   final Future<void> Function()? onClearDownloadCache;
   final Future<void> Function(String proxy)? onSetProxyOverride;
@@ -209,10 +148,7 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function()? onUninstallPreviousManagedRoot;
   final ValueListenable<List<EnhancementChainOption>>? availableChainOptions;
   final ValueListenable<EnhancementSlotBindings>? slotBindings;
-  final Future<void> Function(
-    EnhancementConfigurableSlot slot,
-    String? optionId,
-  )? onBindSlot;
+  final Future<void> Function(EnhancementConfigurableSlot slot, String? optionId)? onBindSlot;
 
   @override
   State<ControlCenterOverlay> createState() => _ControlCenterOverlayState();
@@ -223,13 +159,14 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   final _temporaryShortcuts = ValueNotifier(ShortcutConfig.defaults);
   final _temporaryAppearance = ValueNotifier(AppearancePreferences.defaults);
   bool _hasTemporaryAppearance = false;
+  final _search = GlobalKey<ControlCenterSearchBarState>();
+  SettingsMatch? _match;
+  int _searchRevision = 0;
   bool _isRecordingShortcut = false;
   int _shortcutEditorRevision = 0;
   final _diagnosticsAnchor = GlobalKey();
   final _drafts = PageStorageBucket();
-  final FocusNode _overlayFocusNode = FocusNode(
-    debugLabel: 'control-center-overlay',
-  );
+  final FocusNode _overlayFocusNode = FocusNode(debugLabel: 'control-center-overlay');
 
   @override
   void initState() {
@@ -259,6 +196,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   void _selectSection(ControlCenterSection section) {
+    _match = null;
     if (_section == section) return;
     if (_isRecordingShortcut) {
       _isRecordingShortcut = false;
@@ -279,18 +217,21 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
 
   Future<void> _reportIssue() async {
     try {
-      final snapshot = await (widget.snapshotLoader?.call() ??
-          const StartupEnvironmentProbe().probe(
-            runtimeConfig: widget.controller.runtimeConfig,
-          ));
+      final snapshot =
+          await (widget.snapshotLoader?.call() ??
+              const StartupEnvironmentProbe().probe(
+                runtimeConfig: widget.controller.runtimeConfig,
+              ));
       final summary = await IssueFeedbackHelper.buildRedactedIssueSummary(snapshot);
       if (!mounted) return;
       await Clipboard.setData(ClipboardData(text: summary));
       if (!mounted) return;
-      _openProjectLink(IssueFeedbackHelper.buildGitHubIssueUri(
-        appVersion: kAppVersion,
-        environmentSummary: summary,
-      ));
+      _openProjectLink(
+        IssueFeedbackHelper.buildGitHubIssueUri(
+          appVersion: kAppVersion,
+          environmentSummary: summary,
+        ),
+      );
       widget.controller.pushToast('已复制脱敏诊断摘要，请在反馈页补充复现步骤');
     } catch (_) {
       if (mounted) widget.controller.pushToast('反馈未完成，请重试');
@@ -298,14 +239,18 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   void _showChangelog(BuildContext context) {
-    unawaited(showControlCenterDialog<void>(
-      context: context,
-      builder: (_) => ChangelogDialog(
-        onOpenGitHub: () => _openProjectLink(Uri.parse(
-          'https://github.com/Moonhan2025/Vela-player/blob/v$kAppVersion/CHANGELOG.md',
-        )),
+    unawaited(
+      showControlCenterDialog<void>(
+        context: context,
+        builder: (_) => ChangelogDialog(
+          onOpenGitHub: () => _openProjectLink(
+            Uri.parse(
+              'https://github.com/Moonhan2025/Vela-player/blob/v$kAppVersion/CHANGELOG.md',
+            ),
+          ),
+        ),
       ),
-    ));
+    );
   }
 
   @override
@@ -330,6 +275,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if ((key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) &&
+        _search.currentState?.submit() == true) {
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape) {
       // Focus sends Escape to the recorder first. An Escape arriving before
       // its focus request settles cancels the pending editor here.
@@ -342,9 +291,19 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         return KeyEventResult.handled;
       }
       final primary = FocusManager.instance.primaryFocus;
-      if (primary != null &&
-          primary != _overlayFocusNode &&
-          _isTextInputFocused(primary)) {
+      final search = _search.currentState;
+      final input = primary?.context?.findAncestorStateOfType<EditableTextState>();
+      final range = input?.widget.controller.value.composing;
+      if (search?.composing == true ||
+          (range != null && range.isValid && !range.isCollapsed)) {
+        // Keep the text client attached and let the platform IME handle Esc.
+        return KeyEventResult.skipRemainingHandlers;
+      }
+      if (search?.collapse() == true) {
+        _overlayFocusNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (primary != null && primary != _overlayFocusNode && _isTextInputFocused(primary)) {
         primary.unfocus();
         _overlayFocusNode.requestFocus();
         return KeyEventResult.handled;
@@ -353,9 +312,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       return KeyEventResult.handled;
     }
     final keys = HardwareKeyboard.instance;
-    if (key == LogicalKeyboardKey.keyD &&
-        keys.isControlPressed &&
-        keys.isShiftPressed) {
+    if (key == LogicalKeyboardKey.keyD && keys.isControlPressed && keys.isShiftPressed) {
       if (_isTextInputFocused(FocusManager.instance.primaryFocus)) {
         return KeyEventResult.handled;
       }
@@ -369,48 +326,40 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   @override
   Widget build(BuildContext context) {
     final store = widget.appearanceStore;
-    final inheritedScope =
-        context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+    final inheritedScope = context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
     return ValueListenableBuilder<AppearancePreferences>(
       valueListenable: store?.preferencesListenable ?? _temporaryAppearance,
       child: Builder(builder: _buildPanel),
-      builder: (context, preferences, child) =>
-          ValueListenableBuilder<AppRuntimePreferences>(
-            valueListenable: widget.controller.runtimePreferencesListenable,
-            child: child,
-            builder: (context, runtime, panel) {
-              final effectiveReduceMotion = inheritedScope != null
-                  ? (inheritedScope.tokens.reduceMotion ||
-                        runtime.effectiveReduceMotion)
-                  : runtime.effectiveReduceMotion;
-              final tokens = store == null &&
-                      !_hasTemporaryAppearance &&
-                      inheritedScope != null
-                  ? (effectiveReduceMotion == inheritedScope.tokens.reduceMotion
-                        ? inheritedScope.tokens
-                        : VelaVisualTokens.fromPreferences(
-                            preferences,
-                            effectiveReduceMotion: effectiveReduceMotion,
-                          ))
-                  : VelaVisualTokens.fromPreferences(
-                      preferences,
-                      effectiveReduceMotion: effectiveReduceMotion,
-                    );
-              return VelaAppearanceScope(
-                tokens: tokens,
-                child: panel!,
-              );
-            },
-          ),
+      builder: (context, preferences, child) => ValueListenableBuilder<AppRuntimePreferences>(
+        valueListenable: widget.controller.runtimePreferencesListenable,
+        child: child,
+        builder: (context, runtime, panel) {
+          final effectiveReduceMotion =
+              preferences.reduceMotion ||
+              (inheritedScope?.tokens.reduceMotion ?? false) ||
+              runtime.effectiveReduceMotion;
+          final tokens = store == null && !_hasTemporaryAppearance && inheritedScope != null
+              ? (effectiveReduceMotion == inheritedScope.tokens.reduceMotion
+                    ? inheritedScope.tokens
+                    : resolveLiveVelaVisualTokens(
+                        context,
+                        preferences,
+                        effectiveReduceMotion: effectiveReduceMotion,
+                      ))
+              : resolveLiveVelaVisualTokens(
+                  context,
+                  preferences,
+                  effectiveReduceMotion: effectiveReduceMotion,
+                );
+          return VelaAppearanceScope(tokens: tokens, child: panel!);
+        },
+      ),
     );
   }
 
   Widget _buildPanel(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return Theme(
-      data: controlCenterTheme(context, tokens),
-      child: _buildFrame(tokens),
-    );
+    return Theme(data: controlCenterTheme(context, tokens), child: _buildFrame(tokens));
   }
 
   Widget _buildFrame(VelaVisualTokens tokens) {
@@ -420,10 +369,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       onKeyEvent: _handleKey,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final panelWidth =
-              (constraints.maxWidth - 32).clamp(0.0, 1040.0).toDouble();
-          final panelHeight =
-              (constraints.maxHeight - 32).clamp(0.0, 720.0).toDouble();
+          final panelWidth = (constraints.maxWidth - 32).clamp(0.0, 1040.0).toDouble();
+          final panelHeight = (constraints.maxHeight - 32).clamp(0.0, 720.0).toDouble();
           final narrow = constraints.maxWidth < 760;
           final navWidth = narrow ? 136.0 : 180.0;
           return Stack(
@@ -434,9 +381,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 key: const ValueKey<String>('control-center-scrim'),
                 behavior: HitTestBehavior.opaque,
                 onTap: widget.onClose,
-                child: const VelaOverlayTransition(
+                child: VelaOverlayTransition(
                   opacityOnly: true,
-                  child: ColoredBox(color: Color(0x99000000)),
+                  child: ColoredBox(color: tokens.scrimColor),
                 ),
               ),
               Positioned(
@@ -447,89 +394,103 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 child: GestureDetector(
                   key: const ValueKey<String>('control-center-top-scrim-drag'),
                   behavior: HitTestBehavior.opaque,
-                  onPanStart: (_) =>
-                      unawaited(widget.controller.beginWindowDrag()),
-                  onDoubleTap: () =>
-                      unawaited(widget.controller.toggleMaximizeWindow()),
+                  onPanStart: (_) => unawaited(widget.controller.beginWindowDrag()),
+                  onDoubleTap: () => unawaited(widget.controller.toggleMaximizeWindow()),
                 ),
               ),
               Center(
                 child: VelaOverlayTransition(
-                  child: SizedBox(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: tokens.elevatedDropShadows,
+                    ),
                     width: panelWidth,
                     height: panelHeight,
                     child: Material(
-                    color: tokens.oledPureBlack
-                        ? tokens.stageMaskColor
-                        : tokens.surfaceColor,
-                    surfaceTintColor: Colors.transparent,
-                    elevation: 24,
-                    animationDuration: controlCenterDuration(
-                      tokens,
-                      kThemeChangeDuration,
-                    ),
-                    borderRadius: BorderRadius.circular(18),
-                    clipBehavior: Clip.antiAlias,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: tokens.hairlineBorderColor,
+                      color: tokens.oledPureBlack
+                          ? tokens.stageMaskColor
+                          : tokens.surfaceColor,
+                      surfaceTintColor: tokens.surfaceColor.withValues(alpha: 0),
+                      shadowColor: tokens.shadowTintColor.withValues(alpha: 0),
+                      elevation: 24,
+                      animationDuration: controlCenterDuration(tokens, kThemeChangeDuration),
+                      borderRadius: BorderRadius.circular(18),
+                      clipBehavior: Clip.antiAlias,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: tokens.hairlineBorderColor),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            ControlCenterSearchBar(
+                              key: _search,
+                              width: navWidth,
+                              compact: narrow,
+                              section: _section,
+                              onSelect: (section, match) {
+                                _overlayFocusNode.requestFocus();
+                                setState(() {
+                                  _selectSection(section);
+                                  _match = match;
+                                  _searchRevision++;
+                                });
+                              },
+                              onBeginDrag: () =>
+                                  unawaited(widget.controller.beginWindowDrag()),
+                              onToggleMaximize: () =>
+                                  unawaited(widget.controller.toggleMaximizeWindow()),
+                            ),
+                            VerticalDivider(
+                              width: 1,
+                              thickness: 1,
+                              color: tokens.hairlineBorderColor,
+                            ),
+                            Expanded(
+                              child: Container(
+                                margin: const EdgeInsets.all(8),
+                                clipBehavior: Clip.antiAlias,
+                                decoration: BoxDecoration(
+                                  borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                                  color: tokens.oledPureBlack
+                                      ? tokens.stageMaskColor
+                                      : tokens.cardSurfaceColor,
+                                  boxShadow: tokens.elevatedDropShadows,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    _ContentHeader(
+                                      section: _section,
+                                      onClose: widget.onClose,
+                                      onBeginDrag: () =>
+                                          unawaited(widget.controller.beginWindowDrag()),
+                                      onToggleMaximize: () =>
+                                          unawaited(widget.controller.toggleMaximizeWindow()),
+                                    ),
+                                    Divider(
+                                      indent: 16,
+                                      height: 1,
+                                      thickness: 1,
+                                      color: tokens.hairlineBorderColor,
+                                    ),
+                                    Expanded(
+                                      child: PageStorage(
+                                        key: const ValueKey('control-center-drafts'),
+                                        bucket: _drafts,
+                                        child: _buildSectionWithMotion(),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          _ControlCenterNav(
-                            width: navWidth,
-                            compact: narrow,
-                            section: _section,
-                            onSelect: (section) =>
-                                setState(() => _selectSection(section)),
-                            onBeginDrag: () =>
-                                unawaited(widget.controller.beginWindowDrag()),
-                            onToggleMaximize: () => unawaited(
-                              widget.controller.toggleMaximizeWindow(),
-                            ),
-                          ),
-                          VerticalDivider(
-                            width: 1,
-                            thickness: 1,
-                            color: tokens.hairlineBorderColor,
-                          ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                _ContentHeader(
-                                  section: _section,
-                                  onClose: widget.onClose,
-                                  onBeginDrag: () => unawaited(
-                                    widget.controller.beginWindowDrag(),
-                                  ),
-                                  onToggleMaximize: () => unawaited(
-                                    widget.controller.toggleMaximizeWindow(),
-                                  ),
-                                ),
-                                Divider(
-                                  height: 1,
-                                  thickness: 1,
-                                  color: tokens.hairlineBorderColor,
-                                ),
-                                Expanded(
-                                  child: PageStorage(
-                                    key: const ValueKey('control-center-drafts'),
-                                    bucket: _drafts,
-                                    child: _buildSectionWithMotion(),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
-                  ),
                   ),
                 ),
               ),
@@ -541,129 +502,169 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   Widget _buildSectionWithMotion() {
-    return ClipRect(child: LayoutBuilder(builder: (context, constraints) =>
-      WorkspaceTransition(
-        identity: _section,
-        index: _section.index,
-        alwaysFromRight: true,
-        distance: (constraints.maxWidth * .08).clamp(0.0, 72.0).toDouble(),
-        exitDistance: 16,
-        durationMs: 280,
-        child: KeyedSubtree(
-          key: ValueKey('control-center-content-${_section.name}'),
+    return ClipRect(
+      child: LayoutBuilder(
+        builder: (context, constraints) => WorkspaceTransition(
+          identity: _section,
+          index: _section.index,
+          alwaysFromRight: true,
+          distance: (constraints.maxWidth * .08).clamp(0.0, 72.0).toDouble(),
+          exitDistance: 16,
+          durationMs: 280,
           child: KeyedSubtree(
-            key: ValueKey('control-center-section-motion-${_section.name}'),
-            child: _buildSection(),
+            key: ValueKey('control-center-content-${_section.name}'),
+            child: KeyedSubtree(
+              key: ValueKey('control-center-section-motion-${_section.name}'),
+              child: _SettingsPage(
+                revision: _searchRevision,
+                match: _match,
+                child: _buildSection(),
+              ),
+            ),
           ),
         ),
       ),
-    ));
+    );
   }
 
   Widget _buildSection() {
     return switch (_section) {
       ControlCenterSection.enhancement => ValueListenableBuilder<EnhancementStatus>(
         valueListenable: widget.enhancementStatus,
-        builder: (context, status, _) =>
-            ValueListenableBuilder<ManagedRuntimeSnapshot>(
-          valueListenable: widget.managedRuntimeState ??
+        builder: (context, status, _) => ValueListenableBuilder<ManagedRuntimeSnapshot>(
+          valueListenable:
+              widget.managedRuntimeState ??
               const _ConstantValueListenable<ManagedRuntimeSnapshot>(
                 ManagedRuntimeSnapshot.initial,
               ),
           builder: (context, managedRuntime, _) =>
               ValueListenableBuilder<EnhancementDownloadTaskState>(
-            valueListenable: widget.enhancementDownloadState ??
-                const _ConstantValueListenable<EnhancementDownloadTaskState>(
-                  EnhancementDownloadTaskState.idle,
-                ),
-            builder: (context, downloadState, _) =>
-                ValueListenableBuilder<List<EnhancementChainOption>>(
-              valueListenable: widget.availableChainOptions ??
-                  const _ConstantValueListenable<List<EnhancementChainOption>>(
-                    <EnhancementChainOption>[],
-                  ),
-              builder: (context, availableChainOptions, _) =>
-                  ValueListenableBuilder<EnhancementSlotBindings>(
-                valueListenable: widget.slotBindings ??
-                    const _ConstantValueListenable<EnhancementSlotBindings>(
-                      EnhancementSlotBindings.defaults,
+                valueListenable:
+                    widget.enhancementDownloadState ??
+                    const _ConstantValueListenable<EnhancementDownloadTaskState>(
+                      EnhancementDownloadTaskState.idle,
                     ),
-                builder: (context, slotBindings, _) => EnhancementCenterPane(
-                  status: status,
-                  onImportRuntime: widget.onImportRuntime,
-                  onRemoveRuntime: widget.onRemoveRuntime,
-                  onSetEnabled: widget.onSetEnhancementEnabled,
-                  onSelectPreset: widget.onSelectEnhancementPreset,
-                  onRefreshPreflight: widget.onRefreshPreflight,
-                  managedRuntime: managedRuntime,
-                  downloadState: downloadState,
-                  onStartManagedInstall: widget.onStartManagedInstall,
-                  onInstallRifeAddon: widget.onInstallRifeAddon,
-                  onPauseManagedDownload: widget.onPauseManagedDownload,
-                  onResumeManagedDownload: widget.onResumeManagedDownload,
-                  onCancelManagedDownload: widget.onCancelManagedDownload,
-                  onSwitchRuntimeSource: widget.onSwitchRuntimeSource,
-                  onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
-                  onClearDownloadCache: widget.onClearDownloadCache,
-                  onSetProxyOverride: widget.onSetProxyOverride,
-                  onChangeManagedRoot: widget.onChangeManagedRoot ??
-                      widget.controller.pickAndChangeManagedRuntimeRoot,
-                  onResetManagedRoot: widget.onResetManagedRoot ??
-                      widget.controller.resetManagedRuntimeRootToDefault,
-                  onUninstallPreviousManagedRoot:
-                      widget.onUninstallPreviousManagedRoot ??
-                      widget.controller.uninstallPreviousManagedRuntime,
-                  availableChainOptions: availableChainOptions,
-                  slotBindings: slotBindings,
-                  onBindSlot: widget.onBindSlot,
-                  workshop: widget.controller.enhancementService == null
-                      ? null
-                      : CustomSlotWorkshopSection(controller: widget.controller),
-                ),
+                builder: (context, downloadState, _) =>
+                    ValueListenableBuilder<List<EnhancementChainOption>>(
+                      valueListenable:
+                          widget.availableChainOptions ??
+                          const _ConstantValueListenable<List<EnhancementChainOption>>(
+                            <EnhancementChainOption>[],
+                          ),
+                      builder: (context, availableChainOptions, _) =>
+                          ValueListenableBuilder<EnhancementSlotBindings>(
+                            valueListenable:
+                                widget.slotBindings ??
+                                const _ConstantValueListenable<EnhancementSlotBindings>(
+                                  EnhancementSlotBindings.defaults,
+                                ),
+                            builder: (context, slotBindings, _) => EnhancementCenterPane(
+                              status: status,
+                              onImportRuntime: widget.onImportRuntime,
+                              onRemoveRuntime: widget.onRemoveRuntime,
+                              onSetEnabled: widget.onSetEnhancementEnabled,
+                              onSelectPreset: widget.onSelectEnhancementPreset,
+                              onRefreshPreflight: widget.onRefreshPreflight,
+                              managedRuntime: managedRuntime,
+                              downloadState: downloadState,
+                              onStartManagedInstall: widget.onStartManagedInstall,
+                              onInstallRifeAddon: widget.onInstallRifeAddon,
+                              onPauseManagedDownload: widget.onPauseManagedDownload,
+                              onResumeManagedDownload: widget.onResumeManagedDownload,
+                              onCancelManagedDownload: widget.onCancelManagedDownload,
+                              onSwitchRuntimeSource: widget.onSwitchRuntimeSource,
+                              onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
+                              onClearDownloadCache: widget.onClearDownloadCache,
+                              onSetProxyOverride: widget.onSetProxyOverride,
+                              onChangeManagedRoot:
+                                  widget.onChangeManagedRoot ??
+                                  widget.controller.pickAndChangeManagedRuntimeRoot,
+                              onResetManagedRoot:
+                                  widget.onResetManagedRoot ??
+                                  widget.controller.resetManagedRuntimeRootToDefault,
+                              onUninstallPreviousManagedRoot:
+                                  widget.onUninstallPreviousManagedRoot ??
+                                  widget.controller.uninstallPreviousManagedRuntime,
+                              availableChainOptions: availableChainOptions,
+                              slotBindings: slotBindings,
+                              onBindSlot: widget.onBindSlot,
+                              workshop: widget.controller.enhancementService == null
+                                  ? null
+                                  : CustomSlotWorkshopSection(controller: widget.controller),
+                            ),
+                          ),
+                    ),
               ),
-            ),
-          ),
         ),
       ),
       ControlCenterSection.playback => _preferences(PlaybackPage.playback),
       ControlCenterSection.startup => _preferences(PlaybackPage.startup),
       ControlCenterSection.video => _preferences(PlaybackPage.video),
       ControlCenterSection.subtitles => _preferences(PlaybackPage.subtitles),
-      ControlCenterSection.library => ControlCenterPanelBody(children: [
-        const ControlCenterSectionTitle(title: '最近观看'),
-        ControlCenterCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('查看打开过的剧集，包括尚未达到续播条件的记录。', style: controlCenterSecondaryText),
-          const SizedBox(height: 10),
-          ControlCenterActionButton(label: '观看历史', icon: Icons.history_rounded,
-              onPressed: widget.onHistory),
-        ])),
-        const SizedBox(height: 14),
-        const ControlCenterSectionTitle(title: '番剧信息与封面'),
-        ValueListenableBuilder<AppRuntimePreferences>(
-          valueListenable: widget.controller.runtimePreferencesListenable,
-          builder: (_, prefs, _) => ControlCenterSwitchRow(
-            label: '使用备用封面来源',
-            description: '官方封面不可用时，可从 jsDelivr 获取 bangumi-data 目录，在本机匹配片名，'
-                '或使用已匹配的弹幕海报。图片服务可见封面路径和 IP。关闭后保留本地缓存。',
-            value: prefs.alternatePosters,
-            switchKey: const ValueKey('library-alternate-posters'),
-            onChanged: (value) async {
-              try {
-                await widget.controller.settingsStore.setAlternatePosters(value);
-              } catch (_) {
-                if (mounted) widget.controller.pushToast('封面设置仅本次生效，未能保存到磁盘');
-              }
-            },
+      ControlCenterSection.library => ControlCenterPanelBody(
+        children: [
+          const ControlCenterSectionTitle(title: '最近观看'),
+          ControlCenterCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Builder(
+                  builder: (context) => Text(
+                    '查看打开过的剧集，包括尚未达到续播条件的记录。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ControlCenterActionButton(
+                  label: '观看历史',
+                  icon: Icons.history_rounded,
+                  onPressed: widget.onHistory,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
-        ControlCenterCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('重新匹配自动识别的番剧。手动绑定和观看进度会保留。', style: controlCenterSecondaryText),
+          const SizedBox(height: 14),
+          const ControlCenterSectionTitle(title: '番剧信息与封面'),
+          ValueListenableBuilder<AppRuntimePreferences>(
+            valueListenable: widget.controller.runtimePreferencesListenable,
+            builder: (_, prefs, _) => ControlCenterSwitchRow(
+              label: '使用备用封面来源',
+              description:
+                  '官方封面不可用时，可从 jsDelivr 获取 bangumi-data 目录，在本机匹配片名，'
+                  '或使用已匹配的弹幕海报。图片服务可见封面路径和 IP。关闭后保留本地缓存。',
+              value: prefs.alternatePosters,
+              switchKey: const ValueKey('library-alternate-posters'),
+              onChanged: (value) async {
+                try {
+                  await widget.controller.settingsStore.setAlternatePosters(value);
+                } catch (_) {
+                  if (mounted) widget.controller.pushToast('封面设置仅本次生效，未能保存到磁盘');
+                }
+              },
+            ),
+          ),
           const SizedBox(height: 10),
-          ControlCenterActionButton(label: '重置自动匹配', icon: Icons.refresh,
-              onPressed: widget.onResetMatches),
-        ])),
-      ]),
+          ControlCenterCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Builder(
+                  builder: (context) => Text(
+                    '重新匹配自动识别的番剧。手动绑定和观看进度会保留。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ControlCenterActionButton(
+                  label: '重置自动匹配',
+                  icon: Icons.refresh,
+                  onPressed: widget.onResetMatches,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
       ControlCenterSection.network => NetworkSettingsPane(
         onToast: widget.controller.pushToast,
       ),
@@ -684,12 +685,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         danmakuProxyConfig: widget.danmakuProxyConfig,
         onApplyDanmakuProxy: widget.onApplyDanmakuProxy,
       ),
-      ControlCenterSection.shortcuts => _buildShortcuts(
-        widget.shortcutCoordinator,
-      ),
-      ControlCenterSection.appearance => _buildAppearance(
-        widget.appearanceStore,
-      ),
+      ControlCenterSection.shortcuts => _buildShortcuts(widget.shortcutCoordinator),
+      ControlCenterSection.appearance => _buildAppearance(widget.appearanceStore),
       ControlCenterSection.updatesAndDiagnostics => ControlCenterPanelBody(
         children: [
           GeneralUpdatePane(
@@ -753,8 +750,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             if (coordinator != null) {
               unawaited(coordinator.resetAction(action));
             } else {
-              _temporaryShortcuts.value =
-                  _temporaryShortcuts.value.resetAction(action);
+              _temporaryShortcuts.value = _temporaryShortcuts.value.resetAction(action);
             }
           },
           onResetAll: () {
@@ -770,8 +766,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             if (coordinator != null) {
               unawaited(coordinator.setMouseWheelAction(action));
             } else {
-              _temporaryShortcuts.value =
-                  _temporaryShortcuts.value.copyWith(mouseWheelAction: action);
+              _temporaryShortcuts.value = _temporaryShortcuts.value.copyWith(
+                mouseWheelAction: action,
+              );
             }
           },
           onMouseDoubleClickActionChanged: (action) {
@@ -783,26 +780,49 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
               );
             }
           },
-          onRecordingStateChanged: (recording) =>
-              _isRecordingShortcut = recording,
+          onRecordingStateChanged: (recording) => _isRecordingShortcut = recording,
           onToast: widget.controller.pushToast,
         ),
       );
 
-  Widget _preferences(PlaybackPage page) => PlaybackSettingsPane(
-    key: ValueKey(page), controller: widget.controller, page: page,
-  );
+  Widget _preferences(PlaybackPage page) =>
+      PlaybackSettingsPane(key: ValueKey(page), controller: widget.controller, page: page);
+
+  Future<void> _saveAppearance({
+    VelaSurfaceTheme? surfaceTheme,
+    bool? followSystemBrightness,
+    VisualQualityTier? qualityTier,
+  }) async {
+    final store = widget.appearanceStore;
+    AppearancePreferences apply(AppearancePreferences current) => current.copyWith(
+      surfaceTheme: surfaceTheme,
+      followSystemBrightness: followSystemBrightness,
+      qualityTier: qualityTier,
+    );
+    if (store == null) {
+      _updateTemporaryAppearance(apply(_temporaryAppearance.value));
+      return;
+    }
+    try {
+      await store.load();
+      await store.update(apply(store.preferences));
+    } catch (_) {
+      if (mounted) widget.controller.pushToast('外观设置未能保存到磁盘');
+    }
+  }
 
   Widget _buildAppearance(AppearanceStore? store) => AppearanceSettingsPane(
     fontSettings: _preferences(PlaybackPage.fonts),
     preferencesListenable: store?.preferencesListenable ?? _temporaryAppearance,
+    onSurfaceThemeChanged: (value) => unawaited(_saveAppearance(surfaceTheme: value)),
+    onFollowSystemBrightnessChanged: (value) =>
+        unawaited(_saveAppearance(followSystemBrightness: value)),
+    onQualityTierChanged: (value) => unawaited(_saveAppearance(qualityTier: value)),
     onAccentChanged: (accent) {
       if (store != null) {
         unawaited(store.setAccent(accent));
       } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(accent: accent),
-        );
+        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(accent: accent));
       }
     },
     onOledPureBlackChanged: (enabled) {
@@ -827,9 +847,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       if (store != null) {
         unawaited(store.setReduceMotion(enabled));
       } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(reduceMotion: enabled),
-        );
+        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(reduceMotion: enabled));
       }
     },
     onHomeAmbientTintChanged: (enabled) {
@@ -845,18 +863,14 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       if (store != null) {
         unawaited(store.setHomeLayoutMode(mode));
       } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(homeLayoutMode: mode),
-        );
+        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(homeLayoutMode: mode));
       }
     },
     onDefaultStartTabChanged: (tab) {
       if (store != null) {
         unawaited(store.setDefaultStartTab(tab));
       } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(defaultStartTab: tab),
-        );
+        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(defaultStartTab: tab));
       }
     },
     onMinimalHideTopBarChanged: (enabled) {
@@ -872,9 +886,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       if (store != null) {
         unawaited(store.setNavLayout(layout));
       } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(navLayout: layout),
-        );
+        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(navLayout: layout));
       }
     },
   );
@@ -883,168 +895,6 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     if (_temporaryAppearance.value == preferences) return;
     _hasTemporaryAppearance = true;
     _temporaryAppearance.value = preferences;
-  }
-}
-
-class _ControlCenterNav extends StatefulWidget {
-  const _ControlCenterNav({
-    required this.width,
-    required this.compact,
-    required this.section,
-    required this.onSelect,
-    required this.onBeginDrag,
-    required this.onToggleMaximize,
-  });
-
-  final double width;
-  final bool compact;
-  final ControlCenterSection section;
-  final ValueChanged<ControlCenterSection> onSelect;
-  final VoidCallback onBeginDrag;
-  final VoidCallback onToggleMaximize;
-
-  @override
-  State<_ControlCenterNav> createState() => _ControlCenterNavState();
-}
-
-class _ControlCenterNavState extends State<_ControlCenterNav> {
-  String? _query;
-
-  @override
-  Widget build(BuildContext context) {
-    final width = widget.width;
-    final compact = widget.compact;
-    final section = widget.section;
-    final q = _query?.trim().toLowerCase() ?? '';
-    final matches = ControlCenterSection.values.where((s) =>
-        '${s.label} ${s.keywords}'.toLowerCase().contains(q));
-    final tokens = VelaAppearanceScope.of(context);
-    return Container(
-      width: width,
-      color: tokens.insetSurfaceColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          GestureDetector(
-            key: const ValueKey<String>('control-center-nav-header-drag'),
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => widget.onBeginDrag(),
-            onDoubleTap: widget.onToggleMaximize,
-            child: SizedBox(height: 46, child: Row(children: [
-              const SizedBox(width: 12),
-              Expanded(child: _query == null
-                  ? Text('控制中心', style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.white))
-                  : TextField(autofocus: true, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white),
-                      decoration: InputDecoration(hintText: '搜索设置',
-                          hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white60), border: InputBorder.none),
-                      onChanged: (value) => setState(() => _query = value),
-                      onSubmitted: (_) {
-                        if (matches.isNotEmpty) {
-                          widget.onSelect(matches.first);
-                          setState(() => _query = null);
-                        }
-                      })),
-              IconButton(tooltip: _query == null ? '搜索设置' : '结束搜索',
-                  icon: Icon(_query == null ? Icons.search : Icons.close,
-                      size: 18, color: Colors.white70),
-                  onPressed: () => setState(() => _query = _query == null ? '' : null)),
-            ])),
-          ),
-          Divider(height: 1, color: tokens.hairlineBorderColor),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (matches.isEmpty)
-                    const Padding(padding: EdgeInsets.all(12),
-                        child: Text('没有匹配的设置', style: controlCenterSecondaryText)),
-                  for (final item in matches) ...[
-                    if (q.isEmpty && (item == ControlCenterSection.video ||
-                        item == ControlCenterSection.shortcuts))
-                      Divider(indent: 14, endIndent: 14, color: tokens.hairlineBorderColor),
-                    _NavItem(
-                      section: item,
-                      compact: compact,
-                      active: section == item,
-                      onTap: () {
-                        widget.onSelect(item);
-                        if (_query != null) setState(() => _query = null);
-                      },
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NavItem extends StatelessWidget {
-  const _NavItem({
-    required this.section,
-    required this.compact,
-    required this.active,
-    required this.onTap,
-  });
-
-  final ControlCenterSection section;
-  final bool compact;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: Semantics(
-        key: ValueKey<String>('control-center-nav-${section.name}'),
-        selected: active,
-        child: OutlinedButton(
-          onPressed: onTap,
-          style: OutlinedButton.styleFrom(
-            alignment: AlignmentDirectional.centerStart,
-            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 6),
-            visualDensity: VisualDensity.standard,
-            minimumSize: const Size.fromHeight(30),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            foregroundColor: accent,
-            backgroundColor: active ? accent.withValues(alpha: 0.16) : Colors.transparent,
-            shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
-          ).copyWith(
-            animationDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : controlCenterDuration(
-              VelaAppearanceScope.of(context), const Duration(milliseconds: 160),
-            ),
-            side: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.focused)) return BorderSide(color: accent, width: 2);
-              return BorderSide(color: active ? accent.withValues(alpha: 0.55) : Colors.transparent);
-            }),
-          ),
-          child: Row(
-            children: [
-              Icon(section.icon, size: 16, color: active ? accent : Colors.white54),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  section.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: active ? Colors.white : Colors.white60,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -1063,7 +913,8 @@ class _ContentHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.focusRingColor;
     return SizedBox(
       height: 46,
       child: Row(
@@ -1076,28 +927,30 @@ class _ContentHeader extends StatelessWidget {
               onDoubleTap: onToggleMaximize,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 0, 8, 0),
-                child: ClipRect(child: WorkspaceTransition(
-                  identity: section,
-                  index: section.index,
-                  alwaysFromRight: true,
-                  distance: 8,
-                  durationMs: 180,
-                  child: Row(
-                    children: <Widget>[
-                      Icon(section.icon, size: 16, color: accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          section.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(color: Colors.white),
+                child: ClipRect(
+                  child: WorkspaceTransition(
+                    identity: section,
+                    index: section.index,
+                    alwaysFromRight: true,
+                    distance: 8,
+                    durationMs: 180,
+                    child: Row(
+                      children: <Widget>[
+                        Icon(section.icon, size: 16, color: accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            section.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(color: tokens.textPrimaryColor),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                )),
+                ),
               ),
             ),
           ),
@@ -1113,11 +966,7 @@ class _ContentHeader extends StatelessWidget {
                 ),
               ),
               onPressed: onClose,
-              icon: const Icon(
-                Icons.close_rounded,
-                size: 17,
-                color: Colors.white54,
-              ),
+              icon: Icon(Icons.close_rounded, size: 17, color: tokens.iconMutedColor),
             ),
           ),
         ],
@@ -1139,4 +988,126 @@ class _ConstantValueListenable<T> implements ValueListenable<T> {
 
   @override
   void removeListener(VoidCallback listener) {}
+}
+
+// Each transition layer owns its scroll position. An outgoing panel must
+// never attach to the incoming wheel controller or answer a later search.
+class _SettingsPage extends StatefulWidget {
+  const _SettingsPage({required this.revision, required this.match, required this.child});
+
+  final int revision;
+  final SettingsMatch? match;
+  final Widget child;
+
+  @override
+  State<_SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<_SettingsPage> {
+  final _scroll = ScrollController();
+  Rect? _highlight;
+  Timer? _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    _reveal();
+  }
+
+  @override
+  void didUpdateWidget(_SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.revision != oldWidget.revision || widget.match != oldWidget.match) {
+      _expiry?.cancel();
+      _highlight = null;
+      _reveal();
+    }
+  }
+
+  void _reveal() {
+    final match = widget.match;
+    if (match == null) return;
+    final revision = widget.revision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          widget.revision != revision ||
+          widget.match != match ||
+          !TickerMode.valuesOf(context).enabled) {
+        return;
+      }
+      // Panel bodies are eager Columns. Resolve once on submission, never
+      // on keystrokes, and restrict the lookup to this incoming subtree.
+      Element? target;
+      Element? fallback;
+      void visit(Element element) {
+        if (target != null) return;
+        final child = element.widget;
+        if (child is Text) {
+          if (child.data == match.target) target = element;
+          if (child.data == match.fallback) fallback ??= element;
+        } else {
+          element.visitChildren(visit);
+        }
+      }
+
+      context.visitChildElements(visit);
+      final label = target ?? fallback;
+      if (label == null) return;
+      unawaited(Scrollable.ensureVisible(label, alignment: .4));
+      final box = label.findRenderObject() as RenderBox;
+      final page = context.findRenderObject() as RenderBox;
+      final origin = box.localToGlobal(Offset.zero, ancestor: page);
+      setState(() => _highlight = (origin & box.size).inflate(5));
+      _expiry = Timer(const Duration(seconds: 2), _clear);
+    });
+  }
+
+  void _clear() {
+    if (_highlight != null) setState(() => _highlight = null);
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        NotificationListener<ScrollStartNotification>(
+          onNotification: (event) {
+            if (event.depth == 0) _clear();
+            return false;
+          },
+          child: VelaSmoothWheelScroll(
+            controller: _scroll,
+            child: PrimaryScrollController(
+              controller: _scroll,
+              automaticallyInheritForPlatforms: TargetPlatform.values.toSet(),
+              child: widget.child,
+            ),
+          ),
+        ),
+        if (_highlight case final rect?)
+          Positioned.fromRect(
+            rect: rect,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const ValueKey('control-center-search-highlight'),
+                decoration: BoxDecoration(
+                  color: tokens.controlActiveFillColor,
+                  border: Border.all(color: tokens.focusRingColor),
+                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }

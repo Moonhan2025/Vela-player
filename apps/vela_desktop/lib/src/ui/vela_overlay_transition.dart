@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
 
 /// Lightweight on-demand enter/exit transition wrapper for Vela overlays.
 ///
@@ -16,12 +16,13 @@ class VelaOverlayTransition extends StatefulWidget {
     required this.child,
     this.visible = true,
     this.animateOnMount = true,
+    this.followRoute = false,
     this.enterDuration = const Duration(milliseconds: 160),
     this.exitDuration = const Duration(milliseconds: 120),
     this.reduceMotionDuration,
     this.enterCurve = Curves.easeOutCubic,
     this.exitCurve = Curves.easeInCubic,
-    this.beginScale = 0.97,
+    this.beginScale = 0.955,
     this.beginOffset = const Offset(0, 0.015),
     this.opacityOnly = false,
   });
@@ -29,6 +30,7 @@ class VelaOverlayTransition extends StatefulWidget {
   final Widget child;
   final bool visible;
   final bool animateOnMount;
+  final bool followRoute;
   final Duration enterDuration;
   final Duration exitDuration;
 
@@ -70,138 +72,122 @@ class VelaOverlayTransition extends StatefulWidget {
 
 class VelaOverlayTransitionState extends State<VelaOverlayTransition>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: widget.enterDuration,
-    reverseDuration: widget.exitDuration,
-  );
-  late final CurvedAnimation _curved = CurvedAnimation(
-    parent: _controller,
-    curve: widget.enterCurve,
-    reverseCurve: widget.exitCurve,
-  );
-  bool _initialized = false;
+  late final _controller = AnimationController(vsync: this)
+    ..addStatusListener(_settled);
+  Animation<double>? _route;
+  bool? _reduced;
+  bool _show = false;
 
-  /// Exposed for tests verifying 0% idle wakeup.
   bool get isAnimating => _controller.isAnimating;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.addStatusListener(_handleStatus);
-  }
-
-  void _handleStatus(AnimationStatus status) {
-    if ((status == AnimationStatus.dismissed ||
-            status == AnimationStatus.completed) &&
-        mounted) {
-      setState(() {});
-    }
-  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final tokens = VelaAppearanceScope.of(context);
-    final enter = widget.effectiveEnterDuration(tokens);
-    final exit = widget.effectiveExitDuration(tokens);
-    _controller.duration = enter;
-    _controller.reverseDuration = exit;
-
-    if (!_initialized) {
-      _initialized = true;
-      if (!widget.visible) {
-        _controller.value = 0.0;
-      } else if (!widget.animateOnMount || enter == Duration.zero) {
-        _controller.value = 1.0;
-      } else {
-        _controller.forward(from: 0.0);
-      }
-      return;
-    }
-
-    if (tokens.reduceMotion && _controller.isAnimating) {
-      final target = widget.visible ? 1.0 : 0.0;
-      final activeDuration = widget.visible ? enter : exit;
-      if (activeDuration == Duration.zero) {
-        _controller.value = target;
-      }
-    }
+    _sync();
   }
 
   @override
   void didUpdateWidget(VelaOverlayTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final tokens = VelaAppearanceScope.of(context);
-    final enter = widget.effectiveEnterDuration(tokens);
-    final exit = widget.effectiveExitDuration(tokens);
-    _controller.duration = enter;
-    _controller.reverseDuration = exit;
+    _sync();
+  }
 
-    if (widget.visible != oldWidget.visible) {
-      if (widget.visible) {
-        if (enter == Duration.zero) {
-          _controller.value = 1.0;
-        } else {
-          _controller.forward();
-        }
-      } else {
-        if (exit == Duration.zero) {
-          _controller.value = 0.0;
-        } else {
-          _controller.reverse();
-        }
-      }
+  void _sync() {
+    final route = widget.followRoute ? ModalRoute.of(context)?.animation : null;
+    if (_route != route) {
+      _route?.removeStatusListener(_onRouteStatus);
+      _route = route?..addStatusListener(_onRouteStatus);
     }
+    final first = _reduced == null;
+    final reduced = VelaMotionPolicy.of(context).reduced;
+    final changed = _reduced != reduced;
+    _reduced = reduced;
+    final visible = widget.visible && _route?.status != AnimationStatus.reverse;
+    if (first && (!visible || !widget.animateOnMount)) {
+      _show = visible;
+      _controller.value = visible ? 1 : 0;
+    } else if (visible != _show || changed && isAnimating) {
+      _move(visible);
+    }
+  }
+
+  void _onRouteStatus(AnimationStatus status) {
+    final visible = widget.visible && status.isForwardOrCompleted;
+    if (_show != visible) setState(() => _move(visible));
+  }
+
+  void _move(bool visible) {
+    _show = visible;
+    final target = visible ? 1.0 : 0.0;
+    if (_reduced!) {
+      final fade =
+          widget.reduceMotionDuration ??
+          (widget.opacityOnly
+              ? VelaOverlayTransition.maxReduceMotionDuration
+              : Duration.zero);
+      final limit = VelaOverlayTransition.maxReduceMotionDuration;
+      // AnimationController completes strictly after its duration. Include
+      // the boundary tick in the 80 ms budget.
+      final capped = fade >= limit ? limit - const Duration(microseconds: 1) : fade;
+      _controller.animateTo(target, duration: capped);
+      return;
+    }
+    final duration = visible ? widget.enterDuration : widget.exitDuration;
+    if (duration <= Duration.zero) {
+      _controller.value = target;
+      return;
+    }
+    // Scale physical time without changing damping ratio. The snappy
+    // spring reaches rest within 480 ms at its native speed.
+    const spring = VelaMotionTokens.snappy;
+    final rate = 480000 / duration.inMicroseconds;
+    animateWithVelaSpring(
+      _controller,
+      target: target,
+      spec: VelaSpringSpec(
+        spring.mass,
+        spring.stiffness * rate * rate,
+        spring.damping * rate,
+      ),
+    );
+  }
+
+  void _settled(AnimationStatus status) {
+    if (mounted && !_show && !isAnimating) setState(() {});
   }
 
   @override
   void dispose() {
-    _controller.removeStatusListener(_handleStatus);
-    _curved.dispose();
+    _route?.removeStatusListener(_onRouteStatus);
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.visible && _controller.isDismissed) {
-      return const SizedBox.shrink();
-    }
-    final tokens = VelaAppearanceScope.of(context);
-    if (tokens.reduceMotion) {
-      final enter = widget.effectiveEnterDuration(tokens);
-      final exit = widget.effectiveExitDuration(tokens);
-      final duration = widget.visible ? enter : exit;
-      if (duration == Duration.zero && widget.visible) {
-        return widget.child;
-      }
-      return IgnorePointer(
-        ignoring: !widget.visible,
-        child: FadeTransition(opacity: _controller, child: widget.child),
-      );
-    }
-
+    if (!_show && !isAnimating) return const SizedBox.shrink();
     Widget result = widget.child;
-    if (!widget.opacityOnly && widget.beginOffset != Offset.zero) {
-      result = SlideTransition(
-        position: _curved.drive(
-          Tween<Offset>(begin: widget.beginOffset, end: Offset.zero),
-        ),
-        child: result,
-      );
-    }
-    if (!widget.opacityOnly && widget.beginScale != 1.0) {
-      result = ScaleTransition(
-        scale: _curved.drive(
-          Tween<double>(begin: widget.beginScale, end: 1.0),
-        ),
-        child: result,
-      );
+    if (!_reduced! && !widget.opacityOnly) {
+      if (widget.beginOffset != Offset.zero) {
+        result = SlideTransition(
+          position: _controller.drive(
+            Tween<Offset>(begin: widget.beginOffset, end: Offset.zero),
+          ),
+          child: result,
+        );
+      }
+      if (widget.beginScale != 1.0) {
+        result = ScaleTransition(
+          scale: _controller.drive(
+            Tween<double>(begin: widget.beginScale, end: 1),
+          ),
+          child: result,
+        );
+      }
     }
     return IgnorePointer(
-      ignoring: !widget.visible,
-      child: FadeTransition(opacity: _curved, child: result),
+      ignoring: !_show,
+      child: FadeTransition(opacity: _controller, child: result),
     );
   }
 }
