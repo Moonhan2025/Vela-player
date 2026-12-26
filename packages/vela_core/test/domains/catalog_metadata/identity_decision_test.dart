@@ -2,6 +2,7 @@ import 'package:test/test.dart';
 import 'package:vela_core/src/media/identity/model.dart';
 import 'package:vela_core/src/media/identity/resolution/resolution.dart';
 import 'package:vela_core/src/media/identity/alignment/alignment.dart';
+import 'package:vela_core/vela_core.dart' show IdentityEngine;
 
 Subject node(
   String id, {
@@ -66,6 +67,55 @@ Decision decide(List<Subject> rows, Parsed p, {Query? query}) {
 }
 
 void main() {
+  group('filename evidence and platform chapter IDs', () {
+    final engine = IdentityEngine([
+      node('a', count: 28),
+      Subject(
+        id: 'b',
+        series: 'A',
+        title: 'Comet',
+        season: 2,
+        count: 10,
+        trusted: true,
+        complete: true,
+        chapters: [
+          for (var i = 1; i <= 10; i++)
+            Chapter('coast-$i', i, ids: {'db': 'ep-$i'}),
+        ],
+      ),
+    ]);
+    for (final (tag, id, expected) in <(String, int?, List<int>)>[
+      ('第三十一至第 三十二集', 4, []),
+      ('第三十一至第三十二集', 4, []),
+      ('第31至第 32集', 4, []),
+      ('第三十二集 半', 4, []),
+      ('第三○集', 4, []),
+      ('第 三○ 集', 2, []),
+      ('第三〇集', 4, []),
+      ('第三〇集', 2, [2]),
+      ('第 三十二 集', 4, [4]),
+      ('第 31 至 第 32 集', null, [3, 4]),
+    ]) {
+      test('$tag with chapter $id', () {
+        final result = engine.resolve(
+          Query(
+            'Comet S2 $tag.mkv',
+            chapterIds: {if (id != null) 'db': 'ep-$id'},
+          ),
+        );
+        expect(
+          result.verdict,
+          expected.isEmpty ? Verdict.rejected : Verdict.confirmed,
+        );
+        expect(result.subject?.id, expected.isEmpty ? null : 'b');
+        expect(result.local, expected);
+        expect(result.episodeKeys.map((key) => key.episodeKey), [
+          for (final i in expected) '["b","chapter","coast-$i"]',
+        ]);
+      });
+    }
+  });
+
   test('shared platform IDs cannot choose a season by capacity', () {
     const ids = {'platform': 'series'};
     final rows = [

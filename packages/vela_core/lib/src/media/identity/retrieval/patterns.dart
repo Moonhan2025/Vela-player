@@ -15,15 +15,17 @@ const romans = [
   'xii',
 ];
 // Capture malformed mixed labels whole so the parser can reject them.
-const _chinese = '零〇一二两兩三四五六七八九十百千万萬亿億壹贰貳叁參肆伍陆陸柒捌玖拾佰仟';
+// U+25CB is captured only for rejection by the ordinal parser.
+const _chinese = '零〇\u25cb一二两兩三四五六七八九十百千万萬亿億壹贰貳叁參肆伍陆陸柒捌玖拾佰仟';
 const _numeric = '[0-9$_chinese]+';
 const _ordinal = '($_numeric|[ivx]+)';
 final chineseNumeral = RegExp('[$_chinese]');
 const _number = r'\d+(?:\.\d+)?';
-const _list =
-    '$_number'
-    r'(?:(?:\s*(?:[-~～–—至+&、,，/]|和)\s*(?:ep?|#|第)?|(?=e\d)e)'
-    '$_number)*';
+// Markers can be separated from their numbers, including after a range or
+// list separator. Spaces inside a number must never join two digit strings.
+const _nextMarker = r'(?:(?:ep?|#|第)\s*)?';
+const _separator = r'\s*[-~～–—至+&、,，/和]\s*';
+const _list = '$_number(?:(?:$_separator$_nextMarker|(?=e\\d)e)$_number)*';
 
 final kindRules = <Kind, RegExp>{
   Kind.movie: RegExp(r'剧场版|电影版?|(?<![a-z])(?:the\s+)?movie(?![a-z])'),
@@ -63,14 +65,15 @@ final year = RegExp(r'(?<![a-z0-9#第])((?:19|20)\d{2})(?![a-z0-9集话話])年?
 // A numeric-looking label must be consumed in full. The fallback deliberately
 // has no capture: a partial claim must not leave an external ID uncontested.
 const _joiners = r'[\s.点點至到~～–—+&、,，/和-]';
-const _suspect = '$_numeric(?:$_joiners+第?$_numeric)*半?';
+const _half = r'\s*半';
+const _suspect = '$_numeric(?:$_joiners+$_nextMarker$_numeric)*(?:$_half)?';
 final chineseEpisode = RegExp(
   '([总総全]?)\\s*第\\s*'
-  '(?:($_list|$_numeric)\\s*([集话話])(?!半)|$_suspect\\s*[集话話]半?)',
+  '(?:($_list|$_numeric)\\s*([集话話])(?!$_half)|$_suspect\\s*[集话話](?:$_half)?)',
 );
 final explicitEpisode = RegExp(
   '(?<![a-z])(?:episode|ep?|#)[ .]*'
-  '(?:($_list)(?:v\\d+)?(?![a-z半]|$_joiners*[0-9$_chinese])|$_suspect)',
+  '(?:($_list)(?:v\\d+)?(?![a-z]|$_half|$_joiners*[0-9$_chinese])|$_suspect)',
 );
 final suffixEpisode = RegExp(
   '(?:^|[\\s.\\-])($_list)(?:v\\d+)?(?:\\s*-?\\s*(?:end|完结|完))?\\s*\$',

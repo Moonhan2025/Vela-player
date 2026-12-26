@@ -233,8 +233,8 @@ class _WorkspaceUpdateNoticeState extends State<WorkspaceUpdateNotice> {
   @override
   void initState() {
     super.initState();
-    if (widget.autoCheck ?? (Platform.isWindows && !isWorkspaceBuild &&
-        !Platform.environment.containsKey('FLUTTER_TEST'))) {
+    if (widget.autoCheck ?? (Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST') && !isWorkspaceBuild)) {
       _timer = Timer(const Duration(seconds: 6), _check);
     }
   }

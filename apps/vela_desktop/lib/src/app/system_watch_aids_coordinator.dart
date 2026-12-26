@@ -102,7 +102,10 @@ class SystemWatchAidsCoordinator {
   bool _disposed = false;
 
   ValueListenable<SleepTimerAction> get sleepTimerNotifier => _sleepTimer;
-  bool get sleepTimerRunning => _sleepTimerRunning;
+  // A prior generation may still be persisting. Once release starts there
+  // is no pending save and the timer owns the entire shutdown sequence.
+  bool get sleepTimerRunning =>
+      _sleepTimerRunning && (_savingCompletion?.current() ?? true);
 
   void setSleepTimerAction(SleepTimerAction action) {
     if (_disposed || _sleepTimer.value == action) return;
@@ -331,12 +334,15 @@ class SystemWatchAidsCoordinator {
     onPlaybackActiveChanged(false);
     final action = _sleepTimer.value;
     if (_disposed || action == SleepTimerAction.off ||
-        _sleepTimerRunning || !canStart()) {
+        sleepTimerRunning || !canStart()) {
       return;
     }
     final revision = _sleepTimerRevision;
     _sleepTimerRunning = true;
+    _savingCompletion = null;
     Future<void> run() async {
+      var ownsTimer = true;
+      var releasing = false;
       var recovering = false;
       var failed = false;
       try {
@@ -345,9 +351,11 @@ class SystemWatchAidsCoordinator {
         try {
           await write;
         } finally {
-          _savingCompletion = null;
+          // A newer EOF can take ownership while this write is suspended.
+          ownsTimer = identical(_savingCompletion?.write, write);
+          if (ownsTimer) _savingCompletion = null;
         }
-        if (_disposed || revision != _sleepTimerRevision || !canStart()) return;
+        if (!ownsTimer || _disposed || revision != _sleepTimerRevision || !canStart()) return;
         if (action == SleepTimerAction.systemSleep) {
           if (onSleepReturn == null && _onRequestSystemSleep == null) {
             setSleepTimerAction(SleepTimerAction.off);
@@ -356,6 +364,7 @@ class SystemWatchAidsCoordinator {
           }
           recovering = onSleepReturn != null;
         }
+        releasing = true;
         final release = releasePlayback();
         if (!_disposed) _sleepTimer.value = SleepTimerAction.off;
         await release;
@@ -370,13 +379,13 @@ class SystemWatchAidsCoordinator {
         }
       } catch (_) {
         failed = true;
-        if (!_disposed && !recovering) {
+        if (ownsTimer && !_disposed && !recovering && (releasing || canStart())) {
           reportSleepFailure();
         }
       } finally {
-        _sleepTimerRunning = false;
+        if (ownsTimer) _sleepTimerRunning = false;
         if (recovering && !_disposed && canFinish()) onSleepReturn?.call(failed);
-        if (!_disposed && revision != _sleepTimerRevision) {
+        if (ownsTimer && !_disposed && revision != _sleepTimerRevision && canStart()) {
           onMediaCompleted(
             persistProgress: persistProgress,
             canStart: canStart,

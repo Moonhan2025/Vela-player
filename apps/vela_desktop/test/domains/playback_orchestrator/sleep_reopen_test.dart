@@ -122,6 +122,138 @@ void main() {
   }
 
   for (final scenario in [
+    'old first',
+    'latest first',
+    'three generations',
+    'refused sleep',
+    'cancel',
+    'dispose',
+    'update',
+    'close',
+  ]) {
+    test('pending EOF ownership: $scenario', () async {
+      final history = _History();
+      final writes = <Completer<void>>[];
+      var exits = 0;
+      var sleeps = 0;
+      VelaPlayerController create() {
+        final provider = ControlCenterFakeMediaProvider();
+        return VelaPlayerController(
+          runtimeConfig: kTestRuntimeConfig,
+          playerBackend: _Backend([]),
+          qualityEngine: ControlCenterFakeQualityEngine(),
+          danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+          mediaProvider: provider,
+          identityResolver: provider,
+          historyStore: history,
+          onRequestAppExit: () async {
+            exits++;
+          },
+          onRequestSystemSleep: () async {
+            sleeps++;
+            throw StateError('denied');
+          },
+        );
+      }
+
+      final root = VelaPlayerController.createSleepRecovery(
+        kTestRuntimeConfig,
+        create: create,
+      );
+      final player = root.value;
+      final backend = player.playerBackend as _Backend;
+      final aids = player.systemWatchAidsCoordinator;
+      addTearDown(() async {
+        root.dispose();
+        for (final write in writes) {
+          if (!write.isCompleted) write.complete();
+        }
+        await pumpEventQueue();
+      });
+      await player.initialize();
+
+      Future<void> complete(int id, SleepTimerAction action) async {
+        await player.openMediaItem(_episode(id));
+        await pumpEventQueue();
+        expect(backend.currentState.currentUri, _episode(id).locator);
+        await player.setSleepTimerAction(action);
+        final before = history.saves;
+        final write = Completer<void>();
+        writes.add(write);
+        history.gate = write;
+        backend.complete();
+        backend.complete();
+        await pumpEventQueue();
+        history.gate = null;
+        expect(history.saves, before + 1);
+        expect(aids.pendingCompletion, isNotNull);
+        expect(aids.sleepTimerRunning, isTrue);
+      }
+
+      await complete(1, SleepTimerAction.systemSleep);
+      final three = scenario == 'three generations';
+      if (three) await complete(2, SleepTimerAction.systemSleep);
+      final reject = scenario == 'refused sleep';
+      await complete(
+        three ? 3 : 2,
+        reject ? SleepTimerAction.systemSleep : SleepTimerAction.quitApp,
+      );
+      final latest = aids.pendingCompletion;
+      final saves = history.saves;
+      expect((sleeps, exits, backend.disposals), (0, 0, 0));
+      if (scenario == 'old first' || three) {
+        if (three) writes[1].complete();
+        writes.first.complete();
+        await pumpEventQueue();
+        expect(aids.pendingCompletion, same(latest));
+        expect(aids.sleepTimerRunning, isTrue);
+        backend.complete();
+        await pumpEventQueue();
+        expect(history.saves, saves);
+        expect((sleeps, exits), (0, 0));
+      }
+
+      if (scenario == 'cancel') {
+        await player.setSleepTimerAction(SleepTimerAction.off);
+      }
+      if (scenario == 'dispose') root.dispose();
+      if (scenario == 'update') {
+        final release = player.shutdownForUpdate();
+        expect(player.shutdownForUpdate(), same(release));
+        await release;
+      }
+      final closing = scenario == 'close' ? player.closeWindow() : null;
+      writes.last.complete();
+      await closing;
+      await pumpEventQueue();
+      if (scenario == 'close') expect(history.saves, saves);
+      final quit =
+          scenario == 'old first' || scenario == 'latest first' || three;
+      expect(exits, quit ? 1 : 0);
+      expect(sleeps, reject ? 1 : 0);
+      if (!writes.first.isCompleted) writes.first.complete();
+      await pumpEventQueue();
+      expect(exits, quit ? 1 : 0);
+      expect(sleeps, reject ? 1 : 0);
+      if (scenario == 'cancel') {
+        expect(player.autoNextEnabled, isTrue);
+        expect(backend.disposals, 0);
+      } else if (scenario != 'close') {
+        expect(backend.disposals, 1);
+      }
+      if (reject) {
+        expect(root.value, isNot(same(player)));
+        await root.value.initialize();
+        await root.value.openMediaItem(_episode(3));
+        expect(root.value.currentItem?.id, _episode(3).id);
+      } else if (scenario != 'dispose') {
+        expect(root.value, same(player));
+        expect(player.sleepTimerNotifier.value, SleepTimerAction.off);
+      }
+    });
+  }
+
+  for (final scenario in [
     'quit',
     'close',
     'dispose',

@@ -174,6 +174,7 @@ class DanmakuLayoutEngine {
   static String formatMergedText(String rawText, int mergeCount) =>
       mergeCount <= 1 ? rawText : '${rawText}x$mergeCount';
 
+  @pragma('vm:prefer-inline')
   static bool rollingDanmakuCollides({
     required double previousStartTime,
     required double previousEndTime,
@@ -195,6 +196,7 @@ class DanmakuLayoutEngine {
     return catchUpTime < remainingTime + safetyMarginSec;
   }
 
+  @pragma('vm:prefer-inline')
   ({String text, double fontSize, int mergeCount}) describe(
     DanmakuComment comment,
   ) {
@@ -327,6 +329,7 @@ class DanmakuLayoutEngine {
     _activeNonSelfCount = nonSelf;
   }
 
+  @pragma('vm:prefer-inline')
   void _place(
     DanmakuComment comment,
     double start, {
@@ -346,38 +349,8 @@ class DanmakuLayoutEngine {
     final width = math.max(1.0, measureWidth(description.text, description.fontSize));
     final duration = fixed ? _fixedDurationSec : _scrollDurationSec;
     final velocity = fixed ? 0.0 : (canvasWidth + width) / duration;
-    final minY = bottom ? canvasHeight - bottomPadding - _areaHeight : topPadding;
-    final maxY = bottom ? canvasHeight - bottomPadding : topPadding + _areaHeight;
-    final firstY = bottom ? maxY - height : minY;
-    final activeLen = _active.length;
-    double? y = firstY;
-    while (y != null) {
-      double? nextY;
-      for (var i = 0; i < activeLen; i++) {
-        final item = _active[i];
-        if (y >= item.y + item.height || item.y >= y + height) continue;
-        if (!fixed &&
-            item.comment.mode == comment.mode &&
-            !rollingDanmakuCollides(
-              previousStartTime: item.startTimeSec,
-              previousEndTime: item.endTimeSec,
-              previousLength: item.width,
-              previousVelocity: item.velocity,
-              startTime: start,
-              velocity: velocity,
-              horizontalGap: horizontalGap,
-            )) {
-          continue;
-        }
-        final adjacent = bottom ? item.y - height : item.y + item.height;
-        nextY = nextY == null
-            ? adjacent
-            : (bottom ? math.min(nextY, adjacent) : math.max(nextY, adjacent));
-      }
-      if (nextY == null) break;
-      y = nextY >= minY && nextY + height <= maxY ? nextY : null;
-    }
-    if (y == null && !comment.isSelf) return;
+    final y = _findLane(comment, start, velocity, height, bottom, fixed);
+    if (y == null) return;
 
     final endTime = start + duration;
     final item = DanmakuLayoutItem(
@@ -386,7 +359,7 @@ class DanmakuLayoutEngine {
       displayText: description.text,
       startTimeSec: start,
       endTimeSec: endTime,
-      y: y ?? firstY,
+      y: y,
       width: width,
       height: height,
       fontSize: description.fontSize,
@@ -396,6 +369,52 @@ class DanmakuLayoutEngine {
     if (endTime < _minActiveEndTimeSec) _minActiveEndTimeSec = endTime;
     if (!comment.isSelf) _activeNonSelfCount++;
     output?.add(item);
+  }
+
+  @pragma('vm:prefer-inline')
+  double? _findLane(
+    DanmakuComment comment,
+    double start,
+    double velocity,
+    double height,
+    bool bottom,
+    bool fixed,
+  ) {
+    final minY = bottom ? canvasHeight - bottomPadding - _areaHeight : topPadding;
+    final maxY = bottom ? canvasHeight - bottomPadding : topPadding + _areaHeight;
+    final firstY = bottom ? maxY - height : minY;
+    final activeLen = _active.length;
+    var y = firstY;
+    // Each blocker rules out every position up to its edge. Move there
+    // immediately, then check every other item once around the active list.
+    var i = 0;
+    var remaining = activeLen;
+    while (remaining-- > 0) {
+      if (i == activeLen) i = 0;
+      final item = _active[i++];
+      if (y >= item.y + item.height || item.y >= y + height) continue;
+      if (!fixed &&
+          item.comment.mode == comment.mode &&
+          !rollingDanmakuCollides(
+            previousStartTime: item.startTimeSec,
+            previousEndTime: item.endTimeSec,
+            previousLength: item.width,
+            previousVelocity: item.velocity,
+            startTime: start,
+            velocity: velocity,
+            horizontalGap: horizontalGap,
+          )) {
+        continue;
+      }
+      final nextY = bottom ? item.y - height : item.y + item.height;
+      if (nextY == y) continue;
+      if (!(nextY >= minY && nextY + height <= maxY)) {
+        return comment.isSelf ? firstY : null;
+      }
+      y = nextY;
+      remaining = activeLen - 1;
+    }
+    return y;
   }
 
   /// Batch entry point for consumers that need the full schedule.

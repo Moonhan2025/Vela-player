@@ -185,6 +185,36 @@ void main() {
     expect(parsed.episodes, [3]);
   });
 
+  test('spacing must not hide part of a range, ordinal or half episode', () {
+    for (final gap in ['', ' ', '　', '\t', '_']) {
+      for (final tag in [
+        '第三十一至第$gap三十二集',
+        '第三十一至第${gap}32集',
+        '第$gap三○$gap集',
+        '第$gap三○$gap季',
+        '第三十二集$gap半',
+        'E4$gap半',
+      ]) {
+        final p = index.parse('流星 $tag.mkv');
+        expect(p.conflicts, isNotEmpty, reason: tag);
+        expect(p.episodes, isEmpty, reason: tag);
+        expect(p.season, isNull, reason: tag);
+      }
+    }
+  });
+
+  test('valid spacing preserves single episodes, packs and specials', () {
+    for (final gap in ['', ' ', '　', '\t', '_']) {
+      final p = check('流星 第$gap二季 第$gap三〇$gap集');
+      expect((p.season, p.episodes.single), (2, 30));
+      for (final tag in ['第31至第${gap}32集', 'EP31-EP${gap}32']) {
+        expect(check('流星 $tag').episodes, [31, 32], reason: tag);
+      }
+      final half = check('流星 第${gap}12.5$gap话');
+      expect((half.kind, half.episodes.single), (Kind.sp, 12.5));
+    }
+  });
+
   test('only the basename supplies title and labels', () {
     for (final label in [
       '进击的巨人/流星 S1E3.mkv',
@@ -280,6 +310,8 @@ void main() {
         'Route 66',
         'Chapter #03',
         '第3集',
+        '第三○集',
+        '第三十一至第 三十二集',
         '[零]',
         '!!!',
         'Sky (Blue)',

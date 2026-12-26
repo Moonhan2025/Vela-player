@@ -104,9 +104,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     for (final context in contexts) {
       var hasName = false;
       try {
-        final name = _requireText(
-          _cleanText(_extract(document, stage.fieldPlans['name'], context)),
-        );
+        final name = _requiredName(document, stage, context);
         hasName = true;
         final source = _cleanOptional(
           _extract(document, stage.fieldPlans['source'], context),
@@ -158,9 +156,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         final description = _cleanText(
           _extract(document, stage.fieldPlans['description'], context),
         );
-        final id = _cleanOptional(
-          _extract(document, stage.fieldPlans['id'], context),
-        );
+        final id = _optionalId(document, stage, context);
         items.add(
           StreamRuleSearchItem(
             name: name,
@@ -345,9 +341,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     final chapters = <StreamRuleChapter>[];
     for (final (index, context) in contexts.indexed) {
       try {
-        final name = _requireText(
-          _cleanText(_extract(document, stage.fieldPlans['name'], context)),
-        );
+        final name = _requiredName(document, stage, context);
         final rawUrl = _extract(
           document,
           stage.fieldPlans['url'],
@@ -362,9 +356,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
             baseUri: baseUri,
             roadIndex: 0,
             roadNumber: 1,
-            id: _cleanOptional(
-              _extract(document, stage.fieldPlans['id'], context),
-            ),
+            id: _optionalId(document, stage, context),
             extra: _extractExtras(document, stage, context),
           ),
         );
@@ -720,9 +712,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     }
     final lines = <StreamRulePlayLine>[];
     for (final context in contexts) {
-      final name = _requireText(
-        _cleanText(_extract(document, stage.fieldPlans['name'], context)),
-      );
+      final name = _requiredName(document, stage, context);
       final url = StreamRuleUrlGuard.resolveMediaUrl(
         _requireRaw(_extract(document, stage.fieldPlans['url'], context)),
         baseUri: baseUri,
@@ -731,9 +721,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         StreamRulePlayLine(
           name: name,
           url: url,
-          id: _cleanOptional(
-            _extract(document, stage.fieldPlans['id'], context),
-          ),
+          id: _optionalId(document, stage, context),
           extra: _extractExtras(document, stage, context),
         ),
       );
@@ -887,6 +875,20 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     return document.selectField(plan, context, urlAsHref: urlAsHref);
   }
 
+  String _requiredName(
+    ExtractionDocument document,
+    CompiledStreamRuleStage stage,
+    Object? context,
+  ) => _requireText(
+    _cleanText(_extract(document, stage.fieldPlans['name'], context)),
+  );
+
+  String? _optionalId(
+    ExtractionDocument document,
+    CompiledStreamRuleStage stage,
+    Object? context,
+  ) => _cleanOptional(_extract(document, stage.fieldPlans['id'], context));
+
   Map<String, String> _extractExtras(
     ExtractionDocument document,
     CompiledStreamRuleStage stage,
@@ -902,25 +904,15 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     return Map.unmodifiable(extras);
   }
 
-  String? _cleanOptional(String? raw) {
-    if (raw == null) return null;
-    final trimmed = raw
-        .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '')
-        .trim();
-    if (trimmed.isEmpty) return null;
-    if (trimmed.length > maxExtractedText) {
-      throw const StreamRuleFormatException('text_too_long');
-    }
-    return trimmed;
-  }
+  // Identifiers, sources and extras retain internal spacing.
+  String? _cleanOptional(String? raw) => _cleanText(raw, preserveSpacing: true);
 
-  String? _cleanText(String? raw) {
+  String? _cleanText(String? raw, {bool preserveSpacing = false}) {
     if (raw == null) return null;
-    final cleaned = raw
-        .replaceAll('\u00A0', ' ')
-        .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    final text = raw.replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '');
+    final cleaned = preserveSpacing
+        ? text.trim()
+        : text.replaceAll('\u00A0', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     if (cleaned.isEmpty) return null;
     if (cleaned.length > maxExtractedText) {
       throw const StreamRuleFormatException('text_too_long');

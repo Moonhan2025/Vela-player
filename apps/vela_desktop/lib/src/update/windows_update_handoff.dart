@@ -52,12 +52,14 @@ class WindowsUpdateHandoff {
     Future<List<String>> Function()? readInstallLocations,
     this._readProtectedPaths,
   }) : dataRoot = dataRoot ?? VelaDataDir.current().rootPath,
-       executablePath = executablePath ?? Platform.resolvedExecutable,
+       _executablePathOverride = executablePath,
        ownerPid = ownerPid ?? pid,
        _readInstallLocations = readInstallLocations ?? _queryInstallLocations;
 
   final String dataRoot;
-  final String executablePath;
+  final String? _executablePathOverride;
+  late final String executablePath =
+      _executablePathOverride ?? Platform.resolvedExecutable;
   final int ownerPid;
   final String? powerShell;
   final Duration waitTimeout;
