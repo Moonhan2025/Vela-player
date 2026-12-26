@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
+import '../motion/vela_spring_motion.dart';
 import '../vela_brand_mark.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
@@ -65,119 +66,119 @@ class WorkspaceSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final railBg = tokens.oledPureBlack
-        ? Colors.black
-        : const Color(0xFF0A0B0E);
-
-    return Container(
+    return SizedBox(
       key: const ValueKey<String>('workspace-sidebar'),
       width: barWidth,
-      color: railBg,
-      child: Column(
-        children: <Widget>[
-          // Top draggable brand header
-          GestureDetector(
-            key: const ValueKey<String>('workspace-sidebar-drag-area'),
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => onBeginWindowDrag?.call(),
-            onDoubleTap: onToggleMaximize,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 16, bottom: 10),
-              child: Center(
-                child: Opacity(
-                  opacity: hideBrand ? 0 : 1,
-                  child: VelaBrandMark(key: brandTarget, size: 28),
+      child: Container(
+        foregroundDecoration: tokens.navigationHighlight,
+        margin: const EdgeInsets.fromLTRB(10, 10, 0, 10),
+        decoration: tokens.glassRimDecoration(BorderRadius.circular(18)),
+        child: Column(
+          children: <Widget>[
+            // Top draggable brand header
+            GestureDetector(
+              key: const ValueKey<String>('workspace-sidebar-drag-area'),
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => onBeginWindowDrag?.call(),
+              onDoubleTap: onToggleMaximize,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 16, bottom: 10),
+                child: Center(
+                  child: Opacity(
+                    opacity: hideBrand ? 0 : 1,
+                    child: VelaBrandMark(key: brandTarget, size: 28),
+                  ),
                 ),
               ),
             ),
-          ),
-          // Pinned search button (Ctrl+K)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            child: _SidebarIconPill(
-              key: const ValueKey<String>('workspace-sidebar-search'),
-              icon: Icons.search_rounded,
-              label: '搜索',
-              active: false,
-              tokens: tokens,
-              onTap: onSearchTap,
+            // Pinned search button (Ctrl+K)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: _SidebarIconPill(
+                key: const ValueKey<String>('workspace-sidebar-search'),
+                icon: Icons.search_rounded,
+                label: '搜索',
+                active: false,
+                tokens: tokens,
+                onTap: onSearchTap,
+              ),
             ),
-          ),
-          const SizedBox(height: 30),
-          // Middle primary nav tabs
-          Expanded(
-            child: SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: WorkspacePill(
-                      vertical: true,
-                      count: _navItems.length,
-                      index: _navItems.indexWhere(
-                        (item) => item.tab == activeTab,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tokens.accentColor.withValues(alpha: .16),
-                        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-                        border: Border.all(
-                          color: tokens.accentColor.withValues(alpha: .34),
+            const SizedBox(height: 30),
+            // Middle primary nav tabs
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: WorkspacePill(
+                        vertical: true,
+                        count: _navItems.length,
+                        index: _navItems.indexWhere(
+                          (item) => item.tab == activeTab,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.controlActiveFillColor,
+                          borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                          border: Border.all(
+                            color: tokens.accentColor.withValues(alpha: .34),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      for (final item in _navItems)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          child: _SidebarNavItem(
-                            key: ValueKey<String>(
-                              'workspace-sidebar-tab-${item.tab.name}',
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        for (final item in _navItems)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 3,
                             ),
-                            tab: item.tab,
-                            icon: activeTab == item.tab
-                                ? item.activeIcon
-                                : item.icon,
-                            active: activeTab == item.tab,
-                            tokens: tokens,
-                            onTap: () => onTabSelected(item.tab),
+                            child: _SidebarNavItem(
+                              key: ValueKey<String>(
+                                'workspace-sidebar-tab-${item.tab.name}',
+                              ),
+                              tab: item.tab,
+                              icon: activeTab == item.tab
+                                  ? item.activeIcon
+                                  : item.icon,
+                              active: activeTab == item.tab,
+                              tokens: tokens,
+                              onTap: () => onTabSelected(item.tab),
+                            ),
                           ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          // Bottom settings button only
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-            child: VelaFocusableButton(
-              label: '设置与控制中心',
-              onActivate: onOpenSettings,
-              child: ExcludeSemantics(
-                child: VelaInteractiveIconButton(
-                  key: const ValueKey<String>('workspace-sidebar-settings'),
-                  icon: Icons.settings_outlined,
-                  iconSize: 20,
-                  color: Colors.white70,
-                  rotateOnHoverDegrees: -45,
-                  enabled: onOpenSettings != null,
-                  onTap: onOpenSettings ?? () {},
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
-          ),
-        ],
+            // Bottom settings button only
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
+              child: VelaFocusableButton(
+                label: '设置与控制中心',
+                onActivate: onOpenSettings,
+                child: ExcludeSemantics(
+                  child: VelaInteractiveIconButton(
+                    key: const ValueKey<String>('workspace-sidebar-settings'),
+                    icon: Icons.settings_outlined,
+                    iconSize: 20,
+                    color: tokens.iconSecondaryColor,
+                    rotateOnHoverDegrees: -45,
+                    enabled: onOpenSettings != null,
+                    onTap: onOpenSettings ?? () {},
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -198,7 +199,7 @@ class WorkspaceWindowChromeStrip extends StatelessWidget {
     this.showWindowControls = true,
   });
 
-  static const double barHeight = 36.0;
+  static const double barHeight = 42.0;
 
   final VoidCallback? onBeginWindowDrag;
   final VoidCallback? onMinimizeWindow;
@@ -214,6 +215,7 @@ class WorkspaceWindowChromeStrip extends StatelessWidget {
       key: const ValueKey<String>('workspace-window-chrome-strip'),
       height: barHeight,
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Expanded(
             child: GestureDetector(
@@ -226,13 +228,13 @@ class WorkspaceWindowChromeStrip extends StatelessWidget {
           ),
           if (showWindowControls) ...<Widget>[
             if (!isFullscreen) ...<Widget>[
-              _SidebarWindowButton(
+              WorkspaceWindowButton(
                 key: const ValueKey<String>('workspace-window-minimize'),
                 tooltip: '最小化',
                 icon: Icons.remove,
                 onTap: onMinimizeWindow,
               ),
-              _SidebarWindowButton(
+              WorkspaceWindowButton(
                 key: const ValueKey<String>('workspace-window-maximize'),
                 tooltip: isMaximized ? '还原' : '最大化',
                 icon: isMaximized ? Icons.filter_none : Icons.crop_square,
@@ -240,11 +242,11 @@ class WorkspaceWindowChromeStrip extends StatelessWidget {
                 onTap: onToggleMaximize,
               ),
             ],
-            _SidebarWindowButton(
+            WorkspaceWindowButton(
               key: const ValueKey<String>('workspace-window-close'),
               tooltip: '关闭',
               icon: Icons.close,
-              hoverColor: const Color(0xFFC42B1C),
+              hoverColor: VelaAppearanceScope.of(context).dangerColor,
               onTap: onCloseWindow,
             ),
           ],
@@ -283,12 +285,10 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
     final tokens = widget.tokens;
     final bgColor = active
         ? Colors.transparent
-        : (_hovered
-              ? Colors.white.withValues(alpha: 0.06)
-              : Colors.transparent);
+        : (_hovered ? tokens.controlHoverFillColor : Colors.transparent);
     final fgColor = active
-        ? tokens.accentColor
-        : (_hovered ? Colors.white : Colors.white.withValues(alpha: 0.62));
+        ? tokens.statusFg(tokens.accentColor)
+        : (_hovered ? tokens.iconPrimaryColor : tokens.iconSecondaryColor);
 
     return Semantics(
       label: widget.tab.label,
@@ -302,10 +302,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: workspaceMotionDisabled(context)
-                ? Duration.zero
-                : tokens.effectiveDuration(const Duration(milliseconds: 140)),
-            curve: Curves.easeOutCubic,
+            duration: VelaMotionPolicy.of(context).hoverDuration,
             width: 52,
             padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
@@ -322,7 +319,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                   maxLines: 1,
                   overflow: TextOverflow.clip,
                   style: TextStyle(
-                    color: active ? Colors.white : fgColor,
+                    color: active ? tokens.textPrimaryColor : fgColor,
                     fontSize: 10.5,
                     fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                     height: 1.1,
@@ -363,7 +360,7 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
   @override
   Widget build(BuildContext context) {
     final bgColor = _hovered
-        ? Colors.white.withValues(alpha: 0.06)
+        ? widget.tokens.controlHoverFillColor
         : Colors.transparent;
     return Semantics(
       label: widget.label,
@@ -378,9 +375,7 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: widget.tokens.effectiveDuration(
-              const Duration(milliseconds: 140),
-            ),
+            duration: VelaMotionPolicy.of(context).hoverDuration,
             width: 44,
             height: 38,
             decoration: BoxDecoration(
@@ -392,8 +387,8 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
               widget.icon,
               size: 18,
               color: _hovered
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.72),
+                  ? widget.tokens.iconPrimaryColor
+                  : widget.tokens.iconSecondaryColor,
             ),
           ),
         ),
@@ -402,55 +397,70 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
   }
 }
 
-class _SidebarWindowButton extends StatefulWidget {
-  const _SidebarWindowButton({
+class WorkspaceWindowButton extends StatefulWidget {
+  const WorkspaceWindowButton({
     super.key,
     required this.tooltip,
     required this.icon,
-    this.iconSize = 15,
-    this.hoverColor,
     required this.onTap,
+    this.iconSize = 16,
+    this.hoverColor,
   });
 
   final String tooltip;
   final IconData icon;
+  final VoidCallback? onTap;
   final double iconSize;
   final Color? hoverColor;
-  final VoidCallback? onTap;
 
   @override
-  State<_SidebarWindowButton> createState() => _SidebarWindowButtonState();
+  State<WorkspaceWindowButton> createState() => _WorkspaceWindowButtonState();
 }
 
-class _SidebarWindowButtonState extends State<_SidebarWindowButton> {
+class _WorkspaceWindowButtonState extends State<WorkspaceWindowButton> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    final hoverBg = widget.hoverColor ?? Colors.white.withValues(alpha: 0.10);
-    return Tooltip(
+    final tokens = VelaAppearanceScope.of(context);
+    final button = VelaTooltip(
       message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 600),
+      preferBelow: true,
+      waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
-            width: 44,
-            height: WorkspaceWindowChromeStrip.barHeight,
-            color: _hovered ? hoverBg : Colors.transparent,
-            alignment: Alignment.center,
-            child: Icon(
-              widget.icon,
-              size: widget.iconSize,
-              color: _hovered ? Colors.white : Colors.white70,
+          child: VelaTactilePress(
+            enabled: widget.onTap != null,
+            enableHoverLift: false,
+            child: Container(
+              width: 44,
+              height: 32,
+              color: _hovered
+                  ? widget.hoverColor ?? tokens.controlHoverFillColor
+                  : Colors.transparent,
+              alignment: Alignment.center,
+              child: Icon(
+                widget.icon,
+                size: widget.iconSize,
+                color: _hovered && widget.hoverColor != null
+                    ? tokens.playbackForeground
+                    : tokens.textPrimaryColor,
+              ),
             ),
           ),
         ),
       ),
+    );
+    return VelaFocusableButton(
+      label: widget.tooltip,
+      onActivate: widget.onTap,
+      child: ExcludeSemantics(child: button),
     );
   }
 }

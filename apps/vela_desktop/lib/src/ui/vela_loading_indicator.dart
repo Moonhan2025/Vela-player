@@ -1,11 +1,17 @@
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
+import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
 
 /// One asymmetric four-point glint for both the sail and its orbit.
-void paintVelaGlint(Canvas canvas, Offset center, double radius) {
+void paintVelaGlint(
+  Canvas canvas,
+  Offset center,
+  double radius, {
+  Color color = VelaVisualTokensFlutterX.glint,
+}) {
   if (radius <= 0) return;
   canvas.save();
   canvas.translate(center.dx, center.dy);
@@ -16,7 +22,7 @@ void paintVelaGlint(Canvas canvas, Offset center, double radius) {
     ..quadraticBezierTo(.09, .11, 0, 1)
     ..quadraticBezierTo(-.09, .11, -.82, 0)
     ..quadraticBezierTo(-.09, -.11, 0, -1);
-  canvas.drawPath(path, Paint()..color = const Color(0xfff6faff));
+  canvas.drawPath(path, Paint()..color = color);
   canvas.restore();
 }
 
@@ -61,14 +67,15 @@ class _VelaLoadingIndicatorState extends State<VelaLoadingIndicator>
     child: RepaintBoundary(
       child: CustomPaint(
         size: Size.square(widget.size),
-        painter: _OrbitPainter(_orbit),
+        painter: _OrbitPainter(_orbit, VelaAppearanceScope.of(context)),
       ),
     ),
   );
 }
 
 class _OrbitPainter extends CustomPainter {
-  _OrbitPainter(this.orbit) : super(repaint: orbit);
+  final VelaVisualTokens tokens;
+  _OrbitPainter(this.orbit, this.tokens) : super(repaint: orbit);
   final Animation<double> orbit;
 
   @override
@@ -84,12 +91,12 @@ class _OrbitPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..shader = SweepGradient(
         transform: GradientRotation(angle),
-        colors: const [
-          Color(0x007cc4d4),
-          Color(0x307cc4d4),
-          Color(0xff7cc4d4),
-          Color(0xfffb7299),
-          Color(0xfff6faff),
+        colors: [
+          tokens.brandCoolColor.withAlpha(0),
+          tokens.brandCoolColor.withAlpha(48),
+          tokens.brandCoolColor,
+          tokens.accentColor,
+          tokens.textPrimaryColor,
         ],
         stops: const [0, .24, .6, .88, 1],
       ).createShader(ring);
@@ -98,10 +105,17 @@ class _OrbitPainter extends CustomPainter {
       canvas,
       center + Offset.fromDirection(angle, radius),
       unit * .165,
+      color: tokens.textPrimaryColor,
     );
-    paintVelaGlint(canvas, center, unit * (.14 + .035 * math.sin(angle)));
+    paintVelaGlint(
+      canvas,
+      center,
+      unit * (.14 + .035 * math.sin(angle)),
+      color: tokens.textPrimaryColor,
+    );
   }
 
   @override
-  bool shouldRepaint(_OrbitPainter oldDelegate) => oldDelegate.orbit != orbit;
+  bool shouldRepaint(_OrbitPainter oldDelegate) =>
+      oldDelegate.orbit != orbit || oldDelegate.tokens != tokens;
 }

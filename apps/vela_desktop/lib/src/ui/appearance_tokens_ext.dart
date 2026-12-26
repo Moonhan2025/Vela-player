@@ -11,9 +11,106 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get overlaySurfaceColor => oledPureBlack
       ? const Color(0xF0000000)
       : surfaceColor.withValues(alpha: 0.94);
-  Border get overlayBorder => Border.all(color: const Color(0x30FFFFFF));
+
+  Color get canvasColor => Color(canvasArgb);
+  Color get sidebarSurfaceColor => oledPureBlack
+      ? canvasColor
+      : isLight
+      ? Color(sidebarSurfaceArgb)
+      : const Color(0xFF151821);
+  Color get elevatedSurfaceColor => Color(elevatedSurfaceArgb);
+  Color get cardSurfaceColor => isLight ? elevatedSurfaceColor : surfaceColor;
+  Color get pillSurfaceColor => sidebarSurfaceColor;
+  Color get controlFillColor => textPrimaryColor.withValues(alpha: .06);
+  Color get controlHoverFillColor => textPrimaryColor.withValues(alpha: .11);
+  Color get controlActiveFillColor => accentColor.withValues(alpha: .16);
+  Color get subtleDividerColor => hairlineBorderColor;
+  Color get scrimColor => const Color(0x87000000);
+  Color get curtainColor =>
+      isLight ? const Color(0xFF0A0B0F) : const Color(0xFF000000);
+  Color get specularHighlightColor => Color(specularHighlightArgb);
+  Color get cardInnerBorderColor => Color(cardInnerBorderArgb);
+  Color get shadowTintColor => Color(shadowTintArgb);
+  List<Color> get ambientColors =>
+      ambientBlobColors.map(Color.new).toList(growable: false);
+  Border get overlayBorder => Border.all(
+    color: oledPureBlack
+        ? const Color(0x66FFFFFF)
+        : isLight
+        ? hairlineBorderColor
+        : const Color(0x30FFFFFF),
+  );
+  Color get textPrimaryColor => Color(textPrimaryArgb);
+  Color get textSecondaryColor => Color(textSecondaryArgb);
+  Color get textMutedColor => Color(textMutedArgb);
+  Color get textDisabledColor => textPrimaryColor.withValues(alpha: .38);
+  Color get iconPrimaryColor => textPrimaryColor;
+  Color get iconSecondaryColor => textSecondaryColor;
+  Color get iconMutedColor => textMutedColor;
+  Color get focusRingColor => statusFg(accentColor);
+  Color get dangerColor => const Color(0xFFC42B1C);
+  Color get brandCoolColor => Color(VelaAccentPalette.skyCyan.softArgb);
+  Color get brandVioletColor =>
+      Color(VelaAccentPalette.indigoViolet.primaryArgb);
+  Color get playbackForeground => const Color(0xFFFFFFFF);
+
+  List<BoxShadow> get cardDropShadows => oledPureBlack
+      ? const []
+      : [
+          BoxShadow(
+            color: shadowTintColor,
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ];
+  List<BoxShadow> get elevatedDropShadows => oledPureBlack
+      ? const []
+      : [
+          BoxShadow(
+            color: shadowTintColor,
+            blurRadius: 22,
+            offset: const Offset(0, 6),
+          ),
+        ];
+
+  BoxDecoration glassRimDecoration(BorderRadius radius) => BoxDecoration(
+    color: sidebarSurfaceColor,
+    borderRadius: radius,
+    border: oledPureBlack
+        ? overlayBorder
+        : Border.all(color: cardInnerBorderColor),
+    boxShadow: cardDropShadows,
+  );
+
+  BoxDecoration? get navigationHighlight => oledPureBlack
+      ? null
+      : BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border(top: BorderSide(color: specularHighlightColor)),
+        );
+
+  Color statusBg(Color seed) =>
+      Color.alphaBlend(seed.withValues(alpha: .12), cardSurfaceColor);
+  Color statusFg(Color seed) {
+    final background = statusBg(seed);
+    final base = seed.withValues(alpha: 1);
+    for (var step = 0; step <= 10; step++) {
+      final color = Color.lerp(base, textPrimaryColor, step / 10)!;
+      if (wcagContrastRatio(color.toARGB32(), background.toARGB32()) >= 4.5) {
+        return color;
+      }
+    }
+    return textPrimaryColor;
+  }
+
+  Color statusBorder(Color seed) =>
+      Color.lerp(statusFg(seed), statusBg(seed), .13)!;
+  ({Color fg, Color bg, Color border}) statusColors(Color seed) =>
+      (fg: statusFg(seed), bg: statusBg(seed), border: statusBorder(seed));
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
+  static const startupMask = Color(0xff0d0d0d);
+  static const glint = Color(0xfff6faff);
   static const badgeRadius = BorderRadius.all(
     Radius.circular(VelaVisualTokens.radiusBadge),
   );
@@ -39,7 +136,11 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
 }
 
 class VelaAppearanceScope extends InheritedWidget {
-  const VelaAppearanceScope({super.key, required this.tokens, required super.child});
+  const VelaAppearanceScope({
+    super.key,
+    required this.tokens,
+    required super.child,
+  });
 
   static final _defaults = VelaVisualTokens.fromPreferences(
     AppearancePreferences.defaults,
@@ -48,10 +149,63 @@ class VelaAppearanceScope extends InheritedWidget {
   final VelaVisualTokens tokens;
 
   static VelaVisualTokens of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>()?.tokens ??
+      context
+          .dependOnInheritedWidgetOfExactType<VelaAppearanceScope>()
+          ?.tokens ??
       _defaults;
 
   @override
   bool updateShouldNotify(VelaAppearanceScope oldWidget) =>
       tokens != oldWidget.tokens;
+}
+
+bool? liveSystemIsDark(BuildContext context) {
+  final brightness = MediaQuery.maybePlatformBrightnessOf(context);
+  return brightness == null ? null : brightness == Brightness.dark;
+}
+
+VelaVisualTokens resolveLiveVelaVisualTokens(
+  BuildContext context,
+  AppearancePreferences preferences, {
+  AppRuntimePreferences? runtimePreferences,
+  bool? effectiveReduceMotion,
+}) {
+  return VelaVisualTokens.fromPreferences(
+    preferences,
+    runtimePreferences: runtimePreferences,
+    effectiveReduceMotion: effectiveReduceMotion,
+    systemIsDark: liveSystemIsDark(context),
+  );
+}
+
+class VelaDarkroomOverride extends StatelessWidget {
+  const VelaDarkroomOverride({
+    super.key,
+    required this.active,
+    required this.child,
+  });
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!active) return child;
+    final current = VelaAppearanceScope.of(context);
+    if (!current.isLight) return child;
+    final dark = VelaAppearanceScope._defaults;
+    return VelaAppearanceScope(
+      tokens: VelaVisualTokens(
+        accentArgb: current.accentArgb,
+        accentSoftArgb: current.accentSoftArgb,
+        stageMaskArgb: dark.stageMaskArgb,
+        surfaceArgb: dark.surfaceArgb,
+        insetSurfaceArgb: dark.insetSurfaceArgb,
+        hairlineBorderArgb: dark.hairlineBorderArgb,
+        oledPureBlack: false,
+        reduceMotion: current.reduceMotion,
+        qualityTier: current.qualityTier,
+      ),
+      child: child,
+    );
+  }
 }

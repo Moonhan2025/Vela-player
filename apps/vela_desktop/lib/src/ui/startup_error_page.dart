@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app/playback_orchestrator/index.dart';
-import '../config/index.dart' show StartupEnvironmentSnapshot, StartupDiagnosticsSummary;
+import '../config/index.dart'
+    show StartupEnvironmentSnapshot, StartupDiagnosticsSummary;
 
 import 'appearance_tokens_ext.dart';
 import 'vela_loading_indicator.dart';
@@ -24,7 +25,7 @@ class StartupProbeWaitingPage extends StatefulWidget {
 
   final Duration revealDelay;
 
-  static const Color background = Color(0xFF0D0D0D);
+  static const Color background = VelaVisualTokensFlutterX.startupMask;
 
   @override
   State<StartupProbeWaitingPage> createState() =>
@@ -74,17 +75,21 @@ class _StartupProbeWaitingPageState extends State<StartupProbeWaitingPage> {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Material(
       key: const Key('startup-probe-waiting-page'),
-      color: StartupProbeWaitingPage.background,
+      color: tokens.stageMaskColor,
       child: _revealed
           ? TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: 0.0, end: 1.0),
-              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : VelaAppearanceScope.of(context).effectiveDuration(_fadeDuration),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : VelaAppearanceScope.of(context)
+                        .effectiveDuration(_fadeDuration),
               curve: Curves.easeOut,
               builder: (context, opacity, child) =>
                   Opacity(opacity: opacity, child: child),
-              child: const Center(
+              child: Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
@@ -93,7 +98,7 @@ class _StartupProbeWaitingPageState extends State<StartupProbeWaitingPage> {
                     Text(
                       '正在准备播放环境…',
                       style: TextStyle(
-                        color: Colors.white70,
+                        color: tokens.textSecondaryColor,
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
                       ),
@@ -124,7 +129,7 @@ class StartupErrorPage extends StatefulWidget {
   final StartupEnvironmentSnapshot snapshot;
   final Future<void> Function() onRetry;
 
-  static const Color background = Color(0xFF0D0D0D);
+  static const Color background = VelaVisualTokensFlutterX.startupMask;
 
   @override
   State<StartupErrorPage> createState() => _StartupErrorPageState();
@@ -173,11 +178,12 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     final snapshot = widget.snapshot;
     final copy = snapshot.copy;
     return Material(
       key: const Key('startup-error-page'),
-      color: StartupErrorPage.background,
+      color: tokens.stageMaskColor,
       child: Column(
         children: <Widget>[
           _StartupDragBar(controller: widget.controller),
@@ -194,8 +200,8 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                       const SizedBox(height: 10),
                       Text(
                         snapshot.detail.isEmpty ? copy.detail : snapshot.detail,
-                        style: const TextStyle(
-                          color: Colors.white70,
+                        style: TextStyle(
+                          color: tokens.textSecondaryColor,
                           fontSize: 13,
                           height: 1.5,
                         ),
@@ -210,20 +216,20 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                const Padding(
+                                Padding(
                                   padding: EdgeInsets.only(top: 4),
                                   child: Icon(
                                     Icons.chevron_right_rounded,
                                     size: 14,
-                                    color: Color(0xFF00AEEC),
+                                    color: tokens.statusFg(tokens.accentColor),
                                   ),
                                 ),
                                 const SizedBox(width: 4),
                                 Expanded(
                                   child: Text(
                                     hint,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
+                                    style: TextStyle(
+                                      color: tokens.textSecondaryColor,
                                       fontSize: 12.5,
                                       height: 1.45,
                                     ),
@@ -241,8 +247,8 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                         const SizedBox(height: 12),
                         Text(
                           _copyState,
-                          style: const TextStyle(
-                            color: Color(0xFF00AEEC),
+                          style: TextStyle(
+                            color: tokens.statusFg(tokens.accentColor),
                             fontSize: 12,
                           ),
                         ),
@@ -254,8 +260,8 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                         children: <Widget>[
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF00AEEC),
-                              foregroundColor: Colors.white,
+                              backgroundColor: tokens.accentColor,
+                              foregroundColor: tokens.onAccentColor,
                             ),
                             onPressed: _copySummary,
                             icon: const Icon(Icons.copy_rounded, size: 16),
@@ -263,17 +269,19 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                           ),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white70,
-                              side: const BorderSide(color: Colors.white24),
+                              foregroundColor: tokens.textSecondaryColor,
+                              side: BorderSide(
+                                color: tokens.hairlineBorderColor,
+                              ),
                             ),
                             onPressed: _retrying ? null : _retry,
                             icon: _retrying
-                                ? const SizedBox(
+                                ? SizedBox(
                                     width: 14,
                                     height: 14,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: Colors.white70,
+                                      color: tokens.textSecondaryColor,
                                     ),
                                   )
                                 : const Icon(Icons.refresh_rounded, size: 16),
@@ -281,11 +289,16 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                           ),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white54,
-                              side: const BorderSide(color: Colors.white12),
+                              foregroundColor: tokens.textMutedColor,
+                              side: BorderSide(
+                                color: tokens.hairlineBorderColor,
+                              ),
                             ),
                             onPressed: _exit,
-                            icon: const Icon(Icons.power_settings_new, size: 16),
+                            icon: const Icon(
+                              Icons.power_settings_new,
+                              size: 16,
+                            ),
                             label: const Text('退出'),
                           ),
                         ],
@@ -302,6 +315,7 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   }
 
   Widget _header(String title) {
+    final tokens = VelaAppearanceScope.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -309,13 +323,13 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            color: const Color(0x33FF5C5C),
+            color: tokens.statusBg(tokens.dangerColor),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: const Icon(
+          child: Icon(
             Icons.warning_amber_rounded,
             size: 21,
-            color: Color(0xFFFF8A80),
+            color: tokens.statusFg(tokens.dangerColor),
           ),
         ),
         const SizedBox(width: 12),
@@ -325,16 +339,16 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
             children: <Widget>[
               Text(
                 title,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 'Vela 启动预检未通过，已阻止播放内核初始化',
-                style: TextStyle(color: Colors.white38, fontSize: 11.5),
+                style: TextStyle(color: tokens.textMutedColor, fontSize: 11.5),
               ),
             ],
           ),
@@ -344,10 +358,11 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   }
 
   Widget _sectionLabel(String text) {
+    final tokens = VelaAppearanceScope.of(context);
     return Text(
       text,
-      style: const TextStyle(
-        color: Colors.white38,
+      style: TextStyle(
+        color: tokens.textMutedColor,
         fontSize: 11,
         fontWeight: FontWeight.w600,
         letterSpacing: 0.4,
@@ -356,13 +371,14 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   }
 
   Widget _facts(StartupEnvironmentSnapshot snapshot) {
+    final tokens = VelaAppearanceScope.of(context);
     final adapters = snapshot.gpuAdapters;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF14161D),
+        color: tokens.cardSurfaceColor,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0x22FFFFFF)),
+        border: Border.all(color: tokens.hairlineBorderColor),
       ),
       child: Column(
         children: <Widget>[
@@ -377,16 +393,16 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
             'Vulkan loader',
             snapshot.vulkan.loaderFound
                 ? (snapshot.vulkan.loaderApiVersion.isEmpty
-                    ? '已找到 vulkan-1.dll'
-                    : '已找到 vulkan-1.dll · API ${snapshot.vulkan.loaderApiVersion}')
+                      ? '已找到 vulkan-1.dll'
+                      : '已找到 vulkan-1.dll · API ${snapshot.vulkan.loaderApiVersion}')
                 : '未找到 vulkan-1.dll',
           ),
           _factRow('Vulkan ICD', snapshot.vulkan.icdSummary),
           _factRow(
             'Vulkan 探测',
             '${snapshot.vulkan.resultLabel} · 物理设备 '
-            '${snapshot.vulkan.physicalDeviceCount} · '
-            '${snapshot.vulkan.elapsedMs} ms',
+                '${snapshot.vulkan.physicalDeviceCount} · '
+                '${snapshot.vulkan.elapsedMs} ms',
           ),
           _factRow(
             'libmpv-2.dll',
@@ -400,6 +416,7 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   }
 
   Widget _factRow(String label, String value) {
+    final tokens = VelaAppearanceScope.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
@@ -409,7 +426,7 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
             width: 108,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
             ),
           ),
           Expanded(
@@ -417,8 +434,8 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
               value.isEmpty ? 'n/a' : value,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: 11,
                 fontFamily: 'Consolas',
                 fontFamilyFallback: <String>[
@@ -443,6 +460,7 @@ class _StartupDragBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return SizedBox(
       key: const Key('startup-drag-strip'),
       height: 40,
@@ -456,24 +474,24 @@ class _StartupDragBar extends StatelessWidget {
             Container(
               width: 8,
               height: 8,
-              decoration: const BoxDecoration(
-                color: Color(0xFFFF5C5C),
+              decoration: BoxDecoration(
+                color: tokens.dangerColor,
                 shape: BoxShape.circle,
               ),
             ),
             const SizedBox(width: 8),
-            const Text(
+            Text(
               'Vela · 启动预检',
               style: TextStyle(
-                color: Colors.white54,
+                color: tokens.textMutedColor,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
             ),
             const Spacer(),
-            const Text(
+            Text(
               '按住此处可拖动窗口',
-              style: TextStyle(color: Colors.white24, fontSize: 10.5),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
             ),
             const SizedBox(width: 14),
           ],

@@ -3,6 +3,7 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
@@ -304,9 +305,14 @@ void main() {
       await t.pump(ms(90));
       final middle = y();
       expect(middle, greaterThan(start));
+      // A 480 ms smooth spring is time-scaled into the 220 ms page budget.
+      final spring = SpringSimulation(
+        const SpringDescription(mass: 1, stiffness: 280, damping: 33.5),
+        0, 1, 0,
+      );
       expect(
         opacity(),
-        closeTo(reduced ? 1 : Curves.easeOutCubic.transform(90 / 220), .001),
+        closeTo(reduced ? 1 : spring.x(.480 * 90 / 220), .001),
       );
       await t.pump(ms(90));
       expect(y(), reduced ? equals(middle) : greaterThan(middle));

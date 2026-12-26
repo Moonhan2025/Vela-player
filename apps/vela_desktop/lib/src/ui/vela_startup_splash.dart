@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart' show VelaVisualTokens;
 
 import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
@@ -116,7 +117,9 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   void _initAndStartAnimation() {
     final controller = AnimationController(
       vsync: this,
-      duration: widget.workspaceFlight ? const Duration(milliseconds: 1150) : _totalDuration,
+      duration: widget.workspaceFlight
+          ? const Duration(milliseconds: 1150)
+          : _totalDuration,
     );
     _controller = controller;
     _scaleAnim = Tween<double>(begin: 0.78, end: 1.0).animate(
@@ -259,7 +262,8 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     if (widget.skip) {
       return const SizedBox.shrink();
     }
-    final maskColor = VelaAppearanceScope.of(context).stageMaskColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final maskColor = tokens.stageMaskColor;
     if (_skipMotion) {
       return ColoredBox(
         key: const ValueKey<String>('vela-startup-splash'),
@@ -321,6 +325,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
                                         child: CustomPaint(
                                           painter: _StarlightSheenPainter(
                                             progress: _sheenAnim.value,
+                                            tokens: tokens,
                                           ),
                                         ),
                                       ),
@@ -335,10 +340,10 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
                         opacity: _wordmarkOpacity.value,
                         child: Transform.translate(
                           offset: Offset(0, _wordmarkOffsetY.value),
-                          child: const Text(
+                          child: Text(
                             'Vela',
                             style: TextStyle(
-                              color: Color(0xFFE8ECF2),
+                              color: tokens.textPrimaryColor,
                               fontSize: 20,
                               fontWeight: FontWeight.w700,
                               letterSpacing: 2.2,
@@ -373,7 +378,8 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
 }
 
 class _StarlightSheenPainter extends CustomPainter {
-  const _StarlightSheenPainter({required this.progress});
+  const _StarlightSheenPainter({required this.progress, required this.tokens});
+  final VelaVisualTokens tokens;
 
   final double progress;
 
@@ -386,12 +392,12 @@ class _StarlightSheenPainter extends CustomPainter {
       ..shader = LinearGradient(
         begin: Alignment(center - 0.55, center - 0.55),
         end: Alignment(center + 0.55, center + 0.55),
-        colors: const <Color>[
-          Color(0x00FB7299),
-          Color(0x3DFB7299),
-          Color(0x5CE8ECF2),
-          Color(0x3D7CC4D4),
-          Color(0x007CC4D4),
+        colors: <Color>[
+          tokens.accentColor.withAlpha(0),
+          tokens.accentColor.withAlpha(61),
+          tokens.textPrimaryColor.withAlpha(92),
+          tokens.brandCoolColor.withAlpha(61),
+          tokens.brandCoolColor.withAlpha(0),
         ],
         stops: const <double>[0.0, 0.25, 0.5, 0.75, 1.0],
       ).createShader(rect);
@@ -401,6 +407,7 @@ class _StarlightSheenPainter extends CustomPainter {
       canvas,
       Offset(size.width * progress, size.height * (.77 - .53 * progress)),
       size.shortestSide * .15 * bloom,
+      color: tokens.textPrimaryColor,
     );
     paintVelaGlint(
       canvas,
@@ -409,10 +416,11 @@ class _StarlightSheenPainter extends CustomPainter {
         size.height * (.63 - .53 * progress),
       ),
       size.shortestSide * .06 * bloom * bloom,
+      color: tokens.textPrimaryColor,
     );
   }
 
   @override
   bool shouldRepaint(_StarlightSheenPainter oldDelegate) =>
-      oldDelegate.progress != progress;
+      oldDelegate.progress != progress || oldDelegate.tokens != tokens;
 }

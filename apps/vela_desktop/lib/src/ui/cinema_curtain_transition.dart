@@ -3,12 +3,27 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:vela_core/vela_core.dart' show PlaybackState, PlaybackStatus;
+import 'package:vela_core/vela_core.dart'
+    show PlaybackState, PlaybackStatus, VelaMotionTokens;
 
 import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
 import 'vela_loading_indicator.dart';
+
+/// A spring sampled on the same normalized clock as the opacity handshake.
+class _DepthCurve extends Curve {
+  final _spring = SpringSimulation(
+    toSpringDescription(VelaMotionTokens.smooth),
+    0,
+    1,
+    0,
+  );
+  @override
+  double transformInternal(double t) => _spring.x(.42 * t) / _spring.x(.42);
+}
 
 /// Phases of [CinemaCurtainTransition]'s home <-> playback Cinema Dissolve.
 enum CinemaCurtainPhase {
@@ -20,17 +35,48 @@ enum CinemaCurtainPhase {
   returningHome,
 }
 
+/// Non-stage layers (drawer, retained discovery host, and navigation) share
+/// the curtain's clock. Keep the retained trees mounted throughout playback.
+class CinemaWorkspaceLayers extends StatelessWidget {
+  const CinemaWorkspaceLayers({
+    super.key,
+    required this.opacity,
+    required this.suppressed,
+    required this.children,
+  });
+  final Animation<double> opacity;
+  final ValueListenable<bool> suppressed;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) {
+    final light = VelaAppearanceScope.of(context).isLight;
+    return ValueListenableBuilder<bool>(
+      valueListenable: suppressed,
+      builder: (_, blocked, child) => IgnorePointer(
+        ignoring: light && blocked,
+        child: ExcludeFocus(excluding: light && blocked, child: child!),
+      ),
+      child: FadeTransition(
+        opacity: light ? opacity : kAlwaysCompleteAnimation,
+        child: Stack(fit: StackFit.expand, children: children),
+      ),
+    );
+  }
+}
+
 /// Unified Cinema Dissolve transition between the home stage and playback stage.
 ///
 /// Obeys ADR-001's zero-bleed-through invariant:
-/// - `dimmingToBlack` (~160 ms, `Curves.easeOutCubic`): keeps the opaque home
+/// - `dimmingToBlack` (110 ms light, 160 ms dark): keeps the opaque home
 ///   mounted over an opaque backdrop while home scales `1.0 -> 0.97` and dims
-///   under an opaque `#000000` curtain.
-/// - `curtainHolding`: holds opaque `#000000` curtain while playback mounts
+///   under the opaque curtain (`#0A0B0F` light or pure black dark).
+/// - `curtainHolding`: holds the opaque curtain while playback mounts
 ///   behind it until the real first frame is ready (`!isOpening && mediaVisible
 ///   && (playing | paused | completed | position > 0 | duration > 0)`) or
 ///   [maxHoldTimeout] (1500 ms). If opening exceeds [loadingRevealDelay]
 ///   (450 ms), gently fades in a restrained loading indicator on the curtain.
+///   Without a visible host, a light workspace falls back to the opaque home
+///   on timeout. The same opening request cannot restart that timeout.
 /// - `liftingCurtain` (~140 ms, `Curves.easeOutCubic`): fades the curtain from
 ///   `1.0 -> 0.0` revealing playback, then detaches the curtain (`idlePlayback`).
 /// - `returningHome` (~140 ms, `Curves.easeOutCubic`): fades & scales home in
@@ -46,6 +92,7 @@ class CinemaCurtainTransition extends StatefulWidget {
     required this.playbackStateListenable,
     required this.homeBuilder,
     required this.playbackBuilder,
+    this.workspaceOpacity,
     this.onSuppressLoadingOverlayChanged,
     this.dimDuration = defaultDimDuration,
     this.liftDuration = defaultLiftDuration,
@@ -66,6 +113,7 @@ class CinemaCurtainTransition extends StatefulWidget {
   final ValueListenable<PlaybackState> playbackStateListenable;
   final WidgetBuilder homeBuilder;
   final WidgetBuilder playbackBuilder;
+  final ProxyAnimation? workspaceOpacity;
   final ValueChanged<bool>? onSuppressLoadingOverlayChanged;
 
   final Duration dimDuration;
@@ -91,15 +139,18 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
   late final _motion = AnimationController(vsync: this)..addListener(_tick);
   late final _ease = _motion.drive(CurveTween(curve: Curves.easeOutCubic));
   late final _lift = ReverseAnimation(_ease);
-  late final _dimScale = _ease.drive(Tween(begin: 1.0, end: .97));
-  late final _returnScale = _ease.drive(Tween(begin: .985, end: 1.0));
+  late final _depth = _motion.drive(CurveTween(curve: _DepthCurve()));
+  late final _dimScale = _depth.drive(Tween(begin: 1.0, end: .97));
+  late final _returnScale = _depth.drive(Tween(begin: .985, end: 1.0));
   Duration? _firstFrame;
   Timer? _reveal;
   Timer? _timeout;
   bool _timedOut = false;
   bool _revealed = false;
   bool _dimPainted = false;
+  bool _light = false;
   bool _reduce = false;
+  MediaOpeningState? _expired;
   bool? _suppressed;
   MediaOpeningState? _request;
   late Listenable _signals;
@@ -160,12 +211,23 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
     } else if (_visible) {
       _phase = CinemaCurtainPhase.idlePlayback;
     }
+    _syncWorkspace();
     _notifySuppression();
+  }
+
+  void _syncWorkspace() {
+    widget.workspaceOpacity?.parent = switch (_phase) {
+      CinemaCurtainPhase.idleHome => kAlwaysCompleteAnimation,
+      CinemaCurtainPhase.dimmingToBlack => _lift,
+      CinemaCurtainPhase.returningHome => _ease,
+      _ => kAlwaysDismissedAnimation,
+    };
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _light = VelaAppearanceScope.of(context).isLight;
     _reduce =
         VelaAppearanceScope.of(context).reduceMotion ||
         MediaQuery.disableAnimationsOf(context);
@@ -176,6 +238,10 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
   void didUpdateWidget(CinemaCurtainTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
     _playbackSlot = null;
+    if (widget.workspaceOpacity != oldWidget.workspaceOpacity) {
+      oldWidget.workspaceOpacity?.parent = null;
+      _syncWorkspace();
+    }
     if (oldWidget.mediaVisibleListenable != widget.mediaVisibleListenable ||
         oldWidget.openingMediaNotifier != widget.openingMediaNotifier ||
         oldWidget.playbackStateListenable != widget.playbackStateListenable) {
@@ -206,7 +272,7 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
     // A busy first frame can consume the entire transition before vsync starts.
     final start = _firstFrame;
     _firstFrame = null;
-    if (_motion.isCompleted ||
+    if (_motion.value >= 1 ||
         (start != null &&
             SchedulerBinding.instance.currentSystemFrameTimeStamp - start >=
                 _motion.duration!)) {
@@ -246,7 +312,11 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
       });
     }
     final duration = switch (next) {
-      CinemaCurtainPhase.dimmingToBlack => widget.dimDuration,
+      CinemaCurtainPhase.dimmingToBlack =>
+        _light &&
+                widget.dimDuration == CinemaCurtainTransition.defaultDimDuration
+            ? const Duration(milliseconds: 110)
+            : widget.dimDuration,
       CinemaCurtainPhase.liftingCurtain => widget.liftDuration,
       CinemaCurtainPhase.returningHome => widget.returnDuration,
       _ => null,
@@ -254,14 +324,24 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
     if (duration != null) {
       _motion.duration = duration;
       _motion.reset();
-      _firstFrame = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      // The first home frame mounts at opacity zero before the first step.
+      if (!_light || next != CinemaCurtainPhase.returningHome) {
+        _firstFrame = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      }
       _motion.forward();
     }
+    _syncWorkspace();
     _notifySuppression();
     setState(() {});
   }
 
   void _sync({bool completed = false}) {
+    if (_expired != null) {
+      if (!_visible && identical(_expired, widget.openingMediaNotifier.value)) {
+        return;
+      }
+      _expired = null;
+    }
     final newOpen =
         _opening && !identical(_request, widget.openingMediaNotifier.value);
     if (_waiting && newOpen) {
@@ -271,7 +351,9 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
     }
     if (!_visible && !_opening) {
       if (_phase == CinemaCurtainPhase.idleHome) return;
-      if (_phase == CinemaCurtainPhase.returningHome && !_reduce && !completed) {
+      if (_phase == CinemaCurtainPhase.returningHome &&
+          !_reduce &&
+          !completed) {
         return;
       }
       final fromPlayback =
@@ -311,14 +393,28 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
           );
         }
       case CinemaCurtainPhase.dimmingToBlack:
-        if (!_reduce && !completed && (_dimPainted || !_ready)) return;
-        if (!_ready) {
+        if (!_reduce && !completed && (_light || _dimPainted || !_ready)) {
+          return;
+        }
+        if (!_ready || (_light && !_reduce)) {
           _enter(CinemaCurtainPhase.curtainHolding);
+          if (_light && _ready) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _phase == CinemaCurtainPhase.curtainHolding) {
+                _sync();
+              }
+            });
+          }
         } else {
           _liftWhenVisible();
         }
       case CinemaCurtainPhase.curtainHolding:
-        if (_ready || _timedOut) _liftWhenVisible();
+        if (_light && _timedOut && !_visible) {
+          _expired = widget.openingMediaNotifier.value;
+          _enter(CinemaCurtainPhase.idleHome);
+        } else if (_ready || _timedOut) {
+          _liftWhenVisible();
+        }
     }
   }
 
@@ -336,6 +432,7 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
   void dispose() {
     _cancelTimers();
     _signals.removeListener(_sync);
+    widget.workspaceOpacity?.parent = null;
     _motion.dispose();
     super.dispose();
   }
@@ -348,9 +445,10 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
       key: _playbackSlotKey,
       builder: widget.playbackBuilder,
     );
-    const scrim = ColoredBox(
+    final tokens = VelaAppearanceScope.of(context);
+    final scrim = ColoredBox(
       key: ValueKey('cinema-curtain-scrim'),
-      color: Color(0xff000000),
+      color: tokens.curtainColor,
     );
     switch (_phase) {
       case CinemaCurtainPhase.idleHome:
@@ -374,7 +472,9 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
                     ? 'cinema-curtain-home-backdrop'
                     : 'cinema-curtain-return-backdrop',
               ),
-              color: VelaAppearanceScope.of(context).stageMaskColor,
+              color: tokens.isLight
+                  ? tokens.curtainColor
+                  : tokens.stageMaskColor,
             ),
             if (dim)
               content
@@ -400,8 +500,11 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
                   curve: Curves.easeOut,
                   builder: (_, opacity, child) =>
                       Opacity(opacity: opacity, child: child),
-                  child: _RestrainedCurtainLoader(
-                    displayTitle: _request?.displayTitle ?? '',
+                  child: VelaDarkroomOverride(
+                    active: true,
+                    child: _RestrainedCurtainLoader(
+                      displayTitle: _request?.displayTitle ?? '',
+                    ),
                   ),
                 ),
               ),
@@ -445,8 +548,8 @@ class _RestrainedCurtainLoader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w400,
                   letterSpacing: 0.3,

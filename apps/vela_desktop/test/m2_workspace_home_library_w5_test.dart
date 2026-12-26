@@ -339,7 +339,7 @@ void main() {
     }
   });
 
-  testWidgets('WorkspaceTopBar enforces 48px height, tabs, drag/doubleTap, outlined +导入 and minimal hide mode', (
+  testWidgets('WorkspaceTopBar enforces 42px height, tabs, drag/doubleTap, hidden import and minimal hide mode', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
@@ -380,7 +380,7 @@ void main() {
     await pumpBar();
     expect(
       tester.getSize(find.byKey(const ValueKey<String>('workspace-top-bar-surface'))).height,
-      48.0,
+      42.0,
     );
     expect(find.byKey(const ValueKey<String>('workspace-tab-underline-home')), findsOneWidget);
     // Cold-grey outlined "+ 导入" must not be a solid FilledButton.

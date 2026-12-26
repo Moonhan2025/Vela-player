@@ -1,4 +1,7 @@
 import 'package:flutter/widgets.dart';
+import 'package:vela_core/vela_core.dart';
+
+import 'appearance_tokens_ext.dart';
 
 /// Vector companion to docs/assets/icon.svg and vela-floating.svg.
 ///
@@ -28,6 +31,7 @@ class VelaBrandMark extends StatelessWidget {
       radius: resolvedRadiusFor(size, borderRadius),
       floating: floating,
       glow: showAmbientGlow,
+      tokens: VelaAppearanceScope.of(context),
     ),
   );
 }
@@ -37,11 +41,20 @@ class _VelaBrandMarkPainter extends CustomPainter {
     required this.radius,
     required this.floating,
     required this.glow,
+    required this.tokens,
   });
 
   final double radius;
   final bool floating;
   final bool glow;
+  final VelaVisualTokens tokens;
+  Color get _cool => tokens.brandCoolColor;
+  Color get _violet => tokens.brandVioletColor;
+  Color get _warm => tokens.accentColor;
+  Color get _ink => tokens.textPrimaryColor;
+  Color get _shade => tokens.textMutedColor;
+  Color _mix(Color start, Color end, double amount) =>
+      Color.lerp(start, end, amount)!;
 
   // Both panels use the same leading edge on the 1000-unit SVG canvas.
   static Path _edge() => Path()
@@ -68,49 +81,49 @@ class _VelaBrandMarkPainter extends CustomPainter {
   void _paintTile(Canvas canvas, double scale) {
     const rect = Rect.fromLTWH(27, 27, 946, 946);
     final tile = RRect.fromRectAndRadius(rect, Radius.circular(radius / scale));
-    const layers = [
+    final layers = [
       LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          Color(0xff172b41),
-          Color(0xff101623),
-          Color(0xff131423),
-          Color(0xff38203d),
+          _mix(tokens.surfaceColor, _cool, .14),
+          tokens.insetSurfaceColor,
+          tokens.surfaceColor,
+          _mix(tokens.surfaceColor, _warm, .17),
         ],
         stops: [0, .32, .67, 1],
       ),
       RadialGradient(
         center: Alignment.bottomLeft,
         radius: .54,
-        colors: [Color(0x9418dffa), Color(0x000f88b9)],
+        colors: [_cool.withAlpha(148), _cool.withAlpha(0)],
       ),
       RadialGradient(
         center: Alignment(.88, 1.18),
         radius: .52,
-        colors: [Color(0xffff747d), Color(0x75ed448f), Color(0x00ad4989)],
+        colors: [_warm, _warm.withAlpha(117), _warm.withAlpha(0)],
         stops: [0, .33, 1],
       ),
       RadialGradient(
         center: Alignment(.84, -1.38),
         radius: .56,
-        colors: [Color(0x94ad77ff), Color(0x004d2986)],
+        colors: [_violet.withAlpha(148), _violet.withAlpha(0)],
       ),
     ];
     for (final layer in layers) {
       canvas.drawRRect(tile, _fill(layer, rect));
     }
-    const rim = LinearGradient(
+    final rim = LinearGradient(
       begin: Alignment(-.92, -.5),
       end: Alignment(1, .48),
       colors: [
-        Color(0xff427caa),
-        Color(0xff62efff),
-        Color(0xff497ebc),
-        Color(0xff777de2),
-        Color(0xffb488e5),
-        Color(0xffff8dc5),
-        Color(0xffffdab3),
+        _mix(_cool, _shade, .42),
+        _cool,
+        _mix(_cool, _violet, .54),
+        _violet,
+        _mix(_violet, _warm, .5),
+        _warm,
+        tokens.accentSoftColor,
       ],
       stops: [0, .13, .32, .57, .81, .94, 1],
     );
@@ -139,27 +152,27 @@ class _VelaBrandMarkPainter extends CustomPainter {
       canvas.drawPath(
         _sail,
         Paint()
-          ..color = const Color(0x407cc4ff)
+          ..color = _cool.withAlpha(64)
           ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 85),
       );
     }
-    const back = LinearGradient(
+    final back = LinearGradient(
       begin: Alignment(-.32, -.96),
       end: Alignment(.24, 1),
       colors: [
-        Color(0xf0ffffff),
-        Color(0xf0a9b8d1),
-        Color(0xf0d6dfef),
-        Color(0xf097a4be),
-        Color(0xf0cbd9eb),
-        Color(0xf0ffffff),
+        _ink,
+        _mix(_ink, _shade, .8),
+        tokens.textSecondaryColor,
+        _shade,
+        _mix(_ink, _shade, .42),
+        _ink,
       ],
       stops: [0, .18, .43, .65, .9, 1],
     );
-    const fold = RadialGradient(
+    final fold = RadialGradient(
       center: Alignment(-.32, -.16),
       radius: .31,
-      colors: [Color(0xb556607e), Color(0x008593ac)],
+      colors: [_shade.withAlpha(181), _shade.withAlpha(0)],
     );
     canvas.drawPath(_sail, _fill(back, bounds));
     canvas.drawPath(_sail, _fill(fold, bounds));
@@ -179,26 +192,26 @@ class _VelaBrandMarkPainter extends CustomPainter {
       );
     }
 
-    stream(85, 909, 389, const Color(0xff71ddff));
-    stream(107, 831, 600, const Color(0xffff679f));
+    stream(85, 909, 389, _cool);
+    stream(107, 831, 600, _warm);
 
-    const frost = LinearGradient(
+    final frost = LinearGradient(
       begin: Alignment(-.44, -1),
       end: Alignment(.34, .76),
       colors: [
-        Color(0xbdffffff),
-        Color(0xbde9edfc),
-        Color(0xbddae3f4),
-        Color(0xbdc2c1d2),
-        Color(0xbdddd0de),
-        Color(0xbdc6cede),
+        _ink.withAlpha(189),
+        _mix(_ink, _cool, .1).withAlpha(189),
+        tokens.textSecondaryColor.withAlpha(189),
+        _mix(_ink, _shade, .44).withAlpha(189),
+        _mix(_ink, _warm, .16).withAlpha(189),
+        tokens.textSecondaryColor.withAlpha(189),
       ],
       stops: [0, .23, .46, .72, .87, 1],
     );
-    const sheen = RadialGradient(
+    final sheen = RadialGradient(
       center: Alignment(-.62, .08),
       radius: .55,
-      colors: [Color(0xb3ffffff), Color(0x1fffffff), Color(0x00ffffff)],
+      colors: [_ink.withAlpha(179), _ink.withAlpha(31), _ink.withAlpha(0)],
       stops: [0, .6, 1],
     );
     canvas.drawPath(_face, _fill(frost, bounds));
@@ -208,14 +221,15 @@ class _VelaBrandMarkPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = (.48 / scale).clamp(2.0, 12.0)
-        ..color = const Color(0xd4ffffff),
+        ..color = _ink.withAlpha(212),
     );
-    stream(205, 757, 489, const Color(0xecffffff));
+    stream(205, 757, 489, _ink.withAlpha(236));
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(_VelaBrandMarkPainter oldDelegate) =>
+      oldDelegate.tokens != tokens ||
       oldDelegate.radius != radius ||
       oldDelegate.glow != glow ||
       oldDelegate.floating != floating;

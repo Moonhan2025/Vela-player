@@ -28,7 +28,9 @@ import '../app/playback_orchestrator/index.dart' hide VelaToastMessage;
 import '../app/stream_play/management_index.dart' hide StreamPlayChapter;
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'chromatic_mist_background.dart';
 import 'cinema_curtain_transition.dart';
+import 'motion/vela_matched_poster_flight.dart';
 import 'command_palette_overlay.dart';
 import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
@@ -289,6 +291,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       widget.controller.runtimePreferencesListenable.value
           .effectiveSkipStartupSplash;
   bool _startupSetupCompleted = false;
+  final _workspaceOpacity = ProxyAnimation(kAlwaysCompleteAnimation);
+  final _ambient = ChromaticAmbientController();
+  final _posterFlight = VelaPosterFlightController();
   bool _yieldedToOpening = false;
   late final Future<void> _startupSetup;
   late final _thumbnailLibmpvPath =
@@ -306,7 +311,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     super.initState();
     unawaited(_shortcuts.load());
     unawaited(_appearance.load());
+    _mediaVisibleNotifier.addListener(() {
+      if (_mediaVisibleNotifier.value) _posterFlight.cancelActiveFlight();
+    });
     _workspaceCoordinator.attach();
+    _workspaceCoordinator.addListener(_syncAmbient);
+    _homeCovers.ambientTintArgb.addListener(_syncAmbient);
+    _syncAmbient();
     _initImeGuard();
     _initCursorController();
     _initThumbnailService();
@@ -592,6 +603,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     _frameClock.dispose();
     _curtainSuppressesLoading.dispose();
     _mediaVisibleNotifier.dispose();
+    _posterFlight.dispose();
+    _ambient.dispose();
     _streamWorkspaceRefresh.dispose();
     _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
@@ -1042,6 +1055,32 @@ class _VelaShellPageState extends State<VelaShellPage>
     });
   }
 
+  void _syncAmbient() {
+    _ambient.setActiveTab(_workspaceCoordinator.activeTab.index);
+    _ambient.setLegacyAmbientTint(_homeCovers.ambientTintArgb.value);
+  }
+
+  Widget _liveAppearance(Widget child) => ListenableBuilder(
+    listenable: Listenable.merge([
+      _appearance.preferencesListenable,
+      widget.controller.runtimePreferencesListenable,
+    ]),
+    builder: (context, content) {
+      final prefs = _appearance.preferences;
+      final outer = context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+      if (outer != null && !prefs.oledPureBlack && !prefs.followSystemBrightness) {
+        return VelaAppearanceScope(tokens: outer.tokens, child: content!);
+      }
+      final tokens = resolveLiveVelaVisualTokens(
+        context,
+        prefs,
+        runtimePreferences: widget.controller.runtimePreferencesListenable.value,
+      );
+      return VelaAppearanceScope(tokens: tokens, child: content!);
+    },
+    child: child,
+  );
+
   Future<void> _openDanmakuSearchDialog() async {
     if (!mounted || _searchDialogOpen || !widget.controller.mediaVisible) return;
     _clearAltModifierAndSelection();
@@ -1058,19 +1097,26 @@ class _VelaShellPageState extends State<VelaShellPage>
         // No dimming scrim at all: modal barriers were the only in-app layer
         // capable of darkening the whole window if their transition froze.
         barrierColor: Colors.transparent,
-        builder: (ctx) => DanmakuSearchDialog(
-          controller: widget.controller,
-          initialKeyword: widget.controller.suggestedSearchKeyword,
-          guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
-          triggeredAutomatically: widget.controller.lastSearchPromptAuto,
-          onFetchByDirectUrl: (rawUrl) => widget
-              .controller
-              .danmakuSessionCoordinator
-              .loadCommentsByDirectUrl(rawUrl),
-          sourceStatusSnapshots: danmakuStatusSnapshotsFromSources(
-            widget.controller.danmakuSources,
+        builder: (ctx) => _liveAppearance(ValueListenableBuilder<bool>(
+          valueListenable: _mediaVisibleNotifier,
+          builder: (context, active, dialog) => VelaDarkroomOverride(
+            active: active,
+            child: dialog!,
           ),
-        ),
+          child: DanmakuSearchDialog(
+            controller: widget.controller,
+            initialKeyword: widget.controller.suggestedSearchKeyword,
+            guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
+            triggeredAutomatically: widget.controller.lastSearchPromptAuto,
+            onFetchByDirectUrl: (rawUrl) => widget
+                .controller
+                .danmakuSessionCoordinator
+                .loadCommentsByDirectUrl(rawUrl),
+            sourceStatusSnapshots: danmakuStatusSnapshotsFromSources(
+              widget.controller.danmakuSources,
+            ),
+          ),
+        )),
       );
     } finally {
       _searchDialogOpen = false;
@@ -1474,7 +1520,16 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ChromaticAmbientScope(
+    controller: _ambient,
+    child: VelaPosterFlightScope(
+      controller: _posterFlight,
+      child: _themedShell(context),
+    ),
+  );
+
+  Widget _themedShell(BuildContext context) {
+    if (widget.appearanceStore != null) return _liveAppearance(_buildShell());
     if (context.getInheritedWidgetOfExactType<VelaAppearanceScope>() != null) {
       return _buildShell();
     }
@@ -1487,6 +1542,7 @@ class _VelaShellPageState extends State<VelaShellPage>
             child: child,
             builder: (context, runtime, shell) => VelaAppearanceScope(
               tokens: VelaVisualTokens.fromPreferences(
+                systemIsDark: liveSystemIsDark(context),
                 appearance,
                 runtimePreferences: runtime,
               ),
@@ -1560,6 +1616,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                       },
                     ),
                   ),
+                CinemaWorkspaceLayers(
+                  opacity: _workspaceOpacity,
+                  suppressed: _curtainSuppressesLoading,
+                  children: [
                 if (!ctrl.mediaVisible)
                   Positioned.fill(
                     key: const ValueKey<String>('shell-series-drawer-host'),
@@ -1646,7 +1706,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                       final prefs = _appearance.preferences;
                       final isSidebar =
                           prefs.navLayout == WorkspaceNavLayout.sidebar;
-                      final tokens = VelaVisualTokens.fromPreferences(prefs);
+                      final tokens = resolveLiveVelaVisualTokens(context, prefs);
                       final streamWidget = StreamWorkspace(
                         key: const ValueKey<String>(
                           'stream-workspace-discovery',
@@ -1697,26 +1757,14 @@ class _VelaShellPageState extends State<VelaShellPage>
                         offstage: !discoveryActive,
                         child: TickerMode(
                           enabled: discoveryActive,
-                          child: isSidebar
-                              ? Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: WorkspaceSidebar.barWidth,
-                                  ),
-                                  child: ColoredBox(
-                                    color: tokens.oledPureBlack
-                                        ? Colors.black
-                                        : const Color(0xFF0F1117),
-                                    child: streamWidget,
-                                  ),
-                                )
-                              : Padding(
-                                  padding: EdgeInsets.only(
-                                    top: prefs.minimalHideTopBar
-                                        ? 0
-                                        : WorkspaceTopBar.barHeight,
-                                  ),
-                                  child: streamWidget,
-                                ),
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              left: isSidebar ? WorkspaceSidebar.barWidth : 0,
+                              top: isSidebar || prefs.minimalHideTopBar
+                                  ? 0 : WorkspaceTopBar.barHeight,
+                            ),
+                            child: ColoredBox(color: tokens.canvasColor, child: streamWidget),
+                          ),
                         ),
                       );
                     },
@@ -1747,97 +1795,42 @@ class _VelaShellPageState extends State<VelaShellPage>
                             (ctrl.library != null ||
                                 ctrl.workspaceLibrary.currentRepository !=
                                     null);
-                        if (appearance.navLayout ==
-                            WorkspaceNavLayout.sidebar) {
-                          return Stack(
-                            fit: StackFit.expand,
-                            children: <Widget>[
-                              Positioned(
-                                top: 0,
-                                left: 0,
-                                bottom: 0,
-                                width: WorkspaceSidebar.barWidth,
-                                child: ListenableBuilder(
-                                  listenable: _workspaceCoordinator,
-                                  builder: (context, _) => WorkspaceSidebar(
-                                    activeTab: _workspaceCoordinator.activeTab,
-                                    brandTarget: _topBrandKey,
-                                    hideBrand: hideBrand,
-                                    onTabSelected: handleTabSelected,
-                                    onSearchTap: _openCommandPalette,
-                                    onOpenSettings: () => _openControlCenter(
-                                      ControlCenterSection.playback,
-                                    ),
-                                    onBeginWindowDrag: () =>
-                                        unawaited(ctrl.beginWindowDrag()),
-                                    onToggleMaximize: () =>
-                                        unawaited(ctrl.toggleMaximizeWindow()),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                top: 0,
-                                left: WorkspaceSidebar.barWidth,
-                                right: 0,
-                                child: WorkspaceWindowChromeStrip(
-                                  onBeginWindowDrag: () =>
-                                      unawaited(ctrl.beginWindowDrag()),
-                                  onMinimizeWindow: () =>
-                                      unawaited(ctrl.minimizeWindow()),
-                                  onToggleMaximize: () =>
-                                      unawaited(ctrl.toggleMaximizeWindow()),
-                                  onCloseWindow: () =>
-                                      unawaited(ctrl.closeWindow()),
-                                  isMaximized: ctrl.windowState.isMaximized,
-                                  isFullscreen: ctrl.windowState.isFullscreen,
-                                ),
-                              ),
-                            ],
-                          );
-                        }
-                        return Stack(
-                          fit: StackFit.expand,
-                          children: <Widget>[
-                            Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              child: ListenableBuilder(
-                                listenable: _workspaceCoordinator,
-                                builder: (context, _) => WorkspaceTopBar(
-                                  activeTab: _workspaceCoordinator.activeTab,
-                                  brandTarget: _topBrandKey,
-                                  hideBrand: hideBrand,
-                                  onTabSelected: handleTabSelected,
-                                  onSearchTap: _openCommandPalette,
-                                  onImportTap: () => unawaited(
-                                    _workspaceCoordinator.openImportDialog(
-                                      context,
-                                    ),
-                                  ),
-                                  onOpenSettings: () => _openControlCenter(
-                                    ControlCenterSection.playback,
-                                  ),
-                                  onBeginWindowDrag: () =>
-                                      unawaited(ctrl.beginWindowDrag()),
-                                  onMinimizeWindow: () =>
-                                      unawaited(ctrl.minimizeWindow()),
-                                  onToggleMaximize: () =>
-                                      unawaited(ctrl.toggleMaximizeWindow()),
-                                  onCloseWindow: () =>
-                                      unawaited(ctrl.closeWindow()),
-                                  isMaximized: ctrl.windowState.isMaximized,
-                                  isFullscreen: ctrl.windowState.isFullscreen,
-                                  minimalHideTopBar:
-                                      appearance.minimalHideTopBar,
-                                ),
+                        return ListenableBuilder(
+                          listenable: _workspaceCoordinator,
+                          builder: (context, _) => WorkspaceNavigationChrome(
+                            layout: appearance.navLayout,
+                            activeTab: _workspaceCoordinator.activeTab,
+                            brandTarget: _topBrandKey,
+                            hideBrand: hideBrand,
+                            onTabSelected: handleTabSelected,
+                            onSearchTap: _openCommandPalette,
+                            onImportTap: () => unawaited(
+                              _workspaceCoordinator.openImportDialog(
+                                context,
                               ),
                             ),
-                          ],
+                            onOpenSettings: () => _openControlCenter(
+                              ControlCenterSection.playback,
+                            ),
+                            onBeginWindowDrag: () =>
+                                unawaited(ctrl.beginWindowDrag()),
+                            onMinimizeWindow: () =>
+                                unawaited(ctrl.minimizeWindow()),
+                            onToggleMaximize: () =>
+                                unawaited(ctrl.toggleMaximizeWindow()),
+                            onCloseWindow: () =>
+                                unawaited(ctrl.closeWindow()),
+                            isMaximized: ctrl.windowState.isMaximized,
+                            isFullscreen: ctrl.windowState.isFullscreen,
+                            minimalHideTopBar:
+                                appearance.minimalHideTopBar,
+                          ),
                         );
                       },
                     ),
                   ),
+                  ],
+                ),
                 if (_controlCenterOpen)
                   Positioned.fill(
                     child: NotificationListener<PreviewUpdateRequest>(
@@ -1971,7 +1964,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                 ValueListenableBuilder<VelaToastMessage?>(
                   key: const ValueKey('shell-toast'),
                   valueListenable: ctrl.toastListenable,
-                  builder: (context, toast, _) => VelaLeftSlideToast(toast: toast, positionInShell: true),
+                  builder: (context, toast, _) => VelaDarkroomOverride(
+                    active: ctrl.mediaVisible,
+                    child: VelaLeftSlideToast(toast: toast, positionInShell: true),
+                  ),
                 ),
                 if (_splashDone)
                   Positioned.fill(
@@ -2030,16 +2026,20 @@ class _VelaShellPageState extends State<VelaShellPage>
       builder: (context, constraints) {
         _scheduleStageSync();
         return CinemaCurtainTransition(
+          workspaceOpacity: _workspaceOpacity,
           mediaVisible: ctrl.mediaVisible,
           mediaVisibleListenable: _mediaVisibleNotifier,
           openingMediaNotifier: ctrl.openingMediaNotifier,
           playbackStateListenable: ctrl.playbackPositionListenable,
           onSuppressLoadingOverlayChanged: (suppressed) {
-            if (mounted) _curtainSuppressesLoading.value = suppressed;
+            if (!mounted) return;
+            if (!suppressed) _yieldedToOpening = false;
+            _curtainSuppressesLoading.value = suppressed;
           },
           homeBuilder: (context) {
             if (_yieldedToOpening && ctrl.openingMediaNotifier.value.isOpening) {
-              return const ColoredBox(color: Color(0xFF0D0D0D));
+              final tokens = VelaAppearanceScope.of(context);
+              return ColoredBox(color: tokens.isLight ? tokens.curtainColor : tokens.stageMaskColor);
             }
             return HomeLandingSlot(
               controller: ctrl,

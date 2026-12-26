@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart'
 import '../update/index.dart' show VelaReleaseInfo, ReleaseUpdateChecker;
 import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
 import 'update_notice.dart';
 import 'vela_micro_widgets.dart';
 
@@ -53,18 +54,22 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     super.initState();
     final checker = widget.updateChecker;
     if (checker != null) {
-      unawaited(checker.checkForUpdate().then((release) {
-        if (mounted) setState(() => _release = release);
-      }));
+      unawaited(
+        checker.checkForUpdate().then((release) {
+          if (mounted) setState(() => _release = release);
+        }),
+      );
     }
   }
 
   void _showUpdateNotice(VelaReleaseInfo release) {
-    unawaited(showUpdateNoticeDialog(
-      context,
-      release,
-      onOpenInAppUpdate: widget.onOpenInAppUpdate,
-    ));
+    unawaited(
+      showUpdateNoticeDialog(
+        context,
+        release,
+        onOpenInAppUpdate: widget.onOpenInAppUpdate,
+      ),
+    );
   }
 
   String _title() {
@@ -79,7 +84,8 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   MediaDisplayInfo? _displayInfoFor(Map<String, MediaDisplayInfo> infos) {
     final controller = widget.controller;
     final item = controller.currentItem;
-    final key = controller.currentIdentity?.episodeKey ??
+    final key =
+        controller.currentIdentity?.episodeKey ??
         (item != null ? controller.displayIdentityKeyFor(item.locator) : null);
     if (key == null) return null;
     return infos[key];
@@ -90,11 +96,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   static const LinearGradient _idleScrimGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: <Color>[
-      Color(0xB3000000),
-      Color(0x59000000),
-      Color(0x00000000),
-    ],
+    colors: <Color>[Color(0xB3000000), Color(0x59000000), Color(0x00000000)],
     stops: <double>[0.0, 0.55, 1.0],
   );
 
@@ -112,11 +114,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   );
 
   static const List<Shadow> _titleShadows = <Shadow>[
-    Shadow(
-      color: Color(0xCC000000),
-      blurRadius: 4,
-      offset: Offset(0, 1),
-    ),
+    Shadow(color: Color(0xCC000000), blurRadius: 4, offset: Offset(0, 1)),
   ];
 
   @override
@@ -124,6 +122,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     final controller = widget.controller;
     final release = _release;
     final playing = controller.mediaVisible;
+    final tokens = VelaAppearanceScope.of(context);
     final fullscreen = controller.windowState.isFullscreen;
     return SizedBox(
       height: playing ? CustomTitleBar.playbackScrimHeight : _barHeight,
@@ -134,7 +133,12 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
               child: DecoratedBox(
                 key: const ValueKey<String>('custom-title-bar-scrim'),
                 decoration: BoxDecoration(
-                  gradient: playing ? _playbackScrimGradient : _idleScrimGradient,
+                  gradient: playing
+                      ? _playbackScrimGradient
+                      : tokens.isLight
+                      ? null
+                      : _idleScrimGradient,
+                  color: !playing && tokens.isLight ? tokens.canvasColor : null,
                 ),
               ),
             ),
@@ -148,162 +152,207 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
               child: SizedBox(
                 height: _barHeight,
                 child: Row(
-                children: <Widget>[
-                  if (playing)
-                    _TitleBarAction(
-                      tooltip: '返回主页',
-                      icon: Icons.arrow_back_ios_new_rounded,
-                      iconSize: 17,
-                      hoverColor: const Color(0x14FFFFFF),
-                      hoverRadius: VelaVisualTokensFlutterX.controlRadius,
-                      onTap: () => unawaited(controller.closeCurrentMedia()),
-                    ),
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onBlankTap,
-                      onPanStart: (_) => unawaited(controller.beginWindowDrag()),
-                      onDoubleTap: () => unawaited(controller.toggleMaximizeWindow()),
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: playing ? 6 : 16,
-                          right: 6,
-                        ),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          // Only this title text node subscribes to the standalone
-                          // displayInfoListenable; backfills/renames refresh it without
-                          // rebuilding the bar layout or the stage tree.
-                          child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
-                            valueListenable: controller.displayInfoListenable,
-                            builder: (context, infos, _) {
-                              if (!controller.mediaVisible) return const SizedBox.shrink();
-                              final info = _displayInfoFor(infos);
-                              // Filename fallback keeps the existing display title;
-                              // only Bangumi/manual titles replace it.
-                              final resolved = info != null &&
-                                  info.source != DisplayTitleSource.filenameFallback;
-                              final subtitle =
-                                  info != null && info.hasDistinctSubtitle
-                                      ? info.originalFileName
-                                      : null;
-                              return Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    resolved ? info.primaryTitle : _title(),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                      shadows: _titleShadows,
-                                    ),
-                                  ),
-                                  if (subtitle != null)
-                                    Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Color(0xB8FFFFFF),
-                                        fontSize: 10,
-                                        shadows: _titleShadows,
-                                      ),
-                                    ),
-                                ],
-                              );
-                            },
+                  children: <Widget>[
+                    if (playing)
+                      _TitleBarAction(
+                        tooltip: '返回主页',
+                        icon: Icons.arrow_back_ios_new_rounded,
+                        iconSize: 17,
+                        hoverColor: tokens.playbackForeground.withAlpha(20),
+                        hoverRadius: VelaVisualTokensFlutterX.controlRadius,
+                        onTap: () => unawaited(controller.closeCurrentMedia()),
+                      ),
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onBlankTap,
+                        onPanStart: (_) =>
+                            unawaited(controller.beginWindowDrag()),
+                        onDoubleTap: () =>
+                            unawaited(controller.toggleMaximizeWindow()),
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: playing ? 6 : 16,
+                            right: 6,
+                          ),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            // Only this title text node subscribes to the standalone
+                            // displayInfoListenable; backfills/renames refresh it without
+                            // rebuilding the bar layout or the stage tree.
+                            child:
+                                ValueListenableBuilder<
+                                  Map<String, MediaDisplayInfo>
+                                >(
+                                  valueListenable:
+                                      controller.displayInfoListenable,
+                                  builder: (context, infos, _) {
+                                    if (!controller.mediaVisible) {
+                                      return tokens.isLight
+                                          ? Text(
+                                              'Vela',
+                                              style: TextStyle(
+                                                color: tokens.textPrimaryColor,
+                                              ),
+                                            )
+                                          : const SizedBox.shrink();
+                                    }
+                                    final info = _displayInfoFor(infos);
+                                    // Filename fallback keeps the existing display title;
+                                    // only Bangumi/manual titles replace it.
+                                    final resolved =
+                                        info != null &&
+                                        info.source !=
+                                            DisplayTitleSource.filenameFallback;
+                                    final subtitle =
+                                        info != null && info.hasDistinctSubtitle
+                                        ? info.originalFileName
+                                        : null;
+                                    return Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          resolved
+                                              ? info.primaryTitle
+                                              : _title(),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: tokens.playbackForeground,
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w500,
+                                            shadows: _titleShadows,
+                                          ),
+                                        ),
+                                        if (subtitle != null)
+                                          Text(
+                                            subtitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: tokens.playbackForeground
+                                                  .withAlpha(184),
+                                              fontSize: 10,
+                                              shadows: _titleShadows,
+                                            ),
+                                          ),
+                                      ],
+                                    );
+                                  },
+                                ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  if (release != null)
-                    UpdateNoticeBadge(
-                      release: release,
-                      onTap: () => _showUpdateNotice(release),
-                    ),
-                  ValueListenableBuilder<ChapterSkipSuggestion?>(
-                    valueListenable: controller.skipSuggestionListenable,
-                    builder: (context, suggestion, _) {
-                      if (!controller.mediaVisible || suggestion == null) {
-                        return const SizedBox.shrink();
-                      }
-                      final accent = Theme.of(context).colorScheme.primary;
-                      return GestureDetector(
-                        onSecondaryTap: controller.dismissCurrentSkipSuggestion,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor: const Color(0xB314161D),
-                            overlayColor: accent,
-                            side: const BorderSide(color: Colors.white24),
-                            minimumSize: const Size(0, 28),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            visualDensity: VisualDensity.standard,
-                            shape: const RoundedRectangleBorder(
-                              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    if (release != null)
+                      UpdateNoticeBadge(
+                        release: release,
+                        onTap: () => _showUpdateNotice(release),
+                      ),
+                    ValueListenableBuilder<ChapterSkipSuggestion?>(
+                      valueListenable: controller.skipSuggestionListenable,
+                      builder: (context, suggestion, _) {
+                        if (!controller.mediaVisible || suggestion == null) {
+                          return const SizedBox.shrink();
+                        }
+                        return GestureDetector(
+                          onSecondaryTap:
+                              controller.dismissCurrentSkipSuggestion,
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: tokens.playbackForeground,
+                              backgroundColor: tokens.scrimColor.withAlpha(179),
+                              overlayColor: tokens.accentColor,
+                              side: BorderSide(
+                                color: tokens.playbackForeground.withAlpha(61),
+                              ),
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.standard,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius:
+                                    VelaVisualTokensFlutterX.controlRadius,
+                              ),
+                              textStyle: const TextStyle(fontSize: 12),
+                              iconSize: 16,
                             ),
-                            textStyle: const TextStyle(fontSize: 12),
-                            iconSize: 16,
+                            onPressed: () => unawaited(
+                              controller.skipCurrentChapterSegment(),
+                            ),
+                            icon: const Icon(Icons.skip_next_rounded),
+                            label: Text(suggestion.label),
                           ),
-                          onPressed: () =>
-                              unawaited(controller.skipCurrentChapterSegment()),
-                          icon: const Icon(Icons.skip_next_rounded),
-                          label: Text(suggestion.label),
+                        );
+                      },
+                    ),
+                    if (playing) ...<Widget>[
+                      _TitleBarAction(
+                        key: const ValueKey<String>('titlebar-pip-action'),
+                        tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
+                        icon: Icons.picture_in_picture_alt_rounded,
+                        active: controller.windowState.isPip,
+                        onTap: () =>
+                            unawaited(controller.togglePictureInPicture()),
+                      ),
+                      _TitleBarAction(
+                        key: const ValueKey<String>(
+                          'titlebar-screenshot-action',
                         ),
-                      );
-                    },
-                  ),
-                  if (playing) ...<Widget>[
-                    _TitleBarAction(
-                      key: const ValueKey<String>('titlebar-pip-action'),
-                      tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
-                      icon: Icons.picture_in_picture_alt_rounded,
-                      active: controller.windowState.isPip,
-                      onTap: () => unawaited(controller.togglePictureInPicture()),
-                    ),
-                    _TitleBarAction(
-                      key: const ValueKey<String>('titlebar-screenshot-action'),
-                      tooltip: '截图 (F12)',
-                      icon: Icons.photo_camera_outlined,
-                      onTap: () => unawaited(controller.captureScreenshot()),
-                    ),
+                        tooltip: '截图 (F12)',
+                        icon: Icons.photo_camera_outlined,
+                        onTap: () => unawaited(controller.captureScreenshot()),
+                      ),
+                    ],
+                    if (!fullscreen) ...<Widget>[
+                      _TitleBarAction(
+                        foreground: playing
+                            ? tokens.playbackForeground
+                            : tokens.textPrimaryColor,
+                        tooltip: '最小化',
+                        icon: Icons.remove,
+                        onTap: () => unawaited(controller.minimizeWindow()),
+                      ),
+                      _TitleBarAction(
+                        foreground: playing
+                            ? tokens.playbackForeground
+                            : tokens.textPrimaryColor,
+                        tooltip: controller.windowState.isMaximized
+                            ? '还原'
+                            : '最大化',
+                        icon: controller.windowState.isMaximized
+                            ? Icons.filter_none
+                            : Icons.crop_square,
+                        iconSize: 13,
+                        onTap: () =>
+                            unawaited(controller.toggleMaximizeWindow()),
+                      ),
+                    ] else if (!playing)
+                      _TitleBarAction(
+                        foreground: playing
+                            ? tokens.playbackForeground
+                            : tokens.textPrimaryColor,
+                        tooltip: '退出全屏 (F11)',
+                        icon: Icons.fullscreen_exit_rounded,
+                        onTap: () => unawaited(controller.toggleFullscreen()),
+                      ),
+                    if (!fullscreen || !playing)
+                      _TitleBarAction(
+                        foreground: playing
+                            ? tokens.playbackForeground
+                            : tokens.textPrimaryColor,
+                        tooltip: '关闭',
+                        icon: Icons.close,
+                        hoverColor: tokens.dangerColor,
+                        onTap: () => unawaited(controller.closeWindow()),
+                      ),
                   ],
-                  if (!fullscreen) ...<Widget>[
-                    _TitleBarAction(
-                      tooltip: '最小化',
-                      icon: Icons.remove,
-                      onTap: () => unawaited(controller.minimizeWindow()),
-                    ),
-                    _TitleBarAction(
-                      tooltip: controller.windowState.isMaximized ? '还原' : '最大化',
-                      icon: controller.windowState.isMaximized
-                          ? Icons.filter_none
-                          : Icons.crop_square,
-                      iconSize: 13,
-                      onTap: () => unawaited(controller.toggleMaximizeWindow()),
-                    ),
-                  ] else if (!playing)
-                    _TitleBarAction(
-                      tooltip: '退出全屏 (F11)',
-                      icon: Icons.fullscreen_exit_rounded,
-                      onTap: () => unawaited(controller.toggleFullscreen()),
-                    ),
-                  if (!fullscreen || !playing)
-                    _TitleBarAction(
-                      tooltip: '关闭',
-                      icon: Icons.close,
-                      hoverColor: const Color(0xFFC42B1C),
-                      onTap: () => unawaited(controller.closeWindow()),
-                    ),
-                ],
+                ),
               ),
-            ),
             ),
           ),
         ],
@@ -318,8 +367,9 @@ class _TitleBarAction extends StatefulWidget {
     required this.tooltip,
     required this.icon,
     required this.onTap,
+    this.foreground,
     this.iconSize = 16,
-    this.hoverColor = const Color(0x1AFFFFFF),
+    this.hoverColor,
     this.hoverRadius = VelaVisualTokensFlutterX.controlRadius,
     this.active = false,
   });
@@ -328,7 +378,8 @@ class _TitleBarAction extends StatefulWidget {
   final IconData icon;
   final VoidCallback onTap;
   final double iconSize;
-  final Color hoverColor;
+  final Color? foreground;
+  final Color? hoverColor;
   final BorderRadius hoverRadius;
   final bool active;
 
@@ -338,79 +389,57 @@ class _TitleBarAction extends StatefulWidget {
 
 class _TitleBarActionState extends State<_TitleBarAction> {
   bool _hovered = false;
-  bool _pressed = false;
-  Timer? _recoilTimer;
-
-  @override
-  void didUpdateWidget(covariant _TitleBarAction oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active && _hovered) {
-      _hovered = false;
-    }
-  }
-
-  @override
-  void dispose() {
-    _recoilTimer?.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final targetScale = _pressed ? 0.90 : (_hovered ? 1.10 : 1.0);
-    return VelaTooltip(
+    final tokens = VelaAppearanceScope.of(context);
+    final policy = VelaMotionPolicy.of(context);
+    final hover =
+        widget.hoverColor ??
+        (widget.foreground == tokens.textPrimaryColor && tokens.isLight
+            ? tokens.controlHoverFillColor
+            : tokens.playbackForeground.withAlpha(26));
+    final caption = widget.foreground != null;
+    final action = VelaTooltip(
       message: widget.tooltip,
       preferBelow: true,
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) {
-          setState(() {
-            _hovered = false;
-            _pressed = false;
-          });
-        },
+        onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => setState(() => _pressed = true),
-          onTapCancel: () => setState(() => _pressed = false),
-          onTap: () {
-            _recoilTimer?.cancel();
-            setState(() => _pressed = true);
-            _recoilTimer = Timer(const Duration(milliseconds: 90), () {
-              if (mounted) setState(() => _pressed = false);
-            });
-            widget.onTap();
-          },
+          onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOutCubic,
+            duration: policy.hoverDuration,
             width: 46,
-            height: 48,
+            height: caption ? 32 : 48,
             decoration: BoxDecoration(
               borderRadius: widget.hoverRadius,
-              color: _hovered ? widget.hoverColor : Colors.transparent,
+              color: _hovered ? hover : Colors.transparent,
             ),
             alignment: Alignment.center,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 1.0, end: targetScale),
-              duration: Duration(milliseconds: _pressed ? 70 : 140),
-              curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
-              builder: (context, scale, child) {
-                return Transform.scale(scale: scale, child: child);
-              },
+            child: VelaTactilePress(
+              enableHoverLift: false,
               child: Icon(
                 widget.icon,
                 size: widget.iconSize,
                 color: widget.active
-                    ? VelaAppearanceScope.of(context).accentColor
-                    : Colors.white70,
+                    ? tokens.accentColor
+                    : _hovered && hover == tokens.dangerColor
+                    ? tokens.playbackForeground
+                    : widget.foreground ?? tokens.playbackForeground,
               ),
             ),
           ),
         ),
       ),
     );
+    // Caption buttons touch the top edge. The rest of the playback strip
+    // retains its 48 px hit region and click-through gradient below it.
+    return caption
+        ? Align(alignment: Alignment.topCenter, widthFactor: 1, child: action)
+        : action;
   }
 }

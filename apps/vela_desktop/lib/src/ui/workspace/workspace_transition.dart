@@ -1,12 +1,36 @@
-import 'package:flutter/widgets.dart';
+import 'dart:async';
 
-import '../appearance_tokens_ext.dart';
+import 'package:flutter/widgets.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../motion/vela_spring_motion.dart';
 import 'workspace_models.dart';
 
 bool workspaceMotionDisabled(BuildContext context) =>
-    VelaAppearanceScope.of(context).reduceMotion ||
-    MediaQuery.disableAnimationsOf(context) ||
+    VelaMotionPolicy.of(context).reduced ||
     !TickerMode.valuesOf(context).enabled;
+
+// Rescale physical time while retaining the damping ratio and page budget.
+VelaSpringSpec _timed(VelaSpringSpec spring, double rate) => VelaSpringSpec(
+  spring.mass,
+  spring.stiffness * rate * rate,
+  spring.damping * rate,
+);
+
+void _enter(AnimationController progress, int durationMs) {
+  progress.value = 0;
+  animateWithVelaSpring(
+    progress,
+    target: 1,
+    velocity: 0,
+    spec: _timed(
+      VelaMotionTokens.smooth,
+      durationMs > 0 ? 480 / durationMs : 1,
+    ),
+    motionDisabled: durationMs <= 0,
+    tolerance: const Tolerance(distance: .004, velocity: .25),
+  );
+}
 
 /// Retained panes restart on activation without replacing their state.
 class WorkspaceEntrance extends StatefulWidget {
@@ -24,10 +48,7 @@ class WorkspaceEntrance extends StatefulWidget {
 
 class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     with SingleTickerProviderStateMixin {
-  late final _progress = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-  );
+  late final _progress = AnimationController(vsync: this);
   bool? _visible;
 
   @override
@@ -38,7 +59,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
         (_visible == null && widget.identity is WorkspaceTab)) {
       _progress.value = 1;
     } else if (_visible != true) {
-      _progress.forward(from: 0);
+      _enter(_progress, VelaMotionTokens.pageTransitionMs);
     }
     _visible = visible;
   }
@@ -48,7 +69,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.identity != widget.identity &&
         !workspaceMotionDisabled(context)) {
-      _progress.forward(from: 0);
+      _enter(_progress, VelaMotionTokens.pageTransitionMs);
     }
   }
 
@@ -63,7 +84,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     animation: _progress,
     child: widget.child,
     builder: (context, child) {
-      final t = Curves.easeOutCubic.transform(_progress.value);
+      final t = _progress.value;
       return Transform.scale(
         scale: .985 + .015 * t,
         child: Opacity(opacity: t, child: child),
@@ -72,7 +93,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
   );
 }
 
-/// The indicator alone is recreated when animations are disabled mid-slide.
+/// Interruptible selection indicator shared by the rail and the top capsule.
 class WorkspacePill extends StatelessWidget {
   const WorkspacePill({
     super.key,
@@ -89,24 +110,68 @@ class WorkspacePill extends StatelessWidget {
   final EdgeInsets padding;
 
   @override
+  Widget build(BuildContext context) => _PillSlide(
+    position: count <= 1 ? 0 : 2 * index / (count - 1) - 1,
+    disabled: workspaceMotionDisabled(context),
+    pill: this,
+  );
+}
+
+class _PillSlide extends StatefulWidget {
+  const _PillSlide({
+    required this.position,
+    required this.disabled,
+    required this.pill,
+  });
+  final double position;
+  final bool disabled;
+  final WorkspacePill pill;
+  @override
+  State<_PillSlide> createState() => _PillSlideState();
+}
+
+class _PillSlideState extends State<_PillSlide>
+    with SingleTickerProviderStateMixin {
+  late final _position = AnimationController.unbounded(
+    vsync: this,
+    value: widget.position,
+  );
+  @override
+  void didUpdateWidget(_PillSlide oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.position != oldWidget.position ||
+        widget.disabled != oldWidget.disabled) {
+      animateWithVelaSpring(
+        _position,
+        target: widget.position,
+        motionDisabled: widget.disabled,
+        spec: _timed(VelaMotionTokens.snappy, 400 / 180),
+        tolerance: const Tolerance(distance: .004, velocity: .25),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final disabled = workspaceMotionDisabled(context);
-    final position = 2 * index / (count - 1) - 1;
-    return TweenAnimationBuilder<double>(
-      key: ValueKey(disabled),
-      duration: disabled ? Duration.zero : const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      tween: Tween(end: position),
+    final pill = widget.pill;
+    return AnimatedBuilder(
+      animation: _position,
       child: Padding(
-        padding: padding,
-        child: DecoratedBox(decoration: decoration),
+        padding: pill.padding,
+        child: DecoratedBox(decoration: pill.decoration),
       ),
-      builder: (context, value, child) => FractionallySizedBox(
-        widthFactor: vertical ? 1 : 1 / count,
-        heightFactor: vertical ? 1 / count : 1,
-        alignment: vertical
-            ? Alignment(0, value)
-            : AlignmentDirectional(value, 0),
+      builder: (context, child) => FractionallySizedBox(
+        widthFactor: pill.vertical ? 1 : 1 / pill.count,
+        heightFactor: pill.vertical ? 1 / pill.count : 1,
+        alignment: pill.vertical
+            ? Alignment(0, _position.value)
+            : AlignmentDirectional(_position.value, 0),
         child: child,
       ),
     );
@@ -122,7 +187,7 @@ class WorkspaceTransition extends StatefulWidget {
     required this.index,
     required this.child,
     this.distance = 24,
-    this.durationMs = 220,
+    this.durationMs = VelaMotionTokens.pageTransitionMs,
     this.delayMs = 0,
     this.incomingKey,
     this.expand = true,
@@ -157,6 +222,7 @@ class _WorkspaceTransitionState extends State<WorkspaceTransition>
         setState(() => _previous = null);
       }
     });
+  Timer? _delay;
   WorkspaceTransition? _previous;
   int _direction = 0;
   bool _reduced = false;
@@ -167,6 +233,7 @@ class _WorkspaceTransitionState extends State<WorkspaceTransition>
     _reduced = workspaceMotionDisabled(context);
     if (_reduced) {
       _previous = null;
+      _delay?.cancel();
       _controller.stop();
     }
   }
@@ -180,14 +247,21 @@ class _WorkspaceTransitionState extends State<WorkspaceTransition>
     _direction = widget.alwaysFromRight
         ? 1
         : (widget.index - oldWidget.index).sign;
-    _controller.duration = Duration(
-      milliseconds: widget.durationMs + widget.delayMs,
-    );
-    _controller.forward(from: 0);
+    _delay?.cancel();
+    if (widget.delayMs <= 0) {
+      _enter(_controller, widget.durationMs);
+    } else {
+      _controller.value = 0;
+      _delay = Timer(
+        Duration(milliseconds: widget.delayMs),
+        () => _enter(_controller, widget.durationMs),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _delay?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -201,14 +275,7 @@ class _WorkspaceTransitionState extends State<WorkspaceTransition>
       animation: _controller,
       builder: (context, _) {
         final old = _previous;
-        final delay = widget.delayMs / (widget.durationMs + widget.delayMs);
-        final t = old == null
-            ? 1.0
-            : Interval(
-                delay,
-                1,
-                curve: Curves.easeOutCubic,
-              ).transform(_controller.value);
+        final t = old == null ? 1.0 : _controller.value;
         Widget layer(WorkspaceTransition view, bool outgoing) => KeyedSubtree(
           key: ValueKey(view.identity),
           child: ExcludeFocus(
