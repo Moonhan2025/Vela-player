@@ -94,6 +94,111 @@ Widget _systemLight(Size size, Widget child) => MaterialApp(home: Scaffold(body:
 )));
 
 void main() {
+  testWidgets('cover resolver errors and stalls release shimmer and use the supplied fallback', (tester) async {
+    addTearDown(() => StreamCoverImage.resolveForTesting = null);
+    var failures = 0;
+    final stalled = Completer<File?>();
+    StreamCoverImage.resolveForTesting = (url, _) {
+      if (url.endsWith('sync')) throw StateError('sync');
+      if (url.endsWith('future')) return Future.error(StateError('async'));
+      return stalled.future;
+    };
+    for (final mode in ['sync', 'future', 'stall']) {
+      await tester.pumpWidget(_host(StreamCoverImage(
+        url: 'https://example.org/$mode',
+        placeholder: const Text('fallback'),
+        onFailure: () => failures++,
+      )));
+      await tester.pump();
+      if (mode == 'stall') {
+        expect(_shimmer, findsOneWidget);
+        await tester.pump(StreamCoverCache.instance.timeout);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('fallback'), findsOneWidget);
+      expect(find.byIcon(Icons.image_outlined), findsNothing);
+      expect(_shimmer, findsNothing);
+      expect(tester.binding.transientCallbackCount, 0);
+    }
+    expect(failures, 2);
+    stalled.complete(null);
+    await tester.pump();
+    expect(failures, 3);
+  });
+
+  for (final mode in ['url', 'work', 'stalled decode']) {
+    testWidgets('cover backfill handles failed and slow tiles by $mode', (tester) async {
+      final sameUrl = mode == 'url';
+      final previous = StreamCoverCache.instance;
+      StreamCoverCache.instance = StreamCoverCache();
+      addTearDown(() {
+        StreamCoverCache.instance = previous;
+        StreamCoverImage.resolveForTesting = null;
+      });
+      final file = File('backfill-$sameUrl.png');
+      final provider = FileImage(file);
+      final pending = Completer<ImageInfo>();
+      final cache = PaintingBinding.instance.imageCache;
+      cache.putIfAbsent(provider, () => OneFrameImageStreamCompleter(pending.future));
+      addTearDown(() => cache.evict(provider));
+      final slow = Completer<File?>();
+      if (mode == 'stalled decode') {
+        final stalled = File('stalled.png');
+        final image = FileImage(stalled);
+        cache.putIfAbsent(image, () => OneFrameImageStreamCompleter(Completer<ImageInfo>().future));
+        addTearDown(() => cache.evict(image));
+        slow.complete(stalled);
+      }
+      var attempts = 0;
+      var failures = 0;
+      var slowResolved = 0;
+      StreamCoverImage.resolveForTesting = (_, _) => switch (++attempts) {
+        1 => Future.value(null),
+        2 => slow.future,
+        _ => Future.value(file),
+      };
+      Widget tile(String name) => SizedBox(
+        width: 100, height: 150,
+        child: StreamCoverImage(
+          url: sameUrl ? ' https://example.org/art ' : 'https://example.org/$name',
+          workKey: sameUrl ? null : 'bangumi:42',
+          cacheWidth: null,
+          placeholder: Text(name),
+          onResolved: (result) {
+            if (name == 'slow' && result == file) slowResolved++;
+          },
+          onFailure: () => failures++,
+        ),
+      );
+      await tester.pumpWidget(_host(Row(children: [tile('failed'), tile('slow')])));
+      await tester.pump();
+      expect(failures, 1);
+      expect(find.text('failed'), findsOneWidget);
+      await tester.pumpWidget(_host(Row(children: [tile('failed'), tile('slow'), tile('detail')])));
+      await tester.pump();
+      expect(find.byType(Image), findsNWidgets(sameUrl ? 3 : slow.isCompleted ? 2 : 1));
+      await tester.pump(StreamCoverCache.instance.timeout);
+      await tester.pump();
+      expect(find.text('detail'), findsOneWidget);
+      expect(tester.binding.transientCallbackCount, 0);
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(_tokens.accentColor, ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      pending.complete(ImageInfo(image: picture.toImageSync(2, 3)));
+      picture.dispose();
+      await tester.pump(); // Deliver the image stream.
+      await tester.pump(); // Decode frame publishes the work key after painting.
+      await tester.pump(); // Paint the subscribed tiles.
+      expect(find.byType(Image), findsNWidgets(3));
+      if (!slow.isCompleted) slow.completeError(StateError('late'));
+      await tester.pumpAndSettle();
+      expect(slowResolved, 1);
+      expect(failures, 1);
+      expect(tester.widgetList<VelaImageFadeIn>(find.byType(VelaImageFadeIn)).where((w) => w.ready), hasLength(3));
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+  }
+
   testWidgets('light home notice stays readable offline, recovering and missing', (tester) async {
     final pending = Completer<MetadataPatch?>();
     final session = OfflineSession(

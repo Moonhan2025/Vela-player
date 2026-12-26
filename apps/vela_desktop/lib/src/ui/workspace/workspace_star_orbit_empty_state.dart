@@ -50,7 +50,6 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
     _picture?.dispose();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    canvas.drawColor(tokens.canvasColor, BlendMode.src);
     final w = size.width;
     final h = size.height;
     final pink = Color(VelaAccentPalette.sakuraPink.primaryArgb);

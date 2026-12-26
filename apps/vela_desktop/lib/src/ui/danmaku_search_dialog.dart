@@ -25,8 +25,9 @@ class _ScopeState extends State<DanmakuScopeDialog> {
   @override
   Widget build(BuildContext context) {
     final a = widget.video, b = widget.provider;
-    return AlertDialog(
-      backgroundColor: VelaAppearanceScope.of(context).elevatedSurfaceColor,
+    final tokens = VelaAppearanceScope.of(context);
+    return Theme(data: controlCenterTheme(context, tokens), child: AlertDialog(
+      backgroundColor: tokens.elevatedSurfaceColor,
       title: const Text('应用范围'),
       content: SingleChildScrollView(
         child: Column(
@@ -59,7 +60,7 @@ class _ScopeState extends State<DanmakuScopeDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
         FilledButton(onPressed: () => Navigator.pop(context, series), child: const Text('确认匹配')),
       ],
-    );
+    ));
   }
 }
 

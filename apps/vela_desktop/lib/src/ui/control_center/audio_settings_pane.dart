@@ -378,9 +378,12 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
             ? badge.border
             : tokens.hairlineBorderColor,
       ),
+      backgroundColor: tokens.controlFillColor,
+      disabledColor: tokens.insetSurfaceColor,
       selectedColor: badge.bg,
       checkmarkColor: badge.fg,
       labelStyle: TextStyle(
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
         color: selected ? badge.fg : onSelected == null ? tokens.textMutedColor : tokens.textPrimaryColor,
       ),
       chipAnimationStyle: controlCenterChipAnimation(tokens),

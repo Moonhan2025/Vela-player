@@ -283,65 +283,62 @@ class _StreamRuleViewState extends State<StreamRuleView> {
       );
     }
 
-    return ColoredBox(
-      color: tokens.stageMaskColor,
-      child: CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(28, 20, 28, 28),
-            sliver: SliverMainAxisGroup(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      _buildHeader(tokens, model),
-                      const SizedBox(height: 14),
-                      if (model.isLoading) ...<Widget>[
-                        _buildLoadingCard(tokens, model),
-                        const SizedBox(height: 12),
-                      ],
-                      if (model.errorMessage != null) ...<Widget>[
-                        _buildErrorCard(tokens, model),
-                        const SizedBox(height: 12),
-                      ],
-                      if (model.rules.isEmpty &&
-                          model.preview == null &&
-                          !model.isLoading) ...<Widget>[
-                        _buildEmptyGuide(tokens),
-                        const SizedBox(height: 14),
-                      ],
-                      _buildImportCard(tokens, model),
-                      if (model.preview != null) ...<Widget>[
-                        const SizedBox(height: 14),
-                      ],
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(28, 20, 28, 28),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildHeader(tokens, model),
+                    const SizedBox(height: 14),
+                    if (model.isLoading) ...<Widget>[
+                      _buildLoadingCard(tokens, model),
+                      const SizedBox(height: 12),
                     ],
-                  ),
+                    if (model.errorMessage != null) ...<Widget>[
+                      _buildErrorCard(tokens, model),
+                      const SizedBox(height: 12),
+                    ],
+                    if (model.rules.isEmpty &&
+                        model.preview == null &&
+                        !model.isLoading) ...<Widget>[
+                      _buildEmptyGuide(tokens),
+                      const SizedBox(height: 14),
+                    ],
+                    _buildImportCard(tokens, model),
+                    if (model.preview != null) ...<Widget>[
+                      const SizedBox(height: 14),
+                    ],
+                  ],
                 ),
-                if (model.preview != null)
-                  _buildPreviewCard(tokens, model, model.preview!),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 14),
-                    child: _buildRulesSection(tokens, model),
-                  ),
+              ),
+              if (model.preview != null)
+                _buildPreviewCard(tokens, model, model.preview!),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: _buildRulesSection(tokens, model),
                 ),
-                SliverList.builder(
-                  itemCount: compact && model.rules.isNotEmpty
-                      ? 1
-                      : model.rules.length,
-                  itemBuilder: (_, index) => compact
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: List.generate(model.rules.length, row),
-                        )
-                      : row(index),
-                ),
-              ],
-            ),
+              ),
+              SliverList.builder(
+                itemCount: compact && model.rules.isNotEmpty
+                    ? 1
+                    : model.rules.length,
+                itemBuilder: (_, index) => compact
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: List.generate(model.rules.length, row),
+                      )
+                    : row(index),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

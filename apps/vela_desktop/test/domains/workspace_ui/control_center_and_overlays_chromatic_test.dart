@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' show velaDesktopTheme;
 import 'package:vela_desktop/src/config/index.dart' show AppearanceStore;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
@@ -32,6 +33,7 @@ Future<void> _open(
   WidgetTester tester, {
   ControlCenterSection section = ControlCenterSection.playback,
   AppearanceStore? store,
+  ThemeData? rootTheme,
   VoidCallback? close,
 }) async {
   final controller = createControlCenterTestController();
@@ -40,6 +42,7 @@ Future<void> _open(
   addTearDown(status.dispose);
   await tester.pumpWidget(
     MaterialApp(
+      theme: rootTheme,
       home: Scaffold(
         body: ControlCenterOverlay(
           controller: controller,
@@ -79,6 +82,136 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('light control center renders readable chips, switches and reset icons', (
+    tester,
+  ) async {
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    platform.platformBrightnessTestValue = Brightness.light;
+    await _open(tester, section: ControlCenterSection.appearance, rootTheme: velaDesktopTheme());
+    await _tap(tester, '浅色');
+    final tokens = VelaAppearanceScope.of(tester.element(find.text('跟随系统')));
+    expect(tokens.isLight, isTrue);
+    for (final label in ['深色', '浅色', '纯黑']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    for (final old in ['黑苹果', '白苹果', 'OLED 纯黑模式']) {
+      expect(find.textContaining(old), findsNothing);
+    }
+    for (final alias in ['深色', '浅色', '纯黑', 'OLED', '亮色', '暗色']) {
+      final match = searchControlCenter(alias).first;
+      expect(match.section, ControlCenterSection.appearance);
+      expect(match.target, '表面主题');
+    }
+
+    void contrast(Color foreground, Color background, double minimum) {
+      final ink = Color.alphaBlend(foreground, background);
+      expect(wcagContrastRatio(ink.toARGB32(), background.toARGB32()),
+          greaterThanOrEqualTo(minimum));
+    }
+
+    void checkChip(Finder chip, bool selected, Color surface) {
+      final raw = find.descendant(of: chip, matching: find.byType(RawChip));
+      expect(tester.widget<RawChip>(raw).selected, selected);
+      final ink = find.descendant(of: chip, matching: find.byType(Ink));
+      final fill = (tester.widget<Ink>(ink).decoration! as ShapeDecoration).color!;
+      final background = Color.alphaBlend(fill, surface);
+      expect(background.computeLuminance(), greaterThan(.65));
+      final text = find.descendant(of: chip, matching: find.byType(RichText));
+      contrast(tester.widget<RichText>(text).text.style!.color!, background, 4.5);
+    }
+
+    for (final label in ['深色', '浅色', '纯黑']) {
+      checkChip(find.widgetWithText(ChoiceChip, label), label == '浅色', tokens.insetSurfaceColor);
+    }
+    for (final enabled in [false, true]) {
+      if (enabled) await _tap(tester, '跟随系统');
+      final row = find.widgetWithText(ControlCenterSwitchRow, '跟随系统');
+      final spring = find.descendant(of: row, matching: find.byType(VelaSpringSwitchThumb));
+      final thumb = tester.widget<VelaSpringSwitchThumb>(spring);
+      expect(thumb.value, enabled);
+      final track = find.ancestor(of: spring, matching: find.byType(DecoratedBox)).first;
+      final box = tester.widget<DecoratedBox>(track).decoration as BoxDecoration;
+      final ball = (thumb.child! as Container).decoration! as BoxDecoration;
+      expect(box.color, enabled ? tokens.accentColor : tokens.controlHoverFillColor);
+      expect((box.border! as Border).top.color,
+          enabled ? tokens.accentColor : tokens.hairlineBorderColor);
+      if (enabled) {
+        expect(ball.color!.computeLuminance(), greaterThan(.95));
+        final rim = (ball.border! as Border).top.color;
+        expect(rim, tokens.onAccentColor);
+        contrast(rim, box.color!, 3);
+      } else {
+        expect(ball.color, tokens.textSecondaryColor);
+        contrast(ball.color!, Color.alphaBlend(box.color!, tokens.insetSurfaceColor), 3);
+      }
+    }
+
+    Future<void> navigate(String section) async {
+      final nav = find.byKey(ValueKey('control-center-nav-$section'));
+      await tester.ensureVisible(nav);
+      await tester.tap(nav);
+      await tester.pumpAndSettle();
+      expect(Theme.of(tester.element(find.byKey(ValueKey('control-center-content-$section'))))
+          .brightness, Brightness.light);
+    }
+
+    await navigate('audio');
+    final limits = find.widgetWithText(VelaSettingRow, '音量上限');
+    final choices = find.descendant(of: limits, matching: find.byType(ChoiceChip));
+    final states = <bool>{};
+    for (final choice in tester.widgetList<ChoiceChip>(choices)) {
+      states.add(choice.selected);
+      checkChip(find.byWidget(choice), choice.selected, tokens.cardSurfaceColor);
+    }
+    expect(states, {true, false});
+    await navigate('shortcuts');
+    final resets = find.byIcon(Icons.restart_alt);
+    expect(resets, findsWidgets);
+    for (final icon in resets.evaluate()) {
+      contrast(IconTheme.of(icon).color!, tokens.cardSurfaceColor, 3);
+    }
+    await navigate('danmaku');
+    final regex = find.widgetWithText(FilterChip, '正则');
+    await tester.ensureVisible(regex);
+    await tester.pumpAndSettle();
+    checkChip(regex, false, tokens.cardSurfaceColor);
+    await tester.tap(regex);
+    await tester.pumpAndSettle();
+    checkChip(regex, true, tokens.cardSurfaceColor);
+    for (final section in ControlCenterSection.values) {
+      await navigate(section.name);
+      final panel = find.byKey(ValueKey('control-center-content-${section.name}'));
+      final buttons = find.descendant(of: panel, matching: find.byWidgetPredicate(
+        (w) => w is IconButton && w.onPressed != null ||
+            w is TextButton && w.enabled || w is OutlinedButton && w.enabled,
+      ));
+      for (final element in buttons.evaluate()) {
+        final button = find.byElementPredicate((e) => identical(e, element));
+        for (final icon in find.descendant(of: button, matching: find.byType(Icon)).evaluate()) {
+          final color = (icon.widget as Icon).color ?? IconTheme.of(icon).color!;
+          contrast(color, tokens.surfaceColor, 3);
+        }
+        for (final label in find.descendant(of: button, matching: find.byType(Text)).evaluate()) {
+          final color = (label.widget as Text).style?.color ?? DefaultTextStyle.of(label).style.color!;
+          contrast(color, tokens.surfaceColor, 4.5);
+        }
+      }
+    }
+    await _tap(tester, '更新日志');
+    final markers = find.descendant(of: find.byType(Dialog), matching: find.byIcon(Icons.circle));
+    expect(markers, findsWidgets);
+    for (final marker in tester.widgetList<Icon>(markers)) {
+      contrast(marker.color!, tokens.surfaceColor, 3);
+    }
+    final entries = find.descendant(of: find.byType(Dialog), matching: find.byType(Scrollable));
+    for (final label in find.descendant(of: entries, matching: find.byType(Text)).evaluate()) {
+      final color = (label.widget as Text).style?.color ?? DefaultTextStyle.of(label).style.color!;
+      contrast(color, tokens.surfaceColor, 4.5);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shell chrome and embedded discovery leave the full mist visible', (tester) async {
     final app = await mountChromaticShell(tester);
     for (final layout in [WorkspaceNavLayout.topBar, WorkspaceNavLayout.sidebar]) {
@@ -378,7 +511,7 @@ void main() {
       await _open(tester, store: store, section: ControlCenterSection.appearance);
       VelaVisualTokens tokens() => VelaAppearanceScope.of(tester.element(find.text('跟随系统')));
       expect(find.byType(VelaDarkroomOverride), findsNothing);
-      await _tap(tester, '白苹果');
+      await _tap(tester, '浅色');
       expect(tokens().isLight, isTrue);
       await _tap(tester, '跟随系统');
       expect(tokens().isLight, isFalse);
@@ -397,7 +530,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tokens().isLight, isTrue);
       expect(identical(store.preferences, before), isTrue);
-      await _tap(tester, 'OLED 纯黑模式');
+      await _tap(tester, '纯黑');
       expect(tokens().oledPureBlack, isTrue);
       expect(tokens().isLight, isFalse);
       await _tap(tester, '轻快');

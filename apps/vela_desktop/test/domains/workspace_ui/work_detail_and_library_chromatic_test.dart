@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/index.dart' show VelaDataDir;
 import 'package:vela_desktop/src/media/bangumi/index.dart';
 import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
@@ -17,12 +19,17 @@ import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
 import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/workspace/immersive_scrollbar.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery/cards.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_continue_card.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_library_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_series_drawer.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sources_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_star_orbit_empty_state.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
@@ -117,6 +124,120 @@ Widget _library(
 Finder _key(String value) => find.byKey(ValueKey(value));
 
 void main() {
+  testWidgets('detail disk hit restores remounted continue and calendar posters at 2x', (t) async {
+    t.view.devicePixelRatio = 2;
+    t.view.physicalSize = const Size(3840, 2160);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    const redirect = 'https://api.bgm.tv/v0/subjects/42/image?type=large';
+    const direct = 'https://lain.bgm.tv/pic/cover/l/ab/cd/42.jpg';
+    const subject = BangumiSubjectCandidate(id: 42, name: 'Work', nameCn: '', coverUrl: redirect);
+    final root = Directory.systemTemp.createTempSync('vela-cover-return-');
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    final previous = StreamCoverCache.instance;
+    final cache = StreamCoverCache.instance = StreamCoverCache(dataDir: data);
+    addTearDown(() {
+      cache.close();
+      StreamCoverCache.instance = previous;
+      StreamCoverImage.resolveForTesting = null;
+      root.deleteSync(recursive: true);
+    });
+    final requests = <String>[];
+    StreamCoverImage.resolveForTesting = (url, _) async {
+      requests.add(url);
+      return null;
+    };
+    Widget cards() => _host(Column(children: [
+      SizedBox(width: 200, height: 360, child: WorkspaceContinueCard(
+        model: const WorkspaceContinueCardModel(
+          seriesCanonicalId: 'online', title: 'Work', action: _done,
+          discoverySubject: subject, isOnlineOnly: true, remoteCoverUrl: redirect,
+        ),
+        onTap: () {}, onOpenDrawer: () {},
+      )),
+      CalendarHorizontalCard(
+        subject: subject, tokens: _tokens(_light), isFavorite: false, onOpen: () {},
+      ),
+    ]));
+    await t.pumpWidget(cards());
+    await t.pumpAndSettle();
+    expect(requests, [redirect, redirect]);
+    expect(find.byKey(const ValueKey('cover-image-error')), findsNWidgets(2));
+    final directory = Directory(data.child('stream_covers'))..createSync(recursive: true);
+    final file = File('${directory.path}/${deriveThumbnailCacheKey(direct)}.jpg');
+    final context = t.element(find.byType(WorkspaceContinueCard));
+    await t.runAsync(() async {
+      final image = await createTestImage(width: 800, height: 1200);
+      final bytes = (await image.toByteData(format: ImageByteFormat.png))!;
+      image.dispose();
+      await file.writeAsBytes(bytes.buffer.asUint8List());
+      final resolved = (await cache.resolve(direct))!;
+      // Decode the actual file outside the fake clock for the backdrop, hero and shelf.
+      for (final width in [160, 480, 640]) {
+        if (!context.mounted) throw StateError('Cover host unmounted');
+        await precacheImage(ResizeImage(FileImage(resolved), width: width), context);
+      }
+    });
+    expect(cache.peek(direct), isNotNull);
+    await t.pumpWidget(_host(WorkDetailView(model: WorkDetailViewModel(
+      workId: 'bangumi:42', title: 'Work', posterUrl: redirect,
+      subjectDetail: BangumiSubjectDetail(subjectId: 42, coverUrl: direct),
+    ))));
+    await t.pumpAndSettle();
+    final detail = t.widget<StreamCoverImage>(find.byType(StreamCoverImage));
+    expect((detail.workKey, detail.url), ('bangumi:42', direct));
+    expect(t.widget<VelaImageFadeIn>(find.byType(VelaImageFadeIn)).ready, isTrue);
+    await t.pumpWidget(cards());
+    await t.pumpAndSettle();
+    final posters = find.descendant(of: find.byType(StreamCoverImage), matching: find.byType(RawImage));
+    expect(posters, findsNWidgets(2), reason: 'Requests: $requests');
+    for (final poster in t.widgetList<RawImage>(posters)) {
+      expect(poster.image?.width, 640);
+    }
+    expect(requests, [redirect, redirect]);
+    expect(t.binding.transientCallbackCount, 0);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('repository, install stages, rules and orbit let the mist show through', (t) async {
+    await _desktop(t);
+    final boundary = GlobalKey();
+    final pages = {
+      'repository': StreamRepositoryView(model: StreamRepositoryViewModel()),
+      'preview': StreamRepositoryView(model: StreamRepositoryViewModel(
+        installPreview: StreamRepositoryPreview(entries: const []),
+      )),
+      'result': StreamRepositoryView(model: StreamRepositoryViewModel(
+        installResult: const StreamRepositoryResult(title: 'Done', message: 'Installed'),
+      )),
+      'rules': StreamRuleView(model: StreamRuleManagerViewModel()),
+      'orbit': const WorkspaceStarOrbitEmptyState(),
+    };
+    for (final theme in VelaSurfaceTheme.values) {
+      for (final page in pages.entries) {
+        await t.pumpWidget(_host(
+          RepaintBoundary(key: boundary, child: SizedBox.expand(child: page.value)),
+          theme: theme,
+        ));
+        await t.pumpAndSettle();
+        // Sample the page alone, excluding the opaque shell behind it. This
+        // also detects full-canvas fills recorded inside the orbit picture.
+        final alphas = await t.runAsync(() async {
+          final layer = t.renderObject<RenderRepaintBoundary>(find.byKey(boundary));
+          final image = await layer.toImage(pixelRatio: .25);
+          try {
+            final rgba = (await image.toByteData())!;
+            // Stay above the preview's intentionally solid bottom action bar.
+            return [for (final y in [2, 120, 190]) rgba.getUint8(4 * (image.width * y + 2) + 3)];
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(alphas, everyElement(lessThan(255)), reason: '$theme ${page.key}');
+      }
+    }
+  });
+
   testWidgets('library and local sources retain one opaque full-window canvas', (t) async {
     await _desktop(t);
     final dir = Directory.systemTemp.createTempSync('vela-stage-');

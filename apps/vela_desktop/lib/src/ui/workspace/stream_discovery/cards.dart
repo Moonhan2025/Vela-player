@@ -147,7 +147,7 @@ class _SubjectCardState extends State<SubjectCard> {
                           onTap: _open,
                           child: _SubjectCover(
                             poster: _poster,
-                            coverUrl: subject.coverUrl,
+                            subject: subject,
                           ),
                         ),
                       ),
@@ -187,11 +187,11 @@ class _SubjectCardState extends State<SubjectCard> {
 }
 
 class _SubjectCover extends StatelessWidget {
-  const _SubjectCover({required this.poster, required this.coverUrl});
+  const _SubjectCover({required this.poster, required this.subject});
 
   final GlobalKey poster;
 
-  final String? coverUrl;
+  final BangumiSubjectCandidate subject;
 
   @override
   Widget build(BuildContext context) {
@@ -206,7 +206,7 @@ class _SubjectCover extends StatelessWidget {
         ),
       ),
     );
-    final url = streamDiscoveryCoverUrl(coverUrl);
+    final url = streamDiscoveryCoverUrl(subject.coverUrl);
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth.isFinite
@@ -216,6 +216,7 @@ class _SubjectCover extends StatelessWidget {
         final cacheWidth = (width * dpr).round().clamp(400, 720);
         return StreamCoverImage(
           key: poster,
+          workKey: StreamCoverImage.workKeyFor(subject),
           borderRadius: VelaVisualTokensFlutterX.posterRadius,
           url: url,
           cacheWidth: cacheWidth,
@@ -451,6 +452,7 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                   height: 108,
                   child: StreamCoverImage(
                     key: _poster,
+                    workKey: StreamCoverImage.workKeyFor(subject),
                     borderRadius: const BorderRadius.all(Radius.circular(12)),
                     url: subject.coverUrl,
                     placeholder: DecoratedBox(

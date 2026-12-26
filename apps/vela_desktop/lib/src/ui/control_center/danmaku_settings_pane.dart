@@ -543,22 +543,6 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                   : Axis.horizontal,
                               showSelectedIcon: false,
                               style: ButtonStyle(
-                                foregroundColor:
-                                    WidgetStateProperty.resolveWith(
-                                      (states) => states.contains(
-                                        WidgetState.selected,
-                                      )
-                                          ? badge.fg
-                                          : null,
-                                    ),
-                                backgroundColor:
-                                    WidgetStateProperty.resolveWith(
-                                      (states) => states.contains(
-                                        WidgetState.selected,
-                                      )
-                                          ? badge.bg
-                                          : null,
-                                    ),
                                 textStyle: WidgetStateProperty.resolveWith(
                                   (states) => controlCenterTextTheme(context).labelLarge!.copyWith(
                                     fontWeight: states.contains(
@@ -1446,6 +1430,7 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
                         FilterChip(
                           label: const Text('正则'),
                           selected: _isRegex,
+                          labelStyle: _isRegex ? Theme.of(context).chipTheme.secondaryLabelStyle : null,
                           selectedColor: badge.bg,
                           checkmarkColor: accent,
                           onSelected: _saving

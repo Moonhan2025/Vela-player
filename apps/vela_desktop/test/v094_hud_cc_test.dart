@@ -178,8 +178,8 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('OLED 纯黑模式'));
-    await tester.tap(find.text('OLED 纯黑模式'));
+    await tester.ensureVisible(find.text('纯黑'));
+    await tester.tap(find.text('纯黑'));
     await tester.pumpAndSettle();
     expect(
       find.byWidgetPredicate((widget) =>

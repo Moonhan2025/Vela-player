@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import '../motion/vela_spring_motion.dart';
+import 'control_center_theme.dart';
 
 // Public const seeds for const callers. Resolve status colors before painting.
 const Color kControlCenterWarning = Color(0xFFFFB74D);
@@ -132,99 +133,15 @@ ChipAnimationStyle controlCenterChipAnimation(VelaVisualTokens tokens) {
   );
 }
 
-ThemeData controlCenterTheme(BuildContext context, VelaVisualTokens tokens) {
-  final theme = Theme.of(context);
-  final text = _controlText(context, tokens);
-  final accent = tokens.accentColor;
-  final onAccent = tokens.onAccentColor;
-  final tonal = tokens.statusColors(accent);
-  final duration = controlCenterDuration(tokens, kThemeChangeDuration);
-  const controlShape = RoundedRectangleBorder(
-    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-  );
-  ButtonStyle withControlStyle(ButtonStyle? style) => (style ?? const ButtonStyle())
-      .copyWith(
-        textStyle: WidgetStatePropertyAll(text.labelLarge),
-        minimumSize: const WidgetStatePropertyAll(Size(64, 32)),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const WidgetStatePropertyAll(
-          EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        ),
-        animationDuration: duration,
-        shape: const WidgetStatePropertyAll<OutlinedBorder>(controlShape),
-      );
-  return theme.copyWith(
-    textTheme: text,
-    listTileTheme: theme.listTileTheme.copyWith(
-      titleTextStyle: text.titleSmall,
-      subtitleTextStyle: text.bodySmall,
-    ),
-    inputDecorationTheme: theme.inputDecorationTheme.copyWith(
-      labelStyle: text.bodyMedium,
-      floatingLabelStyle: text.bodyMedium,
-      hintStyle: text.bodyMedium!.copyWith(color: tokens.textMutedColor),
-      helperStyle: text.bodySmall,
-      errorStyle: text.bodySmall!.copyWith(color: tokens.statusFg(kControlCenterDanger)),
-    ),
-    sliderTheme: theme.sliderTheme.copyWith(
-      valueIndicatorTextStyle: text.bodySmall,
-    ),
-    colorScheme: theme.colorScheme.copyWith(
-      brightness: tokens.isLight ? Brightness.light : Brightness.dark,
-      primary: accent,
-      error: tokens.statusFg(kControlCenterDanger),
-      onPrimary: onAccent,
-      primaryContainer: tonal.bg,
-      onPrimaryContainer: tonal.fg,
-      secondary: accent,
-      onSecondary: onAccent,
-      secondaryContainer: tonal.bg,
-      onSecondaryContainer: tonal.fg,
-      surface: tokens.surfaceColor,
-      surfaceContainerLowest: tokens.insetSurfaceColor,
-      surfaceContainer: tokens.surfaceColor,
-      surfaceContainerHigh: tokens.surfaceColor,
-      surfaceContainerHighest: tokens.surfaceColor,
-      onSurface: tokens.textPrimaryColor,
-      onSurfaceVariant: tokens.textSecondaryColor,
-      outline: tokens.hairlineBorderColor,
-      surfaceTint: tokens.surfaceColor.withAlpha(0),
-    ),
-    disabledColor: tokens.textMutedColor,
-    focusColor: accent.withValues(alpha: 0.26),
-    hoverColor: accent.withValues(alpha: 0.10),
-    splashFactory: tokens.reduceMotion
-        ? NoSplash.splashFactory
-        : theme.splashFactory,
-    filledButtonTheme: FilledButtonThemeData(
-      style: withControlStyle(theme.filledButtonTheme.style),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: withControlStyle(theme.outlinedButtonTheme.style),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: withControlStyle(theme.textButtonTheme.style).copyWith(
-        foregroundColor: TextButton.styleFrom(foregroundColor: tonal.fg).foregroundColor,
-      ),
-    ),
-    expansionTileTheme: theme.expansionTileTheme.copyWith(
-      expansionAnimationStyle: controlCenterAnimation(
-        tokens,
-        const Duration(milliseconds: 200),
-      ),
-    ),
-    dialogTheme: theme.dialogTheme.copyWith(
-      backgroundColor: tokens.surfaceColor,
-      surfaceTintColor: tokens.surfaceColor.withAlpha(0),
-      shape: const RoundedRectangleBorder(
-        borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-      ),
-    ),
-    progressIndicatorTheme: theme.progressIndicatorTheme.copyWith(
-      color: accent,
-    ),
-  );
-}
+ThemeData controlCenterTheme(BuildContext context, VelaVisualTokens tokens) =>
+    buildControlCenterTheme(
+      Theme.of(context),
+      tokens,
+      text: _controlText(context, tokens),
+      danger: kControlCenterDanger,
+      duration: controlCenterDuration(tokens, kThemeChangeDuration),
+      expansion: controlCenterAnimation(tokens, const Duration(milliseconds: 200)),
+    );
 
 Future<T?> showControlCenterDialog<T>({
   required BuildContext context,
@@ -663,18 +580,19 @@ class _ControlCenterSwitchTrack extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final active = tokens.statusColors(tokens.accentColor);
-    final thumb = enabled
-        ? (value ? active.fg : tokens.textSecondaryColor)
-        : tokens.textDisabledColor;
-    final border = enabled
-        ? (value ? active.border : tokens.iconMutedColor)
-        : tokens.hairlineBorderColor;
+    final (fill, border, thumb) = switch ((enabled, value, tokens.isLight)) {
+      (false, _, _) => (tokens.insetSurfaceColor, tokens.hairlineBorderColor, tokens.textDisabledColor),
+      (true, true, true) => (tokens.accentColor, tokens.accentColor, tokens.onAccentColor),
+      (true, false, true) => (tokens.controlHoverFillColor, tokens.hairlineBorderColor, tokens.textSecondaryColor),
+      (true, true, false) => (active.bg, active.border, active.fg),
+      (true, false, false) => (tokens.insetSurfaceColor, tokens.iconMutedColor, tokens.textSecondaryColor),
+    };
     return SizedBox(
       width: 52,
       height: 32,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: value && enabled ? active.bg : tokens.insetSurfaceColor,
+          color: fill,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: border),
         ),
@@ -685,7 +603,11 @@ class _ControlCenterSwitchTrack extends StatelessWidget {
             child: Container(
               width: value ? 24 : 16,
               height: value ? 24 : 16,
-              decoration: BoxDecoration(color: thumb, shape: BoxShape.circle),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: enabled && value && tokens.isLight ? tokens.elevatedSurfaceColor : thumb,
+                border: enabled && value && tokens.isLight ? Border.all(color: thumb) : null,
+              ),
             ),
           ),
         ),

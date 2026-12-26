@@ -7,11 +7,12 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
-import 'package:vela_desktop/main.dart' show VelaDesktopApp;
+import 'package:vela_desktop/main.dart' show VelaDesktopApp, velaDesktopTheme;
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/app/shortcut_coordinator.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/index.dart' show VelaNetworkSettingsStore;
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/cinema_curtain_transition.dart';
@@ -23,6 +24,7 @@ import 'package:vela_desktop/src/ui/home_matrix_background.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart' show VelaLeftSlideToast;
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_source_probe_sheet.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
@@ -114,6 +116,99 @@ Future<void> _escape(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('scope chips and simple dialogs follow the local darkroom override', (tester) async {
+    await _size(tester);
+    for (final playing in [false, true, false]) {
+      for (final scope in [true, false]) {
+        await tester.pumpWidget(MaterialApp(
+          theme: velaDesktopTheme(),
+          home: VelaAppearanceScope(
+            tokens: VelaVisualTokens.fromPreferences(_light),
+            child: VelaDarkroomOverride(
+              active: playing,
+              child: scope
+                  ? const DanmakuScopeDialog(title: 'Season', special: false)
+                  : Builder(builder: (context) => workspaceSimpleDialog(
+                      context, const SimpleDialog(children: [Icon(Icons.movie_outlined)]),
+                    )),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final child = scope ? find.byType(ChoiceChip) : find.byIcon(Icons.movie_outlined);
+        expect(child, findsNWidgets(scope ? 2 : 1));
+        final context = tester.element(child.first);
+        final theme = Theme.of(context);
+        final tokens = VelaAppearanceScope.of(context);
+        expect(tokens.isLight, !playing);
+        expect(theme.brightness, playing ? Brightness.dark : Brightness.light);
+        expect(theme.colorScheme.surfaceContainerLow, tokens.controlFillColor);
+        expect(theme.chipTheme.backgroundColor, tokens.controlFillColor);
+        expect(theme.chipTheme.selectedColor, tokens.statusBg(tokens.accentColor));
+        expect(theme.iconTheme.color, tokens.iconSecondaryColor);
+      }
+    }
+  });
+
+  testWidgets('default network startup recovers and failed cover retries stay bounded', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('vela-network-startup-');
+    final original = VelaNetworkSettingsStore.instance;
+    final network = VelaNetworkSettingsStore.instance =
+        VelaNetworkSettingsStore(filePath: '${dir.path}/missing.json');
+    var changes = 0, attempts = 0, failures = 0;
+    void changed() => changes++;
+    network.listenable.addListener(changed);
+    addTearDown(() {
+      StreamCoverImage.resolveForTesting = null;
+      StreamCoverImage.nowForTesting = null;
+      VelaNetworkSettingsStore.instance = original;
+      network.listenable.removeListener(changed);
+      dir.deleteSync(recursive: true);
+    });
+    StreamCoverImage.nowForTesting = tester.binding.clock.now;
+    StreamCoverImage.resolveForTesting = (url, reader) {
+      attempts++;
+      if (attempts == 1) throw const FileSystemException('read failed');
+      return Future.error(const FileSystemException('async read failed'));
+    };
+    Future<void> show(bool visible) async {
+      await tester.pumpWidget(_host(TickerMode(
+        enabled: visible,
+        child: StreamCoverImage(
+          url: 'https://lain.bgm.tv/pic/cover/l/startup.jpg',
+          onFailure: () => failures++,
+          placeholder: const Text('Fallback title'),
+        ),
+      )));
+      await tester.pump();
+    }
+    expect(network.loading, isTrue);
+    await show(true);
+    expect(network.loading, isFalse);
+    expect(changes, 0);
+    expect((attempts, failures), (1, 1));
+    expect(find.text('Fallback title'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 14));
+    await show(true);
+    expect(attempts, 1);
+    await show(false);
+    await tester.pump(const Duration(seconds: 2));
+    await show(false);
+    expect(attempts, 1);
+    await show(true);
+    expect((attempts, failures), (2, 2));
+    await tester.pump(const Duration(seconds: 16));
+    expect(attempts, 2);
+    await show(true);
+    expect((attempts, failures), (3, 3));
+    await tester.pump(const Duration(minutes: 1));
+    await show(false);
+    await show(true);
+    expect((attempts, failures), (3, 3));
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('probe dialog inherits the live workspace palette on every open', (tester) async {
     final app = await mountChromaticShell(tester);
     await tester.tap(_key('workspace-tab-underline-discovery'));

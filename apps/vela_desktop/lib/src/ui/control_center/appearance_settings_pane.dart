@@ -122,9 +122,9 @@ class AppearanceSettingsPane extends StatelessWidget {
                             for (final theme in VelaSurfaceTheme.values)
                               _appearanceChip(
                                 label: switch (theme) {
-                                  VelaSurfaceTheme.chromaticDark => '黑苹果',
-                                  VelaSurfaceTheme.chromaticLight => '白苹果',
-                                  VelaSurfaceTheme.oledBlack => 'OLED 纯黑模式',
+                                  VelaSurfaceTheme.chromaticDark => '深色',
+                                  VelaSurfaceTheme.chromaticLight => '浅色',
+                                  VelaSurfaceTheme.oledBlack => '纯黑',
                                 },
                                 selected: prefs.surfaceTheme == theme,
                                 tokens: tokens,
@@ -136,7 +136,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                     )
                   else
                     ControlCenterSwitchRow(
-                      label: 'OLED 纯黑模式',
+                      label: '纯黑模式',
                       description: '空态和控制中心使用纯黑底色',
                       value: prefs.oledPureBlack,
                       card: false,
@@ -146,7 +146,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   if (onFollowSystemBrightnessChanged case final change?)
                     ControlCenterSwitchRow(
                       label: '跟随系统',
-                      description: '随系统切换明暗，OLED 纯黑模式始终优先',
+                      description: '随系统切换明暗，纯黑主题始终优先',
                       value: prefs.followSystemBrightness,
                       card: false,
                       contentPadding: switchPadding,
@@ -180,7 +180,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                     padding: rowPadding,
                     child: VelaSettingRow(
                       label: '主页背景纹理',
-                      description: '开启 OLED 纯黑模式时隐藏纹理',
+                      description: '开启纯黑主题时隐藏纹理',
                       control: Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -199,7 +199,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   if (onHomeAmbientTintChanged case final onChanged?)
                     ControlCenterSwitchRow(
                       label: '主页封面环境光微渗色',
-                      description: '开启 OLED 纯黑模式时自动禁用',
+                      description: '开启纯黑主题时自动禁用',
                       value: prefs.homeAmbientTintEnabled,
                       enabled: !prefs.oledPureBlack,
                       card: false,
@@ -322,23 +322,28 @@ class AppearanceSettingsPane extends StatelessWidget {
     required bool selected,
     required VelaVisualTokens tokens,
     required VoidCallback onSelected,
-  }) => ChoiceChip(
-    label: Text(
-      label,
-      style: TextStyle(
-        color: selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
-        fontSize: VelaTypographyTokens.body,
-        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+  }) {
+    final badge = tokens.statusColors(tokens.accentColor);
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          color: selected ? badge.fg : tokens.textSecondaryColor,
+          fontSize: VelaTypographyTokens.body,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        ),
       ),
-    ),
-    selected: selected,
-    shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
-    side: BorderSide(
-      color: selected ? tokens.accentColor.withValues(alpha: 0.7) : tokens.hairlineBorderColor,
-    ),
-    chipAnimationStyle: controlCenterChipAnimation(tokens),
-    selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-    checkmarkColor: tokens.focusRingColor,
-    onSelected: (_) => onSelected(),
-  );
+      selected: selected,
+      shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+      side: BorderSide(
+        color: selected ? badge.border : tokens.hairlineBorderColor,
+      ),
+      chipAnimationStyle: controlCenterChipAnimation(tokens),
+      backgroundColor: tokens.controlFillColor,
+      disabledColor: tokens.insetSurfaceColor,
+      selectedColor: badge.bg,
+      checkmarkColor: badge.fg,
+      onSelected: (_) => onSelected(),
+    );
+  }
 }

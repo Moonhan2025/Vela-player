@@ -493,8 +493,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                   children: <Widget>[
                     Checkbox(
                       value: includeRife,
-                      activeColor: tokens.accentColor,
-                      checkColor: tokens.onAccentColor,
+                      activeColor: tokens.isLight ? null : tokens.accentColor,
+                      checkColor: tokens.isLight ? null : tokens.onAccentColor,
                       visualDensity: VisualDensity.compact,
                       onChanged: taskBusy
                           ? null

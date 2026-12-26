@@ -224,6 +224,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     if (remoteUrl != null && remoteUrl.isNotEmpty) {
       return StreamCoverImage(
         url: remoteUrl,
+        workKey: widget.workKey,
         showRim: false,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,

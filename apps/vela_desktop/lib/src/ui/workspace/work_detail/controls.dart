@@ -404,6 +404,7 @@ abstract class WorkControlsState extends WorkSelectionState {
     if (posterUrl.isNotEmpty) {
       return StreamCoverImage(
         url: posterUrl,
+        workKey: model.workId,
         cacheWidth: 480,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,

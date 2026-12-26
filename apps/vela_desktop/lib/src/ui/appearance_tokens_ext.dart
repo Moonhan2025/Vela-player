@@ -129,6 +129,24 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
       Color.lerp(statusFg(seed), statusBg(seed), .13)!;
   ({Color fg, Color bg, Color border}) statusColors(Color seed) =>
       (fg: statusFg(seed), bg: statusBg(seed), border: statusBorder(seed));
+  ChipThemeData controlChipTheme(TextTheme text) {
+    final badge = statusColors(accentColor);
+    return ChipThemeData(
+      backgroundColor: controlFillColor,
+      selectedColor: badge.bg,
+      secondarySelectedColor: badge.bg,
+      disabledColor: insetSurfaceColor,
+      checkmarkColor: badge.fg,
+      labelStyle: text.bodyMedium!.copyWith(color: textPrimaryColor),
+      secondaryLabelStyle: text.bodyMedium!.copyWith(
+        color: badge.fg,
+        fontWeight: FontWeight.w600,
+      ),
+      side: BorderSide(color: hairlineBorderColor),
+      shape: const RoundedRectangleBorder(borderRadius: controlRadius),
+    );
+  }
+
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
   static const startupMask = Color(0xff0d0d0d);
@@ -167,10 +185,13 @@ Widget workspaceSimpleDialog(BuildContext context, SimpleDialog dialog) {
       colorScheme: base.colorScheme.copyWith(
         brightness: tokens.isLight ? Brightness.light : Brightness.dark,
         surface: surface,
+        surfaceContainerLow: tokens.controlFillColor,
         onSurface: text,
         onSurfaceVariant: tokens.textSecondaryColor,
         primary: tokens.accentColor,
       ),
+      chipTheme: tokens.controlChipTheme(base.textTheme),
+      iconTheme: base.iconTheme.copyWith(color: tokens.iconSecondaryColor),
       textTheme: base.textTheme.apply(bodyColor: text, displayColor: text),
       dialogTheme: base.dialogTheme.copyWith(
         backgroundColor: surface,

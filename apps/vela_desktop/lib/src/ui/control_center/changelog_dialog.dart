@@ -119,6 +119,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
     final expanded = _expanded.contains(version);
     final last = version == changelog.last.version;
     final badge = tokens.statusColors(tokens.accentColor);
+    final emphasis = tokens.isLight ? badge.fg : tokens.accentColor;
     final line = ColoredBox(color: VelaAppearanceScope.of(context).hairlineBorderColor, child: const SizedBox(width: 1));
     return Stack(
       children: [
@@ -159,7 +160,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                           SizedBox(
                             width: 19,
                             child: Icon(Icons.circle, size: current ? 11 : 7,
-                                color: current ? tokens.accentColor : VelaAppearanceScope.of(context).textMutedColor),
+                                color: current ? emphasis : tokens.textMutedColor),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -209,7 +210,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                         children: [
                           for (final group in groups.entries) ...[
                             Text(group.key, style: type.titleSmall?.copyWith(
-                              color: tokens.accentColor,
+                              color: emphasis,
                             )),
                             const SizedBox(height: 6),
                             for (final item in group.value)

@@ -144,53 +144,47 @@ class _StreamRepositoryViewState extends RepositoryViewState
     final preview = model.installPreview;
     final result = model.installResult;
     if (preview != null || result != null) {
-      return ColoredBox(
-        color: tokens.stageMaskColor,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: _buildChrome(
-                  tokens,
-                  model,
-                  state,
-                  includeSourceBanner: false,
-                ),
-              ),
-            ),
-            Expanded(
-              child: preview != null
-                  ? buildPreviewStage(tokens, preview)
-                  : buildResultStage(tokens, result!),
-            ),
-          ],
-        ),
-      );
-    }
-    return ColoredBox(
-      color: tokens.stageMaskColor,
-      child: SingleChildScrollView(
-        key: ValueKey(repoTab),
-        padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            ..._buildChrome(tokens, model, state, includeSourceBanner: true),
-            const SizedBox(height: 14),
-            switch (repoTab) {
-              StreamRepositoryTab.discover => buildDiscoverTab(
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _buildChrome(
                 tokens,
                 model,
                 state,
+                includeSourceBanner: false,
               ),
-              StreamRepositoryTab.installed => buildInstalledTab(tokens, model),
-              StreamRepositoryTab.manage => buildManageTab(tokens, model),
-            },
-          ],
-        ),
+            ),
+          ),
+          Expanded(
+            child: preview != null
+                ? buildPreviewStage(tokens, preview)
+                : buildResultStage(tokens, result!),
+          ),
+        ],
+      );
+    }
+    return SingleChildScrollView(
+      key: ValueKey(repoTab),
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          ..._buildChrome(tokens, model, state, includeSourceBanner: true),
+          const SizedBox(height: 14),
+          switch (repoTab) {
+            StreamRepositoryTab.discover => buildDiscoverTab(
+              tokens,
+              model,
+              state,
+            ),
+            StreamRepositoryTab.installed => buildInstalledTab(tokens, model),
+            StreamRepositoryTab.manage => buildManageTab(tokens, model),
+          },
+        ],
       ),
     );
   }
