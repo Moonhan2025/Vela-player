@@ -341,7 +341,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
         data: SliderTheme.of(context).copyWith(
           activeTrackColor: _tokens.accentColor,
           thumbColor: _tokens.accentColor,
-          inactiveTrackColor: Colors.white12,
+          inactiveTrackColor: VelaAppearanceScope.of(context).controlHoverFillColor,
           overlayColor: _tokens.accentColor.withValues(alpha: 0.14),
           overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
           thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),

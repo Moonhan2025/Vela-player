@@ -187,7 +187,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
       EnhancementRuntimeSource.byor => EnhancementChainOrigin.byor,
       EnhancementRuntimeSource.none => null,
     };
-    final accent = enhancementActivationColor(status.activation);
+    final statusTone = VelaAppearanceScope.of(context).statusColors(enhancementActivationColor(status.activation));
     final manifest = EnhancementManifest.official;
     final unresolvedLicenses = manifest.components
         .where((component) => component.license == 'unresolved')
@@ -205,15 +205,15 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           const SizedBox(height: 10),
         ],
         ControlCenterCard(
-          color: accent.withValues(alpha: 0.10),
-          borderColor: accent.withValues(alpha: 0.40),
+          color: statusTone.bg,
+          borderColor: statusTone.border,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Icon(
                 enhancementActivationIcon(status.activation),
                 size: 18,
-                color: accent,
+                color: statusTone.fg,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -224,7 +224,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                       enhancementStatusLabel(status),
                       key: const ValueKey<String>('enhancement-status-headline'),
                       style: TextStyle(
-                        color: accent,
+                        color: statusTone.fg,
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
                       ),
@@ -234,8 +234,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                       status.activation == EnhancementActivation.ready
                           ? '${QualityTierLabels.passthrough}直通，无需增强运行时。'
                           : status.detail,
-                      style: const TextStyle(
-                        color: Colors.white70,
+                      style: TextStyle(
+                        color: VelaAppearanceScope.of(context).textSecondaryColor,
                         fontSize: 12,
                         height: 1.5,
                       ),
@@ -407,10 +407,10 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
+              Text(
                 '选择已解压的本地 AnimeJaNai 目录，Vela 仅读取校验，不会修改原目录文件。',
                 style: TextStyle(
-                  color: Colors.white54,
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: 12,
                   height: 1.5,
                 ),
@@ -459,8 +459,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             status.preflight.summary,
             style: TextStyle(
               color: status.preflight.ready
-                  ? VelaAppearanceScope.of(context).accentColor
-                  : kControlCenterWarning,
+                  ? VelaAppearanceScope.of(context).focusRingColor
+                  : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
               fontSize: 13,
               fontWeight: FontWeight.w500,
             ),
@@ -472,7 +472,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           title: '官方基线 AnimeJaNai ${manifest.upstreamVersion}',
           trailing: Text(
             'SHA-256 $verifiedCount/${manifest.components.length} 已验证',
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: VelaAppearanceScope.of(context).textMutedColor, fontSize: 12),
           ),
         ),
         ControlCenterCard(
@@ -481,21 +481,21 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             children: <Widget>[
               for (final component in manifest.components)
                 _ManifestComponentRow(component: component),
-              const Divider(color: Colors.white12, height: 18),
+              Divider(color: VelaAppearanceScope.of(context).controlHoverFillColor, height: 18),
               Text(
                 '许可：animejanai overlay = GPL-2.0；'
                 '${unresolvedLicenses.map((c) => c.fileName).join(' / ')} = '
                 'unresolved（未取得可复核 SPDX 声明，不在此处猜测）。',
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: 12,
                   height: 1.5,
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 '组件官方来源（下载时直接从上游官方获取，不经第三方中转）：',
-                style: controlCenterSecondaryText,
+                style: controlCenterTextTheme(context).bodySmall,
               ),
               const SizedBox(height: 4),
               for (final component in manifest.components)
@@ -646,7 +646,7 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
           ),
           ControlCenterActionButton(
             variant: ControlCenterActionVariant.text,
-            foregroundColor: kControlCenterWarning,
+            foregroundColor: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
             label: '删除',
             onPressed: () => Navigator.pop(context, true),
           ),
@@ -709,8 +709,8 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
               ),
             ],
           ),
-          if (_full) const Text('最多可创建 5 个方案', style: TextStyle(
-            color: Colors.white54,
+          if (_full) Text('最多可创建 5 个方案', style: TextStyle(
+            color: VelaAppearanceScope.of(context).textMutedColor,
             fontSize: 12,
           )),
           for (final (index, slot) in slots.indexed)
@@ -799,28 +799,25 @@ class _BypassBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final warning = VelaAppearanceScope.of(context).statusColors(kControlCenterWarning);
     return Container(
       key: const ValueKey<String>('enhancement-bypass-banner'),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: kControlCenterWarning.withValues(alpha: 0.10),
+        color: warning.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: kControlCenterWarning.withValues(alpha: 0.45)),
+        border: Border.all(color: warning.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Icon(
-            Icons.swap_horiz_rounded,
-            size: 16,
-            color: kControlCenterWarning,
-          ),
+          Icon(Icons.swap_horiz_rounded, size: 16, color: warning.fg),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: warning.fg,
                 fontSize: 12,
                 height: 1.5,
               ),
@@ -843,12 +840,12 @@ class _MiniFact extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Icon(icon, size: 12, color: Colors.white38),
+        Icon(icon, size: 12, color: VelaAppearanceScope.of(context).textMutedColor),
         const SizedBox(width: 4),
         Flexible(
           child: Text(
             text,
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: VelaAppearanceScope.of(context).textMutedColor, fontSize: 12),
           ),
         ),
       ],
@@ -873,7 +870,7 @@ class _PresetTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final color = selected ? tokens.accentColor : tokens.hairlineBorderColor;
+    final color = selected ? tokens.focusRingColor : tokens.hairlineBorderColor;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
@@ -891,7 +888,7 @@ class _PresetTile extends StatelessWidget {
           child: Text(
             enhancementPresetPrimaryLabel(preset),
             style: TextStyle(
-              color: selected ? tokens.accentColor : Colors.white70,
+              color: selected ? tokens.focusRingColor : tokens.textSecondaryColor,
               fontSize: 13,
               fontWeight: FontWeight.w500,
             ),
@@ -916,8 +913,8 @@ class _PreflightList extends StatelessWidget {
           status.requestedPreset == EnhancementPreset.s0Passthrough
               ? '${QualityTierLabels.passthrough}直通无需预检。'
               : '未发现缺件项。',
-          style: const TextStyle(
-            color: Colors.white54,
+          style: TextStyle(
+            color: VelaAppearanceScope.of(context).textMutedColor,
             fontSize: 12,
             height: 1.5,
           ),
@@ -941,8 +938,8 @@ class _PreflightList extends StatelessWidget {
                     height: 7,
                     decoration: BoxDecoration(
                       color: item.blocking
-                          ? kControlCenterDanger
-                          : kControlCenterWarning,
+                          ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)
+                          : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -958,8 +955,8 @@ class _PreflightList extends StatelessWidget {
                                 item.label,
                                 style: TextStyle(
                                   color: item.blocking
-                                      ? kControlCenterDanger
-                                      : kControlCenterWarning,
+                                      ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)
+                                      : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                 ),
@@ -969,8 +966,8 @@ class _PreflightList extends StatelessWidget {
                               item.blocking ? '阻断' : '提示',
                               style: TextStyle(
                                 color: item.blocking
-                                    ? kControlCenterDanger
-                                    : kControlCenterWarning,
+                                    ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)
+                                    : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                                 fontSize: 12,
                               ),
                             ),
@@ -979,8 +976,8 @@ class _PreflightList extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           item.hint,
-                          style: const TextStyle(
-                            color: Colors.white54,
+                          style: TextStyle(
+                            color: VelaAppearanceScope.of(context).textMutedColor,
                             fontSize: 12,
                             height: 1.5,
                           ),
@@ -1018,15 +1015,15 @@ class _ManifestComponentRow extends StatelessWidget {
                     : Icons.help_outline_rounded,
                 size: 13,
                 color: component.isVerified
-                    ? VelaAppearanceScope.of(context).accentColor
-                    : kControlCenterWarning,
+                    ? VelaAppearanceScope.of(context).focusRingColor
+                    : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   component.fileName,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: VelaAppearanceScope.of(context).textPrimaryColor,
                     fontSize: 12,
                   ),
                 ),
@@ -1037,14 +1034,14 @@ class _ManifestComponentRow extends StatelessWidget {
           Text(
             '${formatControlCenterBytes(component.sizeBytes)} · '
             '${component.digestStatus.name} · license=${component.license}',
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: VelaAppearanceScope.of(context).textMutedColor, fontSize: 12),
           ),
           if (digest != null && digest.isNotEmpty) ...<Widget>[
             const SizedBox(height: 2),
             SelectableText(
               digest,
-              style: const TextStyle(
-                color: Colors.white38,
+              style: TextStyle(
+                color: VelaAppearanceScope.of(context).textMutedColor,
                 fontSize: 12,
               ),
             ),
@@ -1052,8 +1049,8 @@ class _ManifestComponentRow extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             component.contentsNote,
-            style: const TextStyle(
-              color: Colors.white38,
+            style: TextStyle(
+              color: VelaAppearanceScope.of(context).textMutedColor,
               fontSize: 12,
               height: 1.5,
             ),
@@ -1074,13 +1071,13 @@ class _ManifestLinkRow extends StatelessWidget {
     return Row(
       key: ValueKey<String>('enhancement-link-${component.id}'),
       children: <Widget>[
-        const Icon(Icons.link_rounded, size: 12, color: Colors.white38),
+        Icon(Icons.link_rounded, size: 12, color: VelaAppearanceScope.of(context).textMutedColor),
         const SizedBox(width: 4),
         Expanded(
           child: SelectableText(
             component.metadataUrl,
             style: TextStyle(
-              color: VelaAppearanceScope.of(context).accentColor,
+              color: VelaAppearanceScope.of(context).focusRingColor,
               fontSize: 12,
             ),
           ),
@@ -1094,10 +1091,10 @@ class _ManifestLinkRow extends StatelessWidget {
           onPressed: () => unawaited(
             Clipboard.setData(ClipboardData(text: component.metadataUrl)),
           ),
-          icon: const Icon(
+          icon: Icon(
             Icons.content_copy_rounded,
             size: 12,
-            color: Colors.white38,
+            color: VelaAppearanceScope.of(context).textMutedColor,
           ),
         ),
       ],

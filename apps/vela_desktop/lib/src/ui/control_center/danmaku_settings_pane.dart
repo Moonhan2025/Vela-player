@@ -463,7 +463,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     return ListenableBuilder(
       listenable: controller.danmakuSettingsChanges,
       builder: (context, _) {
-        final accent = VelaAppearanceScope.of(context).accentColor;
+        final tokens = VelaAppearanceScope.of(context);
+        final badge = tokens.statusColors(tokens.accentColor);
         final filter = controller.danmakuFilterConfig;
         final fontValue =
             _fontOptions.containsValue(controller.danmakuFontFamily)
@@ -547,7 +548,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                       (states) => states.contains(
                                         WidgetState.selected,
                                       )
-                                          ? accent
+                                          ? badge.fg
                                           : null,
                                     ),
                                 backgroundColor:
@@ -555,7 +556,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                       (states) => states.contains(
                                         WidgetState.selected,
                                       )
-                                          ? accent.withAlpha(0x29)
+                                          ? badge.bg
                                           : null,
                                     ),
                                 textStyle: WidgetStateProperty.resolveWith(
@@ -613,8 +614,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                           if (source.sourceId == supplement && pending)
                             Text(
                               '${source.label} · 待确认',
-                              style: const TextStyle(
-                                color: Colors.white70,
+                              style: TextStyle(
+                                color: VelaAppearanceScope.of(context).textSecondaryColor,
                                 fontSize: VelaTypographyTokens.label,
                               ),
                             )
@@ -623,8 +624,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                             Text(
                               '${source.label} · ${result.appliedOffsetMs} ms'
                               '${result.manualOverride ? '（手动）' : result.autoApplied ? '（自动，置信度 ${(result.confidence * 100).round()}%）' : ''}',
-                              style: const TextStyle(
-                                color: Colors.white70,
+                              style: TextStyle(
+                                color: VelaAppearanceScope.of(context).textSecondaryColor,
                                 fontSize: VelaTypographyTokens.label,
                               ),
                             ),
@@ -835,7 +836,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                           children: <Widget>[
                             const Text('当前占用 / 上限', style: controlCenterSettingLabel),
                             const SizedBox(height: 2),
-                            Text('共 ${archiveStats.indexEntryCount} 个缓存条目 · ${archiveStats.totalCommentCount} 条弹幕', style: controlCenterSecondaryText),
+                            Text('共 ${archiveStats.indexEntryCount} 个缓存条目 · ${archiveStats.totalCommentCount} 条弹幕', style: controlCenterTextTheme(context).bodySmall),
                           ],
                         ),
                       ),
@@ -843,8 +844,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                       Text(
                         '${_formatBytes(archiveStats.uniquePhysicalBytes)} / ${_formatBytes(archiveMaxBytes)}',
                         key: const ValueKey<String>('danmaku-offline-archive-usage'),
-                        style: const TextStyle(
-                          color: Colors.white70,
+                        style: TextStyle(
+                          color: VelaAppearanceScope.of(context).textSecondaryColor,
                           fontSize: VelaTypographyTokens.label,
                           fontWeight: FontWeight.w600,
                           fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
@@ -881,7 +882,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                       ),
                       if (_archiveNotice != null) ...<Widget>[
                         const SizedBox(height: 6),
-                        Text(_archiveNotice!, key: const ValueKey<String>('danmaku-offline-archive-notice'), style: controlCenterSecondaryText),
+                        Text(_archiveNotice!, key: const ValueKey<String>('danmaku-offline-archive-notice'), style: controlCenterTextTheme(context).bodySmall),
                       ],
                     ],
                   ),
@@ -999,10 +1000,10 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                 : null,
                           ),
                           const SizedBox(width: 8),
-                          const Expanded(
+                          Expanded(
                             child: Text(
                               '更改仅在点击「应用」后生效，不会打断当前播放。',
-                              style: controlCenterSecondaryText,
+                              style: controlCenterTextTheme(context).bodySmall,
                             ),
                           ),
                         ],
@@ -1012,10 +1013,10 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                         Text(
                           _proxyStatus!,
                           key: const ValueKey<String>('danmaku-proxy-status'),
-                          style: controlCenterSecondaryText.copyWith(
+                          style: controlCenterTextTheme(context).bodySmall!.copyWith(
                             color: _proxyStatusIsError
-                                ? kControlCenterDanger
-                                : accent,
+                                ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)
+                                : badge.fg,
                           ),
                         ),
                       ],
@@ -1090,10 +1091,10 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      const Text(
+                      Text(
                         '去重强度',
                         style: TextStyle(
-                          color: Colors.white70,
+                          color: VelaAppearanceScope.of(context).textSecondaryColor,
                           fontSize: VelaTypographyTokens.label,
                         ),
                       ),
@@ -1242,11 +1243,11 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             const SizedBox(height: 28),
             _BlockRuleEditor(controller: controller),
             const SizedBox(height: 14),
-            const ControlCenterCard(
+            ControlCenterCard(
               child: Text(
                 '在播放控制栏的弹幕高级设置中搜索或导入弹幕',
                 style: TextStyle(
-                  color: Colors.white54,
+                  color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: VelaTypographyTokens.label,
                   height: 1.5,
                 ),
@@ -1293,7 +1294,8 @@ class _FilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1302,20 +1304,16 @@ class _FilterChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: active
-                ? accent.withValues(alpha: 0.18)
-                : VelaAppearanceScope.of(context).surfaceColor,
+            color: active ? badge.bg : tokens.surfaceColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
-              color: active
-                  ? accent.withValues(alpha: 0.7)
-                  : Colors.transparent,
+              color: active ? badge.border : tokens.hairlineBorderColor,
             ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: active ? Colors.white : Colors.white70,
+              color: active ? badge.fg : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: active ? FontWeight.w600 : FontWeight.w400,
             ),
@@ -1396,7 +1394,9 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
+    final accent = badge.fg;
     final store = widget.controller.danmakuSettings;
     return ValueListenableBuilder(
       valueListenable: store.configListenable,
@@ -1446,7 +1446,7 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
                         FilterChip(
                           label: const Text('正则'),
                           selected: _isRegex,
-                          selectedColor: accent.withValues(alpha: 0.24),
+                          selectedColor: badge.bg,
                           checkmarkColor: accent,
                           onSelected: _saving
                               ? null

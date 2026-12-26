@@ -58,7 +58,7 @@ class CustomSlotRiskDialog extends StatelessWidget {
       title: Text(
         title,
         style: controlCenterTextTheme(context).titleMedium!.copyWith(
-          color: kControlCenterWarning,
+          color: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
         ),
       ),
       content: Text(

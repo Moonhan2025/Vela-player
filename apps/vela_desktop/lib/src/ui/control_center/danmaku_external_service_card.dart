@@ -286,17 +286,17 @@ class _DanmakuExternalServiceCardState
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final accent = VelaAppearanceScope.of(context).focusRingColor;
     const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
 
     return ControlCenterGroupedCard(
       key: const ValueKey<String>('danmaku-external-service-card'),
       children: <Widget>[
-        const Padding(
-          padding: EdgeInsets.fromLTRB(14, 12, 14, 6),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
           child: Text(
             '默认使用内置弹幕服务；也可添加兼容的自定义外置弹幕服务地址。',
-            style: controlCenterSecondaryText,
+            style: controlCenterTextTheme(context).bodySmall,
           ),
         ),
         for (final preset in _servers)
@@ -355,8 +355,8 @@ class _DanmakuExternalServiceCardState
                 Text(
                   _statusMessage!,
                   key: const ValueKey<String>('danmaku-external-status'),
-                  style: controlCenterSecondaryText.copyWith(
-                    color: _statusIsError ? kControlCenterDanger : accent,
+                  style: controlCenterTextTheme(context).bodySmall!.copyWith(
+                    color: _statusIsError ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger) : accent,
                   ),
                 ),
               ],
@@ -373,6 +373,7 @@ class _DanmakuExternalServiceCardState
     required EdgeInsets padding,
   }) {
     final active = _isActive(preset);
+    final badge = VelaAppearanceScope.of(context).statusColors(accent);
     final testing = _testingIds.contains(preset.id);
     final probe = _probeResults[preset.id];
     final title = preset.isDefault ? '内置弹幕服务' : preset.name;
@@ -411,17 +412,17 @@ class _DanmakuExternalServiceCardState
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.16),
+                              color: badge.bg,
                               borderRadius:
                                   VelaVisualTokensFlutterX.badgeRadius,
                               border: Border.all(
-                                color: accent.withValues(alpha: 0.45),
+                                color: badge.border,
                               ),
                             ),
                             child: Text(
                               '正在使用',
                               style: TextStyle(
-                                color: accent,
+                                color: badge.fg,
                                 fontSize: VelaTypographyTokens.caption,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -435,7 +436,7 @@ class _DanmakuExternalServiceCardState
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: controlCenterSecondaryText,
+                      style: controlCenterTextTheme(context).bodySmall,
                     ),
                   ],
                 ),
@@ -481,8 +482,8 @@ class _DanmakuExternalServiceCardState
             Text(
               probe.text,
               key: ValueKey<String>('danmaku-service-probe-${preset.id}'),
-              style: controlCenterSecondaryText.copyWith(
-                color: probe.ok ? accent : kControlCenterWarning,
+              style: controlCenterTextTheme(context).bodySmall!.copyWith(
+                color: probe.ok ? accent : VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
               ),
             ),
           ],

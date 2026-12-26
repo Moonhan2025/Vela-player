@@ -28,16 +28,17 @@ Color danmakuSourceHealthColor(
   BuildContext context,
   DanmakuSourceHealthState state,
 ) {
-  final accent = VelaAppearanceScope.of(context).accentColor;
+  final tokens = VelaAppearanceScope.of(context);
+  final accent = tokens.accentColor;
   return switch (state) {
     DanmakuSourceHealthState.hit => accent,
     DanmakuSourceHealthState.timeout ||
     DanmakuSourceHealthState.cooldown => kControlCenterWarning,
     DanmakuSourceHealthState.unavailable => kControlCenterDanger,
-    DanmakuSourceHealthState.disabled => Colors.white38,
+    DanmakuSourceHealthState.disabled => tokens.textMutedColor,
     DanmakuSourceHealthState.notFound ||
     DanmakuSourceHealthState.querying ||
-    DanmakuSourceHealthState.unqueried => Colors.white60,
+    DanmakuSourceHealthState.unqueried => tokens.textSecondaryColor,
   };
 }
 
@@ -73,15 +74,17 @@ class DanmakuSourceStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = danmakuSourceHealthColor(context, snapshot.state);
+    final badge = VelaAppearanceScope.of(context).statusColors(
+      danmakuSourceHealthColor(context, snapshot.state),
+    );
     final label = danmakuSourceHealthLabel(snapshot);
     return Container(
       key: key ?? ValueKey<String>('danmaku-source-badge-${snapshot.sourceKey}'),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: badge.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: color.withValues(alpha: 0.40)),
+        border: Border.all(color: badge.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -89,13 +92,13 @@ class DanmakuSourceStatusBadge extends StatelessWidget {
           Container(
             width: 6,
             height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            decoration: BoxDecoration(color: badge.fg, shape: BoxShape.circle),
           ),
           const SizedBox(width: 5),
           Text(
             label,
             style: TextStyle(
-              color: color,
+              color: badge.fg,
               fontSize: VelaTypographyTokens.caption,
               fontWeight: FontWeight.w600,
               height: 1.2,
@@ -124,7 +127,7 @@ class DanmakuSourceStatusBadgeStrip extends StatelessWidget {
     if (snapshots.isEmpty) {
       final empty = emptyText;
       if (empty == null) return const SizedBox.shrink();
-      return Text(empty, style: controlCenterSecondaryText);
+      return Text(empty, style: controlCenterTextTheme(context).bodySmall);
     }
     return Wrap(
       spacing: 6,
@@ -219,16 +222,16 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
                 ),
         ),
       if (widget.snapshots.isEmpty)
-        const Padding(
+        Padding(
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Text('尚未查询来源状态', style: controlCenterSecondaryText),
+          child: Text('尚未查询来源状态', style: controlCenterTextTheme(context).bodySmall),
         ),
-      const Padding(
+      Padding(
         padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Text(
           '关闭来源只会停止后续查询，已缓存的离线弹幕仍会保留。',
           key: ValueKey<String>('danmaku-source-offline-cache-note'),
-          style: controlCenterSecondaryText,
+          style: controlCenterTextTheme(context).bodySmall,
         ),
       ),
       Padding(
@@ -253,7 +256,7 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
                   ? '当前使用外置弹幕服务：服务端状态不可控，重置只清理本机记录。'
                   : '重置会清理本机与内置弹幕服务的冷却状态；若使用外置弹幕服务，服务端状态不可控，本机仅清理本地记录。',
               key: const ValueKey<String>('danmaku-source-external-note'),
-              style: controlCenterSecondaryText,
+              style: controlCenterTextTheme(context).bodySmall,
             ),
             if (_outcome != null) ...<Widget>[
               const SizedBox(height: 6),
@@ -262,10 +265,10 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
                 child: Text(
                   _outcome!.summaryText,
                   key: const ValueKey<String>('danmaku-source-reset-result'),
-                  style: controlCenterSecondaryText.copyWith(
+                  style: controlCenterTextTheme(context).bodySmall!.copyWith(
                     color: _outcome!.externalUntouched || !_outcome!.clientReset
-                        ? kControlCenterWarning
-                        : VelaAppearanceScope.of(context).accentColor,
+                        ? VelaAppearanceScope.of(context).statusFg(kControlCenterWarning)
+                        : VelaAppearanceScope.of(context).focusRingColor,
                   ),
                 ),
               ),
@@ -291,7 +294,7 @@ class _DanmakuSourceRow extends StatelessWidget {
       snapshot.displayName,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: controlCenterSettingLabel,
+      style: controlCenterTextTheme(context).titleSmall,
     );
     // Endpoint breaker snapshots report connectivity, not a source preference.
     final endpoint = !snapshot.providerManaged &&

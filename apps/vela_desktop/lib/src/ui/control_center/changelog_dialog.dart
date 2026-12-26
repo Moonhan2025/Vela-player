@@ -118,7 +118,8 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
     final current = version == kAppVersion;
     final expanded = _expanded.contains(version);
     final last = version == changelog.last.version;
-    const line = ColoredBox(color: Colors.white24, child: SizedBox(width: 1));
+    final badge = tokens.statusColors(tokens.accentColor);
+    final line = ColoredBox(color: VelaAppearanceScope.of(context).hairlineBorderColor, child: const SizedBox(width: 1));
     return Stack(
       children: [
         if (!last)
@@ -135,7 +136,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
               fit: StackFit.passthrough,
               children: [
                 if (last && changelog.length > 1)
-                  const Positioned(
+                  Positioned(
                     left: 9, top: 0, bottom: 0,
                     child: FractionallySizedBox(
                       alignment: Alignment.topCenter,
@@ -158,7 +159,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                           SizedBox(
                             width: 19,
                             child: Icon(Icons.circle, size: current ? 11 : 7,
-                                color: current ? tokens.accentColor : Colors.white54),
+                                color: current ? tokens.accentColor : VelaAppearanceScope.of(context).textMutedColor),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -173,11 +174,11 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: tokens.accentColor.withValues(alpha: .12),
+                                      color: badge.bg,
                                       borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                                     ),
                                     child: Text('当前版本', style: type.labelSmall?.copyWith(
-                                      color: Colors.white,
+                                      color: badge.fg,
                                     )),
                                   ),
                               ],
@@ -215,7 +216,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
                                 child: Text(item, style: type.bodyMedium?.copyWith(
-                                  color: Colors.white.withValues(alpha: .8),
+                                  color: tokens.textSecondaryColor,
                                   height: 1.65,
                                 )),
                               ),

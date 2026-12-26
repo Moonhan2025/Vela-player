@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 // ignore: deprecated_member_use
@@ -8,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart' show VelaVisualTokens;
 
 import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
 
 /// Adds desktop keyboard activation and a focus ring to a custom pointer
 /// control. The child retains its existing gestures, including secondary tap.
@@ -47,27 +47,38 @@ class VelaFocusableButton extends StatelessWidget {
           },
         ),
       },
-      child: Builder(builder: (context) {
-        final focused = Focus.of(context).hasPrimaryFocus;
-        return Semantics(
-          container: true,
-          button: true,
-          focusable: activate != null,
-          focused: focused,
-          enabled: activate != null,
-          label: label,
-          selected: selected,
-          onTap: activate,
-          child: DecoratedBox(
-            position: DecorationPosition.foreground,
-            decoration: BoxDecoration(
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              border: focused ? Border.all(color: Colors.white, width: 2) : null,
+      child: Builder(
+        builder: (context) {
+          final focused = Focus.of(context).hasPrimaryFocus;
+          final ring = VelaAppearanceScope.of(context).focusRingColor;
+          return Semantics(
+            container: true,
+            button: true,
+            focusable: activate != null,
+            focused: focused,
+            enabled: activate != null,
+            label: label,
+            selected: selected,
+            onTap: activate,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                border: focused ? Border.all(color: ring, width: 2) : null,
+                boxShadow: focused
+                    ? [
+                        BoxShadow(
+                          color: ring.withValues(alpha: .14),
+                          blurRadius: 6,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: child,
             ),
-            child: child,
-          ),
-        );
-      }),
+          );
+        },
+      ),
     );
   }
 }
@@ -95,6 +106,7 @@ class VelaTooltip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (message.isEmpty) return child;
+    final tokens = VelaAppearanceScope.of(context);
     return RawTooltip(
       semanticsTooltip: message,
       hoverDelay: waitDuration,
@@ -108,13 +120,14 @@ class VelaTooltip extends StatelessWidget {
         reverseDuration: Duration(milliseconds: 120),
         reverseCurve: Curves.easeInCubic,
       ),
-      positionDelegate: (TooltipPositionContext context) => positionDependentBox(
-        size: context.overlaySize,
-        childSize: context.tooltipSize,
-        target: context.target,
-        preferBelow: preferBelow,
-        verticalOffset: verticalOffset,
-      ),
+      positionDelegate: (TooltipPositionContext context) =>
+          positionDependentBox(
+            size: context.overlaySize,
+            childSize: context.tooltipSize,
+            target: context.target,
+            preferBelow: preferBelow,
+            verticalOffset: verticalOffset,
+          ),
       ignorePointer: true,
       tooltipBuilder: (BuildContext context, Animation<double> animation) {
         return FadeTransition(
@@ -123,14 +136,14 @@ class VelaTooltip extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 420),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             decoration: BoxDecoration(
-              color: const Color(0xEC14161D),
+              color: tokens.overlaySurfaceColor,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: const Color(0x36FFFFFF), width: 0.9),
+              border: tokens.overlayBorder,
             ),
             child: Text(
               message,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w500,
                 height: 1.2,
@@ -155,7 +168,7 @@ class VelaInteractiveIconButton extends StatefulWidget {
     required this.onTap,
     this.tooltip,
     this.iconSize = 20,
-    this.color = Colors.white,
+    this._color,
     this.active = false,
     this.activeColor,
     this.rotateOnHoverDegrees = 0.0,
@@ -169,7 +182,8 @@ class VelaInteractiveIconButton extends StatefulWidget {
   final IconData icon;
   final VoidCallback onTap;
   final double iconSize;
-  final Color color;
+  final Color? _color;
+  Color get color => _color ?? VelaVisualTokensFlutterX.glint;
   final bool active;
   final Color? activeColor;
   final double rotateOnHoverDegrees;
@@ -185,46 +199,61 @@ class VelaInteractiveIconButton extends StatefulWidget {
 
 class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
   bool _hovered = false;
-  bool _pressed = false;
-  Timer? _recoilTimer;
-
-  @override
-  void dispose() {
-    _recoilTimer?.cancel();
-    super.dispose();
-  }
-
-  void _triggerTap() {
-    _recoilTimer?.cancel();
-    setState(() => _pressed = true);
-    _recoilTimer = Timer(const Duration(milliseconds: 95), () {
-      if (mounted) setState(() => _pressed = false);
-    });
-    widget.onTap();
-  }
 
   @override
   Widget build(BuildContext context) {
     final appearance = VelaAppearanceScope.of(context);
-    final reduceMotion = appearance.reduceMotion;
+    final reduceMotion = VelaMotionPolicy.of(context).reduced;
     final activeColor = widget.activeColor ?? appearance.accentColor;
-    final targetScale = !widget.enabled
-        ? 1.0
-        : (_pressed ? 0.90 : (_hovered ? 1.13 : 1.0));
+    final targetScale = !widget.enabled ? 1.0 : (_hovered ? 1.13 : 1.0);
     final angleRad = widget.enabled && _hovered
         ? widget.rotateOnHoverDegrees * math.pi / 180.0
         : 0.0;
     final bgColor = !widget.enabled
-        ? Colors.transparent
+        ? appearance.controlFillColor.withAlpha(0)
         : widget.active
-            ? activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
-            : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent);
+        ? activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
+        : (_hovered
+              ? appearance.controlHoverFillColor
+              : appearance.controlFillColor.withAlpha(0));
     final icon = Icon(
       widget.icon,
       size: widget.iconSize,
-      color: widget.active ? activeColor : widget.color,
+      color: widget.active
+          ? activeColor
+          : widget._color ?? appearance.iconPrimaryColor,
     );
 
+    final content = AnimatedContainer(
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      padding: widget.padding,
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
+      ),
+      child: reduceMotion
+          ? icon
+          : TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 1.0, end: targetScale),
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOutBack,
+              builder: (context, scale, child) {
+                return Transform.scale(scale: scale, child: child);
+              },
+              child: TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0.0, end: angleRad),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                builder: (context, rad, child) {
+                  return Transform.rotate(angle: rad, child: child);
+                },
+                child: icon,
+              ),
+            ),
+    );
     final button = MouseRegion(
       cursor: widget.enabled
           ? SystemMouseCursors.click
@@ -236,47 +265,20 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
       },
       onExit: (_) {
         if (!widget.enabled) return;
-        setState(() {
-          _hovered = false;
-          _pressed = false;
-        });
+        setState(() => _hovered = false);
         widget.onHoverChanged?.call(false);
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: widget.enabled && !reduceMotion
-            ? (_) => setState(() => _pressed = true)
-            : null,
-        onTapCancel: widget.enabled && !reduceMotion
-            ? () => setState(() => _pressed = false)
-            : null,
-        onTap: widget.enabled ? (reduceMotion ? widget.onTap : _triggerTap) : null,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          padding: widget.padding,
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-          ),
-          child: reduceMotion ? icon : TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 1.0, end: targetScale),
-            duration: Duration(milliseconds: _pressed ? 70 : 150),
-            curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
-            builder: (context, scale, child) {
-              return Transform.scale(scale: scale, child: child);
-            },
-            child: TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 0.0, end: angleRad),
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              builder: (context, rad, child) {
-                return Transform.rotate(angle: rad, child: child);
-              },
-              child: icon,
-            ),
-          ),
-        ),
+        onTap: widget.enabled ? widget.onTap : null,
+        child: reduceMotion
+            ? content
+            : VelaTactilePress(
+                enabled: widget.enabled,
+                enableHoverLift: false,
+                pressedScale: .9,
+                child: content,
+              ),
       ),
     );
 
@@ -321,44 +323,36 @@ class VelaInteractivePillButton extends StatefulWidget {
 
 class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
   bool _hovered = false;
-  bool _pressed = false;
-  Timer? _recoilTimer;
-
-  @override
-  void dispose() {
-    _recoilTimer?.cancel();
-    super.dispose();
-  }
-
-  void _triggerTap() {
-    _recoilTimer?.cancel();
-    setState(() => _pressed = true);
-    _recoilTimer = Timer(const Duration(milliseconds: 95), () {
-      if (mounted) setState(() => _pressed = false);
-    });
-    widget.onTap();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = VelaAppearanceScope.of(context).reduceMotion;
-    final targetScale = _pressed ? 0.94 : (_hovered ? 1.06 : 1.0);
+    final appearance = VelaAppearanceScope.of(context);
+    final reduceMotion = VelaMotionPolicy.of(context).reduced;
+    final targetScale = _hovered ? 1.06 : 1.0;
     final angleRad = _hovered
         ? widget.rotateIconOnHoverDegrees * math.pi / 180.0
         : 0.0;
     final bgColor = widget.active
         ? widget.accent.withValues(alpha: _hovered ? 0.30 : 0.22)
-        : (_hovered ? const Color(0x1AFFFFFF) : const Color(0x10FFFFFF));
+        : (_hovered
+              ? appearance.controlHoverFillColor
+              : appearance.controlFillColor);
     final borderColor = widget.active
         ? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
-        : (_hovered ? const Color(0x30FFFFFF) : const Color(0x1AFFFFFF));
+        : (_hovered
+              ? appearance.textMutedColor
+              : appearance.hairlineBorderColor);
     final icon = Icon(
       widget.leadingIcon,
       size: 13.5,
-      color: widget.active ? widget.accent : Colors.white70,
+      color: widget.active
+          ? appearance.statusFg(widget.accent)
+          : appearance.iconSecondaryColor,
     );
     final pill = AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 140),
       curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
@@ -387,7 +381,9 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
           Text(
             widget.label,
             style: TextStyle(
-              color: widget.active ? widget.accent : Colors.white,
+              color: widget.active
+                  ? appearance.statusFg(widget.accent)
+                  : appearance.textPrimaryColor,
               fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
@@ -399,24 +395,25 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
     final button = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() {
-        _hovered = false;
-        _pressed = false;
-      }),
+      onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: reduceMotion ? null : (_) => setState(() => _pressed = true),
-        onTapCancel: reduceMotion ? null : () => setState(() => _pressed = false),
-        onTap: reduceMotion ? widget.onTap : _triggerTap,
-        child: reduceMotion ? pill : TweenAnimationBuilder<double>(
-          tween: Tween<double>(begin: 1.0, end: targetScale),
-          duration: Duration(milliseconds: _pressed ? 70 : 150),
-          curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
-          builder: (context, scale, child) {
-            return Transform.scale(scale: scale, child: child);
-          },
-          child: pill,
-        ),
+        onTap: widget.onTap,
+        child: reduceMotion
+            ? pill
+            : VelaTactilePress(
+                enableHoverLift: false,
+                pressedScale: .94,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: 1.0, end: targetScale),
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOutBack,
+                  builder: (context, scale, child) {
+                    return Transform.scale(scale: scale, child: child);
+                  },
+                  child: pill,
+                ),
+              ),
       ),
     );
 

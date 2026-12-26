@@ -309,9 +309,9 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 const ControlCenterSectionTitle(title: '日志尾部'),
                 ControlCenterCard(
                   child: logs.isEmpty
-                      ? const Text(
+                      ? Text(
                           '(暂无 warn/error 日志)',
-                          style: controlCenterSecondaryText,
+                          style: controlCenterTextTheme(context).bodySmall,
                         )
                       : Column(
                           key: const ValueKey<String>('diagnostics-log-tail'),
@@ -324,8 +324,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                                 StartupDiagnosticsSummary.redact(
                                   '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
                                 ),
-                                style: const TextStyle(
-                                  color: Colors.amberAccent,
+                                style: TextStyle(
+                                  color: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                                   fontSize: 12,
                                   height: 1.5,
                                 ),
@@ -341,7 +341,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
         ValueListenableBuilder<EnhancementStatus>(
           valueListenable: widget.enhancementStatus,
           builder: (context, status, _) {
-            final accent = enhancementActivationColor(status.activation);
+            final accent = VelaAppearanceScope.of(context).statusFg(enhancementActivationColor(status.activation));
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -413,8 +413,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                               key: const ValueKey<String>(
                                 'diagnostics-bypass-message',
                               ),
-                              style: const TextStyle(
-                                color: kControlCenterWarning,
+                              style: TextStyle(
+                                color: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
                                 fontSize: 12,
                                 height: 1.5,
                               ),
@@ -536,7 +536,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   child: Text(
                     _copyMessage!,
                     key: const ValueKey<String>('diagnostics-copy-status'),
-                    style: TextStyle(color: VelaAppearanceScope.of(context).accentColor, fontSize: 12, height: 1.5),
+                    style: TextStyle(color: VelaAppearanceScope.of(context).focusRingColor, fontSize: 12, height: 1.5),
                   ),
                 ),
             ],

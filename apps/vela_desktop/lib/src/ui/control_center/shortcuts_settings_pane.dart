@@ -100,7 +100,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     if (_recording == null) return KeyEventResult.ignored;
     if (event is! KeyDownEvent || event.synthesized) return KeyEventResult.handled;
     final usage = resolveShortcutUsbHidUsage(event);
-    if (usage == kEscUsbHidUsage) {
+    if (event.logicalKey == LogicalKeyboardKey.escape || usage == kEscUsbHidUsage) {
       _finishRecording();
     } else if (!_modifiers.contains(event.physicalKey)) {
       final keyboard = HardwareKeyboard.instance;
@@ -272,15 +272,15 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     return OutlinedButton(
       key: ValueKey((action, isSecondary)),
       style: OutlinedButton.styleFrom(
-        foregroundColor: active ? tokens.accentColor : tokens.accentSoftColor,
+        foregroundColor: active ? tokens.focusRingColor : tokens.textSecondaryColor,
         backgroundColor: active
-            ? tokens.accentColor.withValues(alpha: 0.14)
-            : Colors.transparent,
+            ? tokens.controlActiveFillColor
+            : tokens.controlFillColor,
         shape: const RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
         ),
         side: BorderSide(
-          color: active ? tokens.accentColor : tokens.hairlineBorderColor,
+          color: active ? tokens.focusRingColor : tokens.hairlineBorderColor,
         ),
       ),
       onPressed: () => _startRecording(action, isSecondary),

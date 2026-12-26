@@ -56,7 +56,7 @@ class UpdateNoticeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final accent = VelaAppearanceScope.of(context).focusRingColor;
     return VelaTooltip(
       message: '发现新版本 ${_versionTag(release.tagName)}',
       preferBelow: true,
@@ -75,7 +75,7 @@ class UpdateNoticeBadge extends StatelessWidget {
                 Icon(
                   Icons.system_update_alt_rounded,
                   size: 15,
-                  color: accent.withAlpha(0xCC),
+                  color: accent,
                 ),
                 Positioned(
                   top: 9,
@@ -107,7 +107,7 @@ Future<void> showUpdateNoticeDialog(
   final tokens = VelaAppearanceScope.of(context);
   final primaryStyle = FilledButton.styleFrom(
     backgroundColor: tokens.accentColor,
-    foregroundColor: Colors.black,
+    foregroundColor: tokens.onAccentColor,
     shape: const RoundedRectangleBorder(
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
     ),
@@ -122,16 +122,17 @@ Future<void> showUpdateNoticeDialog(
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '发现新版本',
           style: TextStyle(
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w600,
           ),
         ),
-        contentTextStyle: const TextStyle(
+        contentTextStyle: TextStyle(
           fontSize: VelaTypographyTokens.body,
-          color: Colors.white70,
+          color: tokens.textSecondaryColor,
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -148,7 +149,7 @@ Future<void> showUpdateNoticeDialog(
         ),
         actions: <Widget>[
           TextButton(
-            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('稍后'),
           ),
@@ -156,7 +157,7 @@ Future<void> showUpdateNoticeDialog(
             style: onOpenInAppUpdate == null
                 ? primaryStyle
                 : FilledButton.styleFrom(
-                    foregroundColor: Colors.white,
+                    foregroundColor: tokens.textPrimaryColor,
                     backgroundColor: tokens.insetSurfaceColor,
                     side: BorderSide(color: tokens.hairlineBorderColor),
                     shape: const RoundedRectangleBorder(
@@ -399,7 +400,7 @@ class _UpdateCardState extends State<_UpdateCard> {
     final surface = Material(
       color: tokens.surfaceColor.withAlpha(255),
       elevation: 12,
-      shadowColor: Colors.black87,
+      shadowColor: tokens.shadowTintColor,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
@@ -457,21 +458,21 @@ class _UpdateCardState extends State<_UpdateCard> {
       _ => (state.errorCode == 'cancelled' ? '更新已取消' : '更新未完成', Icons.info_outline),
     };
     final accent = tokens.accentColor;
-    const small = TextStyle(color: Colors.white70, fontSize: VelaTypographyTokens.label, height: 1.5);
+    final small = TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label, height: 1.5);
     String mb(int bytes) => '${(bytes / 1000000).toStringAsFixed(1)} MB';
     return SizedBox(width: 360, child: SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(18, 12, 14, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Icon(icon, color: accent, size: 20), const SizedBox(width: 9),
-          Expanded(child: Text(heading, style: const TextStyle(
-              fontSize: VelaTypographyTokens.title, color: Colors.white, fontWeight: FontWeight.w700))),
-          if (preview) Text('样式预览', style: small.copyWith(color: accent)),
+          Expanded(child: Text(heading, style: TextStyle(
+              fontSize: VelaTypographyTokens.title, color: tokens.textPrimaryColor, fontWeight: FontWeight.w700))),
+          if (preview) Text('样式预览', style: small.copyWith(color: tokens.focusRingColor)),
           if (!applying) IconButton(onPressed: _dismiss,
-              tooltip: busy ? '收起' : '关闭', icon: const Icon(Icons.close, size: 17, color: Colors.white60)),
+              tooltip: busy ? '收起' : '关闭', icon: Icon(Icons.close, size: 17, color: tokens.textSecondaryColor)),
         ]),
-        Text('Vela  ${state.targetVersion ?? ''}', style: const TextStyle(
-            color: Colors.white, fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w600)),
+        Text('Vela  ${state.targetVersion ?? ''}', style: TextStyle(
+            color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
         if (available && summary.isNotEmpty)
           Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis, style: small),
@@ -486,7 +487,7 @@ class _UpdateCardState extends State<_UpdateCard> {
             curve: Curves.easeOutCubic,
             builder: (_, progress, _) => LinearProgressIndicator(
               value: phase == UpdatePhase.downloading && ratio != null ? progress : null,
-              color: accent, backgroundColor: Colors.white12, minHeight: 4,
+              color: accent, backgroundColor: tokens.controlHoverFillColor, minHeight: 4,
               borderRadius: BorderRadius.circular(2))),
           if (phase == UpdatePhase.downloading) ...[
             const SizedBox(height: 6),
@@ -502,7 +503,7 @@ class _UpdateCardState extends State<_UpdateCard> {
           Align(alignment: Alignment.centerRight, child: Wrap(
             alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: [
               if (available && widget.onDetails != null)
-                TextButton(onPressed: widget.onDetails, child: Text('查看更新内容', style: small.copyWith(color: accent))),
+                TextButton(onPressed: widget.onDetails, child: Text('查看更新内容', style: small.copyWith(color: tokens.focusRingColor))),
               if (phase != UpdatePhase.staging)
                 TextButton(onPressed: busy ? widget.onCancel : _dismiss,
                   child: Text(busy ? '取消下载' : '稍后', style: small)),
@@ -512,7 +513,7 @@ class _UpdateCardState extends State<_UpdateCard> {
                   onPressed: widget.onPrimary, child: Text(ready ? '重启并安装' :
                       failed ? '更新与诊断' : busy ? '下一步' : '立即更新')),
               if (busy && !preview)
-                TextButton(onPressed: _dismiss, child: const Text('收起', style: small)),
+                TextButton(onPressed: _dismiss, child: Text('收起', style: small)),
             ],
           )),
         ],

@@ -185,8 +185,8 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                   ...result.warnings,
                   if (result.needsReload) '配置已热刷新生效（如调整多开设置，重启后生效）。',
                 ].join('\n'),
-                style: controlCenterSecondaryText.copyWith(
-                  color: result.success ? tokens.accentColor : kControlCenterDanger,
+                style: controlCenterTextTheme(context).bodySmall!.copyWith(
+                  color: result.success ? tokens.focusRingColor : VelaAppearanceScope.of(context).statusFg(kControlCenterDanger),
                 ),
               ),
             ),
@@ -408,10 +408,10 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 children: [
                   Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.report_gmailerrorred_rounded,
                         size: 18,
-                        color: kControlCenterDanger,
+                        color: VelaAppearanceScope.of(context).statusFg(kControlCenterDanger),
                       ),
                       const SizedBox(width: 8),
                       Text('上次安装未完成', style: controlCenterSettingLabel),
@@ -423,7 +423,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     key: const ValueKey<String>(
                       'general-installer-failure-summary',
                     ),
-                    style: controlCenterSecondaryText,
+                    style: controlCenterTextTheme(context).bodySmall,
                   ),
                   const SizedBox(height: 10),
                   if (installerFailure.permissionDenied && !busy &&
@@ -558,10 +558,10 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
           const SizedBox(height: 8),
           Text(
             auto ? '优先使用自定义镜像，再尝试内置镜像，最后回退官方源。' : '只从官方源下载，保留已保存的镜像设置。',
-            style: controlCenterSecondaryText,
+            style: controlCenterTextTheme(context).bodySmall,
           ),
-          const Text('适用于 Vela、AnimeJaNai 和 RIFE。使用官方摘要在本机校验 SHA-256，设置对新任务生效。',
-            style: controlCenterSecondaryText),
+          Text('适用于 Vela、AnimeJaNai 和 RIFE。使用官方摘要在本机校验 SHA-256，设置对新任务生效。',
+            style: controlCenterTextTheme(context).bodySmall),
           if (auto) ...[
             const SizedBox(height: 12),
             ControlCenterTextField(
@@ -589,8 +589,8 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
           ],
           if (_error != null || _saved)
             Semantics(liveRegion: true, child: Text(_error ?? '下载源已保存',
-              style: controlCenterSecondaryText.copyWith(
-                color: _error == null ? VelaAppearanceScope.of(context).accentColor : kControlCenterDanger,
+              style: controlCenterTextTheme(context).bodySmall!.copyWith(
+                color: _error == null ? VelaAppearanceScope.of(context).focusRingColor : VelaAppearanceScope.of(context).statusFg(kControlCenterDanger),
               ),
             )),
         ],
@@ -633,7 +633,7 @@ class _UpdateStatus extends StatelessWidget {
                     ? const ValueKey<String>('general-update-error')
                     : null,
             style: phase == UpdatePhase.failed
-                ? const TextStyle(color: kControlCenterDanger)
+                ? TextStyle(color: VelaAppearanceScope.of(context).statusFg(kControlCenterDanger))
                 : null,
           ),
         if (progress.source case final source?)
@@ -656,7 +656,7 @@ class _UpdateStatus extends StatelessWidget {
               bytesPerSecond: progress.bytesPerSecond,
             ),
             key: const ValueKey('general-update-download-stats'),
-            style: controlCenterSecondaryText,
+            style: controlCenterTextTheme(context).bodySmall,
           ),
         ],
         if (digest != null) ...[
@@ -685,14 +685,14 @@ class _UpdateMetaRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final accent = VelaAppearanceScope.of(context).focusRingColor;
     final labelText = Text(label, style: controlCenterSettingLabel);
     final valueText = Text(
       value.isEmpty ? 'n/a' : value,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: controlCenterTextTheme(context).bodySmall!.copyWith(
-        color: highlight ? accent : Colors.white70,
+        color: highlight ? accent : VelaAppearanceScope.of(context).textSecondaryColor,
       ),
     );
     return Padding(

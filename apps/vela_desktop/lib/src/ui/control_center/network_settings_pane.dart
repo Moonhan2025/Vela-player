@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart' show VelaAccentPalette;
 
 import '../../media/bangumi/index.dart';
 import '../../config/index.dart' show VelaNetworkSettings, VelaNetworkSettingsStore, VelaProxyMode, StreamRuleProxyMode, DiagnosticProxyMode, NetworkProxyStatus, NetworkProxyReader;
@@ -346,6 +347,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     final settings = _store.value;
     final statusBadgeText = _formatProxyStatusBadge(settings);
     final statusIsError = _resolvedProxy?.hasError ?? false;
+    final badge = tokens.statusColors(statusIsError ? kControlCenterDanger : accent);
 
     return ControlCenterPanelBody(
       children: <Widget>[
@@ -358,20 +360,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               key: const ValueKey<String>('network-proxy-status-badge'),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: statusIsError
-                    ? kControlCenterDanger.withValues(alpha: 0.16)
-                    : accent.withValues(alpha: 0.14),
+                color: badge.bg,
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: statusIsError
-                      ? kControlCenterDanger.withValues(alpha: 0.5)
-                      : accent.withValues(alpha: 0.35),
-                ),
+                border: Border.all(color: badge.border),
               ),
               child: Text(
                 statusBadgeText,
                 style: TextStyle(
-                  color: statusIsError ? kControlCenterDanger : Colors.white,
+                  color: badge.fg,
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
                 ),
@@ -422,8 +418,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                         obscureText: _customProxyController.text.contains('@'),
                         enableSuggestions: false,
                         autocorrect: false,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: VelaAppearanceScope.of(context).textPrimaryColor,
                           fontSize: 13,
                         ),
                         decoration: InputDecoration(
@@ -505,7 +501,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
             VelaProxyMode.custom => '自定义代理',
           }}',
         ),
-        const Text('数据源、封面和离线放送表均遵循全局网络代理。', style: controlCenterSecondaryText),
+        Text('数据源、封面和离线放送表均遵循全局网络代理。', style: controlCenterTextTheme(context).bodySmall),
         const SizedBox(height: 8),
         ControlCenterCard(
           child: Column(
@@ -537,8 +533,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       child: TextField(
                         key: const ValueKey<String>('bangumi-custom-url-input'),
                         controller: _bangumiUrlController,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: VelaAppearanceScope.of(context).textPrimaryColor,
                           fontSize: 13,
                         ),
                         decoration: InputDecoration(
@@ -626,7 +622,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                 if (_error != null)
                   Text(
                     _error!,
-                    style: const TextStyle(color: kControlCenterDanger),
+                    style: TextStyle(color: VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)),
                   ),
                 FilledButton(
                   onPressed: _saveAcceleration,
@@ -656,7 +652,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                         const SizedBox(height: 2),
                         Text(
                           '目标地址：${settings.effectiveBangumiBaseUrl}',
-                          style: controlCenterSecondaryText,
+                          style: controlCenterTextTheme(context).bodySmall,
                         ),
                       ],
                     ),
@@ -684,8 +680,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   style: TextStyle(
                     fontSize: 12,
                     color: _connectivityResult!.ok
-                        ? const Color(0xFF81C784)
-                        : kControlCenterDanger,
+                        ? tokens.statusFg(Color(VelaAccentPalette.emeraldMint.primaryArgb))
+                        : VelaAppearanceScope.of(context).statusFg(kControlCenterDanger),
                   ),
                 ),
               ],
@@ -704,7 +700,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                           key: const ValueKey<String>('network-cache-stats'),
                           '已缓存 ${_cacheStats.entryCount} 条 · '
                           '${_formatBytes(_cacheStats.totalBytes)}（有效期 6 小时，离线自动降级展示）',
-                          style: controlCenterSecondaryText,
+                          style: controlCenterTextTheme(context).bodySmall,
                         ),
                       ],
                     ),
@@ -748,9 +744,10 @@ class _ModeOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final tone = tokens.statusColors(accent);
     return Material(
       color: selected
-          ? accent.withValues(alpha: 0.14)
+          ? tone.bg
           : tokens.surfaceColor.withValues(alpha: 0.6),
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       child: InkWell(
@@ -763,7 +760,7 @@ class _ModeOptionTile extends StatelessWidget {
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: selected
-                  ? accent.withValues(alpha: 0.65)
+                  ? tone.border
                   : tokens.hairlineBorderColor,
             ),
           ),
@@ -777,7 +774,7 @@ class _ModeOptionTile extends StatelessWidget {
                       ? Icons.radio_button_checked_rounded
                       : Icons.radio_button_unchecked_rounded,
                   size: 18,
-                  color: selected ? accent : Colors.white54,
+                  color: selected ? tone.fg : tokens.textMutedColor,
                 ),
               ),
               const SizedBox(width: 10),
@@ -787,7 +784,7 @@ class _ModeOptionTile extends StatelessWidget {
                   children: <Widget>[
                     Text(title, style: controlCenterSettingLabel),
                     const SizedBox(height: 2),
-                    Text(subtitle, style: controlCenterSecondaryText),
+                    Text(subtitle, style: controlCenterTextTheme(context).bodySmall),
                   ],
                 ),
               ),

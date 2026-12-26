@@ -1,0 +1,453 @@
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/index.dart' show AppearanceStore;
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
+import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
+import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
+import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
+
+import '../../control_center_ui_test.dart'
+    show createControlCenterTestController, testEnhancementStatus;
+
+final _search = find.byKey(const ValueKey('control-center-search'));
+final _mark = find.byKey(const ValueKey('control-center-search-highlight'));
+
+Future<void> _open(
+  WidgetTester tester, {
+  ControlCenterSection section = ControlCenterSection.playback,
+  AppearanceStore? store,
+  VoidCallback? close,
+}) async {
+  final controller = createControlCenterTestController();
+  final status = ValueNotifier(testEnhancementStatus());
+  addTearDown(controller.dispose);
+  addTearDown(status.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: ControlCenterOverlay(
+          controller: controller,
+          enhancementStatus: status,
+          initialSection: section,
+          appearanceStore: store,
+          onClose: close ?? () {},
+          onImportRuntime: () async {},
+          onRemoveRuntime: () async {},
+          onSetEnhancementEnabled: (_) async {},
+          onSelectEnhancementPreset: (_) async {},
+          onRefreshPreflight: () async {},
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _query(WidgetTester tester, String query) async {
+  await tester.tap(find.byTooltip('搜索设置'));
+  await tester.pumpAndSettle();
+  await tester.enterText(_search, query);
+  await tester.pump();
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final target = find.text(label);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  // The injected store was loaded outside the fake clock.
+  await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  await tester.pump();
+  await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  const items = [
+    '续播回退',
+    '允许双开',
+    '视觉画质档位',
+    '硬件解码',
+    '启用 NVIDIA AI 增强',
+    '多声道下混补偿',
+    '默认字幕语言',
+    '不透明度',
+    '长按临时倍速',
+    '使用备用封面来源',
+    '自定义代理',
+    '接收实验性版本',
+    '第三方许可',
+  ];
+  test('all thirteen sections expose individual searchable settings', () {
+    expect(items.length, ControlCenterSection.values.length);
+    for (final (index, section) in ControlCenterSection.values.indexed) {
+      expect(searchControlCenter(section.label).first.section, section);
+      final match = searchControlCenter(items[index]).first;
+      expect(match.section, section);
+      expect(match.target, items[index]);
+    }
+    expect(searchControlCenter('  HwDec ').first.target, '硬件解码');
+    expect(searchControlCenter('硬解').first.section, ControlCenterSection.video);
+    expect(searchControlCenter('精密微纹').first.target, '主页背景纹理');
+    expect(searchControlCenter('不存在的设置'), isEmpty);
+  });
+
+  testWidgets('a submitted setting in each section is visibly marked in the incoming panel', (
+    tester,
+  ) async {
+    await _open(tester);
+    for (final (index, section) in ControlCenterSection.values.indexed) {
+      final item = items[index];
+      await _query(tester, item);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final panel = find.byKey(ValueKey('control-center-content-${section.name}'));
+      final label = find.descendant(of: panel, matching: find.text(item));
+      expect(label, findsOneWidget, reason: item);
+      expect(_mark, findsOneWidget, reason: item);
+      final center = tester.getCenter(label);
+      expect(tester.getRect(panel).contains(center), isTrue, reason: item);
+      expect(tester.getRect(_mark).contains(center), isTrue, reason: item);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('shared dropdown uses a spring popover and light status tones pass AA', (
+    tester,
+  ) async {
+    final tokens = VelaVisualTokens.fromPreferences(
+      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight),
+    );
+    for (final seed in [
+      kControlCenterDanger,
+      kControlCenterWarning,
+      for (final palette in VelaAccentPalette.values) Color(palette.primaryArgb),
+    ]) {
+      final colors = tokens.statusColors(seed);
+      expect(
+        wcagContrastRatio(colors.fg.toARGB32(), colors.bg.toARGB32()),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+    int? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VelaAppearanceScope(
+            tokens: tokens,
+            child: ControlCenterDropdown<int>(
+              value: 1,
+              items: const [ControlCenterOption(1, '默认'), ControlCenterOption(2, '自定义')],
+              onChanged: (value) => selected = value,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('默认'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VelaAnchoredSpringPopover), findsOneWidget);
+    expect(tester.widget<Text>(find.text('自定义')).style!.color, tokens.textPrimaryColor);
+    await tester.tap(find.text('自定义'));
+    await tester.pumpAndSettle();
+    expect(selected, 2);
+    expect(find.byType(VelaAnchoredSpringPopover), findsNothing);
+  });
+
+  testWidgets('results preview, enter, scroll and highlight the matching label', (
+    tester,
+  ) async {
+    await _open(tester);
+    expect(find.byType(WorkspacePill), findsOneWidget);
+    expect(find.byType(VelaSmoothWheelScroll), findsOneWidget);
+    expect(find.byType(VelaSpringSwitchThumb), findsWidgets);
+    final wheel = tester.widget<VelaSmoothWheelScroll>(find.byType(VelaSmoothWheelScroll));
+    expect(wheel.controller.positions, hasLength(1));
+    await _query(tester, '不存在的设置');
+    expect(find.text('没有匹配的设置'), findsOneWidget);
+    await tester.enterText(_search, '极简');
+    await tester.pump();
+    expect(find.text('极简模式隐藏顶栏'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(_search, findsNothing);
+    expect(find.byType(AppearanceSettingsPane), findsOneWidget);
+    expect(_mark, findsOneWidget);
+    final label = find.text('极简模式隐藏顶栏');
+    expect(tester.getRect(_mark).contains(tester.getCenter(label)), isTrue);
+    expect(label.hitTestable(), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(_mark, findsNothing);
+    await _query(tester, '硬解');
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-video')));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_mark).contains(tester.getCenter(find.text('硬件解码'))), isTrue);
+    await _query(tester, '回退');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(_search, findsNothing);
+    expect(tester.getRect(_mark).contains(tester.getCenter(find.text('续播回退'))), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Esc cancels recording before a nonempty search, then returns focus', (
+    tester,
+  ) async {
+    var closed = 0;
+    await _open(tester, section: ControlCenterSection.shortcuts, close: () => closed++);
+    await _query(tester, '滚轮');
+    final slot = find.byKey(ValueKey((ShortcutAction.values.first, false)));
+    await tester.ensureVisible(slot);
+    await tester.tap(slot);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Esc 取消'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Esc 取消'), findsNothing);
+    expect(tester.widget<TextField>(_search).controller!.text, '滚轮');
+    expect(closed, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_search, findsNothing);
+    expect(closed, 0);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'control-center-overlay');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(closed, 1);
+  });
+
+  testWidgets('IME keeps focus and query until composition ends, including empty search', (
+    tester,
+  ) async {
+    var closed = 0;
+    await _open(tester, close: () => closed++);
+    await _query(tester, 'dan');
+    final field = tester.widget<TextField>(_search);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'dan',
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 0, end: 3),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.text, 'dan');
+    expect(_search, findsOneWidget);
+    expect(closed, 0);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: '弹', selection: TextSelection.collapsed(offset: 1)),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_search, findsNothing);
+    expect(field.controller!.text, isEmpty);
+    await _query(tester, '');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_search, findsNothing);
+    expect(closed, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(closed, 1);
+  });
+
+  testWidgets(
+    'surface, follow and tier persist, live system brightness never replaces the explicit theme',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('vela-appearance-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final store = AppearanceStore(directory: dir);
+      addTearDown(store.dispose);
+      await tester.runAsync(
+        () => store.update(
+          const AppearancePreferences(
+            accent: VelaAccentPalette.emeraldMint,
+            navLayout: WorkspaceNavLayout.topBar,
+          ),
+        ),
+      );
+      final platform = tester.binding.platformDispatcher;
+      addTearDown(platform.clearPlatformBrightnessTestValue);
+      platform.platformBrightnessTestValue = Brightness.dark;
+      await _open(tester, store: store, section: ControlCenterSection.appearance);
+      VelaVisualTokens tokens() => VelaAppearanceScope.of(tester.element(find.text('跟随系统')));
+      expect(find.byType(VelaDarkroomOverride), findsNothing);
+      await _tap(tester, '白苹果');
+      expect(tokens().isLight, isTrue);
+      await _tap(tester, '跟随系统');
+      expect(tokens().isLight, isFalse);
+      expect(store.preferences.surfaceTheme, VelaSurfaceTheme.chromaticLight);
+      expect(store.preferences.followSystemBrightness, isTrue);
+      for (final (label, tier) in [
+        ('影院', VisualQualityTier.cinema),
+        ('轻快', VisualQualityTier.lite),
+        ('均衡', VisualQualityTier.balanced),
+      ]) {
+        await _tap(tester, label);
+        expect(tokens().qualityTier, tier);
+      }
+      final before = store.preferences;
+      platform.platformBrightnessTestValue = Brightness.light;
+      await tester.pumpAndSettle();
+      expect(tokens().isLight, isTrue);
+      expect(identical(store.preferences, before), isTrue);
+      await _tap(tester, 'OLED 纯黑模式');
+      expect(tokens().oledPureBlack, isTrue);
+      expect(tokens().isLight, isFalse);
+      await _tap(tester, '轻快');
+      await _tap(tester, '减少动态效果');
+      expect(tokens().reduceMotion, isTrue);
+      expect(store.preferences.accent, VelaAccentPalette.emeraldMint);
+      expect(store.preferences.navLayout, WorkspaceNavLayout.topBar);
+
+      // Let the file I/O futures from the widget's fake clock drain in order.
+      final saved = AppearanceStore(directory: dir);
+      addTearDown(saved.dispose);
+      var loaded = false;
+      final load = saved.load().then((_) => loaded = true);
+      for (var i = 0; i < 200 && !loaded; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      expect(loaded, isTrue);
+      await load;
+      expect(saved.preferences, store.preferences);
+      expect(saved.preferences.surfaceTheme, VelaSurfaceTheme.oledBlack);
+      expect(saved.preferences.qualityTier, VisualQualityTier.lite);
+    },
+  );
+
+  testWidgets('danmaku route follows darkroom and starts its spring on pop', (tester) async {
+    final controller = createControlCenterTestController();
+    addTearDown(controller.dispose);
+    final tokens = VelaVisualTokens.fromPreferences(
+      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight),
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    for (final playing in [false, true]) {
+      final route = showDialog<void>(
+        context: tester.element(find.byType(Scaffold)),
+        builder: (_) => VelaAppearanceScope(
+          tokens: tokens,
+          child: VelaDarkroomOverride(
+            active: playing,
+            child: DanmakuSearchDialog(controller: controller, initialKeyword: ''),
+          ),
+        ),
+      );
+      await tester.pump();
+      final animation = tester.state<VelaOverlayTransitionState>(
+        find.byType(VelaOverlayTransition),
+      );
+      expect(animation.isAnimating, isTrue);
+      await tester.pumpAndSettle();
+      expect(animation.isAnimating, isFalse);
+      final title = tester.element(find.text('搜索并绑定弹幕'));
+      final local = VelaAppearanceScope.of(title);
+      expect(local.isLight, !playing);
+      expect((title.widget as Text).style!.color, local.textPrimaryColor);
+      expect(Theme.of(title).brightness, playing ? Brightness.dark : Brightness.light);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pump();
+      expect(animation.isAnimating, isTrue);
+      await tester.pumpAndSettle();
+      await route;
+      expect(find.byType(DanmakuSearchDialog), findsNothing);
+    }
+  });
+
+  testWidgets('playing toast inherits darkroom while the palette stays global', (
+    tester,
+  ) async {
+    for (final theme in VelaSurfaceTheme.values) {
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(surfaceTheme: theme),
+      );
+      for (final playing in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: VelaAppearanceScope(
+                tokens: tokens,
+                child: Stack(
+                  children: [
+                    CommandPaletteOverlay(
+                      entries: const [],
+                      onSelected: (_) {},
+                      onClose: () {},
+                    ),
+                    Positioned(
+                      top: 10,
+                      left: 10,
+                      child: VelaDarkroomOverride(
+                        active: playing,
+                        child: const VelaLeftSlideToast(
+                          toast: VelaToastMessage(id: 1, title: '已暂停'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        final toast = tester.element(find.text('已暂停'));
+        final local = VelaAppearanceScope.of(toast);
+        expect(local.isLight, tokens.isLight && !playing);
+        expect(local.oledPureBlack, tokens.oledPureBlack);
+        expect((toast.widget as Text).style!.color, local.textPrimaryColor);
+        final field = tester.widget<TextField>(find.byType(TextField));
+        expect(field.style!.color, tokens.textPrimaryColor);
+        expect(VelaAppearanceScope.of(tester.element(find.byType(TextField))), tokens);
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('interruptible spring and reduced opacity exit settle without stale layers', (
+    tester,
+  ) async {
+    final key = GlobalKey<VelaOverlayTransitionState>();
+    Future<void> show(bool visible, {bool reduced = false}) => tester.pumpWidget(
+      VelaAppearanceScope(
+        tokens: VelaVisualTokens.fromPreferences(AppearancePreferences(reduceMotion: reduced)),
+        child: VelaOverlayTransition(
+          key: key,
+          visible: visible,
+          reduceMotionDuration: const Duration(seconds: 1),
+          child: const SizedBox.square(dimension: 50),
+        ),
+      ),
+    );
+    await show(true);
+    expect(tester.widget<ScaleTransition>(find.byType(ScaleTransition)).scale.value, .955);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(key.currentState!.isAnimating, isTrue);
+    await show(false);
+    await tester.pump(const Duration(milliseconds: 25));
+    await show(true);
+    await tester.pumpAndSettle();
+    expect(key.currentState!.isAnimating, isFalse);
+    expect(tester.widget<ScaleTransition>(find.byType(ScaleTransition)).scale.value, 1);
+    await show(false, reduced: true);
+    expect(find.byType(ScaleTransition), findsNothing);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump();
+    expect(key.currentState!.isAnimating, isFalse);
+    expect(find.byType(FadeTransition), findsNothing);
+  });
+}

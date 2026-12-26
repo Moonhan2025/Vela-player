@@ -3,9 +3,17 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../app/playback_orchestrator/index.dart' as playback show VelaToastMessage;
-import '../app/danmaku_session/search_index.dart' as feedback show VelaToastKind;
+import '../app/playback_orchestrator/index.dart'
+    as playback
+    show VelaToastMessage;
+import '../app/danmaku_session/search_index.dart'
+    as feedback
+    show VelaToastKind;
 import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
+
+import 'package:vela_core/vela_core.dart'
+    show VelaAccentPalette, VelaSpringSpec;
 
 typedef VelaToastMessage = playback.VelaToastMessage;
 
@@ -30,41 +38,20 @@ class VelaLeftSlideToast extends StatefulWidget {
 
 class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     with SingleTickerProviderStateMixin {
-  static const _showDuration = Duration(milliseconds: 240);
-  static const _hideDuration = Duration(milliseconds: 200);
-
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: _showDuration,
-    reverseDuration: _hideDuration,
-  );
-
+  late final _anim = AnimationController.unbounded(vsync: this);
+  late VelaMotionPolicy _policy;
   VelaToastMessage? _displayed;
   Timer? _hideTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _anim.addStatusListener(_handleAnimStatus);
-    if (widget.toast != null) {
-      _showToast(widget.toast!);
-    }
-  }
-
-  void _handleAnimStatus(AnimationStatus status) {
-    if (status == AnimationStatus.dismissed && mounted) {
-      setState(() {});
-    }
-  }
+  bool _visible = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final tokens = VelaAppearanceScope.of(context);
-    _anim.duration = tokens.effectiveDuration(_showDuration);
-    _anim.reverseDuration = tokens.effectiveDuration(_hideDuration);
-    if (tokens.reduceMotion && _anim.isAnimating) {
-      _anim.value = _anim.status == AnimationStatus.reverse ? 0.0 : 1.0;
+    _policy = VelaMotionPolicy.of(context);
+    if (_displayed == null && widget.toast != null) {
+      _showToast(widget.toast!);
+    } else if ((_policy.reduced || !_policy.allowBouncy) && _anim.isAnimating) {
+      _move(_visible);
     }
   }
 
@@ -72,25 +59,37 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
   void didUpdateWidget(covariant VelaLeftSlideToast oldWidget) {
     super.didUpdateWidget(oldWidget);
     final next = widget.toast;
-    if (next == null) {
-      if (_displayed != null) {
-        _hideTimer?.cancel();
-        unawaited(_anim.reverse());
-      }
-      return;
-    }
-    if (next.id != oldWidget.toast?.id) {
+    if (next == null && _visible) {
+      _hideTimer?.cancel();
+      _move(false);
+    } else if (next != null && next.id != oldWidget.toast?.id) {
       _showToast(next);
     }
   }
 
+  void _move(bool visible) {
+    _visible = visible;
+    final spring = _policy.microSpring;
+    // Retain damping ratio while meeting the toast’s 200 ms dismissal budget.
+    const rate = 3.0;
+    animateWithVelaSpring(
+      _anim,
+      target: visible ? 1 : 0,
+      spec: VelaSpringSpec(
+        spring.mass,
+        spring.stiffness * rate * rate,
+        spring.damping * rate,
+      ),
+      motionDisabled: _policy.reduced,
+    );
+  }
+
   void _showToast(VelaToastMessage message) {
     _hideTimer?.cancel();
-    setState(() => _displayed = message);
-    _anim.forward(from: 0.0);
+    _displayed = message;
+    _move(true);
     _hideTimer = Timer(message.duration, () {
-      if (!mounted) return;
-      unawaited(_anim.reverse());
+      if (mounted) _move(false);
     });
   }
 
@@ -103,62 +102,53 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
 
   static Color _accentColor(VelaToastKind kind, Color accent) {
     return switch (kind) {
-      VelaToastKind.success => const Color(0xFFA5E075),
+      VelaToastKind.success => Color(VelaAccentPalette.emeraldMint.primaryArgb),
       VelaToastKind.info => accent,
-      VelaToastKind.warning => const Color(0xFFFFCA58),
-      VelaToastKind.error => const Color(0xFFFF616E),
+      VelaToastKind.warning => Color(VelaAccentPalette.amberGold.primaryArgb),
+      VelaToastKind.error => Color(VelaAccentPalette.coralOrange.primaryArgb),
     };
   }
 
   @override
   Widget build(BuildContext context) {
     final msg = _displayed;
-    final onlineError = msg?.kind == VelaToastKind.error && msg?.title == '在线播放失败';
+    final onlineError =
+        msg?.kind == VelaToastKind.error && msg?.title == '在线播放失败';
     // Use the displayed message through fade-out, even after dismissal.
-    final card = msg == null ? const SizedBox.shrink() : _card(context, msg, onlineError);
+    final card = msg == null
+        ? const SizedBox.shrink()
+        : _card(context, msg, onlineError);
     if (!widget.positionInShell) return card;
     return Positioned(
       top: onlineError ? 44 : 56,
       left: onlineError ? 112 : 18,
       right: onlineError ? 24 : null,
-      child: onlineError ? Align(alignment: Alignment.topRight, child: card) : card,
+      child: onlineError
+          ? Align(alignment: Alignment.topRight, child: card)
+          : card,
     );
   }
 
   Widget _card(BuildContext context, VelaToastMessage msg, bool onlineError) {
-
     final slide = Tween<Offset>(
       begin: onlineError ? Offset.zero : const Offset(-1.12, 0.0),
       end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: _anim,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      ),
-    );
-    final fade = CurvedAnimation(
-      parent: _anim,
-      curve: const Interval(0.0, 0.72, curve: Curves.easeOut),
-      reverseCurve: Curves.easeIn,
-    );
-
+    ).animate(_anim);
     final tokens = VelaAppearanceScope.of(context);
-    final accent = _accentColor(msg.kind, tokens.accentColor);
+    final accent = tokens.statusFg(_accentColor(msg.kind, tokens.accentColor));
     final hasAction = msg.actionLabel != null && msg.onAction != null;
 
     Widget actionButton(String label, VoidCallback onPressed) => TextButton(
       onPressed: () {
-        if (_anim.status == AnimationStatus.reverse || _anim.isDismissed ||
-            _displayed?.id != msg.id) {
+        if (!_visible || _anim.value <= 0 || _displayed?.id != msg.id) {
           return;
         }
         _hideTimer?.cancel();
-        unawaited(_anim.reverse());
+        _move(false);
         onPressed();
       },
       style: TextButton.styleFrom(
-        foregroundColor: tokens.accentColor,
+        foregroundColor: tokens.focusRingColor,
         side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         minimumSize: const Size(0, 28),
@@ -173,11 +163,11 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
       child: AnimatedBuilder(
         animation: _anim,
         builder: (context, child) {
-          if (_anim.isDismissed) return const SizedBox.shrink();
+          if (!_visible && !_anim.isAnimating) return const SizedBox.shrink();
           return SlideTransition(
             position: slide,
             child: FadeTransition(
-              opacity: fade,
+              opacity: AlwaysStoppedAnimation(_anim.value.clamp(0.0, 1.0)),
               child: child,
             ),
           );
@@ -220,8 +210,8 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                             msg.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                               height: 1.25,
@@ -234,8 +224,8 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                               msg.subtitle!,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xFFDCE0E8),
+                              style: TextStyle(
+                                color: tokens.textSecondaryColor,
                                 fontSize: 11.5,
                                 height: 1.25,
                               ),
@@ -257,7 +247,9 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                     ),
                     if (hasAction && msg.actions.isEmpty) ...[
                       const SizedBox(width: 10),
-                      Center(child: actionButton(msg.actionLabel!, msg.onAction!)),
+                      Center(
+                        child: actionButton(msg.actionLabel!, msg.onAction!),
+                      ),
                     ],
                   ],
                 ),

@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'control_center/control_center_widgets.dart' show kControlCenterWarning;
 import 'vela_overlay_transition.dart';
 import 'workspace/stream_cover_image.dart';
 
@@ -188,8 +189,9 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
       child: VelaOverlayTransition(
+        followRoute: true,
         child: Dialog(
-          backgroundColor: Colors.transparent,
+          backgroundColor: tokens.surfaceColor.withAlpha(0),
           insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
           child: ClipRRect(
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
@@ -228,6 +230,8 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
     );
   }
 
+  VelaVisualTokens get tokens => VelaAppearanceScope.of(context);
+
   Widget _buildHeader(
     Color accent,
     ManualBangumiSeriesBinding? manualBinding,
@@ -243,10 +247,10 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
+              Text(
                 '修正 Bangumi 匹配',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                 ),
@@ -256,7 +260,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                 subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11.5),
               ),
             ],
           ),
@@ -264,9 +268,9 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
         IconButton(
           tooltip: '关闭 (Esc)',
           onPressed: _close,
-          icon: const Icon(
+          icon: Icon(
             Icons.close_rounded,
-            color: Colors.white60,
+            color: tokens.textSecondaryColor,
             size: 18,
           ),
         ),
@@ -282,7 +286,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
             controller: _keywordCtrl,
             autofocus: true,
             enabled: !_applying,
-            style: const TextStyle(color: Colors.white, fontSize: 13),
+            style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => unawaited(_runSearch()),
             decoration: InputDecoration(
@@ -290,7 +294,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
               filled: true,
               fillColor: tokens.insetSurfaceColor,
               hintText: '输入番剧名称（中文 / 日文原名 / 英文别名）…',
-              hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
+              hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12.5),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 12,
                 vertical: 10,
@@ -305,7 +309,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                borderSide: BorderSide(color: accent),
+                borderSide: BorderSide(color: tokens.focusRingColor),
               ),
             ),
           ),
@@ -314,7 +318,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
         FilledButton.icon(
           style: FilledButton.styleFrom(
             backgroundColor: accent,
-            foregroundColor: Colors.white,
+            foregroundColor: tokens.onAccentColor,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             shape: const RoundedRectangleBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -329,17 +333,18 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
   }
 
   Widget _buildErrorBanner(String text) {
+    final warning = tokens.statusColors(kControlCenterWarning);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0x28FFCA58),
+        color: warning.bg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0x66FFCA58)),
+        border: Border.all(color: warning.border),
       ),
       child: Text(
         text,
-        style: const TextStyle(color: Color(0xFFFFCA58), fontSize: 12),
+        style: TextStyle(color: warning.fg, fontSize: 12),
       ),
     );
   }
@@ -356,7 +361,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
               const SizedBox(height: 10),
               Text(
                 _applying ? '正在保存剧集绑定…' : '正在检索 Bangumi 条目…',
-                style: const TextStyle(color: Colors.white60, fontSize: 12),
+                style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12),
               ),
             ],
           ),
@@ -364,13 +369,13 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
       );
     }
     if (_candidates.isEmpty) {
-      return const Center(
+      return Center(
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: 20),
           child: Text(
             '输入番剧关键词并按 Enter 搜索，点击目标条目即可整部绑定',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 12.5),
+            style: TextStyle(color: tokens.textMutedColor, fontSize: 12.5),
           ),
         ),
       );
@@ -393,6 +398,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
     required Color accent,
     required bool isCurrent,
   }) {
+    final badge = tokens.statusColors(accent);
     final cn = candidate.nameCn.trim();
     final original = candidate.name.trim();
     final primary = cn.isNotEmpty ? cn : original;
@@ -400,7 +406,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
     final coverUrl = MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl);
 
     return Material(
-      color: Colors.transparent,
+      color: tokens.surfaceColor.withAlpha(0),
       child: InkWell(
         key: ValueKey<String>('bangumi-candidate-${candidate.id}'),
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -410,12 +416,12 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
           decoration: BoxDecoration(
             color: isCurrent
                 ? accent.withAlpha(0x22)
-                : const Color(0x12FFFFFF),
+                : tokens.controlFillColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: isCurrent
                   ? accent.withAlpha(0x88)
-                  : const Color(0x18FFFFFF),
+                  : tokens.hairlineBorderColor,
             ),
           ),
           child: Row(
@@ -434,8 +440,8 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                             primary,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -449,13 +455,14 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: accent.withAlpha(0x33),
+                              color: badge.bg,
+                              border: Border.all(color: badge.border),
                               borderRadius: BorderRadius.circular(5),
                             ),
                             child: Text(
                               '当前绑定',
                               style: TextStyle(
-                                color: accent,
+                                color: badge.fg,
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -470,8 +477,8 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                         original,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white54,
+                        style: TextStyle(
+                          color: tokens.textSecondaryColor,
                           fontSize: 11.5,
                         ),
                       ),
@@ -479,8 +486,8 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                     const SizedBox(height: 4),
                     Text(
                       'Subject #${candidate.id}',
-                      style: const TextStyle(
-                        color: Colors.white38,
+                      style: TextStyle(
+                        color: tokens.textMutedColor,
                         fontSize: 11,
                       ),
                     ),
@@ -492,7 +499,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                 isCurrent
                     ? Icons.check_circle_rounded
                     : Icons.chevron_right_rounded,
-                color: isCurrent ? accent : Colors.white54,
+                color: isCurrent ? accent : tokens.textSecondaryColor,
                 size: 18,
               ),
             ],
@@ -511,7 +518,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
         OutlinedButton.icon(
           key: const ValueKey<String>('bangumi-restore-auto-button'),
           style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.white70,
+            foregroundColor: tokens.textSecondaryColor,
             side: BorderSide(color: tokens.hairlineBorderColor),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             shape: const RoundedRectangleBorder(
@@ -527,21 +534,21 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
         ),
         if (manualBinding != null) ...<Widget>[
           const SizedBox(width: 10),
-          const Expanded(
+          Expanded(
             child: Text(
               '已启用手动剧集绑定',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
             ),
           ),
         ] else
           const Spacer(),
         TextButton(
           onPressed: _applying ? null : _close,
-          child: const Text(
+          child: Text(
             '取消',
-            style: TextStyle(color: Colors.white60, fontSize: 12.5),
+            style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12.5),
           ),
         ),
       ],
@@ -556,10 +563,11 @@ class _CandidatePosterThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const placeholder = ColoredBox(
-      color: Color(0xFF1B1D23),
+    final tokens = VelaAppearanceScope.of(context);
+    final placeholder = ColoredBox(
+      color: tokens.insetSurfaceColor,
       child: Center(
-        child: Icon(Icons.movie_outlined, color: Colors.white24, size: 18),
+        child: Icon(Icons.movie_outlined, color: tokens.textDisabledColor, size: 18),
       ),
     );
 

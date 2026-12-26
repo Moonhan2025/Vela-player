@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../app/playback_orchestrator/index.dart';
 import '../app/danmaku_session/search_index.dart' show DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuDirectUrlFetchResult, DanmuManualQuery, DanmuSearchTerms;
 import 'appearance_tokens_ext.dart';
+import 'vela_overlay_transition.dart';
 import 'control_center/control_center_widgets.dart';
 import 'danmaku_source_status_widgets.dart';
 
@@ -25,6 +26,7 @@ class _ScopeState extends State<DanmakuScopeDialog> {
   Widget build(BuildContext context) {
     final a = widget.video, b = widget.provider;
     return AlertDialog(
+      backgroundColor: VelaAppearanceScope.of(context).elevatedSurfaceColor,
       title: const Text('应用范围'),
       content: SingleChildScrollView(
         child: Column(
@@ -90,14 +92,10 @@ class DanmakuSearchDialog extends StatefulWidget {
 }
 
 class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
-  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+  VelaVisualTokens get tokens => VelaAppearanceScope.of(context);
+  Color get _accent => tokens.focusRingColor;
 
-  /// Fixed height of the result viewport.
-  ///
-  /// The list is the only growing region of the dialog, so pinning it stops a
-  /// newly arrived candidate from re-centering (and visually jumping) the whole
-  /// modal. [Flexible] still lets it shrink on short windows instead of
-  /// overflowing.
+  /// Pin the viewport so streamed rows never re-center the dialog.
   static const double _resultViewportHeight = 310;
   late final TextEditingController _keywordCtrl = TextEditingController(text: widget.initialKeyword);
   final TextEditingController _directUrlCtrl = TextEditingController();
@@ -359,9 +357,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final item = ctrl.currentItem;
     final identity = ctrl.currentIdentity;
     if (store == null || item == null || _binding) return;
-    final accepted = await showDialog<bool>(
+    final accepted = await showControlCenterDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        backgroundColor: VelaAppearanceScope.of(ctx).elevatedSurfaceColor,
         title: const Text('恢复自动匹配？'),
         content: const Text('取消本集和本季的手动匹配，其他单独匹配的集数不变。'),
         actions: [
@@ -393,7 +392,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     if (anime == null) return;
     final provider = episode.parsedEpisodeNumber ?? episode.labelledNumber;
     final item = widget.controller.currentItem;
-    final inherit = await showDialog<bool>(
+    final inherit = await showControlCenterDialog<bool>(
       context: context,
       builder: (_) => DanmakuScopeDialog(
         video: widget.guessedEpisodeNumber,
@@ -447,8 +446,11 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final sourceStatuses = widget.sourceStatusSnapshots.isNotEmpty
         ? widget.sourceStatusSnapshots
         : danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources);
-    return Dialog(
-      backgroundColor: Colors.transparent,
+    final warning = tokens.statusColors(kControlCenterWarning);
+    return Theme(
+      data: controlCenterTheme(context, tokens),
+      child: VelaOverlayTransition(followRoute: true, child: Dialog(
+      backgroundColor: tokens.surfaceColor.withAlpha(0),
       insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),
@@ -457,9 +459,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           constraints: const BoxConstraints(maxHeight: 600),
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: VelaAppearanceScope.of(context).overlaySurfaceColor,
+            color: tokens.overlaySurfaceColor,
             borderRadius: BorderRadius.circular(16),
-            border: VelaAppearanceScope.of(context).overlayBorder,
+            border: tokens.overlayBorder,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -473,15 +475,15 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Text(
+                        Text(
                           '搜索并绑定弹幕',
-                          style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
+                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: 15, fontWeight: FontWeight.w700),
                         ),
                         Text(
                           widget.triggeredAutomatically
                               ? '未能自动匹配当前片源弹幕，请通过弹幕服务手动选番绑定'
                               : '通过弹幕服务搜索番剧并绑定单集弹幕 (Ctrl+D)',
-                          style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                          style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11.5),
                         ),
                       ],
                     ),
@@ -494,7 +496,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       _invalidateQuery();
                       Navigator.of(context).pop(false);
                     },
-                    icon: const Icon(Icons.close_rounded, color: Colors.white60, size: 18),
+                    icon: Icon(Icons.close_rounded, color: tokens.textSecondaryColor, size: 18),
                   ),
                 ],
               ),
@@ -515,23 +517,19 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       child: TextField(
                         controller: _keywordCtrl,
                         autofocus: true,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
                         textInputAction: TextInputAction.search,
                         onSubmitted: (_) => unawaited(_runAnimeSearch()),
                         decoration: InputDecoration(
                           isDense: true,
                           filled: true,
-                          fillColor: const Color(0xFF0D0F14),
+                          fillColor: tokens.insetSurfaceColor,
                           hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
-                          hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
+                          hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12.5),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(color: Color(0x28FFFFFF)),
-                          ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(color: Color(0x28FFFFFF)),
+                            borderSide: BorderSide(color: tokens.hairlineBorderColor),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
@@ -545,8 +543,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       TextButton(onPressed: _cancelQuery, child: const Text('取消')),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
-                        backgroundColor: _accent,
-                        foregroundColor: Colors.white,
+                        backgroundColor: tokens.accentColor,
+                        foregroundColor: tokens.onAccentColor,
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
@@ -585,16 +583,12 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      color: const Color(0x28FFCA58),
+                      color: warning.bg,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0x66FFCA58)),
+                      border: Border.all(color: warning.border),
                     ),
-                    child: Text(_errorText!, style: const TextStyle(color: Color(0xFFFFCA58), fontSize: 12)),
+                    child: Text(_errorText!, style: TextStyle(color: warning.fg, fontSize: 12)),
                   ),
-                // Fixed-height result viewport: rows can never grow the modal
-                // and re-center it (that was the visible top-edge jump). The
-                // Flexible wrapper only kicks in on short windows so the dialog
-                // shrinks instead of overflowing.
                 Flexible(
                   child: SizedBox(height: _resultViewportHeight, child: _buildResultViewport()),
                 ),
@@ -604,7 +598,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           ),
         ),
       ),
-    );
+    )));
   }
 
   Widget _buildTabSelector() {
@@ -637,6 +631,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   }
 
   Widget _buildDirectUrlTab() {
+    final warning = tokens.statusColors(kControlCenterWarning);
+    final result = (_directHitCount ?? 0) == 0 ? warning : tokens.statusColors(tokens.accentColor);
     final rawText = _directUrlCtrl.text;
     final trimmed = rawText.trim();
     final validation = trimmed.isEmpty ? null : DanmakuDirectUrlPolicy.validate(rawText);
@@ -666,10 +662,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           onSubmitted: (_) => unawaited(_submitDirectUrl()),
         ),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           _directUrlWhitelistHint,
           key: ValueKey<String>('danmaku-direct-url-whitelist'),
-          style: TextStyle(color: Colors.white54, fontSize: 11.5, height: 1.35),
+          style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11.5, height: 1.35),
         ),
         const SizedBox(height: 10),
         Row(
@@ -685,8 +681,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
               const SizedBox(width: 12),
               SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: _accent)),
               const SizedBox(width: 8),
-              const Expanded(
-                child: Text('正在获取链接弹幕…', style: TextStyle(color: Colors.white60, fontSize: 12)),
+              Expanded(
+                child: Text('正在获取链接弹幕…', style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12)),
               ),
             ],
           ],
@@ -697,13 +693,13 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             key: const ValueKey<String>('danmaku-direct-url-error'),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0x28FFCA58),
+              color: warning.bg,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0x66FFCA58)),
+              border: Border.all(color: warning.border),
             ),
             child: Text(
               _directErrorText!,
-              style: const TextStyle(color: Color(0xFFFFCA58), fontSize: 12, height: 1.35),
+              style: TextStyle(color: warning.fg, fontSize: 12, height: 1.35),
             ),
           ),
         ],
@@ -712,15 +708,15 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: _accent.withAlpha(0x1A),
+              color: result.bg,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _accent.withAlpha(0x4D)),
+              border: Border.all(color: result.border),
             ),
             child: Text(
               _directSuccessText!,
               key: const ValueKey<String>('danmaku-direct-url-result'),
               style: TextStyle(
-                color: (_directHitCount ?? 0) == 0 ? const Color(0xFFFFCA58) : _accent,
+                color: result.fg,
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -728,9 +724,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           ),
         ],
         const SizedBox(height: 10),
-        const Text(
+        Text(
           '直接粘贴公开视频页面链接即可获取对应弹幕，无需先搜索番剧。',
-          style: TextStyle(color: Colors.white38, fontSize: 11.5, height: 1.4),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 11.5, height: 1.4),
         ),
       ],
     );
@@ -836,23 +832,23 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final text = outOfRange
         ? '集号可能错位：${parts.join('；')}。SP/OVA 等番外不计入官方集数，请按实际剧情手动选择分集。'
         : '${parts.join('；')}。SP/OVA 等番外不计入官方集数；若集号对不上，请按实际剧情手动选择分集。';
-    final accent = outOfRange ? const Color(0xFFFFCA58) : _accent;
+    final badge = tokens.statusColors(outOfRange ? kControlCenterWarning : tokens.accentColor);
     return Container(
       key: const ValueKey<String>('danmaku-episode-calibration'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: outOfRange ? const Color(0x28FFCA58) : _accent.withAlpha(0x1A),
+        color: badge.bg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: outOfRange ? const Color(0x66FFCA58) : _accent.withAlpha(0x4D)),
+        border: Border.all(color: badge.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(outOfRange ? Icons.warning_amber_rounded : Icons.info_outline_rounded, size: 14, color: accent),
+          Icon(outOfRange ? Icons.warning_amber_rounded : Icons.info_outline_rounded, size: 14, color: badge.fg),
           const SizedBox(width: 6),
           Expanded(
-            child: Text(text, style: TextStyle(color: accent, fontSize: 11.5, height: 1.35)),
+            child: Text(text, style: TextStyle(color: badge.fg, fontSize: 11.5, height: 1.35)),
           ),
         ],
       ),
@@ -883,7 +879,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             Text(
               _binding ? '正在拉取并解析弹幕…'
                   : _waiting ? '正在等待弹幕来源响应…' : '正在查询弹幕服务…',
-              style: const TextStyle(color: Colors.white60, fontSize: 12),
+              style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12),
             ),
           ],
         ),
@@ -909,7 +905,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (alternatives.isNotEmpty) ...[
-                  const Text('换个片名试试', style: TextStyle(color: Colors.white70)),
+                  Text('换个片名试试', style: TextStyle(color: tokens.textSecondaryColor)),
                   const SizedBox(height: 8),
                   Wrap(
                     alignment: WrapAlignment.center,
@@ -938,13 +934,13 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           ),
         );
       }
-      return const Center(
+      return Center(
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: 20),
           child: Text(
             '输入关键词后按 Enter 搜索全网聚合弹幕库',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 12.5),
+            style: TextStyle(color: tokens.textMutedColor, fontSize: 12.5),
           ),
         ),
       );
@@ -987,9 +983,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0x14FFFFFF),
+          color: tokens.controlFillColor,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0x18FFFFFF)),
+          border: Border.all(color: tokens.hairlineBorderColor),
         ),
         child: Row(
           children: <Widget>[
@@ -1001,7 +997,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     title.isEmpty ? anime.animeTitle : title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13, fontWeight: FontWeight.w600),
                   ),
                   if (metaParts.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 3),
@@ -1009,13 +1005,13 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       metaParts.join(' · '),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11),
                     ),
                   ],
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white54, size: 18),
+            Icon(Icons.chevron_right_rounded, color: tokens.textSecondaryColor, size: 18),
           ],
         ),
       ),
@@ -1025,21 +1021,22 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   /// Lightweight "more sources still flying" strip, shown instead of the
   /// full-area spinner once the first batch is on screen.
   Widget _buildStreamingStatusBar() {
+    final badge = tokens.statusColors(tokens.accentColor);
     return Container(
       key: const ValueKey<String>('danmaku-search-streaming'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: _accent.withAlpha(0x1A),
+        color: badge.bg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: _accent.withAlpha(0x33)),
+        border: Border.all(color: badge.border),
       ),
       child: Row(
         children: <Widget>[
           SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.6, color: _accent)),
           const SizedBox(width: 8),
           Expanded(
-            child: Text('正在检索其余源…', style: TextStyle(color: _accent.withAlpha(0xCC), fontSize: 11)),
+            child: Text('正在检索其余源…', style: TextStyle(color: badge.fg, fontSize: 11)),
           ),
         ],
       ),
@@ -1049,10 +1046,11 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   /// Folded bar for candidates that arrived after the first paint. Tapping it
   /// appends them to the tail; rows already on screen never move.
   Widget _buildDeferredSlowBanner() {
+    final badge = tokens.statusColors(tokens.accentColor);
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Material(
-        color: Colors.transparent,
+        color: tokens.surfaceColor.withAlpha(0),
         child: InkWell(
           key: const ValueKey<String>('danmaku-deferred-results'),
           borderRadius: BorderRadius.circular(8),
@@ -1060,9 +1058,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: _accent.withAlpha(0x24),
+              color: badge.bg,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _accent.withAlpha(0x55)),
+              border: Border.all(color: badge.border),
             ),
             child: Row(
               children: <Widget>[
@@ -1073,7 +1071,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     '慢速源新返回 ${_deferredSlowAnimes.length} 条结果 · 点击追加到底部',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: _accent, fontSize: 11.5, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: badge.fg, fontSize: 11.5, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -1099,16 +1097,16 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: isGuessed ? _accent.withAlpha(0x24) : const Color(0x14FFFFFF),
+              color: isGuessed ? _accent.withAlpha(0x24) : tokens.controlFillColor,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: isGuessed ? _accent.withAlpha(0x88) : const Color(0x18FFFFFF)),
+              border: Border.all(color: isGuessed ? _accent.withAlpha(0x88) : tokens.hairlineBorderColor),
             ),
             child: Row(
               children: <Widget>[
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
-                    color: isGuessed ? _accent : _accent.withAlpha(0x22),
+                    color: isGuessed ? tokens.accentColor : tokens.statusBg(tokens.accentColor),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: ConstrainedBox(
@@ -1118,7 +1116,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: isGuessed ? Colors.white : _accent,
+                        color: isGuessed ? tokens.onAccentColor : _accent,
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                       ),
@@ -1131,7 +1129,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     ep.episodeTitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                    style: TextStyle(color: tokens.textPrimaryColor, fontSize: 12.5),
                   ),
                 ),
                 if (isGuessed)
@@ -1164,9 +1162,10 @@ class _DialogTabButton extends StatelessWidget {
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.focusRingColor;
     return Material(
-      color: selected ? accent.withAlpha(0x29) : const Color(0x14FFFFFF),
+      color: selected ? accent.withAlpha(0x29) : tokens.controlFillColor,
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       child: InkWell(
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -1176,12 +1175,12 @@ class _DialogTabButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(color: selected ? accent.withAlpha(0xB3) : const Color(0x24FFFFFF)),
+            border: Border.all(color: selected ? accent.withAlpha(0xB3) : tokens.hairlineBorderColor),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon, size: 15, color: selected ? accent : Colors.white54),
+              Icon(icon, size: 15, color: selected ? accent : tokens.textSecondaryColor),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -1189,7 +1188,7 @@ class _DialogTabButton extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.white70,
+                    color: selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
                     fontSize: 12.5,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   ),
