@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-Setup-1.1.7.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-1.1.7-portable.zip)** &nbsp;·&nbsp; [Release v1.1.7](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.1.7) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.8/Vela-Setup-1.1.8.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.8/Vela-1.1.8-portable.zip)** &nbsp;·&nbsp; [Release v1.1.8](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.1.8) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.1.7 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.1.8 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -50,7 +50,7 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.1.7 聚焦 Kazumi-Plus 规则兼容跃升与诊断精修：扩展 XPath `*=`/`~=`/`^=`/`$=` 属性谓词与通配消歧、修复模板 `-@episodeNumber`/`-@roadNumber` 404 与邮箱防误伤边界；支持 `chapterMode: api` + `format: delimited` 分隔章节与 `episodePage + play` 互补双声明编译执行并全路径拒绝 `secret_field`/`protobuf`/`protobufHttp`；将声明式请求头安全策略收口至 `StreamRuleSafety` 单一真相源（放行非凭据业务自定义头与同站安全 `Referer`，继续 100% 拦截凭据头与危险传输头）并透出真实保存失败文案；修复多线路诊断单线独立 5 秒保底预算与按有效请求身份去重，遇 `tlsError` 绝不放水 TLS 校验、自动安全降级至 WebView2（同源 HTTPS 抓页核验 + 三阶段延续）；同步补齐仓库下载会话及时释放与外置弹幕非标准数字回环地址拦截。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.1.8 聚焦元数据全断网韧性、离线身份 V2 补强、全仓 8 P1 + 3 P2 缺陷清零与 Rule SDK 合入：在 Bangumi 全通道断网及零缓存下首页秒开不卡死、已装片源搜索/选集/起播与弹幕独立运行，统一拦截伪 200 响应且网络恢复后台仅补空元数据字段不覆写用户进度与手动绑定；融合 `trusted/complete` 季表证明、`S2E29` 防改写与目录撤销后错集冲突守卫；清零混合拖放外挂丢失、晚到选集误拉起、EOF 休眠失能、重播进度丢失、自定义画质槽静默截断、片库子目录失败误标缺失、个人弹幕隐藏/读失败覆盖与来源保存期竞态取消等全部 11 项缺陷；合入对齐 `v1.1.7` 契约的 `tool/vela_rule_sdk/`。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
@@ -108,7 +108,7 @@ v1.1.7 聚焦 Kazumi-Plus 规则兼容跃升与诊断精修：扩展 XPath `*=`/
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.1.6`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.1.8`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>
