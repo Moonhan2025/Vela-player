@@ -304,8 +304,8 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
         personal.mediaCanonicalId == personal.episodeKey &&
         RegExp(r'^s[0-9]+e[0-9]+$', caseSensitive: false).hasMatch(personal.episodeKey);
     if (!anonymousOrdinal && isCurrentEpisode(revision)) {
-      await loadUserDanmakuFile(personal, revision);
-      if (isCurrentEpisode(revision)) commitPersonalKey(personal);
+      final result = await loadUserDanmakuFile(personal, revision);
+      if (isCurrentEpisode(revision)) commitPersonalRead(result);
     }
 
     if (!isCurrentLoad(revision, fence)) {
@@ -469,17 +469,7 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
           : DanmakuParser.parseXml(raw, sourceId: sourceId);
       if (parsed.isEmpty || !isCurrentEpisode(revision)) return;
 
-      installSource(
-        DanmakuSourceBucket(
-          info: DanmakuSourceInfo(
-            sourceId: sourceId,
-            providerName: providerName,
-            label: p.basename(filePath),
-            commentCount: parsed.length,
-          ),
-          rawComments: parsed.toList(),
-        ),
-      );
+      installLocalSource(sourceId, providerName, p.basename(filePath), parsed);
     } catch (_) {
       // Ignore malformed external danmaku file without crashing playback.
     }

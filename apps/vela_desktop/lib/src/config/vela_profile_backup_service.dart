@@ -14,6 +14,7 @@ import '../startup/local_startup_service.dart';
 import '../startup/single_instance_ipc.dart';
 import '../storage/legacy_library_migration.dart';
 import '../storage/library_recovery.dart';
+import 'enhancement_slot_merge.dart';
 import 'profile_backup_recovery_adapter.dart';
 import 'versioned_file_store.dart';
 
@@ -449,7 +450,6 @@ final class VelaProfileBackupService {
   ];
 
   Future<Set<String>> _effectiveCustomSlotIds(
-    VelaProfileBackup profile,
     Map<_Config, Map<String, Object?>> writes,
     Map<String, List<int>?> snapshots,
   ) async {
@@ -464,7 +464,6 @@ final class VelaProfileBackupService {
     return <String>{
       for (final slot in enhancement?.customSlots ?? const <CustomEnhancementSlot>[])
         slot.id,
-      for (final slot in profile.customEnhancementSlots) slot.id,
     };
   }
 
@@ -520,7 +519,6 @@ final class VelaProfileBackupService {
           profile: profile,
           before: captured,
           effectiveCustomSlotIds: await _effectiveCustomSlotIds(
-            profile,
             writes,
             fileSnapshots,
           ),
@@ -973,6 +971,7 @@ final class VelaProfileBackupService {
     return VelaProfileTransferResult(
       success: true,
       message: '已回滚未完成的配置导入并恢复原有状态。',
+      needsReload: fileSnapshots.containsKey(_Config.settings.fileName),
       warnings: List.unmodifiable(warnings),
     );
   }
@@ -1629,15 +1628,6 @@ Map<String, Object?> _mergeEnhancement(
   VelaProfileBackup profile,
 ) {
   final current = EnhancementPreferences.fromJson(local)!;
-  final slots = {for (final slot in current.customSlots) slot.id: slot};
-  final importedSlots = <String, CustomEnhancementSlot>{
-    for (final slot in profile.customEnhancementSlots)
-      slot.id: slot.copyWith(
-        postProcess: slot.postProcess.copyWith(
-          glslShaderPaths: slots[slot.id]?.postProcess.glslShaderPaths,
-        ),
-      ),
-  };
   return {
     ...local,
     'schemaVersion': _Config.enhancement.version,
@@ -1646,13 +1636,11 @@ Map<String, Object?> _mergeEnhancement(
       (preset) => preset.name == profile.enhancementPreset,
     ))
       'preset': profile.enhancementPreset,
-    if (importedSlots.isNotEmpty)
-      'customSlots': [
-        for (final slot in {...importedSlots, ...slots, ...importedSlots}
-            .values
-            .take(kMaxCustomEnhancementSlots))
-          slot.toJson(),
-      ],
+    if (profile.customEnhancementSlots.isNotEmpty)
+      'customSlots': mergeEnhancementSlots(
+        current.customSlots,
+        profile.customEnhancementSlots,
+      ),
   };
 }
 
