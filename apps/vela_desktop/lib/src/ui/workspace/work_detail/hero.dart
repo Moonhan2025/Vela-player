@@ -44,39 +44,42 @@ abstract class WorkHeroState extends WorkControlsState {
     final backdropUrl = cover?.isNotEmpty == true ? cover : poster.posterUrl;
     final backdropFile = poster.posterFile ?? poster.fallbackThumbnailFile;
     final ambient = ChromaticAmbientScope.maybeOf(context);
-    final active = TickerMode.valuesOf(context).enabled;
+    final active = TickerMode.valuesOf(context).enabled && !tokens.oledPureBlack;
     if (ambient != _ambient || !active) releaseCoverSource();
     _ambient = ambient;
     _ambientOwner = context.findAncestorStateOfType<State<VelaShellPage>>();
     return Stack(
       children: <Widget>[
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 460,
-          child: AtmosphericBackdrop(
-            file: backdropFile,
-            url: backdropUrl,
-            gradientPlaceholder: model.gradientPlaceholder,
-            surfaceColor: tokens.canvasColor,
-            onCoverReady: (file) {
-              if (!mounted || !active || ambient == null) return;
-              final seed = model.gradientPlaceholder?.startColorArgb;
-              final source =
-                  'detail:${model.workId}:${file?.path ?? backdropUrl ?? seed}';
-              _coverSource = source;
-              ambient.setCoverSource(
-                sourceId: source,
-                imageProvider: file == null ? null : FileImage(file),
-                fallbackColor: seed == null ? tokens.accentColor : Color(seed),
-              );
-            },
-            insetSurfaceColor: tokens.insetSurfaceColor,
+        // A compact hero must still reach the transparent end of the mask.
+        if (!tokens.oledPureBlack)
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: double.infinity,
+                height: 540,
+                child: AtmosphericBackdrop(
+                  file: backdropFile,
+                  url: backdropUrl,
+                  gradientPlaceholder: model.gradientPlaceholder,
+                  onCoverReady: (file) {
+                    if (!mounted || !active || ambient == null) return;
+                    final seed = model.gradientPlaceholder?.startColorArgb;
+                    final source =
+                        'detail:${model.workId}:${file?.path ?? backdropUrl ?? seed}';
+                    _coverSource = source;
+                    ambient.setCoverSource(
+                      sourceId: source,
+                      imageProvider: file == null ? null : FileImage(file),
+                      fallbackColor: seed == null ? tokens.accentColor : Color(seed),
+                    );
+                  },
+                ),
+              ),
+            ),
           ),
-        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 40, 28, 16),
+          padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 40, 28, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[

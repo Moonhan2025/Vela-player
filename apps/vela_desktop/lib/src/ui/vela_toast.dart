@@ -180,82 +180,85 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                 : (MediaQuery.sizeOf(context).width - 36).clamp(200.0, 480.0),
           ),
           child: ClipRRect(
+            clipBehavior: Clip.none,
             borderRadius: BorderRadius.circular(12),
             child: Container(
+              clipBehavior: Clip.antiAlias,
               padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
               decoration: BoxDecoration(
                 color: tokens.overlaySurfaceColor,
                 borderRadius: BorderRadius.circular(12),
                 border: tokens.overlayBorder,
+                boxShadow: tokens.isLight ? tokens.elevatedDropShadows : null,
               ),
               child: IntrinsicHeight(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Container(
-                      width: 4.5,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        borderRadius: BorderRadius.circular(99),
-                      ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    width: 4.5,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      borderRadius: BorderRadius.circular(99),
                     ),
-                    const SizedBox(width: 11),
-                    Flexible(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
+                  ),
+                  const SizedBox(width: 11),
+                  Flexible(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          msg.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimaryColor,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                          ),
+                        ),
+                        if (msg.subtitle != null &&
+                            msg.subtitle!.trim().isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 2),
                           Text(
-                            msg.title,
+                            msg.subtitle!,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: tokens.textPrimaryColor,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
+                              color: tokens.textSecondaryColor,
+                              fontSize: 11.5,
                               height: 1.25,
                             ),
                           ),
-                          if (msg.subtitle != null &&
-                              msg.subtitle!.trim().isNotEmpty) ...<Widget>[
-                            const SizedBox(height: 2),
-                            Text(
-                              msg.subtitle!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: tokens.textSecondaryColor,
-                                fontSize: 11.5,
-                                height: 1.25,
-                              ),
-                            ),
-                          ],
-                          if (msg.actions.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final action in msg.actions)
-                                  actionButton(action.label, action.onPressed),
-                              ],
-                            ),
-                          ],
                         ],
-                      ),
+                        if (msg.actions.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final action in msg.actions)
+                                actionButton(action.label, action.onPressed),
+                            ],
+                          ),
+                        ],
+                      ],
                     ),
-                    if (hasAction && msg.actions.isEmpty) ...[
-                      const SizedBox(width: 10),
-                      Center(
-                        child: actionButton(msg.actionLabel!, msg.onAction!),
-                      ),
-                    ],
+                  ),
+                  if (hasAction && msg.actions.isEmpty) ...[
+                    const SizedBox(width: 10),
+                    Center(
+                      child: actionButton(msg.actionLabel!, msg.onAction!),
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
           ),
+        ),
         ),
       ),
     );

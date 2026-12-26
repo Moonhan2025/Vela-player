@@ -1,5 +1,10 @@
 part of '../playback_osd_overlay.dart';
 
+extension _OsdColors on VelaVisualTokens {
+  Color get osdAccent => isLight ? focusRingColor : accentColor;
+  Color get osdWarning => isLight ? statusFg(Colors.orange.shade300) : Colors.amberAccent;
+}
+
 class _VolumeControl extends StatelessWidget {
   const _VolumeControl({
     required this.controller,
@@ -35,10 +40,7 @@ class _VolumeControl extends StatelessWidget {
 
 /// Volume and output shortcuts shown while the speaker is hovered.
 class _VolumeCard extends StatelessWidget {
-  const _VolumeCard({
-    required this.controller,
-    required this.onInteraction,
-  });
+  const _VolumeCard({required this.controller, required this.onInteraction});
 
   final VelaPlayerController controller;
   final VoidCallback onInteraction;
@@ -70,9 +72,10 @@ class _VolumeCard extends StatelessWidget {
       width: 40,
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xE6111319),
+        color: tokens.overlaySurfaceColor,
         borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-        border: Border.all(color: const Color(0x2EFFFFFF)),
+        border: tokens.overlayBorder,
+        boxShadow: tokens.elevatedDropShadows,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -80,21 +83,19 @@ class _VolumeCard extends StatelessWidget {
           Text(
             '${volume.round()}',
             style: TextStyle(
-              color: volume > 100 ? Colors.amberAccent : Colors.white,
+              color: volume > 100 ? tokens.osdWarning : tokens.textPrimaryColor,
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              fontFeatures: const <ui.FontFeature>[
-                ui.FontFeature.tabularFigures(),
-              ],
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
             ),
           ),
           if (volume > 100)
-            const Text(
+            Text(
               '削波风险',
-              key: ValueKey('osd-volume-clipping'),
+              key: const ValueKey('osd-volume-clipping'),
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: Colors.amberAccent,
+                color: tokens.osdWarning,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -109,13 +110,11 @@ class _VolumeCard extends StatelessWidget {
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
                     trackHeight: 3,
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 6,
-                    ),
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
                     overlayShape: SliderComponentShape.noOverlay,
-                    activeTrackColor: tokens.accentColor,
-                    inactiveTrackColor: const Color(0x33FFFFFF),
-                    thumbColor: tokens.accentColor,
+                    activeTrackColor: tokens.osdAccent,
+                    inactiveTrackColor: tokens.hairlineBorderColor,
+                    thumbColor: tokens.osdAccent,
                   ),
                   child: Slider(
                     key: const ValueKey('osd-volume-slider'),
@@ -138,6 +137,7 @@ class _VolumeCard extends StatelessWidget {
             icon: Icons.nights_stay_rounded,
             iconSize: 16,
             active: preferences.nightNormalizeEnabled,
+            activeColor: tokens.osdAccent,
             enabled: !resolution.dspGrayedByBitstream,
             onTap: () {
               onInteraction();
@@ -148,7 +148,7 @@ class _VolumeCard extends StatelessWidget {
             tooltip: '输出设备',
             initialValue: preferences.deviceName,
             color: tokens.surfaceColor,
-            icon: Icon(Icons.headphones_rounded, size: 16, color: tokens.accentColor),
+            icon: Icon(Icons.headphones_rounded, size: 16, color: tokens.osdAccent),
             onOpened: onInteraction,
             itemBuilder: (context) => [
               for (final device in audio.devicesNotifier.value)
@@ -184,16 +184,15 @@ class _OsdIconButton extends StatelessWidget {
   final double rotateOnHoverDegrees;
 
   @override
-  Widget build(BuildContext context) {
-    return VelaInteractiveIconButton(
+  Widget build(BuildContext context) => VelaInteractiveIconButton(
       tooltip: tooltip,
       icon: icon,
       onTap: onTap,
       iconSize: iconSize,
       active: active,
+      activeColor: VelaAppearanceScope.of(context).osdAccent,
       rotateOnHoverDegrees: rotateOnHoverDegrees,
     );
-  }
 }
 
 class _OsdPillButton extends StatelessWidget {
@@ -217,8 +216,7 @@ class _OsdPillButton extends StatelessWidget {
   final double rotateIconOnHoverDegrees;
 
   @override
-  Widget build(BuildContext context) {
-    return VelaInteractivePillButton(
+  Widget build(BuildContext context) => VelaInteractivePillButton(
       label: label,
       active: active,
       accent: accent,
@@ -227,7 +225,6 @@ class _OsdPillButton extends StatelessWidget {
       leadingIcon: leadingIcon,
       rotateIconOnHoverDegrees: rotateIconOnHoverDegrees,
     );
-  }
 }
 
 String _formatOsdTime(Duration d) {
@@ -236,8 +233,6 @@ String _formatOsdTime(Duration d) {
   final h = s ~/ 3600;
   final m = (s % 3600) ~/ 60;
   final sec = s % 60;
-  if (h > 0) {
-    return '$h:${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
-  }
+  if (h > 0) return '$h:${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
   return '${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
 }

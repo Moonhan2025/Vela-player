@@ -332,13 +332,15 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
     final angleRad = _hovered
         ? widget.rotateIconOnHoverDegrees * math.pi / 180.0
         : 0.0;
+    final badge = widget.active && appearance.isLight
+        ? appearance.statusColors(widget.accent) : null;
     final bgColor = widget.active
-        ? widget.accent.withValues(alpha: _hovered ? 0.30 : 0.22)
+        ? badge?.bg ?? widget.accent.withValues(alpha: _hovered ? 0.30 : 0.22)
         : (_hovered
               ? appearance.controlHoverFillColor
               : appearance.controlFillColor);
     final borderColor = widget.active
-        ? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
+        ? badge?.border ?? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
         : (_hovered
               ? appearance.textMutedColor
               : appearance.hairlineBorderColor);
@@ -346,8 +348,8 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
       widget.leadingIcon,
       size: 13.5,
       color: widget.active
-          ? appearance.statusFg(widget.accent)
-          : appearance.iconSecondaryColor,
+          ? badge?.fg ?? appearance.statusFg(widget.accent)
+          : appearance.isLight ? appearance.iconPrimaryColor : appearance.iconSecondaryColor,
     );
     final pill = AnimatedContainer(
       duration: reduceMotion
@@ -382,7 +384,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
             widget.label,
             style: TextStyle(
               color: widget.active
-                  ? appearance.statusFg(widget.accent)
+                  ? badge?.fg ?? appearance.statusFg(widget.accent)
                   : appearance.textPrimaryColor,
               fontSize: 13,
               fontWeight: FontWeight.w600,

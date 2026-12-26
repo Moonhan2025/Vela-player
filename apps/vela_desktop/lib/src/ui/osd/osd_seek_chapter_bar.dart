@@ -240,7 +240,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
 
   Widget _buildSeekBar(BuildContext context, List<MediaChapter> chapters) {
     final tokens = VelaAppearanceScope.of(context);
-    final accent = tokens.accentColor;
+    final accent = tokens.osdAccent;
     final totalMs = widget.duration.inMilliseconds;
     final activeFraction = _dragFraction ??
         (totalMs > 0
@@ -302,7 +302,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                 chapterTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+                style: TextStyle(color: tokens.textSecondaryColor, fontSize: 10.5),
               ),
             ],
           );
@@ -399,6 +399,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                         buckets: widget.buckets,
                         duration: widget.duration,
                         chapters: chapters,
+                        tokens: tokens,
                         accent: accent,
                       ),
                       size: Size(width, trackHeight),
@@ -424,19 +425,10 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                           width: kSeekbarThumbnailPreviewSize.width,
                           height: kSeekbarThumbnailPreviewSize.height,
                           decoration: BoxDecoration(
-                            color: const Color(0xFF0E1016),
+                            color: tokens.surfaceColor,
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0x40FFFFFF),
-                              width: 1,
-                            ),
-                            boxShadow: const <BoxShadow>[
-                              BoxShadow(
-                                color: Color(0x88000000),
-                                blurRadius: 16,
-                                offset: Offset(0, 6),
-                              ),
-                            ],
+                            border: tokens.overlayBorder,
+                            boxShadow: tokens.elevatedDropShadows,
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(9),
@@ -455,24 +447,15 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                       horizontal: 8,
                                       vertical: 4,
                                     ),
-                                    decoration: const BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: <Color>[
-                                          Color(0x00000000),
-                                          Color(0xCC000000),
-                                        ],
-                                      ),
-                                    ),
+                                    color: tokens.overlaySurfaceColor,
                                     child: caption(Text(
                                       hoverLabel,
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      style: TextStyle(
+                                        color: tokens.textPrimaryColor,
                                         fontSize: 11,
                                         fontWeight: FontWeight.w600,
-                                        fontFeatures: <ui.FontFeature>[
+                                        fontFeatures: const <ui.FontFeature>[
                                           ui.FontFeature.tabularFigures(),
                                         ],
                                       ),
@@ -498,20 +481,18 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xE814161D),
+                            color: tokens.overlaySurfaceColor,
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: const Color(0x36FFFFFF),
-                              width: 0.9,
-                            ),
+                            border: tokens.overlayBorder,
+                            boxShadow: tokens.elevatedDropShadows,
                           ),
                           child: caption(Text(
                             hoverLabel,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
-                              fontFeatures: <ui.FontFeature>[
+                              fontFeatures: const <ui.FontFeature>[
                                 ui.FontFeature.tabularFigures(),
                               ],
                             ),
@@ -548,7 +529,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      color: tokens.accentSoftColor,
+                                      color: tokens.isLight ? accent : tokens.accentSoftColor,
                                       fontSize: VelaTypographyTokens.caption,
                                     ),
                                   ),
@@ -576,6 +557,7 @@ class _SeekBarPainter extends CustomPainter {
     required this.buckets,
     required this.duration,
     required this.chapters,
+    required this.tokens,
     required this.accent,
   });
 
@@ -585,10 +567,12 @@ class _SeekBarPainter extends CustomPainter {
   final List<DanmakuDensityBucket> buckets;
   final Duration duration;
   final List<MediaChapter> chapters;
+  final VelaVisualTokens tokens;
   final Color accent;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final ink = tokens.textPrimaryColor;
     final railY = size.height - 6.0;
     final hovered = hoverFraction != null;
     final heatmapHeight = hovered ? 18.0 : 13.0;
@@ -605,7 +589,7 @@ class _SeekBarPainter extends CustomPainter {
       // Keep the unplayed wave subtle and tint the played region.
       canvas.drawPath(
         path,
-        Paint()..color = const Color(0x36FFFFFF),
+        Paint()..color = ink.withAlpha(tokens.isLight ? 0x5C : 0x36),
       );
       if (playedWidth > 1.0) {
         canvas.save();
@@ -628,6 +612,11 @@ class _SeekBarPainter extends CustomPainter {
         );
         canvas.restore();
       }
+      if (tokens.isLight) {
+        canvas.drawPath(path, Paint()
+          ..style = PaintingStyle.stroke
+          ..color = ink.withValues(alpha: .85));
+      }
     }
 
     final trackThickness = hovered ? 4.2 : 3.0;
@@ -639,7 +628,8 @@ class _SeekBarPainter extends CustomPainter {
       Rect.fromLTWH(0, railY - halfTrack, size.width, trackThickness),
       trackRadius,
     );
-    canvas.drawRRect(baseRect, Paint()..color = Colors.white24);
+    final track = ink.withValues(alpha: tokens.isLight ? .52 : .24);
+    canvas.drawRRect(baseRect, Paint()..color = track);
 
     // Buffered bar
     if (buffered > 0) {
@@ -647,7 +637,7 @@ class _SeekBarPainter extends CustomPainter {
         Rect.fromLTWH(0, railY - halfTrack, size.width * buffered, trackThickness),
         trackRadius,
       );
-      canvas.drawRRect(bufRect, Paint()..color = Colors.white38);
+      canvas.drawRRect(bufRect, Paint()..color = ink.withValues(alpha: .38));
     }
 
     // Played progress bar
@@ -661,7 +651,7 @@ class _SeekBarPainter extends CustomPainter {
 
     if (chapters.isNotEmpty && duration > Duration.zero && size.width >= 1) {
       final paint = Paint()
-        ..color = Colors.white70
+        ..color = ink.withValues(alpha: .70)
         ..strokeWidth = 1;
       for (final chapter in chapters) {
         if (chapter.start <= Duration.zero || chapter.start >= duration) {
@@ -669,6 +659,10 @@ class _SeekBarPainter extends CustomPainter {
         }
         final fraction = chapter.start.inMicroseconds / duration.inMicroseconds;
         final x = (size.width * fraction).clamp(0.5, size.width - 0.5);
+        if (tokens.isLight) {
+          final filled = x <= math.max(playedWidth, size.width * buffered);
+          paint.color = filled ? tokens.cardSurfaceColor : ink;
+        }
         canvas.drawLine(
           Offset(x, railY - halfTrack),
           Offset(x, railY + halfTrack),
@@ -698,7 +692,7 @@ class _SeekBarPainter extends CustomPainter {
     canvas.drawCircle(
       Offset(playedWidth, railY),
       2.2,
-      Paint()..color = Colors.white,
+      Paint()..color = tokens.isLight ? tokens.cardSurfaceColor : ink,
     );
   }
 
@@ -741,7 +735,7 @@ class _SeekBarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SeekBarPainter oldDelegate) {
-    return oldDelegate.accent != accent ||
+    return oldDelegate.tokens != tokens ||
         oldDelegate.progress != progress ||
         oldDelegate.buffered != buffered ||
         oldDelegate.hoverFraction != hoverFraction ||

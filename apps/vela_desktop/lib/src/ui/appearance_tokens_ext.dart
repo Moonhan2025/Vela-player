@@ -114,11 +114,17 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color statusBg(Color seed) =>
       Color.alphaBlend(seed.withValues(alpha: .12), cardSurfaceColor);
   Color statusFg(Color seed) {
-    final background = statusBg(seed);
+    final background = statusBg(seed).toARGB32();
+    // The same ink is used on solid badges and on translucent video popovers.
+    final dimmest = isLight
+        ? Color.alphaBlend(overlaySurfaceColor, const Color(0xFF000000)).toARGB32()
+        : null;
     final base = seed.withValues(alpha: 1);
     for (var step = 0; step <= 10; step++) {
       final color = Color.lerp(base, textPrimaryColor, step / 10)!;
-      if (wcagContrastRatio(color.toARGB32(), background.toARGB32()) >= 4.5) {
+      final ink = color.toARGB32();
+      if (wcagContrastRatio(ink, background) >= 4.5 &&
+          (dimmest == null || wcagContrastRatio(ink, dimmest) >= 4.5)) {
         return color;
       }
     }

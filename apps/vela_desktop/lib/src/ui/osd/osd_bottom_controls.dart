@@ -41,18 +41,23 @@ class _OsdBottomControls extends StatelessWidget {
   Widget build(BuildContext context) {
     final ctrl = controller;
     final state = ctrl.playbackState;
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: <Color>[
+          colors: tokens.isLight ? [
+            tokens.canvasColor.withAlpha(0),
+            tokens.surfaceColor.withValues(alpha: .88),
+            tokens.surfaceColor.withValues(alpha: .96),
+          ] : const [
             Color(0x00000000),
             Color(0x99000000),
             Color(0xE0000000),
           ],
-          stops: <double>[0.0, 0.45, 1.0],
+          stops: tokens.isLight ? const [0, .26, 1] : const [0, .45, 1],
         ),
       ),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
@@ -97,11 +102,11 @@ class _OsdBottomControls extends StatelessWidget {
                 builder: (context, posState, _) {
                   return Text(
                     '${_formatOsdTime(posState.position)} / ${_formatOsdTime(posState.duration)}',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: tokens.textPrimaryColor,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      fontFeatures: <ui.FontFeature>[
+                      fontFeatures: const <ui.FontFeature>[
                         ui.FontFeature.tabularFigures(),
                       ],
                     ),
@@ -132,7 +137,7 @@ class _OsdBottomControls extends StatelessWidget {
 
               final leftCluster = <Widget>[
                 if (ctrl.hasPreviousLocalEpisode) ...<Widget>[
-                  _skipEpisodeButton(previous: true),
+                  _skipEpisodeButton(tokens, previous: true),
                   const SizedBox(width: 2),
                 ],
                 _OsdIconButton(
@@ -147,7 +152,7 @@ class _OsdBottomControls extends StatelessWidget {
                     unawaited(ctrl.togglePlayPause());
                   },
                 ),
-                _skipEpisodeButton(previous: false),
+                _skipEpisodeButton(tokens, previous: false),
                 const SizedBox(width: 6),
                 timeReadout,
               ];
@@ -200,16 +205,11 @@ class _OsdBottomControls extends StatelessWidget {
                           clipBehavior: Clip.none,
                           children: <Widget>[
                             _OsdPillButton(
-                              key: const ValueKey<String>(
-                                'osd-quality-pill',
-                              ),
+                              key: const ValueKey<String>('osd-quality-pill'),
                               label: qualitySlotPrimaryLabel(
                                 ctrl.activeSlotSpec,
                               ),
-                              active:
-                                  openPopover ==
-                                      _OsdPopover.quality ||
-                                  ctrl.activeSlot > 0,
+                              active: openPopover == _OsdPopover.quality || ctrl.activeSlot > 0,
                               accent: accent,
                               tooltip: '画质增强',
                               leadingIcon: Icons.settings_rounded,
@@ -224,18 +224,14 @@ class _OsdBottomControls extends StatelessWidget {
                                 right: 3,
                                 child: IgnorePointer(
                                   child: Container(
-                                    key: const ValueKey<String>(
-                                      'osd-quality-fallback-dot',
-                                    ),
+                                    key: const ValueKey<String>('osd-quality-fallback-dot'),
                                     width: 7,
                                     height: 7,
                                     decoration: BoxDecoration(
-                                      color: badgeColor,
+                                      color: tokens.isLight ? tokens.statusFg(badgeColor) : badgeColor,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                        color: const Color(
-                                          0xFF151821,
-                                        ),
+                                        color: tokens.isLight ? tokens.surfaceColor : const Color(0xFF151821),
                                         width: 1,
                                       ),
                                     ),
@@ -308,9 +304,7 @@ class _OsdBottomControls extends StatelessWidget {
                   ),
                 if (!compact && onOpenEpisodeQueue != null)
                   KeyedSubtree(
-                    key: const ValueKey<String>(
-                      'osd-episode-queue',
-                    ),
+                    key: const ValueKey<String>('osd-episode-queue'),
                     child: _OsdIconButton(
                       tooltip: '选集',
                       icon: Icons.playlist_play_rounded,
@@ -420,9 +414,7 @@ class _OsdBottomControls extends StatelessWidget {
                               ),
                             ),
                             SizedBox(
-                              key: const ValueKey<String>(
-                                'osd-danmaku-capsule-centered',
-                              ),
+                              key: const ValueKey<String>('osd-danmaku-capsule-centered'),
                               width: centeredWidth,
                               child: capsuleWidget,
                             ),
@@ -499,7 +491,7 @@ class _OsdBottomControls extends StatelessWidget {
     );
   }
 
-  Widget _skipEpisodeButton({required bool previous}) {
+  Widget _skipEpisodeButton(VelaVisualTokens tokens, {required bool previous}) {
     final ctrl = controller;
     final enabled =
         previous ? ctrl.hasPreviousLocalEpisode : ctrl.hasNextLocalEpisode;
@@ -510,7 +502,7 @@ class _OsdBottomControls extends StatelessWidget {
       tooltip: title == null ? label : '$label（$title）',
       icon: previous ? Icons.skip_previous_rounded : Icons.skip_next_rounded,
       iconSize: 24,
-      color: enabled ? Colors.white : Colors.white24,
+      color: enabled ? tokens.iconPrimaryColor : tokens.iconMutedColor,
       enabled: enabled,
       onTap: () {
         onUserInteraction();

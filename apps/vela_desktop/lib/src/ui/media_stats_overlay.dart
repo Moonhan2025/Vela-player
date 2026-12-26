@@ -10,9 +10,10 @@ import 'package:vela_core/vela_core.dart'
         MediaDisplayInfo,
         MediaTitleSanitizer,
         PlaybackState,
-        PlaybackTelemetry;
+        PlaybackTelemetry, VelaVisualTokens;
 
 import '../app/playback_orchestrator/index.dart';
+import 'appearance_tokens_ext.dart';
 import 'slot_labels.dart';
 import 'vela_overlay_transition.dart';
 import 'vela_toast.dart';
@@ -315,6 +316,8 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     return buffer.toString();
   }
 
+  VelaVisualTokens get tokens => VelaAppearanceScope.of(context);
+
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height - 150;
@@ -336,16 +339,10 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
           width: 440,
           constraints: BoxConstraints(maxHeight: maxHeight.clamp(160.0, 640.0).toDouble()),
           decoration: BoxDecoration(
-            color: const Color(0xE814161D),
+            color: tokens.overlaySurfaceColor,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0x26FFFFFF)),
-            boxShadow: const <BoxShadow>[
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 24,
-                offset: Offset(0, 8),
-              ),
-            ],
+            border: tokens.overlayBorder,
+            boxShadow: tokens.elevatedDropShadows,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -360,12 +357,12 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                     _buildTab(2, '识别·弹幕'),
                     const Spacer(),
                     if (widget.mode == MediaStatsOverlayMode.pinned)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 2),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 2),
                         child: Icon(
                           Icons.push_pin_rounded,
                           size: 13,
-                          color: Color(0xFFFB7299),
+                          color: tokens.focusRingColor,
                         ),
                       ),
                     IconButton(
@@ -375,10 +372,10 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                       constraints:
                           const BoxConstraints(minWidth: 28, minHeight: 28),
                       onPressed: () => unawaited(_copyReport()),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.content_copy_rounded,
                         size: 15,
-                        color: Colors.white60,
+                        color: tokens.textSecondaryColor,
                       ),
                     ),
                     IconButton(
@@ -388,16 +385,16 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                       constraints:
                           const BoxConstraints(minWidth: 28, minHeight: 28),
                       onPressed: widget.onClose,
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close_rounded,
                         size: 16,
-                        color: Colors.white60,
+                        color: tokens.textSecondaryColor,
                       ),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: Color(0x1AFFFFFF)),
+              Divider(height: 1, color: tokens.hairlineBorderColor),
               Flexible(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
@@ -434,16 +431,16 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         margin: const EdgeInsets.only(right: 4),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
-          color: active ? const Color(0x24FB7299) : Colors.transparent,
+          color: active ? tokens.statusBg(tokens.accentColor) : Colors.transparent,
           borderRadius: BorderRadius.circular(7),
           border: Border.all(
-            color: active ? const Color(0x88FB7299) : Colors.transparent,
+            color: active ? tokens.statusBorder(tokens.accentColor) : Colors.transparent,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: active ? const Color(0xFFFB7299) : Colors.white54,
+            color: active ? tokens.focusRingColor : tokens.textSecondaryColor,
             fontSize: 11.5,
             fontWeight: active ? FontWeight.w700 : FontWeight.w500,
           ),
@@ -466,28 +463,28 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
           maxLines: 2,
         ),
         _kv('文件名声称', claims?.formatClaimSummary() ?? '文件名未声称规格', maxLines: 2),
-        const Divider(color: Colors.white12, height: 14),
-        const Padding(
-          padding: EdgeInsets.only(bottom: 4),
+        Divider(color: tokens.hairlineBorderColor, height: 14),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
           child: Row(
             children: <Widget>[
               SizedBox(
                 width: 76,
                 child: Text(
                   '项目',
-                  style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                  style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
                 ),
               ),
               Expanded(
                 child: Text(
                   '文件名声称',
-                  style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                  style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
                 ),
               ),
               Expanded(
                 child: Text(
                   'mpv 实测',
-                  style: TextStyle(color: Color(0xFFFB7299), fontSize: 10.5),
+                  style: TextStyle(color: tokens.focusRingColor, fontSize: 10.5),
                 ),
               ),
             ],
@@ -545,7 +542,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                 );
               },
             ),
-            const Divider(color: Colors.white12, height: 14),
+            Divider(color: tokens.hairlineBorderColor, height: 14),
             _kv(
               'estimated-vf-fps',
               telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a',
@@ -587,17 +584,17 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text(
+        Text(
           'MediaIdentity（播放身份 · 只读）',
-          style: TextStyle(color: Colors.white38, fontSize: 10.5),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
         ),
         const SizedBox(height: 4),
         _kv('canonicalId', identity?.series.canonicalId ?? '未解析', maxLines: 2),
         _kv('episodeKey', identity?.episodeKey ?? '未解析', maxLines: 2),
-        const Divider(color: Colors.white12, height: 14),
-        const Text(
+        Divider(color: tokens.hairlineBorderColor, height: 14),
+        Text(
           'MediaDisplayInfo（仅显示 · 与身份隔离）',
-          style: TextStyle(color: Colors.white38, fontSize: 10.5),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
         ),
         const SizedBox(height: 4),
         _kv('主标题', _displayPrimaryTitle(info), maxLines: 2),
@@ -605,7 +602,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         _kv('显示名来源', info?.source.name ?? 'n/a'),
         _kv('置信度', info?.confidence.toStringAsFixed(2) ?? 'n/a'),
         _kv('bangumiSubjectId', '${info?.bangumiSubjectId ?? 'n/a'}'),
-        const Divider(color: Colors.white12, height: 14),
+        Divider(color: tokens.hairlineBorderColor, height: 14),
         _kv(
           '弹幕模式',
           'Flutter 叠加层',
@@ -626,23 +623,23 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
             width: 76,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
             ),
           ),
           Expanded(
             child: Text(
               claimed,
-              style: const TextStyle(color: Colors.white70, fontSize: 11),
+              style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11),
             ),
           ),
           Expanded(
             child: Text(
               measured,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: 11,
                 fontFamily: 'Consolas',
-                fontFamilyFallback: <String>['Microsoft YaHei UI', 'sans-serif'],
+                fontFamilyFallback: const <String>['Microsoft YaHei UI', 'sans-serif'],
               ),
             ),
           ),
@@ -666,7 +663,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
             width: 128,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
             ),
           ),
           Expanded(
@@ -675,7 +672,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
               maxLines: maxLines,
               overflow: maxLines == null ? null : TextOverflow.ellipsis,
               style: TextStyle(
-                color: highlight ? const Color(0xFFFB7299) : Colors.white,
+                color: highlight ? tokens.focusRingColor : tokens.textPrimaryColor,
                 fontSize: 11,
                 fontFamily: 'Consolas',
                 fontFamilyFallback: const <String>[

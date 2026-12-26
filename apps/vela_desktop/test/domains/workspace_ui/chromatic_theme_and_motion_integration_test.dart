@@ -276,7 +276,7 @@ void main() {
   );
 
   testWidgets(
-    'playing shell isolates the toast and dialog from both open global overlays',
+    'playing toast and search follow the same live theme as global overlays',
     (tester) async {
       final app = await mountChromaticShell(tester);
       await tester.runAsync(
@@ -327,13 +327,20 @@ void main() {
         );
         for (final type in [VelaLeftSlideToast, DanmakuSearchDialog]) {
           final tokens = _theme(tester, type);
-          expect(tokens.isLight, isFalse);
+          expect(tokens.isLight, !oled);
           expect(tokens.oledPureBlack, oled);
         }
         for (final title in ['Playback notice', '搜索并绑定弹幕']) {
           final element = tester.element(find.text(title));
           final local = VelaAppearanceScope.of(element);
-          expect(local.isLight, isFalse);
+          expect(local.isLight, !oled);
+          final card = find.ancestor(of: find.text(title), matching: find.byWidgetPredicate(
+            (w) => w is Container && w.decoration is BoxDecoration &&
+              (w.decoration! as BoxDecoration).color == local.overlaySurfaceColor,
+          )).first;
+          final surface = tester.widget<Container>(card).decoration! as BoxDecoration;
+          if (!oled) expect(surface.boxShadow, local.elevatedDropShadows);
+          expect(surface.border, local.overlayBorder);
           expect((element.widget as Text).style!.color, local.textPrimaryColor);
         }
       }

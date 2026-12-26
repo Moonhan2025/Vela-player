@@ -1,9 +1,7 @@
 part of '../playback_osd_overlay.dart';
 
 class _TracksPopover extends StatefulWidget {
-  const _TracksPopover({
-    required this.controller,
-  });
+  const _TracksPopover({required this.controller});
 
   final VelaPlayerController controller;
 
@@ -96,29 +94,24 @@ class _TracksPopoverState extends State<_TracksPopover> {
 
   Widget _buildMenu(BuildContext context) {
     final controller = _controller;
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
     final state = controller.playbackState;
     final audioTracks =
         state.tracks.where((t) => t.type == TrackType.audio).toList();
     final subTracks =
         state.tracks.where((t) => t.type == TrackType.subtitle).toList();
 
-    return SingleChildScrollView(
+    final menu = SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const Text(
-            '音轨',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+          Text('音轨', style: TextStyle(
+            color: tokens.textPrimaryColor, fontSize: 12.5, fontWeight: FontWeight.w700,
+          )),
           const SizedBox(height: 6),
           if (audioTracks.isEmpty)
-            const Text('无可选音轨', style: TextStyle(color: Colors.white38, fontSize: 11.5))
+            Text('无可选音轨', style: TextStyle(color: tokens.textMutedColor, fontSize: 11.5))
           else
             for (final t in audioTracks)
               _TrackOptionTile(
@@ -126,14 +119,14 @@ class _TracksPopoverState extends State<_TracksPopover> {
                 selected: t.isSelected,
                 onTap: () => unawaited(controller.selectTrack(TrackType.audio, t.id)),
               ),
-          const Divider(color: Colors.white12, height: 18),
+          Divider(color: tokens.hairlineBorderColor, height: 18),
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
                   '字幕',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: tokens.textPrimaryColor,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -163,6 +156,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
                     );
                   }
                 },
+                style: tokens.workspaceActionStyle,
                 child: const Text('外挂字幕', style: TextStyle(fontSize: 11.5)),
               ),
             ],
@@ -180,18 +174,27 @@ class _TracksPopoverState extends State<_TracksPopover> {
               selected: _isSubtitleTrackSelected(t),
               onTap: () => _selectSubtitle(t.id),
             ),
-          const Divider(color: Colors.white12, height: 18),
-          ..._subtitlePresentation(context, subTracks, accent),
+          Divider(color: tokens.hairlineBorderColor, height: 18),
+          ..._subtitlePresentation(subTracks, tokens),
         ],
       ),
+    );
+    return SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        valueIndicatorColor: tokens.osdAccent,
+        valueIndicatorTextStyle: TextStyle(
+          color: tokens.isLight ? tokens.cardSurfaceColor : tokens.onAccentColor,
+        ),
+      ),
+      child: menu,
     );
   }
 
   List<Widget> _subtitlePresentation(
-    BuildContext context,
     List<TrackInfo> tracks,
-    Color accent,
+    VelaVisualTokens tokens,
   ) {
+    final accent = tokens.osdAccent;
     final selected = _controller.secondarySubtitleTrackIdNotifier.value;
     final options = {
       for (final track in tracks)
@@ -204,7 +207,8 @@ class _TracksPopoverState extends State<_TracksPopover> {
     final position = _dragPosition ?? config.verticalPos.toDouble();
     const defaults = SubtitlePresentationConfig.defaults;
     return [
-      const Text('副字幕', style: TextStyle(
+      Text('副字幕', style: TextStyle(
+        color: tokens.textPrimaryColor,
         fontSize: VelaTypographyTokens.body,
         fontWeight: FontWeight.w700,
       )),
@@ -213,9 +217,10 @@ class _TracksPopoverState extends State<_TracksPopover> {
         isExpanded: true,
         value: options.containsKey(selected) ? selected : '',
         focusColor: accent.withValues(alpha: 0.16),
-        dropdownColor: VelaAppearanceScope.of(context).surfaceColor,
-        style: const TextStyle(
-          color: Colors.white,
+        dropdownColor: tokens.surfaceColor,
+        iconEnabledColor: tokens.iconSecondaryColor,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
           fontSize: VelaTypographyTokens.label,
         ),
         items: [
@@ -230,8 +235,8 @@ class _TracksPopoverState extends State<_TracksPopover> {
           _controller.setSecondarySubtitleTrack(value == '' ? null : value),
         ),
       ),
-      Text('字幕字号 ${(scale * 100).round()}%', style: const TextStyle(
-        fontSize: VelaTypographyTokens.label,
+      Text('字幕字号 ${(scale * 100).round()}%', style: TextStyle(
+        color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label,
       )),
       Slider(
         key: const ValueKey('osd-subtitle-scale'),
@@ -240,6 +245,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
         max: SubtitlePresentationConfig.maxScale,
         divisions: 30,
         activeColor: accent,
+        inactiveColor: tokens.hairlineBorderColor,
         label: '${(scale * 100).round()}%',
         onChanged: (value) => setState(() => _dragScale = value),
         onChangeEnd: (value) async {
@@ -247,8 +253,8 @@ class _TracksPopoverState extends State<_TracksPopover> {
           if (mounted && _dragScale == value) setState(() => _dragScale = null);
         },
       ),
-      Text('垂直位置 ${position.round()}', style: const TextStyle(
-        fontSize: VelaTypographyTokens.label,
+      Text('垂直位置 ${position.round()}', style: TextStyle(
+        color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label,
       )),
       Slider(
         key: const ValueKey('osd-subtitle-position'),
@@ -257,6 +263,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
         max: SubtitlePresentationConfig.maxVerticalPos.toDouble(),
         divisions: 150,
         activeColor: accent,
+        inactiveColor: tokens.hairlineBorderColor,
         label: '${position.round()}',
         onChanged: (value) => setState(() => _dragPosition = value),
         onChangeEnd: (value) async {
@@ -280,15 +287,14 @@ class _TracksPopoverState extends State<_TracksPopover> {
           fontSize: VelaTypographyTokens.label,
         )),
       ),
-      const Divider(color: Colors.white12, height: 14),
-      ..._subtitleQuickSteppers(context, scale, accent),
+      Divider(color: tokens.hairlineBorderColor, height: 14),
+      ..._subtitleQuickSteppers(tokens, scale),
     ];
   }
 
   List<Widget> _subtitleQuickSteppers(
-    BuildContext context,
+    VelaVisualTokens tokens,
     double scale,
-    Color accent,
   ) {
     final subDelay = _controller.subDelaySecondsListenable.value;
     final delayText = _formatSubDelay(subDelay);
@@ -297,10 +303,9 @@ class _TracksPopoverState extends State<_TracksPopover> {
         (scale - SubtitlePresentationConfig.defaults.scale).abs() >= 0.005;
 
     return <Widget>[
-      const Text(
-        '字幕延迟',
+      Text('字幕延迟',
         style: TextStyle(
-          color: Colors.white70,
+          color: tokens.textSecondaryColor,
           fontSize: VelaTypographyTokens.label,
           fontWeight: FontWeight.w600,
         ),
@@ -329,7 +334,6 @@ class _TracksPopoverState extends State<_TracksPopover> {
               key: const ValueKey<String>('osd-subtitle-delay-reset'),
               label: delayText,
               highlighted: delayChanged,
-              accent: accent,
               tooltip: '点击归零字幕延迟',
               onTap: () => unawaited(_controller.resetSubDelay()),
             ),
@@ -355,10 +359,9 @@ class _TracksPopoverState extends State<_TracksPopover> {
       const SizedBox(height: 10),
       Row(
         children: <Widget>[
-          const Text(
-            '字幕大小',
+          Text('字幕大小',
             style: TextStyle(
-              color: Colors.white70,
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
               fontWeight: FontWeight.w600,
             ),
@@ -379,7 +382,6 @@ class _TracksPopoverState extends State<_TracksPopover> {
               key: const ValueKey<String>('osd-subtitle-scale-reset'),
               label: '${(scale * 100).round()}%',
               highlighted: scaleChanged,
-              accent: accent,
               tooltip: '点击恢复 100%',
               onTap: () => unawaited(_resetSubtitleScale()),
             ),
@@ -438,24 +440,14 @@ class _TracksPopoverState extends State<_TracksPopover> {
 }
 
 class _SpeedPopover extends StatelessWidget {
-  const _SpeedPopover({
-    required this.controller,
-    this.onOpenSettings,
-  });
+  const _SpeedPopover({required this.controller, this.onOpenSettings});
 
   final VelaPlayerController controller;
 
   /// Opens the settings drawer so the user can unlock speed with enhancement.
   final VoidCallback? onOpenSettings;
 
-  static const List<double> _speeds = <double>[
-    0.5,
-    0.75,
-    1.0,
-    1.25,
-    1.5,
-    2.0,
-  ];
+  static const _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -467,46 +459,57 @@ class _SpeedPopover extends StatelessWidget {
   );
 
   Widget _buildMenu(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
     final state = controller.playbackState;
     final speedLocked = controller.speedLocked;
+    final badge = tokens.statusColors(tokens.accentColor);
+    Widget choice({
+      Key? key,
+      required Widget label,
+      required bool selected,
+      required ValueChanged<bool> onSelected,
+    }) => ChoiceChip(
+      key: key,
+      label: label,
+      selected: selected,
+      onSelected: onSelected,
+      backgroundColor: tokens.controlFillColor,
+      selectedColor: badge.bg,
+      side: BorderSide(color: selected ? badge.border : tokens.hairlineBorderColor),
+      checkmarkColor: badge.fg,
+      labelStyle: TextStyle(color: selected ? badge.fg : tokens.textPrimaryColor),
+    );
 
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const Text(
-            '倍速',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+          Text('倍速', style: TextStyle(
+            color: tokens.textPrimaryColor, fontSize: 12.5, fontWeight: FontWeight.w700,
+          )),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: <Widget>[
               for (final speed in _speeds)
-                ChoiceChip(
+                choice(
                   label: speedLocked && speed > 1.0
                       ? Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             Text('${speed}x'),
                             const SizedBox(width: 3),
-                            const Icon(
+                            Icon(
                               Icons.lock_rounded,
                               size: 11,
-                              color: Colors.white38,
+                              color: tokens.textMutedColor,
                             ),
                           ],
                         )
                       : Text('${speed}x'),
                   selected: (state.rate - speed).abs() < 0.02,
-                  selectedColor: accent,
                   onSelected: (_) {
                     if (speedLocked && speed > 1.0) {
                       // Locked speeds route to the settings drawer instead of
@@ -523,26 +526,28 @@ class _SpeedPopover extends StatelessWidget {
             const SizedBox(height: 6),
             Row(
               children: <Widget>[
-                const Icon(Icons.lock_rounded, size: 12, color: Colors.white38),
+                Icon(Icons.lock_rounded, size: 12, color: tokens.iconMutedColor),
                 const SizedBox(width: 4),
-                const Expanded(
+                Expanded(
                   child: Text(
                     '增强模式下倍速锁定 1.0x',
-                    style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                    style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
                   ),
                 ),
                 if (onOpenSettings != null)
                   TextButton(
                     onPressed: onOpenSettings,
+                    style: tokens.workspaceActionStyle,
                     child: const Text('去设置', style: TextStyle(fontSize: 10.5)),
                   ),
               ],
             ),
           ],
-          const Divider(color: Colors.white12, height: 18),
-          const Text(
+          Divider(color: tokens.hairlineBorderColor, height: 18),
+          Text(
             '观影辅助 · 睡眠定时',
             style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: FontWeight.w700,
             ),
@@ -555,12 +560,10 @@ class _SpeedPopover extends StatelessWidget {
               runSpacing: 6,
               children: [
                 for (final option in SleepTimerAction.values)
-                  ChoiceChip(
+                  choice(
                     key: ValueKey('osd-sleep-${option.storageKey}'),
                     label: Text(option.displayLabel),
                     selected: action == option,
-                    selectedColor: accent.withValues(alpha: 0.24),
-                    checkmarkColor: accent,
                     onSelected: (_) =>
                         unawaited(controller.setSleepTimerAction(option)),
                   ),
@@ -579,19 +582,18 @@ class _OsdQuickStepButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.highlighted = false,
-    this.accent,
     this.tooltip,
   });
 
   final String label;
   final VoidCallback onTap;
   final bool highlighted;
-  final Color? accent;
   final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
-    final activeAccent = accent ?? VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
     final button = Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -602,14 +604,10 @@ class _OsdQuickStepButton extends StatelessWidget {
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
-            color: highlighted
-                ? activeAccent.withValues(alpha: 0.22)
-                : const Color(0x14FFFFFF),
+            color: highlighted ? badge.bg : tokens.controlFillColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
-              color: highlighted
-                  ? activeAccent.withValues(alpha: 0.72)
-                  : const Color(0x22FFFFFF),
+              color: highlighted ? badge.border : tokens.hairlineBorderColor,
             ),
           ),
           child: Text(
@@ -617,12 +615,10 @@ class _OsdQuickStepButton extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: highlighted ? Colors.white : Colors.white70,
+              color: highlighted ? badge.fg : tokens.textSecondaryColor,
               fontSize: 11,
               fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
-              fontFeatures: const <ui.FontFeature>[
-                ui.FontFeature.tabularFigures(),
-              ],
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
             ),
           ),
         ),
@@ -648,6 +644,7 @@ class _TrackOptionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return InkWell(
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       onTap: onTap,
@@ -658,7 +655,7 @@ class _TrackOptionTile extends StatelessWidget {
             Icon(
               selected ? Icons.check_circle_rounded : Icons.circle_outlined,
               size: 14,
-              color: selected ? VelaAppearanceScope.of(context).accentColor : Colors.white38,
+              color: selected ? tokens.osdAccent : tokens.iconMutedColor,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -667,7 +664,7 @@ class _TrackOptionTile extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: selected ? Colors.white : Colors.white70,
+                  color: selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),

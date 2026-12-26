@@ -543,6 +543,16 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                   : Axis.horizontal,
                               showSelectedIcon: false,
                               style: ButtonStyle(
+                                foregroundColor: WidgetStateProperty.resolveWith(
+                                  (states) => states.contains(WidgetState.selected)
+                                      ? badge.fg
+                                      : tokens.textPrimaryColor,
+                                ),
+                                backgroundColor: WidgetStateProperty.resolveWith(
+                                  (states) => states.contains(WidgetState.selected)
+                                      ? badge.bg
+                                      : tokens.controlFillColor,
+                                ),
                                 textStyle: WidgetStateProperty.resolveWith(
                                   (states) => controlCenterTextTheme(context).labelLarge!.copyWith(
                                     fontWeight: states.contains(

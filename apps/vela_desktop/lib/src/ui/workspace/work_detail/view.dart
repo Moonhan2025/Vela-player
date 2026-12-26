@@ -17,7 +17,6 @@ import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';
 import '../stream_workspace/session.dart' show StreamPane;
 import '../../appearance_tokens_ext.dart';
-import '../../chromatic_mist_background.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_smooth_wheel_scroll.dart';
 
@@ -31,6 +30,7 @@ class WorkDetailView extends StatefulWidget {
   const WorkDetailView({
     super.key,
     required this.model,
+    this.leftSafeInset = 0,
     this.resolveLocalFrame,
     this.onBack,
     this.playPhase,
@@ -56,6 +56,7 @@ class WorkDetailView extends StatefulWidget {
   });
 
   final WorkDetailViewModel model;
+  final double leftSafeInset;
   final ValueChanged<BangumiSubjectCandidate>? onOpenRelatedSubject;
   final VoidCallback? onShowRelations;
   final Future<File?> Function(
@@ -410,10 +411,9 @@ class WorkDetailViewState extends WorkChaptersState {
     final activePhase = activePlayPhaseForWork;
     return Material(
       key: viewportKey,
-      color: tokens.canvasColor,
+      type: MaterialType.transparency,
       child: Stack(
         children: <Widget>[
-          Positioned.fill(child: ChromaticMistBackground(tokens: tokens)),
           ImmersiveScrollbar(
             controller: scrollController,
             child: VelaSmoothWheelScroll(
@@ -426,7 +426,7 @@ class WorkDetailViewState extends WorkChaptersState {
                     child: buildAtmosphericHeroSection(tokens, model),
                   ),
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
+                    padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 8, 28, 0),
                     sliver: SliverToBoxAdapter(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -465,7 +465,7 @@ class WorkDetailViewState extends WorkChaptersState {
                   ),
                   if (sectionTab == WorkDetailSectionTab.episodes)
                     SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      padding: EdgeInsets.only(left: widget.leftSafeInset + 28, right: 28),
                       sliver: buildChaptersSection(
                         tokens,
                         chapters,
@@ -474,7 +474,7 @@ class WorkDetailViewState extends WorkChaptersState {
                       ),
                     ),
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(28, 20, 28, 48),
+                    padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 20, 28, 48),
                     sliver: SliverToBoxAdapter(
                       child: buildFooterToolsStrip(tokens, model, selectedChapter),
                     ),
@@ -484,13 +484,13 @@ class WorkDetailViewState extends WorkChaptersState {
             ),
           ),
           Positioned(
-            left: 20,
+            left: widget.leftSafeInset + 20,
             right: 20,
             bottom: 20,
             child: Center(child: _buildPhaseFade(tokens, activePhase)),
           ),
           if (model.challenge != null)
-            Positioned.fill(
+            Positioned.fill(left: widget.leftSafeInset,
               child: buildChallengeOverlay(tokens, model.challenge!),
             ),
         ],

@@ -32,6 +32,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     final queue = controller.localQueueSnapshot();
 
     return Stack(
@@ -78,22 +79,16 @@ class EpisodeQueueDrawer extends StatelessWidget {
                         height: double.infinity,
                         clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
-                          color: const Color(0xE814161D),
+                          color: tokens.overlaySurfaceColor,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0x26FFFFFF)),
-                          boxShadow: const <BoxShadow>[
-                            BoxShadow(
-                              color: Color(0x66000000),
-                              blurRadius: 24,
-                              offset: Offset(-8, 4),
-                            ),
-                          ],
+                          border: tokens.overlayBorder,
+                          boxShadow: tokens.elevatedDropShadows,
                         ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
                         _buildHeader(context, queue),
-                        const Divider(height: 1, color: Color(0x1AFFFFFF)),
+                        Divider(height: 1, color: tokens.hairlineBorderColor),
                         Expanded(
                           child: queue.isEmpty
                               ? const _EmptyQueueHint()
@@ -164,7 +159,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
         : queue.isEmpty
         ? '本地播放队列'
         : '本地播放队列 · 共 ${queue.length} 个视频';
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
       child: Row(
@@ -172,7 +167,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
           Icon(
             Icons.playlist_play_rounded,
             size: 20,
-            color: accent,
+            color: tokens.focusRingColor,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -183,8 +178,8 @@ class EpisodeQueueDrawer extends StatelessWidget {
                   library && series.isNotEmpty ? series : '选集',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                   ),
@@ -192,7 +187,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                  style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11),
                 ),
               ],
             ),
@@ -203,12 +198,12 @@ class EpisodeQueueDrawer extends StatelessWidget {
               key: const ValueKey<String>('episode-queue-close'),
               behavior: HitTestBehavior.opaque,
               onTap: onClose,
-              child: const Padding(
-                padding: EdgeInsets.all(8),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
                 child: Icon(
                   Icons.close_rounded,
                   size: 18,
-                  color: Colors.white60,
+                  color: tokens.textSecondaryColor,
                 ),
               ),
             ),
@@ -312,6 +307,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
     final current = widget.isCurrent;
     final tokens = VelaAppearanceScope.of(context);
 
+    final badge = tokens.statusColors(tokens.accentColor);
     final status = current
         ? (percent > 0 && progress < 0.98 ? '正在播放 · 已看 $percent%' : '正在播放')
         : progress >= 0.98
@@ -334,13 +330,13 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: current
-                ? tokens.accentColor.withValues(alpha: 0.14)
-                : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent),
+                ? tokens.isLight ? badge.bg : tokens.accentColor.withValues(alpha: 0.14)
+                : (_hovered ? tokens.controlHoverFillColor : Colors.transparent),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: current
-                  ? tokens.accentColor.withValues(alpha: 0.53)
-                  : (_hovered ? const Color(0x28FFFFFF) : Colors.transparent),
+                  ? tokens.isLight ? badge.border : tokens.accentColor.withValues(alpha: 0.53)
+                  : (_hovered ? tokens.hairlineBorderColor : Colors.transparent),
             ),
           ),
           child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
@@ -376,14 +372,14 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                     decoration: BoxDecoration(
                       color: current
                           ? tokens.accentColor
-                          : const Color(0x1FFFFFFF),
+                          : tokens.controlFillColor,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       _episodeBadge(info),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: current ? tokens.onAccentColor : Colors.white70,
+                        color: current ? tokens.onAccentColor : tokens.textSecondaryColor,
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         fontFeatures: const <FontFeature>[
@@ -398,7 +394,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                       message: rawFileName,
                       child: Text(status, textAlign: TextAlign.end,
                         style: TextStyle(fontSize: 12,
-                          color: current ? tokens.accentColor : Colors.white60)),
+                          color: current ? badge.fg : tokens.textSecondaryColor)),
                     ) : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -409,7 +405,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: current ? tokens.accentColor : Colors.white,
+                              color: current ? badge.fg : tokens.textPrimaryColor,
                               fontSize: 12.5,
                               fontWeight: current
                                   ? FontWeight.w700
@@ -423,11 +419,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: current
-                                ? tokens.accentColor.withValues(alpha: 0.8)
-                                : (progress >= 0.98
-                                      ? Colors.white38
-                                      : Colors.white54),
+                            color: current ? badge.fg : tokens.textSecondaryColor,
                             fontSize: 10.5,
                           ),
                         ),
@@ -438,9 +430,9 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                             child: LinearProgressIndicator(
                               value: progress,
                               minHeight: 2,
-                              backgroundColor: Colors.white12,
+                              backgroundColor: tokens.hairlineBorderColor,
                               valueColor: AlwaysStoppedAnimation<Color>(
-                                tokens.accentColor,
+                                tokens.focusRingColor,
                               ),
                             ),
                           ),
@@ -474,13 +466,14 @@ class _EmptyQueueHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
+    final tokens = VelaAppearanceScope.of(context);
+    return Center(
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 24),
+        padding: const EdgeInsets.symmetric(horizontal: 24),
         child: Text(
           '当前播放队列没有可连播的剧集',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 12),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 12),
         ),
       ),
     );
@@ -532,11 +525,11 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     return AlertDialog(
-      backgroundColor: const Color(0xF014161D),
-      title: const Text(
+      backgroundColor: tokens.overlaySurfaceColor,
+      title: Text(
         '重命名显示标题',
         style: TextStyle(
-          color: Colors.white,
+          color: tokens.textPrimaryColor,
           fontSize: 15,
           fontWeight: FontWeight.w700,
         ),
@@ -551,23 +544,23 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
               key: const ValueKey<String>('display-rename-field'),
               controller: _textController,
               autofocus: true,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
+              style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
               decoration: InputDecoration(
                 hintText: '留空保存即恢复默认',
-                hintStyle: const TextStyle(color: Colors.white24, fontSize: 12),
-                enabledBorder: const UnderlineInputBorder(
-                  borderSide: BorderSide(color: Colors.white24),
+                hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: tokens.hairlineBorderColor),
                 ),
                 focusedBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: tokens.accentColor),
+                  borderSide: BorderSide(color: tokens.focusRingColor),
                 ),
               ),
               onSubmitted: (value) => _save(value.trim()),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               '仅修改显示名，不影响播放记录、队列与弹幕绑定',
-              style: TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
             ),
           ],
         ),
@@ -576,16 +569,16 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
         TextButton(
           key: const ValueKey<String>('display-rename-reset'),
           onPressed: () => _save(null),
-          child: const Text(
+          child: Text(
             '恢复默认',
-            style: TextStyle(color: Colors.white54, fontSize: 12.5),
+            style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12.5),
           ),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text(
+          child: Text(
             '取消',
-            style: TextStyle(color: Colors.white54, fontSize: 12.5),
+            style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12.5),
           ),
         ),
         FilledButton(

@@ -137,9 +137,10 @@ void main() {
       expect((box.border! as Border).top.color,
           enabled ? tokens.accentColor : tokens.hairlineBorderColor);
       if (enabled) {
-        expect(ball.color!.computeLuminance(), greaterThan(.95));
+        expect(ball.color, const Color(0xfff3f4f7));
         final rim = (ball.border! as Border).top.color;
         expect(rim, tokens.onAccentColor);
+        contrast(rim, ball.color!, 3);
         contrast(rim, box.color!, 3);
       } else {
         expect(ball.color, tokens.textSecondaryColor);
@@ -234,6 +235,10 @@ void main() {
       expect(tester.widget<Material>(material).color!.a, 0);
       final inset = find.ancestor(of: workspace, matching: find.byType(Padding)).first;
       expect(tester.widget<Padding>(inset).child, same(tester.widget(workspace)));
+      expect(tester.getRect(workspace).left, tester.getRect(mist).left);
+      expect(tester.getSize(workspace).width, tester.getSize(mist).width);
+      expect(tester.widget<StreamWorkspace>(workspace).leftSafeInset,
+          layout == WorkspaceNavLayout.sidebar ? WorkspaceSidebar.barWidth : 0);
       tester.widget<WorkspaceNavigationChrome>(chrome).onTabSelected(WorkspaceTab.home);
       await tester.pumpAndSettle();
     }

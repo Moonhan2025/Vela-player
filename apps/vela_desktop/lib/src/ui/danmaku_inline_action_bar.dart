@@ -19,7 +19,7 @@ String formatDanmakuInlineTimestamp(Duration timestamp) {
   return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }
 
-/// Non-blurred dark rounded action bar anchored to an inline-selected danmaku.
+/// Non-blurred rounded action bar anchored to an inline-selected danmaku.
 ///
 /// Uses pure widget primitives (no `BackdropFilter`, no `Material` ancestor
 /// required) with `VelaVisualTokens.radiusControl` (`8px`) styling.
@@ -46,16 +46,12 @@ class DanmakuInlineActionBar extends StatelessWidget {
     final hasCredibleSource = trimmedSource != null && trimmedSource.isNotEmpty;
     final formattedTime = formatDanmakuInlineTimestamp(timestamp);
 
-    final backgroundColor = tokens.oledPureBlack
-        ? const Color(0xF5070709)
-        : const Color(0xF214161D);
-
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {},
       child: DefaultTextStyle(
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
           fontSize: VelaVisualTokens.fontSizeLabel,
           fontWeight: FontWeight.w500,
           height: 1.2,
@@ -65,19 +61,10 @@ class DanmakuInlineActionBar extends StatelessWidget {
           key: const ValueKey<String>('danmaku-inline-action-bar'),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
           decoration: BoxDecoration(
-            color: backgroundColor,
+            color: tokens.overlaySurfaceColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(
-              color: const Color(0x33FFFFFF),
-              width: 1.0,
-            ),
-            boxShadow: const <BoxShadow>[
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 14,
-                offset: Offset(0, 6),
-              ),
-            ],
+            border: tokens.overlayBorder,
+            boxShadow: tokens.elevatedDropShadows,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -121,19 +108,19 @@ class DanmakuInlineActionBar extends StatelessWidget {
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xB8FFFFFF),
+                          style: TextStyle(
+                            color: tokens.textSecondaryColor,
                             fontSize: VelaVisualTokens.fontSizeCaption,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 4),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Text(
                           '·',
                           style: TextStyle(
-                            color: Color(0x73FFFFFF),
+                            color: tokens.textMutedColor,
                             fontSize: VelaVisualTokens.fontSizeCaption,
                           ),
                         ),
@@ -142,11 +129,11 @@ class DanmakuInlineActionBar extends StatelessWidget {
                     Text(
                       formattedTime,
                       key: const ValueKey<String>('danmaku-inline-timestamp'),
-                      style: const TextStyle(
-                        color: Color(0xCCFFFFFF),
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaVisualTokens.fontSizeCaption,
                         fontWeight: FontWeight.w500,
-                        fontFeatures: <ui.FontFeature>[
+                        fontFeatures: const <ui.FontFeature>[
                           ui.FontFeature.tabularFigures(),
                         ],
                       ),
@@ -171,7 +158,7 @@ class _BarDivider extends StatelessWidget {
       width: 1,
       height: 14,
       margin: const EdgeInsets.symmetric(horizontal: 3),
-      color: const Color(0x24FFFFFF),
+      color: VelaAppearanceScope.of(context).hairlineBorderColor,
     );
   }
 }
@@ -200,10 +187,11 @@ class _ActionChipState extends State<_ActionChip> {
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = _pressed
-        ? widget.accent.withValues(alpha: 0.24)
-        : (_hovered ? const Color(0x18FFFFFF) : Colors.transparent);
-    final fgColor = _hovered ? widget.accent : const Color(0xF0FFFFFF);
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(widget.accent);
+    final active = _pressed || _hovered;
+    final bgColor = active ? badge.bg : Colors.transparent;
+    final fgColor = active ? badge.fg : tokens.textPrimaryColor;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,

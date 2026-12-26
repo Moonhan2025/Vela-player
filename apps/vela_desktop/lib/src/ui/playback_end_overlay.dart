@@ -48,16 +48,10 @@ class PlaybackEndOverlay extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
                   decoration: BoxDecoration(
-                    color: tokens.surfaceColor.withValues(alpha: 0.94),
+                    color: tokens.overlaySurfaceColor,
                     borderRadius: VelaVisualTokensFlutterX.cardRadius,
                     border: Border.all(color: tokens.hairlineBorderColor),
-                    boxShadow: const <BoxShadow>[
-                      BoxShadow(
-                        color: Color(0x99000000),
-                        blurRadius: 28,
-                        offset: Offset(0, 10),
-                      ),
-                    ],
+                    boxShadow: tokens.elevatedDropShadows,
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -75,14 +69,14 @@ class PlaybackEndOverlay extends StatelessWidget {
                             child: Icon(
                               Icons.flag_rounded,
                               size: 18,
-                              color: accent,
+                              color: tokens.isLight ? tokens.focusRingColor : accent,
                             ),
                           ),
                           const SizedBox(width: 10),
-                          const Text(
+                          Text(
                             '本集播放结束',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: tokens.textPrimaryColor,
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
                             ),
@@ -94,16 +88,16 @@ class PlaybackEndOverlay extends StatelessWidget {
                         currentTitle,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white70,
+                        style: TextStyle(
+                          color: tokens.textSecondaryColor,
                           fontSize: 12.5,
                           height: 1.35,
                         ),
                       ),
                       const SizedBox(height: 6),
-                      const Text(
+                      Text(
                         '重播本集，或从右侧选集继续观看。',
-                        style: TextStyle(color: Colors.white38, fontSize: 11.5),
+                        style: TextStyle(color: tokens.textMutedColor, fontSize: 11.5),
                       ),
                       const SizedBox(height: 20),
                       Wrap(
@@ -115,7 +109,7 @@ class PlaybackEndOverlay extends StatelessWidget {
                             key: const ValueKey<String>('end-replay'),
                             style: FilledButton.styleFrom(
                               backgroundColor: accent,
-                              foregroundColor: Colors.white,
+                              foregroundColor: tokens.onAccentColor,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                                 vertical: 11,
@@ -132,7 +126,7 @@ class PlaybackEndOverlay extends StatelessWidget {
                           OutlinedButton.icon(
                             key: const ValueKey<String>('end-queue'),
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
+                              foregroundColor: tokens.textPrimaryColor,
                               side: BorderSide(
                                 color: tokens.hairlineBorderColor,
                               ),
@@ -155,7 +149,7 @@ class PlaybackEndOverlay extends StatelessWidget {
                           TextButton.icon(
                             key: const ValueKey<String>('end-home'),
                             style: TextButton.styleFrom(
-                              foregroundColor: Colors.white60,
+                              foregroundColor: tokens.textSecondaryColor,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 11,

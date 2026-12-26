@@ -43,6 +43,19 @@ VelaVisualTokens _tokens(AppearancePreferences prefs) => VelaVisualTokens.fromPr
 
 Duration _ms(int value) => Duration(milliseconds: value);
 
+class _PendingCover extends FileImage {
+  _PendingCover(this.onResolve) : super(File('pending.png'));
+
+  final VoidCallback onResolve;
+
+  @override
+  Future<FileImage> obtainKey(ImageConfiguration configuration) {
+    onResolve();
+    // Hold the request at resolution so the test counts attempts without I/O.
+    return Completer<FileImage>().future;
+  }
+}
+
 Widget _surface(Widget child, {AppearancePreferences prefs = _light}) => MaterialApp(
   home: VelaAppearanceScope(
     tokens: _tokens(prefs),
@@ -73,7 +86,7 @@ void main() {
             final color = OklchColor.fromArgb(argb);
             expect(color.alpha, 255);
             if (light) {
-              expect(color.l, inInclusiveRange(.92, .96));
+              expect(color.l, inInclusiveRange(.85, .90));
               expect(color.c, inInclusiveRange(.025, .045));
             } else {
               expect(color.l, lessThan(.4));
@@ -95,7 +108,11 @@ void main() {
         if (t.isLight) {
           expect(t.overlaySurfaceColor.a, lessThan(1));
           expect(t.overlaySurfaceColor.computeLuminance(), greaterThan(.8));
-          expect(t.sidebarSurfaceColor, const Color(0xffe9ecf3));
+          expect(t.sidebarSurfaceColor, const Color(0xffdfe3eb));
+          expect(t.surfaceColor, const Color(0xffe6e9ef));
+          expect(t.overlaySurfaceColor, t.surfaceColor.withValues(alpha: .94));
+          expect(t.cardSurfaceColor, const Color(0xfff3f4f7));
+          expect(t.insetSurfaceColor, const Color(0xffdde1e9));
         } else {
           expect(
             t.sidebarSurfaceColor,
@@ -104,6 +121,13 @@ void main() {
         }
         for (final seed in [Colors.black, Colors.white, ...Colors.primaries, t.accentColor]) {
           final badge = t.statusColors(seed);
+          if (t.isLight) {
+            final popover = Color.alphaBlend(t.overlaySurfaceColor, Colors.black);
+            expect(
+              wcagContrastRatio(badge.fg.toARGB32(), popover.toARGB32()),
+              greaterThanOrEqualTo(4.5),
+            );
+          }
           expect(badge.bg.a, 1);
           expect(badge.fg.a, 1);
           expect(
@@ -247,6 +271,78 @@ void main() {
     expect(tickers(), 0);
     await tester.pump(const Duration(seconds: 5));
     expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('balanced detail unifies the three pools without a clock or home sampling', (
+    tester,
+  ) async {
+    final source = ChromaticAmbientController();
+    addTearDown(source.dispose);
+    var resolutions = 0;
+    final cover = _PendingCover(() => resolutions++);
+    const violet = Color(0xff9348c2);
+    const balanced = AppearancePreferences(qualityTier: VisualQualityTier.balanced);
+    Future<void> mount(AppearancePreferences prefs, {bool allow = true}) => tester.pumpWidget(
+      ChromaticAmbientScope(
+        controller: source,
+        child: ChromaticMistBackground(tokens: _tokens(prefs), allowCoverTint: allow),
+      ),
+    );
+    List<int> colors() => [
+      for (final box in tester.widgetList<DecoratedBox>(find.byType(DecoratedBox)))
+        if ((box.decoration as BoxDecoration).gradient case RadialGradient gradient)
+          gradient.colors.first.withAlpha(255).toARGB32(),
+    ];
+    for (final theme in [VelaSurfaceTheme.chromaticLight, VelaSurfaceTheme.chromaticDark]) {
+      final prefs = balanced.copyWith(surfaceTheme: theme);
+      await mount(prefs);
+      final base = _tokens(prefs).ambientBlobColors;
+      source.setCoverSource(sourceId: 'home', imageProvider: cover, fallbackColor: violet);
+      await tester.pump(_ms(300));
+      expect(colors(), base);
+      expect(resolutions, 0);
+      source.setCoverSource(sourceId: 'detail:work', imageProvider: cover, fallbackColor: violet);
+      await tester.pump();
+      await tester.pump(_ms(300));
+      expect(resolutions, 1);
+      resolutions = 0;
+      expect(colors(), hasLength(3));
+      final hue = OklchColor.fromArgb(violet.toARGB32()).h;
+      for (final argb in colors()) {
+        final color = OklchColor.fromArgb(argb);
+        expect(((color.h - hue + 180) % 360 - 180).abs(), lessThan(22));
+        if (theme == VelaSurfaceTheme.chromaticLight) {
+          expect(color.l, inInclusiveRange(.85, .90));
+          expect(color.c, inInclusiveRange(.025, .045));
+        }
+      }
+      source.setCoverSource(sourceId: 'detail:next', fallbackColor: Colors.orange);
+      await tester.pump();
+      expect(tester.binding.transientCallbackCount, 0);
+      await mount(prefs, allow: false);
+      expect(colors(), base);
+      await mount(prefs);
+      source.clearCoverSource('detail:next');
+      await tester.pump();
+      expect(colors(), base);
+    }
+    for (final prefs in [
+      balanced.copyWith(qualityTier: VisualQualityTier.lite),
+      balanced.copyWith(reduceMotion: true),
+      balanced.copyWith(oledPureBlack: true),
+    ]) {
+      await mount(prefs);
+      source.setCoverSource(
+        sourceId: 'detail:${prefs.hashCode}',
+        imageProvider: cover,
+      );
+      await tester.pump();
+      await tester.pump(_ms(300));
+      expect(colors(), isEmpty);
+      expect(resolutions, 0);
+      expect(source.cacheSize, 0);
+      expect(tester.binding.transientCallbackCount, 0);
+    }
   });
 
   testWidgets('cinema extracts real cover pixels off-thread and reuses the result', (tester) async {
@@ -483,7 +579,7 @@ void main() {
   });
 
   testWidgets(
-    'production shell follows brightness without persisting it and isolates playback chrome',
+    'production shell and playback chrome follow brightness without persisting it',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -562,13 +658,13 @@ void main() {
       await tester.pump();
       await tester.pump(_ms(120));
       await tester.pump(_ms(150));
-      expect(themeOf(VelaLeftSlideToast).isLight, isFalse);
+      expect(themeOf(VelaLeftSlideToast).isLight, isTrue);
       expect(themeOf(CinemaCurtainTransition).isLight, isTrue);
       final close = find.descendant(
         of: find.byType(CustomTitleBar),
         matching: find.byIcon(Icons.close),
       );
-      expect(tester.widget<Icon>(close).color, Colors.white);
+      expect(tester.widget<Icon>(close).color, _tokens(_light).textPrimaryColor);
       final caption = tester.getRect(
         find.ancestor(of: close, matching: find.byType(AnimatedContainer)),
       );
@@ -577,7 +673,7 @@ void main() {
       player.openManualDanmakuSearch();
       await tester.pump();
       await tester.pump(_ms(240));
-      expect(themeOf(DanmakuSearchDialog).isLight, isFalse);
+      expect(themeOf(DanmakuSearchDialog).isLight, isTrue);
       expect(themeOf(DanmakuSearchDialog).accentArgb, _light.accent.primaryArgb);
       Navigator.of(element(DanmakuSearchDialog)).pop();
       await tester.pump();

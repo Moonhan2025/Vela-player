@@ -1096,13 +1096,8 @@ class _VelaShellPageState extends State<VelaShellPage>
         // No dimming scrim at all: modal barriers were the only in-app layer
         // capable of darkening the whole window if their transition froze.
         barrierColor: Colors.transparent,
-        builder: (ctx) => _liveAppearance(ValueListenableBuilder<bool>(
-          valueListenable: _mediaVisibleNotifier,
-          builder: (context, active, dialog) => VelaDarkroomOverride(
-            active: active,
-            child: dialog!,
-          ),
-          child: DanmakuSearchDialog(
+        builder: (ctx) => _liveAppearance(
+          DanmakuSearchDialog(
             controller: widget.controller,
             initialKeyword: widget.controller.suggestedSearchKeyword,
             guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
@@ -1115,7 +1110,7 @@ class _VelaShellPageState extends State<VelaShellPage>
               widget.controller.danmakuSources,
             ),
           ),
-        )),
+        ),
       );
     } finally {
       _searchDialogOpen = false;
@@ -1712,6 +1707,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         initialDestination:
                             StreamWorkspaceDestination.discovery,
                         embedded: true,
+                        leftSafeInset: isSidebar ? WorkspaceSidebar.barWidth : 0,
                         topSafeInset: isSidebar
                             ? WorkspaceWindowChromeStrip.barHeight
                             : 0.0,
@@ -1757,7 +1753,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                           enabled: discoveryActive,
                           child: Padding(
                             padding: EdgeInsets.only(
-                              left: isSidebar ? WorkspaceSidebar.barWidth : 0,
                               top: isSidebar || prefs.minimalHideTopBar
                                   ? 0 : WorkspaceTopBar.barHeight,
                             ),
@@ -1962,9 +1957,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                 ValueListenableBuilder<VelaToastMessage?>(
                   key: const ValueKey('shell-toast'),
                   valueListenable: ctrl.toastListenable,
-                  builder: (context, toast, _) => VelaDarkroomOverride(
-                    active: ctrl.mediaVisible,
-                    child: VelaLeftSlideToast(toast: toast, positionInShell: true),
+                  builder: (context, toast, _) => VelaLeftSlideToast(
+                    toast: toast, positionInShell: true,
                   ),
                 ),
                 if (_splashDone)

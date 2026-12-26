@@ -103,6 +103,7 @@ class StreamWorkspace extends StatefulWidget {
     this.returnRefreshListenable,
     this.sourceProbePool,
     this.topSafeInset = 0.0,
+    this.leftSafeInset = 0.0,
   });
 
   final VoidCallback? onClose;
@@ -139,7 +140,7 @@ class StreamWorkspace extends StatefulWidget {
   final VoidCallback? onFavoritesChanged;
   final ValueListenable<int>? returnRefreshListenable;
   final StreamSourceProbePool? sourceProbePool;
-  final double topSafeInset;
+  final double topSafeInset, leftSafeInset;
 
   @override
   State<StreamWorkspace> createState() => _StreamWorkspaceState();
@@ -364,6 +365,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     final model = workModel;
     if (model == null) return const SizedBox.shrink();
     return WorkDetailView(
+      leftSafeInset: widget.leftSafeInset,
       onOpenRelatedSubject: openSubject,
       onShowRelations: showRelations,
       key: ValueKey<String>('stream-work-${model.workId}-${model.generation}'),
@@ -617,6 +619,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final warning = Color(VelaAccentPalette.amberGold.primaryArgb);
+    final insets = EdgeInsets.only(left: widget.leftSafeInset, top: widget.topSafeInset);
     return Material(
       color: widget.embedded
           ? tokens.canvasColor.withValues(alpha: 0)
@@ -632,7 +635,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                 child: WorkspaceEntrance(
                   identity: StreamPane.discovery,
                   child: Padding(
-                    padding: EdgeInsets.only(top: widget.topSafeInset),
+                    padding: insets,
                     child: StreamDiscoveryView(
                       key: const ValueKey<String>('stream-discovery-view'),
                       onOpenSubject: openSubject,
@@ -677,7 +680,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                 child: WorkspaceEntrance(
                   identity: StreamPane.rules,
                   child: Padding(
-                    padding: EdgeInsets.only(top: widget.topSafeInset),
+                    padding: insets,
                     child: _buildRulesPane(),
                   ),
                 ),
@@ -728,12 +731,10 @@ class _StreamWorkspaceState extends StreamNavigationState {
               seriesGuideRepository != null &&
               seriesGuideWorkId != null)
             Positioned.fill(
+              left: widget.leftSafeInset,
               child: SeriesGuideProductionView(
                 key: const ValueKey<String>('stream-workspace-series-guide'),
-                scope: SeriesGuideScope(
-                  SeriesGuideScopeKind.work,
-                  seriesGuideWorkId!,
-                ),
+                scope: SeriesGuideScope(SeriesGuideScopeKind.work, seriesGuideWorkId!),
                 repository: seriesGuideRepository!,
                 bangumiStore: store,
                 onOpenChapter: handleGuideOpenChapter,

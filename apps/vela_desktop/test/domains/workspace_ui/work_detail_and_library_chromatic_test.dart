@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show ImageByteFormat;
+import 'dart:ui' show ImageByteFormat, PictureRecorder;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -23,16 +23,20 @@ import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/cards.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_view.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail/hero_widgets.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_continue_card.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_library_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_series_drawer.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_sidebar.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sources_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_star_orbit_empty_state.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
+import 'chromatic_theme_and_motion_integration_test.dart' show mountChromaticShell;
 
 const _done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
 const _light = VelaSurfaceTheme.chromaticLight;
@@ -58,9 +62,10 @@ Widget _host(Widget child, {VelaSurfaceTheme theme = _light}) => MaterialApp(
   ),
 );
 
-WorkDetailViewModel _model(int id) => WorkDetailViewModel(
+WorkDetailViewModel _model(int id, {File? poster}) => WorkDetailViewModel(
   workId: 'bangumi:$id',
   title: 'Work $id',
+  posterFile: poster,
   gradientPlaceholder: CoverGradientSpec.fromTitle('Work $id'),
   relatedGroups: const {
     '主线': [_second],
@@ -291,16 +296,158 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('sidebar insets discovery and detail foreground only', (t) async {
+    final app = await mountChromaticShell(t);
+    await t.runAsync(() => app.store.setNavLayout(WorkspaceNavLayout.sidebar));
+    await t.pumpAndSettle();
+    await t.tap(_key('workspace-sidebar-tab-discovery'));
+    // Discovery may still be showing its loading spinner during the entrance.
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    final workspace = _key('stream-workspace-discovery');
+    final canvas = t.getRect(find.byType(ChromaticMistBackground));
+    expect(canvas.left, 0);
+    expect(t.getRect(workspace), canvas);
+    expect(t.getTopLeft(_key('stream-discovery-view')).dx, WorkspaceSidebar.barWidth);
+    t.widget<StreamWorkspace>(workspace).controller!.openSubject(
+      const BangumiSubjectCandidate(id: 0, name: 'Local', nameCn: ''),
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(ChromaticMistBackground), findsOneWidget);
+    expect(t.getRect(find.byType(WorkDetailView)), canvas);
+    final backdrop = t.getRect(find.byType(AtmosphericBackdrop));
+    expect(backdrop.left, 0);
+    expect(backdrop.right, canvas.right);
+    expect(t.getTopLeft(_key('stream-workspace-back-work')).dx, WorkspaceSidebar.barWidth + 28);
+    expect(t.getTopLeft(find.byType(VelaPosterFlightTarget)).dx, WorkspaceSidebar.barWidth + 28);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 3));
+  });
+
   for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('$theme detail feathers into the full-width host mist', (t) async {
+      await _desktop(t);
+      final tokens = _tokens(theme);
+      final composite = GlobalKey(), overlay = GlobalKey();
+      // Seed both real image keys. A black cover is the worst case for light-mode text.
+      final poster = File('fixture-feather-${theme.name}.png');
+      final recorder = PictureRecorder();
+      Canvas(recorder).drawColor(
+        tokens.isLight ? const Color(0xff000000) : tokens.textPrimaryColor,
+        BlendMode.src,
+      );
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(160, 240);
+      picture.dispose();
+      addTearDown(image.dispose);
+      for (final provider in <ImageProvider>[
+        FileImage(poster),
+        ResizeImage(FileImage(poster), width: 160),
+      ]) {
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image.clone()))),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      await t.pumpWidget(_host(
+        RepaintBoundary(
+          key: composite,
+          child: Stack(fit: StackFit.expand, children: [
+            ColoredBox(
+              color: tokens.canvasColor,
+              child: ChromaticMistBackground(tokens: tokens),
+            ),
+            RepaintBoundary(
+              key: overlay,
+              child: WorkDetailView(
+                model: _model(1, poster: poster),
+                onBack: () {},
+                leftSafeInset: WorkspaceSidebar.barWidth,
+              ),
+            ),
+          ]),
+        ),
+        theme: theme,
+      ));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(_key('work-detail-chapter-first')).dx, greaterThanOrEqualTo(96));
+      final artwork = find.byType(AtmosphericBackdrop);
+      if (tokens.oledPureBlack) {
+        expect(artwork, findsNothing);
+      } else {
+        expect(t.getRect(artwork), const Rect.fromLTWH(0, 0, 1440, 540));
+        final mask = find.descendant(of: artwork, matching: find.byType(ShaderMask));
+        expect(t.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+        final blur = find.descendant(of: mask, matching: find.byType(ImageFiltered));
+        final raw = find.descendant(of: blur, matching: find.byType(RawImage));
+        expect(t.widget<RawImage>(raw).image?.width, 160);
+      }
+      // Inspect the overlay separately so matching mist colors cannot hide an opaque tail.
+      for (final key in [overlay, composite]) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(key));
+        final bytes = (await t.runAsync(() async {
+          final image = await boundary.toImage();
+          try {
+            return await image.toByteData();
+          } finally {
+            image.dispose();
+          }
+        }))!;
+        int pixel(int x, int y) => bytes.getUint32(4 * (y * 1440 + x));
+        int alpha(int y) => pixel(68, y) & 255;
+        if (key == overlay) {
+          expect(alpha(539), lessThanOrEqualTo(1));
+          expect(alpha(540), 0);
+          if (!tokens.oledPureBlack) {
+            expect(alpha(40), greaterThan(alpha(455)));
+            expect(alpha(455), greaterThan(alpha(465)));
+            expect(alpha(465), greaterThan(0));
+          }
+          continue;
+        }
+        if (tokens.oledPureBlack) {
+          for (final y in [40, 455, 465, 540]) {
+            expect(pixel(68, y), 0x000000ff);
+          }
+        }
+        if (tokens.isLight) {
+          final argb = 0xff000000 | (pixel(68, 120) >> 8);
+          expect(wcagContrastRatio(tokens.textPrimaryArgb, argb), greaterThanOrEqualTo(7));
+        }
+        // Average small patches to remove grain, staying on each side of x=68.
+        for (final shift in [8, 16, 24]) {
+          double channel(int x, int y) {
+            var sum = 0;
+            for (var i = x - 2; i <= x + 2; i++) {
+              for (var j = y - 2; j <= y + 2; j++) {
+                sum += (pixel(i, j) >> shift) & 255;
+              }
+            }
+            return sum / 25;
+          }
+          expect(channel(65, 160), closeTo(channel(71, 160), 2));
+          expect(channel(68, 455), closeTo(channel(68, 465), 4));
+          expect(channel(68, 537), closeTo(channel(68, 543), 2));
+        }
+      }
+    });
+
     testWidgets('$theme detail keeps four readable tabs and a finite chart', (
       t,
     ) async {
       await _desktop(t);
       final tokens = _tokens(theme);
       final model = _model(1);
-      await t.pumpWidget(_host(WorkDetailView(model: model), theme: theme));
+      await t.pumpWidget(_host(Stack(fit: StackFit.expand, children: [
+        ChromaticMistBackground(tokens: tokens),
+        WorkDetailView(model: model),
+      ]), theme: theme));
       await t.pumpAndSettle();
       final mist = find.byType(ChromaticMistBackground);
+      expect(mist, findsOneWidget);
+      expect(find.descendant(of: find.byType(WorkDetailView), matching: mist), findsNothing);
       expect(t.getRect(mist), t.getRect(find.byType(WorkDetailView)));
       expect(t.widget<ChromaticMistBackground>(mist).tokens.canvasColor, tokens.canvasColor);
       expect(

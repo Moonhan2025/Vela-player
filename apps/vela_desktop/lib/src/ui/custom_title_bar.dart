@@ -123,6 +123,8 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     final release = _release;
     final playing = controller.mediaVisible;
     final tokens = VelaAppearanceScope.of(context);
+    final foreground = playing && !tokens.isLight
+        ? tokens.playbackForeground : tokens.textPrimaryColor;
     final fullscreen = controller.windowState.isFullscreen;
     return SizedBox(
       height: playing ? CustomTitleBar.playbackScrimHeight : _barHeight,
@@ -134,7 +136,13 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                 key: const ValueKey<String>('custom-title-bar-scrim'),
                 decoration: BoxDecoration(
                   gradient: playing
-                      ? _playbackScrimGradient
+                      ? tokens.isLight
+                          ? LinearGradient(
+                              begin: Alignment.topCenter, end: Alignment.bottomCenter,
+                              colors: [for (final a in [.94, .64, .0]) tokens.surfaceColor.withValues(alpha: a)],
+                              stops: const [0, .62, 1],
+                            )
+                          : _playbackScrimGradient
                       : tokens.isLight
                       ? null
                       : _idleScrimGradient,
@@ -158,7 +166,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                         tooltip: '返回主页',
                         icon: Icons.arrow_back_ios_new_rounded,
                         iconSize: 17,
-                        hoverColor: tokens.playbackForeground.withAlpha(20),
+                        hoverColor: tokens.isLight ? tokens.controlHoverFillColor : foreground.withAlpha(20),
                         hoverRadius: VelaVisualTokensFlutterX.controlRadius,
                         onTap: () => unawaited(controller.closeCurrentMedia()),
                       ),
@@ -220,10 +228,10 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            color: tokens.playbackForeground,
+                                            color: foreground,
                                             fontSize: 15,
                                             fontWeight: FontWeight.w500,
-                                            shadows: _titleShadows,
+                                            shadows: tokens.isLight ? null : _titleShadows,
                                           ),
                                         ),
                                         if (subtitle != null)
@@ -232,10 +240,9 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              color: tokens.playbackForeground
-                                                  .withAlpha(184),
+                                              color: tokens.isLight ? foreground : foreground.withAlpha(184),
                                               fontSize: 10,
-                                              shadows: _titleShadows,
+                                              shadows: tokens.isLight ? null : _titleShadows,
                                             ),
                                           ),
                                       ],
@@ -262,11 +269,11 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                               controller.dismissCurrentSkipSuggestion,
                           child: TextButton.icon(
                             style: TextButton.styleFrom(
-                              foregroundColor: tokens.playbackForeground,
-                              backgroundColor: tokens.scrimColor.withAlpha(179),
+                              foregroundColor: foreground,
+                              backgroundColor: tokens.isLight ? tokens.cardSurfaceColor : tokens.scrimColor.withAlpha(179),
                               overlayColor: tokens.accentColor,
                               side: BorderSide(
-                                color: tokens.playbackForeground.withAlpha(61),
+                                color: foreground.withAlpha(61),
                               ),
                               minimumSize: const Size(0, 28),
                               padding: const EdgeInsets.symmetric(
@@ -310,17 +317,13 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     ],
                     if (!fullscreen) ...<Widget>[
                       _TitleBarAction(
-                        foreground: playing
-                            ? tokens.playbackForeground
-                            : tokens.textPrimaryColor,
+                        foreground: foreground,
                         tooltip: '最小化',
                         icon: Icons.remove,
                         onTap: () => unawaited(controller.minimizeWindow()),
                       ),
                       _TitleBarAction(
-                        foreground: playing
-                            ? tokens.playbackForeground
-                            : tokens.textPrimaryColor,
+                        foreground: foreground,
                         tooltip: controller.windowState.isMaximized
                             ? '还原'
                             : '最大化',
@@ -333,18 +336,14 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       ),
                     ] else if (!playing)
                       _TitleBarAction(
-                        foreground: playing
-                            ? tokens.playbackForeground
-                            : tokens.textPrimaryColor,
+                        foreground: foreground,
                         tooltip: '退出全屏 (F11)',
                         icon: Icons.fullscreen_exit_rounded,
                         onTap: () => unawaited(controller.toggleFullscreen()),
                       ),
                     if (!fullscreen || !playing)
                       _TitleBarAction(
-                        foreground: playing
-                            ? tokens.playbackForeground
-                            : tokens.textPrimaryColor,
+                        foreground: foreground,
                         tooltip: '关闭',
                         icon: Icons.close,
                         hoverColor: tokens.dangerColor,
@@ -396,7 +395,7 @@ class _TitleBarActionState extends State<_TitleBarAction> {
     final policy = VelaMotionPolicy.of(context);
     final hover =
         widget.hoverColor ??
-        (widget.foreground == tokens.textPrimaryColor && tokens.isLight
+        (tokens.isLight
             ? tokens.controlHoverFillColor
             : tokens.playbackForeground.withAlpha(26));
     final caption = widget.foreground != null;
@@ -426,10 +425,10 @@ class _TitleBarActionState extends State<_TitleBarAction> {
                 widget.icon,
                 size: widget.iconSize,
                 color: widget.active
-                    ? tokens.accentColor
+                    ? tokens.focusRingColor
                     : _hovered && hover == tokens.dangerColor
                     ? tokens.playbackForeground
-                    : widget.foreground ?? tokens.playbackForeground,
+                    : widget.foreground ?? (tokens.isLight ? tokens.iconPrimaryColor : tokens.playbackForeground),
               ),
             ),
           ),

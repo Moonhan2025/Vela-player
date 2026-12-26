@@ -282,32 +282,32 @@ final class VelaVisualTokens {
   int get canvasArgb => oledPureBlack
       ? 0xFF000000
       : isLight
-      ? 0xFFFAF9FC
+      ? 0xFFECEEF2
       : 0xFF0D0D0D;
-  int get sidebarSurfaceArgb => isLight ? 0xFFE9ECF3 : insetSurfaceArgb;
+  int get sidebarSurfaceArgb => isLight ? 0xFFDFE3EB : insetSurfaceArgb;
   int get elevatedSurfaceArgb => isLight
-      ? 0xFFFFFFFF
+      ? 0xFFF3F4F7
       : oledPureBlack
       ? 0xFF151517
       : 0xFF20232C;
   int get textPrimaryArgb => isLight ? 0xFF191B26 : 0xFFF8F8FC;
-  int get textSecondaryArgb => isLight ? 0xFF414657 : 0xFFCED2DE;
-  int get textMutedArgb => isLight ? 0xFF585E70 : 0xFFA2A9BC;
-  int get specularHighlightArgb => isLight ? 0xD9FFFFFF : 0x40FFFFFF;
-  int get cardInnerBorderArgb => isLight ? 0xA6FFFFFF : 0x26FFFFFF;
+  int get textSecondaryArgb => isLight ? 0xFF3E4354 : 0xFFCED2DE;
+  int get textMutedArgb => isLight ? 0xFF565C6E : 0xFFA2A9BC;
+  int get specularHighlightArgb => isLight ? 0xB8FFFFFF : 0x40FFFFFF;
+  int get cardInnerBorderArgb => isLight ? 0x8CFFFFFF : 0x26FFFFFF;
   int get shadowTintArgb => isLight ? 0x292B3351 : 0x66000000;
 
   /// Three opaque stops in paint order. Light stops leave room for 8-bit
-  /// rounding inside L 0.92–0.96 and C 0.025–0.045 across all six accents.
+  /// rounding inside L 0.85–0.91 and C 0.025–0.045 across all six accents.
   List<int> get ambientBlobColors {
     if (oledPureBlack) return const [];
     final h = OklchColor.fromArgb(accentArgb).h;
     return List.unmodifiable(
       isLight
           ? [
-              OklchColor(0.935, 0.033, h).toArgb(),
-              OklchColor(0.929, 0.032, h - 55).toArgb(),
-              OklchColor(0.932, 0.032, h - 115).toArgb(),
+              OklchColor(0.885, 0.034, h).toArgb(),
+              OklchColor(0.875, 0.033, h - 55).toArgb(),
+              OklchColor(0.880, 0.032, h - 115).toArgb(),
             ]
           : [
               OklchColor(0.300, 0.078, h - 12).toArgb(),
@@ -332,19 +332,19 @@ final class VelaVisualTokens {
       qualityTier: prefs.qualityTier,
       accentArgb: prefs.accent.primaryArgb,
       accentSoftArgb: prefs.accent.softArgb,
-      stageMaskArgb: light ? 0xFFFAF9FC : 0xFF0D0D0D,
+      stageMaskArgb: light ? 0xFFECEEF2 : 0xFF0D0D0D,
       surfaceArgb: light
-          ? 0xFFF5F6FA
+          ? 0xFFE6E9EF
           : oled
           ? 0xFF0B0B0C
           : 0xFF14161D,
       insetSurfaceArgb: light
-          ? 0xFFEFF1F7
+          ? 0xFFDDE1E9
           : oled
           ? 0xFF050506
           : 0xFF0F1117,
       hairlineBorderArgb: light
-          ? 0x1F202438
+          ? 0x24202438
           : oled
           ? 0x24FFFFFF
           : 0x1FFFFFFF,

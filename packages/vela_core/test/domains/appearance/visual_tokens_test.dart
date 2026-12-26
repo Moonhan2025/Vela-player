@@ -51,11 +51,21 @@ void main() {
           expect(blobs.toSet(), hasLength(3));
           expect(() => blobs.clear(), throwsUnsupportedError);
           if (tokens.isLight) {
-            expect(tokens.canvasArgb, 0xFFFAF9FC);
-            expect(tokens.sidebarSurfaceArgb, 0xFFE9ECF3);
+            expect(tokens.canvasArgb, 0xFFECEEF2);
+            expect(tokens.stageMaskArgb, tokens.canvasArgb);
+            expect(tokens.surfaceArgb, 0xFFE6E9EF);
+            expect(tokens.elevatedSurfaceArgb, 0xFFF3F4F7);
+            expect(tokens.insetSurfaceArgb, 0xFFDDE1E9);
+            expect(tokens.sidebarSurfaceArgb, 0xFFDFE3EB);
+            expect(tokens.hairlineBorderArgb, 0x24202438);
+            expect(tokens.specularHighlightArgb, 0xB8FFFFFF);
+            expect(tokens.cardInnerBorderArgb, 0x8CFFFFFF);
+            expect(tokens.textPrimaryArgb, 0xFF191B26);
+            expect(tokens.textSecondaryArgb, 0xFF3E4354);
+            expect(tokens.textMutedArgb, 0xFF565C6E);
             for (final blob in blobs) {
               final color = OklchColor.fromArgb(blob);
-              expect(color.l, inInclusiveRange(0.92, 0.96));
+              expect(color.l, inInclusiveRange(0.85, 0.91));
               expect(color.c, inInclusiveRange(0.025, 0.045));
             }
           }
@@ -74,7 +84,7 @@ void main() {
       ),
     );
     expect(dark.ambientBlobColors, [0xFF4A1A32, 0xFF1E1A47, 0xFF052F30]);
-    expect(light.ambientBlobColors, [0xFFFEE1E7, 0xFFEEE2F8, 0xFFD9EBFE]);
+    expect(light.ambientBlobColors, [0xFFEED0D6, 0xFFDCD0E7, 0xFFC8DAEC]);
   });
 
   test('cinema keeps light fog in gamut throughout every accent switch', () {
@@ -96,7 +106,7 @@ void main() {
           for (final argb in frame) {
             final color = OklchColor.fromArgb(argb);
             expect(color.alpha, 255);
-            expect(color.l, inInclusiveRange(0.92, 0.96));
+            expect(color.l, inInclusiveRange(0.85, 0.91));
             expect(color.c, inInclusiveRange(0.025, 0.045));
           }
         }

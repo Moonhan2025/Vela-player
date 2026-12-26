@@ -69,7 +69,9 @@ class _EpisodeGroupsState extends State<EpisodeGroups> {
     final current = widget.current;
     final selected = groups.containsKey(_chosen) ? _chosen! :
         current >= 0 && current < widget.labels.length ? widget.labels[current] : groups.keys.first;
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
+    final badge = tokens.statusColors(accent);
     if (_visible != selected) {
       _visible = selected;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,18 +103,19 @@ class _EpisodeGroupsState extends State<EpisodeGroups> {
                       style: TextButton.styleFrom(
                         minimumSize: const Size(54, 32), padding: const EdgeInsets.symmetric(horizontal: 8),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: label == selected ? accent : Colors.white70,
-                        backgroundColor: label == selected ? accent.withValues(alpha: .14) : null,
+                        foregroundColor: label == selected ? badge.fg : tokens.textSecondaryColor,
+                        backgroundColor: label == selected ? (tokens.isLight ? badge.bg : accent.withValues(alpha: .14)) : null,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7))),
                       child: Text(label, style: const TextStyle(fontSize: VelaTypographyTokens.label)))),
               ]))),
             if (overflow)
               PopupMenuButton<String>(
                 tooltip: '全部分组', initialValue: selected, onSelected: select,
-                icon: const Icon(Icons.expand_more_rounded, color: Colors.white70),
+                color: tokens.cardSurfaceColor,
+                icon: Icon(Icons.expand_more_rounded, color: tokens.iconSecondaryColor),
                 itemBuilder: (_) => [
                   for (final label in labels)
-                    PopupMenuItem(value: label, child: Text('$label · ${groups[label]!.length}')),
+                    PopupMenuItem(value: label, child: Text('$label · ${groups[label]!.length}', style: TextStyle(color: tokens.textPrimaryColor))),
                 ]),
           ]);
         })),

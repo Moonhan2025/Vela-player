@@ -16,18 +16,27 @@ List<int> projectCinemaMistColors({
   required bool isLight,
   required int accentArgb,
   int tabIndex = 0,
+  bool detail = false,
 }) {
   final seed = OklchColor.fromArgb(seedArgb);
   final accent = OklchColor.fromArgb(accentArgb).h;
   final hue = seed.c < .01 ? accent : seed.h;
   final drift = const [0.0, 9.0, -8.0, 15.0][tabIndex % 4];
-  final h = hue + drift;
+  final h = detail ? hue : hue + drift;
   if (isLight) {
     // Keep headroom for clipping and the final 8-bit round trip.
     return [
-      OklchColor(.933, .033, h).toArgb(),
-      OklchColor(.929, .032, accent - 55 + drift).toArgb(),
-      OklchColor(.932, .032, h - 115).toArgb(),
+      OklchColor(.885, .034, h).toArgb(),
+      OklchColor(.875, .033, detail ? h + 15 : accent - 55 + drift).toArgb(),
+      OklchColor(.880, .032, h - (detail ? 18 : 115)).toArgb(),
+    ];
+  }
+  if (detail) {
+    // Keep the lower pool close to the cover, with less chroma than the hero.
+    return [
+      OklchColor(.29, .046, h).toArgb(),
+      OklchColor(.24, .038, h + 15).toArgb(),
+      OklchColor(.27, .030, h - 18).toArgb(),
     ];
   }
   final shift = 18 * math.sin(h * math.pi / 180);
@@ -83,6 +92,7 @@ class ChromaticAmbientController extends ChangeNotifier {
   int get activeTabIndex => _tab;
   int? get seedArgb => _dominantArgb ?? _fallback ?? _legacy;
   String? get coverSourceId => _source;
+  bool get _isDetail => _source?.startsWith('detail:') ?? false;
   int get cacheSize => _cache.length;
 
   void setActiveTab(int index) {
@@ -124,7 +134,7 @@ class ChromaticAmbientController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _setCinema(bool enabled) {
+  void _setSampling(bool enabled) {
     _mounts += enabled ? 1 : -1;
     if (_mounts == (enabled ? 1 : 0)) _refresh();
   }
@@ -264,23 +274,29 @@ class ChromaticMistBackground extends StatelessWidget {
         ),
       );
     }
-    if (tokens.qualityTier == VisualQualityTier.balanced) {
-      return _MistSurface(tokens.canvasColor, tokens.ambientBlobColors, 0);
-    }
     final source = controller ?? ChromaticAmbientScope.maybeOf(context);
-    return _CinemaMist(
+    final balanced = tokens.qualityTier == VisualQualityTier.balanced;
+    final mist = _CoverMist(
       // Drop the previous spring immediately when cover tint is disabled.
-      key: ValueKey(allowCoverTint),
+      key: ValueKey((allowCoverTint, balanced)),
       tokens: tokens,
       controller: allowCoverTint ? source : null,
       tab: source?.activeTabIndex ?? activeTabIndex,
       fallback: allowCoverTint ? fallbackAmbientTintArgb : null,
     );
+    if (!balanced) return mist;
+    final base = _MistSurface(tokens.canvasColor, tokens.ambientBlobColors, 0);
+    if (!allowCoverTint || source == null) return base;
+    if (controller == null) return source._isDetail ? mist : base;
+    return ListenableBuilder(
+      listenable: source,
+      builder: (_, _) => source._isDetail ? mist : base,
+    );
   }
 }
 
-class _CinemaMist extends StatefulWidget {
-  const _CinemaMist({
+class _CoverMist extends StatefulWidget {
+  const _CoverMist({
     required super.key,
     required this.tokens,
     required this.controller,
@@ -292,10 +308,10 @@ class _CinemaMist extends StatefulWidget {
   final int tab;
   final int? fallback;
   @override
-  State<_CinemaMist> createState() => _CinemaMistState();
+  State<_CoverMist> createState() => _CoverMistState();
 }
 
-class _CinemaMistState extends State<_CinemaMist>
+class _CoverMistState extends State<_CoverMist>
     with SingleTickerProviderStateMixin {
   late final _progress = AnimationController(vsync: this, value: 1);
   List<int> _from = [], _to = [];
@@ -304,13 +320,13 @@ class _CinemaMistState extends State<_CinemaMist>
   List<int> get _colors => lerpAmbientBlobs(_from, _to, _progress.value);
 
   void _bind(ChromaticAmbientController? source) {
-    source?._setCinema(true);
+    source?._setSampling(true);
     source?.addListener(_changed);
   }
 
   void _unbind(ChromaticAmbientController? source) {
     source?.removeListener(_changed);
-    source?._setCinema(false);
+    source?._setSampling(false);
   }
 
   @override
@@ -321,7 +337,7 @@ class _CinemaMistState extends State<_CinemaMist>
   }
 
   @override
-  void didUpdateWidget(_CinemaMist oldWidget) {
+  void didUpdateWidget(_CoverMist oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
       _unbind(oldWidget.controller);
@@ -345,7 +361,12 @@ class _CinemaMistState extends State<_CinemaMist>
       isLight: tokens.isLight,
       accentArgb: tokens.accentArgb,
       tabIndex: tab,
+      detail: widget.controller?._isDetail ?? false,
     );
+    if (tokens.qualityTier == VisualQualityTier.balanced) {
+      _to = colors;
+      return;
+    }
     if (listEquals(_to, colors)) return;
     final first = _to.isEmpty;
     _from = first ? colors : _colors;

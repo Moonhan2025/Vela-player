@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart'
 
 import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'control_center/control_center_widgets.dart' show controlCenterTheme;
 import 'motion/vela_spring_motion.dart';
 import 'vela_loading_indicator.dart';
 
@@ -441,11 +442,25 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
   Widget build(BuildContext context) {
     Widget home() =>
         KeyedSubtree(key: _homeSlotKey, child: widget.homeBuilder(context));
-    Widget playback() => _playbackSlot ??= Builder(
-      key: _playbackSlotKey,
-      builder: widget.playbackBuilder,
-    );
     final tokens = VelaAppearanceScope.of(context);
+    Widget playback() {
+      final stage = _playbackSlot ??= Builder(
+        key: _playbackSlotKey,
+        builder: widget.playbackBuilder,
+      );
+      if (!tokens.isLight) return stage;
+      return Theme(
+        data: controlCenterTheme(context, tokens),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: tokens.textPrimaryColor),
+          child: IconTheme.merge(
+            data: IconThemeData(color: tokens.iconPrimaryColor),
+            child: stage,
+          ),
+        ),
+      );
+    }
+
     final scrim = ColoredBox(
       key: ValueKey('cinema-curtain-scrim'),
       color: tokens.curtainColor,

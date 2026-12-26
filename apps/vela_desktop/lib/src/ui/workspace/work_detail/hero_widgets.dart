@@ -52,7 +52,7 @@ class CollectionStatCell extends StatelessWidget {
   }
 }
 
-/// Soft-focus artwork under a gradient ending on the detail canvas.
+/// Feather the artwork and readability tint together into the host canvas.
 class AtmosphericBackdrop extends StatefulWidget {
   const AtmosphericBackdrop({
     super.key,
@@ -60,16 +60,12 @@ class AtmosphericBackdrop extends StatefulWidget {
     required this.onCoverReady,
     required this.url,
     required this.gradientPlaceholder,
-    required this.surfaceColor,
-    required this.insetSurfaceColor,
   });
 
   final File? file;
   final ValueChanged<File?> onCoverReady;
   final String? url;
   final CoverGradientSpec? gradientPlaceholder;
-  final Color surfaceColor;
-  final Color insetSurfaceColor;
 
   @override
   State<AtmosphericBackdrop> createState() => _AtmosphericBackdropState();
@@ -125,58 +121,70 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
       if (mounted && generation == _generation) widget.onCoverReady(file);
     });
     final spec = widget.gradientPlaceholder;
-    final light = VelaAppearanceScope.of(context).isLight;
-    return ClipRect(
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          if (file != null)
-            Opacity(
-              opacity: 0.50,
-              child: RepaintBoundary(
-                child: ImageFiltered(
-                  imageFilter: ui.ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                  child: Image(
-                    image: ResizeImage(FileImage(file), width: 160),
-                    fit: BoxFit.cover,
-                    alignment: const Alignment(0, -0.25),
-                    filterQuality: FilterQuality.medium,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                  ),
-                ),
+    final tokens = VelaAppearanceScope.of(context);
+    final canvas = tokens.canvasColor;
+    final artwork = file != null
+        ? RepaintBoundary(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                sigmaX: 22,
+                sigmaY: 22,
+                tileMode: ui.TileMode.clamp,
               ),
-            )
-          else
+              child: Image(
+                image: ResizeImage(FileImage(file), width: 160),
+                fit: BoxFit.cover,
+                alignment: const Alignment(0, -0.25),
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+            ),
+          )
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: spec != null
+                    ? [Color(spec.startColorArgb), Color(spec.endColorArgb)]
+                    : [tokens.insetSurfaceColor, canvas],
+              ),
+            ),
+          );
+    return ClipRect(
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: [0, .36, .72, 1],
+          // Only alpha participates in dstIn.
+          colors: [
+            Color(0xff000000),
+            Color(0xe0000000),
+            Color(0x52000000),
+            Color(0x00000000),
+          ],
+        ).createShader,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Opacity(opacity: tokens.isLight ? .24 : .44, child: artwork),
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: spec != null
-                      ? <Color>[
-                          Color(spec.startColorArgb).withValues(alpha: 0.46),
-                          Color(spec.endColorArgb).withValues(alpha: 0.26),
-                        ]
-                      : <Color>[widget.insetSurfaceColor, widget.surfaceColor],
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    canvas.withValues(alpha: tokens.isLight ? .20 : .16),
+                    canvas.withAlpha(0),
+                  ],
                 ),
               ),
             ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: const <double>[0.0, 0.54, 1.0],
-                colors: <Color>[
-                  widget.surfaceColor.withValues(alpha: light ? .52 : .36),
-                  widget.surfaceColor.withValues(alpha: 0.78),
-                  widget.surfaceColor,
-                ],
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

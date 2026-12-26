@@ -13,7 +13,7 @@ class DanmakuRefreshFeedback extends StatelessWidget {
         : '已是最新弹幕';
     return Semantics(
       liveRegion: true,
-      child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+      child: Text(text, style: TextStyle(color: VelaAppearanceScope.of(context).textPrimaryColor, fontSize: 12)),
     );
   }
 }
@@ -28,6 +28,58 @@ String danmakuSavedSummary(DateTime time) {
       ? '${age.inMinutes} 分钟前'
       : '刚刚';
   return '离线已保存 · $when更新';
+}
+
+Widget _danmakuSegment(
+  VelaVisualTokens tokens,
+  String label,
+  bool active,
+  VoidCallback onTap, {
+  Key? key,
+  double height = 32,
+  double fontSize = 12,
+}) {
+  return Expanded(
+    child: GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: height,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? tokens.accentColor : tokens.controlFillColor,
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? tokens.onAccentColor : tokens.textPrimaryColor,
+            fontSize: fontSize,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+InputDecoration _danmakuFieldDecoration(VelaVisualTokens tokens, {String? hint}) {
+  final border = OutlineInputBorder(
+    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+    borderSide: BorderSide(color: tokens.hairlineBorderColor),
+  );
+  return InputDecoration(
+    isDense: true,
+    filled: true,
+    fillColor: tokens.insetSurfaceColor,
+    hintText: hint,
+    hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 11.5),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+    border: border,
+    enabledBorder: border,
+    focusedBorder: border.copyWith(borderSide: BorderSide(color: tokens.osdAccent)),
+  );
 }
 
 class _DanmakuSendCapsule extends StatelessWidget {
@@ -45,13 +97,13 @@ class _DanmakuSendCapsule extends StatelessWidget {
   final VoidCallback onSubmit;
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
     return Container(
       height: 34,
       decoration: BoxDecoration(
-        color: const Color(0x660B0D12),
+        color: tokens.isLight ? tokens.cardSurfaceColor : const Color(0x660B0D12),
         borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-        border: Border.all(color: focusNode.hasFocus ? accent.withAlpha(0xAA) : const Color(0x22FFFFFF)),
+        border: Border.all(color: focusNode.hasFocus ? tokens.osdAccent : tokens.hairlineBorderColor),
       ),
       child: Row(
         children: <Widget>[
@@ -60,6 +112,7 @@ class _DanmakuSendCapsule extends StatelessWidget {
             icon: Icons.format_color_text,
             iconSize: 16,
             active: styleActive,
+            activeColor: tokens.osdAccent,
             padding: const EdgeInsets.all(8),
             onTap: onOpenStyle,
           ),
@@ -67,15 +120,16 @@ class _DanmakuSendCapsule extends StatelessWidget {
             child: TextField(
               focusNode: focusNode,
               controller: textController,
-              style: const TextStyle(color: Colors.white, fontSize: 12.5),
+              cursorColor: tokens.osdAccent,
+              style: TextStyle(color: tokens.textPrimaryColor, fontSize: 12.5),
               textInputAction: TextInputAction.send,
               onSubmitted: (_) => onSubmit(),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
                 hintText: '发条弹幕一起吐槽吧…',
-                hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
-                contentPadding: EdgeInsets.symmetric(vertical: 8),
+                hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12),
+                contentPadding: const EdgeInsets.symmetric(vertical: 8),
               ),
             ),
           ),
@@ -85,13 +139,13 @@ class _DanmakuSendCapsule extends StatelessWidget {
               height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: accent,
+                color: tokens.accentColor,
                 borderRadius: BorderRadius.horizontal(right: Radius.circular(VelaVisualTokens.radiusControl)),
               ),
               alignment: Alignment.center,
-              child: const Text(
+              child: Text(
                 '发送',
-                style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                style: TextStyle(color: tokens.onAccentColor, fontSize: 12, fontWeight: FontWeight.w600),
               ),
             ),
           ),
@@ -110,7 +164,7 @@ class _DanmakuSettingsPopover extends StatefulWidget {
 }
 
 class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
-  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+  VelaVisualTokens get _tokens => VelaAppearanceScope.of(context);
   late final TextEditingController _blockedCtrl = TextEditingController(
     text: widget.controller.danmakuFilterConfig.blockedKeywords.join(', '),
   );
@@ -175,30 +229,11 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
   }
 
   Widget _fontPresets() {
-    Widget chip(String label, double value) {
-      final active = (_ctrl.danmakuFontScale - value).abs() < 0.01;
-      return Expanded(
-        child: GestureDetector(
-          onTap: () => _ctrl.setDanmakuFontScale(value),
-          child: Container(
-            height: 28,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: active ? _accent : const Color(0xFF2A2C33),
-              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: active ? Colors.white : Colors.white70,
-                fontSize: 11.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
+    Widget chip(String label, double value) => _danmakuSegment(
+      _tokens, label, (_ctrl.danmakuFontScale - value).abs() < 0.01,
+      () => _ctrl.setDanmakuFontScale(value),
+      height: 28, fontSize: 11.5,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
@@ -221,14 +256,14 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
     double max,
     String valueText,
     ValueChanged<double> onChanged,
-    Color accent,
   ) {
+    final accent = _tokens.osdAccent;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Row(
           children: <Widget>[
-            Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+            Text(label, style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 11.5)),
             const Spacer(),
             Text(
               valueText,
@@ -249,8 +284,8 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
               overlayShape: SliderComponentShape.noOverlay,
               activeTrackColor: accent,
-              inactiveTrackColor: const Color(0x33FFFFFF),
-              thumbColor: Colors.white,
+              inactiveTrackColor: _tokens.hairlineBorderColor,
+              thumbColor: _tokens.isLight ? accent : _tokens.textPrimaryColor,
             ),
             child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
           ),
@@ -270,42 +305,22 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
 
   Widget _dedupStrengthPresets() {
     final active = _ctrl.danmakuDedupStrength;
-    Widget chip(String label, DanmakuDedupStrength value) {
-      final isActive = active == value;
-      return Expanded(
-        child: GestureDetector(
-          key: ValueKey<String>('danmaku-dedup-${value.name}'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _setDedupStrength(value),
-          child: Container(
-            height: 28,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isActive ? _accent : const Color(0xFF2A2C33),
-              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: isActive ? Colors.white : Colors.white70,
-                fontSize: 11.5,
-                fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
+    Widget chip(String label, DanmakuDedupStrength value) => _danmakuSegment(
+      _tokens, label, active == value,
+      () => _setDedupStrength(value),
+      key: ValueKey<String>('danmaku-dedup-${value.name}'),
+      height: 28, fontSize: 11.5,
+    );
 
     return Column(
       key: const ValueKey<String>('danmaku-dedup-strength'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const Row(
+        Row(
           children: <Widget>[
-            Text('去重强度', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
-            Spacer(),
-            Text('精确 · 近重复 · 跨源合并', style: TextStyle(color: Colors.white38, fontSize: 10.5)),
+            Text('去重强度', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 11.5)),
+            const Spacer(),
+            Text('精确 · 近重复 · 跨源合并', style: TextStyle(color: _tokens.textMutedColor, fontSize: 10.5)),
           ],
         ),
         const SizedBox(height: 5),
@@ -328,11 +343,15 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
       child: Row(
         children: <Widget>[
           Expanded(
-            child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            child: Text(label, style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
           ),
           Transform.scale(
             scale: 0.72,
-            child: Switch(value: value, activeThumbColor: _accent, onChanged: onChanged),
+            child: Switch(
+              value: value,
+              activeThumbColor: _tokens.isLight ? null : _tokens.accentColor,
+              onChanged: onChanged,
+            ),
           ),
         ],
       ),
@@ -355,11 +374,11 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        const Text(
+        Text(
           '弹幕样式与过滤',
-          style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700),
+          style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 13.5, fontWeight: FontWeight.w700),
         ),
-        const Text('按类型过滤', style: TextStyle(color: Colors.white38, fontSize: 11)),
+        Text('按类型过滤', style: TextStyle(color: _tokens.textMutedColor, fontSize: 11)),
         const SizedBox(height: 6),
         Wrap(
           spacing: 8,
@@ -404,7 +423,6 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           0.85,
           '${(_ctrl.danmakuDisplayArea * 100).round()}%',
           _ctrl.setDanmakuDisplayArea,
-          _accent,
         ),
         _sliderRow(
           '不透明度',
@@ -413,7 +431,6 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           1.0,
           '${(_ctrl.danmakuOpacity * 100).round()}%',
           _ctrl.setDanmakuOpacity,
-          _accent,
         ),
         _fontPresets(),
         _sliderRow(
@@ -423,7 +440,6 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           2.0,
           '${(_ctrl.danmakuFontScale * 100).round()}%',
           _ctrl.setDanmakuFontScale,
-          _accent,
         ),
         _sliderRow(
           '弹幕速度',
@@ -432,49 +448,30 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           2.0,
           _speedLabel(_ctrl.danmakuScrollSpeed),
           _ctrl.setDanmakuScrollSpeed,
-          _accent,
         ),
         _switchRow('弹幕随屏幕缩放', _ctrl.danmakuScaleWithScreen, _ctrl.setDanmakuScaleWithScreen),
         _switchRow('防挡字幕', _ctrl.danmakuAvoidSubtitles, _ctrl.setDanmakuAvoidSubtitles),
         const SizedBox(height: 4),
         TextField(
           controller: _blockedCtrl,
-          style: const TextStyle(color: Colors.white, fontSize: 12),
+          cursorColor: _tokens.osdAccent,
+          style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 12),
           textInputAction: TextInputAction.done,
           onSubmitted: _applyBlockedKeywords,
-          decoration: InputDecoration(
-            isDense: true,
-            filled: true,
-            fillColor: const Color(0xFF0D0F14),
-            hintText: '屏蔽词（逗号分隔，回车生效）',
-            hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-              borderSide: const BorderSide(color: Color(0x22FFFFFF)),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-              borderSide: const BorderSide(color: Color(0x22FFFFFF)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-              borderSide: BorderSide(color: _accent),
-            ),
-          ),
+          decoration: _danmakuFieldDecoration(_tokens, hint: '屏蔽词（逗号分隔，回车生效）'),
         ),
-        const Divider(color: Colors.white12, height: 14),
+        Divider(color: _tokens.hairlineBorderColor, height: 14),
         InkWell(
           borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           onTap: () => setState(() => _showAdvanced = true),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(vertical: 6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: Text('高级设置', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  child: Text('高级设置', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
                 ),
-                Icon(Icons.chevron_right_rounded, size: 18, color: Colors.white38),
+                Icon(Icons.chevron_right_rounded, size: 18, color: _tokens.textMutedColor),
               ],
             ),
           ),
@@ -520,19 +517,19 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               child: IconButton(
                 padding: EdgeInsets.zero,
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.chevron_left_rounded, size: 20, color: Colors.white),
+                icon: Icon(Icons.chevron_left_rounded, size: 20, color: _tokens.textPrimaryColor),
                 onPressed: () => setState(() => _showAdvanced = false),
               ),
             ),
             const SizedBox(width: 2),
-            const Text(
+            Text(
               '更多弹幕设置',
-              style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700),
+              style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 13.5, fontWeight: FontWeight.w700),
             ),
           ],
         ),
-        const Divider(color: Colors.white12, height: 14),
-        const Text('弹幕字体', style: TextStyle(color: Colors.white70, fontSize: 12)),
+        Divider(color: _tokens.hairlineBorderColor, height: 14),
+        Text('弹幕字体', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
@@ -541,18 +538,18 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 height: 34,
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0D0F14),
+                  color: _tokens.insetSurfaceColor,
                   borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                  border: Border.all(color: const Color(0x22FFFFFF)),
+                  border: Border.all(color: _tokens.hairlineBorderColor),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     isExpanded: true,
                     value: fontValue,
-                    dropdownColor: const Color(0xFF14161D),
+                    dropdownColor: _tokens.surfaceColor,
                     borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                    icon: const Icon(Icons.arrow_drop_down_rounded, color: Colors.white54, size: 18),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    icon: Icon(Icons.arrow_drop_down_rounded, color: _tokens.textSecondaryColor, size: 18),
+                    style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 12),
                     items: _fontOptions.entries
                         .map(
                           (entry) => DropdownMenuItem<String>(
@@ -573,7 +570,8 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             const SizedBox(width: 8),
             Checkbox(
               value: _ctrl.danmakuBold,
-              activeColor: _accent,
+              activeColor: _tokens.osdAccent,
+              checkColor: _tokens.isLight ? _tokens.cardSurfaceColor : _tokens.onAccentColor,
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               onChanged: (value) {
@@ -581,11 +579,11 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 setState(() {});
               },
             ),
-            const Text('粗体', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            Text('粗体', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
           ],
         ),
         const SizedBox(height: 12),
-        const Text('描边类型', style: TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('描边类型', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
@@ -605,20 +603,20 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             setState(() {});
           },
           style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.white70,
-            side: const BorderSide(color: Color(0x33FFFFFF)),
+            foregroundColor: _tokens.textSecondaryColor,
+            side: BorderSide(color: _tokens.hairlineBorderColor),
             minimumSize: const Size.fromHeight(34),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl)),
           ),
           child: const Text('恢复默认设置', style: TextStyle(fontSize: 12)),
         ),
-        const Divider(color: Colors.white12, height: 20),
+        Divider(color: _tokens.hairlineBorderColor, height: 20),
         if (_saved case final time?)
-          Text(danmakuSavedSummary(time), style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          Text(danmakuSavedSummary(time), style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         if (_feedback != null && _feedbackFor == _ctrl.currentItem?.locator) _feedback!,
         Row(
           children: [
-            const Text('弹幕源配置', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            Text('弹幕源配置', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
             const Spacer(),
             if (remote.any((s) => s.sourceId == 'danmu_api' && s.enabled))
               IconButton(
@@ -628,7 +626,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 onPressed: _refreshing ? null : _refreshSources,
                 icon: _refreshing
                     ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 1.5))
-                    : const Icon(Icons.refresh_rounded, color: Colors.white70),
+                    : Icon(Icons.refresh_rounded, color: _tokens.textSecondaryColor),
               ),
           ],
         ),
@@ -640,18 +638,20 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 widget.onClosePopover?.call();
                 _ctrl.openManualDanmakuSearch();
               },
+              style: _tokens.workspaceActionStyle,
               child: const Text('搜索绑定', style: TextStyle(fontSize: 11.5)),
             ),
             TextButton(
               onPressed: () => unawaited(_importLocalDanmaku()),
+              style: _tokens.workspaceActionStyle,
               child: const Text('导入 XML/JSON', style: TextStyle(fontSize: 11.5)),
             ),
           ],
         ),
         if (_ctrl.danmakuSources.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text('暂无已挂载弹幕（发送或拖拽 .xml/.json 即可叠加）', style: TextStyle(color: Colors.white38, fontSize: 11)),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('暂无已挂载弹幕（发送或拖拽 .xml/.json 即可叠加）', style: TextStyle(color: _tokens.textMutedColor, fontSize: 11)),
           )
         else ...[
           if (remote.isNotEmpty)
@@ -659,7 +659,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
                 'Vela 聚合弹幕 · ${active > 1 ? '已融合 $active 个来源' : '已启用 $active 个来源'}',
-                style: const TextStyle(color: Colors.white, fontSize: 12),
+                style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 12),
               ),
             ),
           for (final source in [...remote, ...sources.where((s) => !isRemote(s))])
@@ -667,14 +667,15 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0x14FFFFFF),
+                color: _tokens.isLight ? _tokens.insetSurfaceColor : _tokens.controlFillColor,
                 borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
               ),
               child: Row(
                 children: <Widget>[
                   Checkbox(
                     value: source.enabled,
-                    activeColor: _accent,
+                    activeColor: _tokens.osdAccent,
+                    checkColor: _tokens.isLight ? _tokens.cardSurfaceColor : _tokens.onAccentColor,
                     onChanged: (v) => unawaited(_ctrl.toggleSourceEnabled(source.sourceId, v ?? true)),
                   ),
                   Expanded(
@@ -687,7 +688,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                             sourceTitle(source),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                            style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 11.5),
                           ),
                         ),
                         if (source.sourceId == supplement)
@@ -700,13 +701,13 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                                 ? '时间轴已自动对齐'
                                 : '已启用，请核对时间轴',
                             style: TextStyle(
-                              color: pending ? const Color(0xFFFFCF86) : Colors.white70,
+                              color: pending ? _tokens.osdWarning : _tokens.textSecondaryColor,
                               fontSize: 10.5,
                             ),
                           ),
                         Text(
                           '${source.commentCount} 条 · 偏移 ${(source.offset.inMilliseconds / 1000).toStringAsFixed(1)}s',
-                          style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                          style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 10.5),
                         ),
                       ],
                     ),
@@ -714,14 +715,14 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: '提前 0.5 秒',
-                    icon: const Icon(Icons.remove, size: 14, color: Colors.white70),
+                    icon: Icon(Icons.remove, size: 14, color: _tokens.textSecondaryColor),
                     onPressed: () =>
                         unawaited(_ctrl.adjustSourceOffset(source.sourceId, const Duration(milliseconds: -500))),
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: '延后 0.5 秒',
-                    icon: const Icon(Icons.add, size: 14, color: Colors.white70),
+                    icon: Icon(Icons.add, size: 14, color: _tokens.textSecondaryColor),
                     onPressed: () =>
                         unawaited(_ctrl.adjustSourceOffset(source.sourceId, const Duration(milliseconds: 500))),
                   ),
@@ -747,31 +748,10 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
   }
 
   Widget _strokeChoice(String label, DanmakuStrokeStyle style, DanmakuStrokeStyle current) {
-    final active = current == style;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          _ctrl.setDanmakuStrokeStyle(style);
-          setState(() {});
-        },
-        child: Container(
-          height: 32,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? _accent : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: active ? Colors.white : Colors.white70,
-              fontSize: 12,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            ),
-          ),
-        ),
-      ),
-    );
+    return _danmakuSegment(_tokens, label, current == style, () {
+      _ctrl.setDanmakuStrokeStyle(style);
+      setState(() {});
+    });
   }
 }
 
@@ -796,7 +776,7 @@ class _SendStylePopover extends StatefulWidget {
 }
 
 class _SendStylePopoverState extends State<_SendStylePopover> {
-  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+  VelaVisualTokens get _tokens => VelaAppearanceScope.of(context);
   late final TextEditingController _hexCtrl = TextEditingController(text: _hex(widget.colorArgb));
   final FocusNode _hexFocus = FocusNode();
   static const List<int> _palette = <int>[
@@ -850,17 +830,17 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        const Text('字号', style: TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('字号', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
-            _segment('小', widget.fontSize <= 20, () => widget.onFontSize(18)),
+            _danmakuSegment(_tokens, '小', widget.fontSize <= 20, () => widget.onFontSize(18)),
             const SizedBox(width: 8),
-            _segment('标准', widget.fontSize > 20, () => widget.onFontSize(25)),
+            _danmakuSegment(_tokens, '标准', widget.fontSize > 20, () => widget.onFontSize(25)),
           ],
         ),
         const SizedBox(height: 14),
-        const Text('模式', style: TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('模式', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
@@ -872,7 +852,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
           ],
         ),
         const SizedBox(height: 14),
-        const Text('颜色', style: TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('颜色', style: TextStyle(color: _tokens.textSecondaryColor, fontSize: 12)),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
@@ -885,28 +865,12 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
                 child: TextField(
                   focusNode: _hexFocus,
                   controller: _hexCtrl,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                  cursorColor: _tokens.osdAccent,
+                  style: TextStyle(color: _tokens.textPrimaryColor, fontSize: 12),
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _applyHex(),
                   onTapOutside: (_) => _applyHex(),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: const Color(0xFF0D0F14),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                      borderSide: const BorderSide(color: Color(0x22FFFFFF)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                      borderSide: const BorderSide(color: Color(0x22FFFFFF)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                      borderSide: BorderSide(color: _accent),
-                    ),
-                  ),
+                  decoration: _danmakuFieldDecoration(_tokens),
                 ),
               ),
             ),
@@ -917,7 +881,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
               decoration: BoxDecoration(
                 color: Color(widget.colorArgb),
                 borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-                border: Border.all(color: const Color(0x4DFFFFFF)),
+                border: Border.all(color: _tokens.iconMutedColor),
               ),
             ),
           ],
@@ -925,30 +889,6 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
         const SizedBox(height: 8),
         Wrap(spacing: 7, runSpacing: 7, children: _palette.map(_swatch).toList(growable: false)),
       ],
-    );
-  }
-
-  Widget _segment(String label, bool active, VoidCallback onTap) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          height: 32,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? _accent : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: active ? Colors.white : Colors.white70,
-              fontSize: 12,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -960,18 +900,18 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
         child: Container(
           height: 52,
           decoration: BoxDecoration(
-            color: active ? _accent : const Color(0xFF2A2C33),
+            color: active ? _tokens.accentColor : _tokens.controlFillColor,
             borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon, size: 18, color: active ? Colors.white : Colors.white60),
+              Icon(icon, size: 18, color: active ? _tokens.onAccentColor : _tokens.iconSecondaryColor),
               const SizedBox(height: 2),
               Text(
                 label,
                 style: TextStyle(
-                  color: active ? Colors.white : Colors.white70,
+                  color: active ? _tokens.onAccentColor : _tokens.textSecondaryColor,
                   fontSize: 11,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                 ),
@@ -996,7 +936,10 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
         decoration: BoxDecoration(
           color: Color(argb),
           borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-          border: Border.all(color: selected ? Colors.white : const Color(0x33FFFFFF), width: selected ? 2 : 1),
+          border: Border.all(
+            color: selected ? _tokens.osdAccent : _tokens.hairlineBorderColor,
+            width: selected ? 2 : 1,
+          ),
         ),
       ),
     );
@@ -1011,7 +954,8 @@ class _DanmakuFilterChip extends StatelessWidget {
   final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final badge = tokens.statusColors(tokens.accentColor);
     return InkWell(
       borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
       onTap: onTap,
@@ -1021,19 +965,19 @@ class _DanmakuFilterChip extends StatelessWidget {
         width: 56,
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
-          color: active ? accent.withAlpha(0x2E) : const Color(0x14FFFFFF),
+          color: active ? badge.bg : tokens.controlFillColor,
           borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-          border: Border.all(color: active ? accent.withAlpha(0xAA) : const Color(0x18FFFFFF)),
+          border: Border.all(color: active ? badge.border : tokens.hairlineBorderColor),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(icon, size: 16, color: active ? accent : Colors.white60),
+            Icon(icon, size: 16, color: active ? badge.fg : tokens.iconSecondaryColor),
             const SizedBox(height: 3),
             Text(
               label,
               style: TextStyle(
-                color: active ? Colors.white : Colors.white60,
+                color: active ? badge.fg : tokens.textSecondaryColor,
                 fontSize: 10.5,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w400,
               ),

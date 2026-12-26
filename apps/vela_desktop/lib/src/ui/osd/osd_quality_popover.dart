@@ -80,12 +80,12 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.auto_fix_high_rounded, size: 16, color: tokens.accentColor),
+                    Icon(Icons.auto_fix_high_rounded, size: 16, color: tokens.osdAccent),
                     const SizedBox(width: 6),
-                    const Text(
+                    Text(
                       '画质',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaVisualTokens.fontSizeTitle,
                         fontWeight: FontWeight.w700,
                       ),
@@ -100,11 +100,11 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: enhancementActivationColor(
+                      color: tokens.statusFg(enhancementActivationColor(
                         filterFailed && !status.isBypassed
                             ? EnhancementActivation.blocked
                             : status.activation,
-                      ),
+                      )),
                       fontSize: VelaVisualTokens.fontSizeCaption,
                     ),
                   ),
@@ -121,8 +121,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                               _buildSlotTile(
                                 qualitySlotPrimaryLabel(slot),
                                 selected: slot.slotIndex == enhancement.activeSlot,
-                                accent: tokens.accentColor,
-                                inactiveFill: tokens.insetSurfaceColor,
+                                tokens: tokens,
                                 onTap: controller.busy
                                     ? null
                                     : () => unawaited(enhancement.switchQualitySlot(
@@ -133,8 +132,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                               _buildSlotTile(
                                 label,
                                 selected: false,
-                                accent: tokens.accentColor,
-                                inactiveFill: tokens.insetSurfaceColor,
+                                tokens: tokens,
                                 onTap: null,
                                 available: false,
                               ),
@@ -142,8 +140,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                               _buildSlotTile(
                                 qualitySlotPrimaryLabel(slot),
                                 selected: slot.slotIndex == enhancement.activeSlot,
-                                accent: tokens.accentColor,
-                                inactiveFill: tokens.insetSurfaceColor,
+                                tokens: tokens,
                                 onTap: controller.busy ? null : () => unawaited(
                                   controller.selectCustomSlot(slot.customSlotId!),
                                 ),
@@ -163,19 +160,19 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                       child: Row(
                         children: [
-                          Icon(Icons.auto_awesome_rounded, size: 15, color: tokens.accentColor),
+                          Icon(Icons.auto_awesome_rounded, size: 15, color: tokens.osdAccent),
                           const SizedBox(width: 8),
-                          const Expanded(
+                          Expanded(
                             child: Text(
                               '画质设置',
                               style: TextStyle(
-                                color: Colors.white,
+                                color: tokens.textPrimaryColor,
                                 fontSize: VelaVisualTokens.fontSizeLabel,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
-                          Icon(Icons.chevron_right_rounded, size: 17, color: tokens.accentColor),
+                          Icon(Icons.chevron_right_rounded, size: 17, color: tokens.osdAccent),
                         ],
                       ),
                     ),
@@ -210,12 +207,12 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
   Widget _buildSlotTile(
     String label, {
     required bool selected,
-    required Color accent,
-    required Color inactiveFill,
+    required VelaVisualTokens tokens,
     required VoidCallback? onTap,
     bool available = true,
   }) {
     final radius = BorderRadius.circular(VelaVisualTokens.radiusControl);
+    final accent = tokens.osdAccent;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: InkWell(
@@ -224,7 +221,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: selected ? accent.withValues(alpha: 0.16) : inactiveFill,
+            color: selected ? tokens.controlActiveFillColor : tokens.insetSurfaceColor,
             borderRadius: radius,
             border: Border.all(
               color: selected ? accent.withValues(alpha: 0.67) : Colors.transparent,
@@ -235,7 +232,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
               Icon(
                 selected ? Icons.radio_button_checked : Icons.radio_button_off,
                 size: 15,
-                color: selected ? accent : Colors.white54,
+                color: selected ? accent : tokens.iconMutedColor,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -244,7 +241,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: available ? Colors.white : Colors.white38,
+                    color: available ? tokens.textPrimaryColor : tokens.textMutedColor,
                     fontSize: VelaVisualTokens.fontSizeLabel,
                     fontWeight: FontWeight.w600,
                   ),
