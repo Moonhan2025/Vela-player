@@ -22,6 +22,7 @@ import 'desktop_library.dart';
 import 'display_info_coordinator.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'playback_queue_coordinator.dart';
+import 'playback_orchestrator/sleep_recovery.dart';
 import 'series_preference_coordinator.dart';
 import 'stream_controller_actions.dart';
 import 'system_watch_aids_coordinator.dart';
@@ -49,6 +50,16 @@ const kVelaTestBridgeEnabled = bool.fromEnvironment('VELA_TEST_BRIDGE');
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
 class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
+  static SleepRecovery<VelaPlayerController> createSleepRecovery(
+    VelaRuntimeConfig config, {
+    AppSettingsStore? settingsStore, StartupBatchScheduler? scheduleStartupBatch,
+    VelaPlayerController Function()? create,
+  }) => DesktopPlayerFactory.createSleepRecovery<VelaPlayerController>(
+    create: create ?? () => createDesktopVelaController(
+      config, settingsStore: settingsStore, scheduleStartupBatch: scheduleStartupBatch),
+    watchAids: (player) => player.systemWatchAidsCoordinator,
+  );
+
   VelaPlayerController({
     required this.runtimeConfig,
     required this.playerBackend,
@@ -208,6 +219,7 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
 
   WorkspaceLibraryCoordinator get workspaceLibrary => _session.workspaceLibraryCoordinator;
   SeriesPreferenceCoordinator get seriesPreference => _session.seriesPreferenceCoordinator;
+  OfflineSession? get offlineSession => _session.sourceChapters.session;
   MultiSourcePlaybackCoordinator get multiSourcePlayback => _session.multiSourcePlaybackCoordinator;
 
   final DesktopLibrary? library;

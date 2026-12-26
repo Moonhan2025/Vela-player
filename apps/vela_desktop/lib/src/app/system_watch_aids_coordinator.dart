@@ -50,6 +50,10 @@ class SystemWatchAidsCoordinator {
   })? _publishActionToast;
   final Win32WakeLock _wakeLock;
   final Future<void> Function()? _onRequestSystemSleep;
+  /// Installed by the desktop root. An injected sleep service can also own
+  /// the complete handoff itself (e.g. an external embedding).
+  void Function(bool failed)? onSleepReturn;
+  void reportSleepFailure() => _publishToast('无法执行睡眠定时操作', kind: VelaToastKind.error);
   final Directory? _screenshotDirectory;
   final Directory? _screenshotFallbackDirectory;
   final SystemAutoPausePolicy _autoPausePolicy;
@@ -85,6 +89,13 @@ class SystemWatchAidsCoordinator {
   final _sleepTimer = ValueNotifier(SleepTimerAction.off);
   bool _sleepTimerRunning = false;
   int _sleepTimerRevision = 0;
+  ({Future<void> write, bool Function() current})? _savingCompletion;
+
+  /// Capture before invalidating the active generation on permanent exit.
+  Future<void>? get pendingCompletion {
+    final pending = _savingCompletion;
+    return pending != null && pending.current() ? pending.write : null;
+  }
   Timer? _windowBoundsDebounce;
   int _windowBoundsSaveRevision = 0;
   bool _shuttingDown = false;
@@ -326,9 +337,25 @@ class SystemWatchAidsCoordinator {
     final revision = _sleepTimerRevision;
     _sleepTimerRunning = true;
     Future<void> run() async {
+      var recovering = false;
+      var failed = false;
       try {
-        await persistProgress();
+        final write = persistProgress();
+        _savingCompletion = (write: write, current: canStart);
+        try {
+          await write;
+        } finally {
+          _savingCompletion = null;
+        }
         if (_disposed || revision != _sleepTimerRevision || !canStart()) return;
+        if (action == SleepTimerAction.systemSleep) {
+          if (onSleepReturn == null && _onRequestSystemSleep == null) {
+            setSleepTimerAction(SleepTimerAction.off);
+            _publishToast('睡眠恢复尚未就绪，已取消休眠', kind: VelaToastKind.error);
+            return;
+          }
+          recovering = onSleepReturn != null;
+        }
         final release = releasePlayback();
         if (!_disposed) _sleepTimer.value = SleepTimerAction.off;
         await release;
@@ -342,9 +369,13 @@ class SystemWatchAidsCoordinator {
             await (_onRequestSystemSleep ?? _requestSystemSleep)();
         }
       } catch (_) {
-        if (!_disposed) _publishToast('无法执行睡眠定时操作', kind: VelaToastKind.error);
+        failed = true;
+        if (!_disposed && !recovering) {
+          reportSleepFailure();
+        }
       } finally {
         _sleepTimerRunning = false;
+        if (recovering && !_disposed && canFinish()) onSleepReturn?.call(failed);
         if (!_disposed && revision != _sleepTimerRevision) {
           onMediaCompleted(
             persistProgress: persistProgress,
@@ -591,6 +622,7 @@ class SystemWatchAidsCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    onSleepReturn = null;
     _stopProbing();
     _wakeLock.dispose();
     cancelWindowBoundsSave();

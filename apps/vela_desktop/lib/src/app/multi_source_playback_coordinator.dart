@@ -7,6 +7,7 @@ import '../media/bangumi/index.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import 'danmaku_session/search_index.dart' show VelaToastKind;
 import 'playback_orchestrator/active_playback.dart';
+import 'playback_orchestrator/resume_admission.dart';
 import 'playback_orchestrator/source_admission.dart';
 import 'playback_orchestrator/source_open_and_queue.dart';
 import 'playback_orchestrator/watch_commits.dart';
@@ -100,13 +101,15 @@ class MultiSourcePlaybackCoordinator {
     () => _disposed,
     (key, source) => _failedByEpisode[key]?.contains(source) == true,
   );
-  late final _admission = SourceAdmission(
+  late final _admission = _sourceAdmission(_preferences);
+
+  SourceAdmission _sourceAdmission(PlaybackPreferences Function()? preferences) => SourceAdmission(
     _workspaceLibrary,
     _active,
     _opener,
     _streamAdmission,
     resolveStreamIdentity,
-    _preferences,
+    preferences,
     _nowUtc,
     _pushToast,
     _publishSnapshot,
@@ -136,6 +139,8 @@ class MultiSourcePlaybackCoordinator {
   bool get isCurrentWatchEligible => _active.isCurrentWatchEligible;
   Future<void> drainPendingCommits() => _commits.pending ?? Future<void>.value();
   void captureClosingChapters() => _active.captureClosingChapters();
+  void beginReplay() => _active.beginReplay();
+  int get watchGeneration => _active.watchGeneration;
   void markSeekDiscontinuity() => _active.markSeekDiscontinuity();
   void invalidateExternalSubtitles() => _active.invalidateExternalSubtitles();
   Future<void> onMediaOpened(int generation) => _active.onMediaOpened(generation);
@@ -299,6 +304,42 @@ class MultiSourcePlaybackCoordinator {
   }
 
   void _generationAssigned() => _resolvingOpen = false;
+
+  // The proof read, candidate plan and actual media open share one ticket.
+  Future<MultiSourcePlaybackResult> openLocalEpisode(
+    LogicalEpisodeKey episode, {
+    int? startPositionMs,
+    SourceItemRef? preferredSource,
+    ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
+    bool showToast = true,
+    bool automatic = false,
+  }) => _resolveOpen((seq) async {
+    bool current() => !_disposed && seq == _logicalOperationSeq;
+    final resume = await resolveLocalResume(
+      _workspaceLibrary, episode, _nowUtc,
+      startPositionMs: startPositionMs,
+      preferredSource: preferredSource,
+      bookmark: legacyBookmark,
+      sourceKey: legacySourceKey,
+    );
+    if (!current()) return cancelledOpen;
+    // An explicit resume belongs to this request only, even across failover.
+    final admission = resume.explicit
+        ? _sourceAdmission(() => (_preferences?.call() ?? PlaybackPreferences.defaults)
+            .copyWith(autoResumeLastPosition: true))
+        : _admission;
+    return admission.admit(
+      episode,
+      current: current,
+      onAssigned: _generationAssigned,
+      startPositionMs: resume.start,
+      preferredSource: preferredSource,
+      showToast: showToast,
+      legacyBookmark: resume.bookmark,
+      legacySourceKey: resume.key,
+    );
+  }, automatic: automatic);
 
   /// Opens [episode] using ordered candidates from [SourceSelectionPolicy],
   /// automatically failing over on candidate failure while preserving

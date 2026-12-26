@@ -16,6 +16,7 @@ import '../../storage/index.dart';
 import '../danmaku_session/search_index.dart' show VelaToastKind;
 import '../playback_orchestrator/playback_launch_intent.dart';
 import '../playback_orchestrator/stream_local_projection.dart';
+import '../playback_orchestrator/resume_admission.dart';
 import '../playback_orchestrator/watch_commits.dart' show StreamSourceSnapshotBinding;
 import 'history_titles.dart';
 import '../audio_coordinator.dart';
@@ -156,6 +157,12 @@ class PlaybackSession {
       openMedia: (item, {showToast = true, recent, localQueue}) => launch(
         PlaybackLaunchIntent.media(item, showToast: showToast, recent: recent, localQueue: localQueue),
       ),
+      sourceChapters: sourceChapters,
+      openDroppedMedia: (item, queue) async {
+        int? assigned;
+        final ok = await _openMediaItem(item, localQueue: queue, onOpened: (id) => assigned = id);
+        return ok ? assigned : null;
+      },
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
         final handled = await streamSessionBinding.openLogicalEpisode(episode, automatic: automatic);
         if (handled) return;
@@ -334,7 +341,7 @@ class PlaybackSession {
     streamPartitionBindingRef = binding;
     multiSourcePlaybackCoordinator = MultiSourcePlaybackCoordinator(
       workspaceLibrary: workspaceLibraryCoordinator,
-      preferences: _effectivePlaybackPreferences,
+      preferences: () => _playbackPreferences.value,
       chapters: () => chapters.chaptersListenable.value,
       playerBackend: playerBackend,
       openWithContext: _openMediaItemWithContext,
@@ -463,7 +470,6 @@ class PlaybackSession {
   late final ValueNotifier<WebViewChallengeEvent?> _streamWebViewChallenge;
   late final ValueNotifier<StreamPlayPhaseState?> _streamPlayPhase;
   late final DateTime Function() _nowUtc;
-  PlaybackPreferences? _openPreferencesOverride;
 
   ValueListenable<WebViewChallengeEvent?> get streamWebViewChallenge => _streamWebViewChallenge;
 
@@ -541,8 +547,6 @@ class PlaybackSession {
     }
   }
 
-  PlaybackPreferences _effectivePlaybackPreferences() => _openPreferencesOverride ?? _playbackPreferences.value;
-
   late final EnhancementPlaybackPolicy policy;
   late final PlaybackStageCoordinator stage;
   late final ChapterCoordinator chapters;
@@ -553,6 +557,20 @@ class PlaybackSession {
   late final PlayerShutdownCoordinator shutdown;
 
   late final PlaybackQueueCoordinator playbackQueueCoordinator;
+  late final sourceChapters = SourceChapters(
+    (chapter) => _openMediaItem(chapter.queue.current!.item, localQueue: chapter.queue, chapter: chapter),
+    () => isOpen ? currentItem : null,
+    (item) {
+      final generation = _generation;
+      // loadForCurrent starts its own asynchronous job and returns void.
+      runZonedGuarded(
+        () => danmakuSessionCoordinator.loadForCurrent(item, generation, confirmedUri: _backendOpeningUri),
+        (error, _) {
+          if (isCurrent(generation)) pushToast('弹幕加载失败，播放不受影响', kind: VelaToastKind.warning);
+        },
+      );
+    },
+  );
   late final DisplayInfoCoordinator displayInfoCoordinator;
   late final DanmakuSessionCoordinator danmakuSessionCoordinator;
 
@@ -638,7 +656,8 @@ class PlaybackSession {
 
   bool isCurrent(int generation) => !_disposed && generation == _generation;
 
-  int _advanceMediaSession() {
+  int _advanceMediaSession({bool keepDirectory = false}) {
+    if (!keepDirectory) sourceChapters.clear();
     final generation = ++_generation;
     _cancelMetadata?.complete();
     _cancelMetadata = null;
@@ -815,41 +834,15 @@ class PlaybackSession {
     if (_disposed) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
-    var requestedStart = startPositionMs;
-    var bookmark = legacyBookmark;
-    var proofKey = legacySourceKey;
-    PlaybackPreferences? preferenceOverride;
-    final explicitResume = requestedStart != null && requestedStart > 0;
-    final proof = await workspaceLibraryCoordinator.resolveLegacyLocalResumeSource(
+    return multiSourcePlaybackCoordinator.openLocalEpisode(
       episode,
-      preferredSource: explicitResume ? preferredSource : null,
-      preferPreferredSource: explicitResume,
+      startPositionMs: startPositionMs,
+      preferredSource: preferredSource,
+      showToast: showToast,
+      automatic: automatic,
+      legacyBookmark: legacyBookmark,
+      legacySourceKey: legacySourceKey,
     );
-    if (explicitResume && (proof != null || proofKey != null)) {
-      bookmark = (positionMs: requestedStart, at: _nowUtc());
-      proofKey ??= proof!.sourceKey;
-      preferenceOverride = _playbackPreferences.value.copyWith(autoResumeLastPosition: true);
-      requestedStart = null;
-    } else if (bookmark != null) {
-      proofKey ??= proof?.sourceKey;
-    } else if (proof?.positionMs != null && proof!.positionMs! > 0) {
-      bookmark = (positionMs: proof.positionMs!, at: proof.at ?? _nowUtc());
-      proofKey = proof.sourceKey;
-    }
-    _openPreferencesOverride = preferenceOverride;
-    try {
-      return await multiSourcePlaybackCoordinator.openLogicalEpisode(
-        episode,
-        startPositionMs: requestedStart,
-        preferredSource: preferredSource,
-        showToast: showToast,
-        automatic: automatic,
-        legacyBookmark: bookmark,
-        legacySourceKey: proofKey,
-      );
-    } finally {
-      _openPreferencesOverride = null;
-    }
   }
 
   Future<void> _abortUnconfirmedStreamPlayback(int generation, Duration _) async {
@@ -882,10 +875,13 @@ class PlaybackSession {
     final generation = _generation;
     return enqueue(() async {
       if (!hasCurrentMedia(generation)) return;
-      events.resetCompletion();
+      if (events.beginReplay()) {
+        multiSourcePlaybackCoordinator.beginReplay();
+      } else {
+        multiSourcePlaybackCoordinator.markSeekDiscontinuity();
+      }
       events.syncClock(Duration.zero);
       policy.resetDropWindow();
-      multiSourcePlaybackCoordinator.markSeekDiscontinuity();
       await playerBackend.seek(Duration.zero, exact: true);
       if (!hasCurrentMedia(generation)) return;
       if (!_playbackState.isPlaying) {

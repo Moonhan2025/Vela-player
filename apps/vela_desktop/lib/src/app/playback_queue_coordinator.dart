@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import '../media/bangumi/index.dart';
 import '../config/index.dart';
 import 'home_shelf_coordinator.dart';
+import 'playback_orchestrator/resume_admission.dart';
 import 'stream_session_binding.dart';
 
 /// Owns the episode queue and the watch history for the playback session.
@@ -19,6 +20,8 @@ class PlaybackQueueCoordinator {
     required Future<void> Function(
       MediaItem item, {bool showToast, RecentWatchEntry? recent, PlaybackQueue? localQueue}
     ) openMedia,
+    this._sourceChapters,
+    this._openDroppedMedia,
     this._openLogicalEpisode,
     this._openStreamRecentEntry,
     required this._isOpeningBlocked,
@@ -41,6 +44,7 @@ class PlaybackQueueCoordinator {
        _skipNonMainFeatureOnAutoNext = skipNonMainFeatureOnAutoNext ?? (() => true);
 
   final LocalWatchHistoryStore historyStore;
+  final SourceChapters? _sourceChapters;
   final MediaSourceProvider _mediaProvider;
   final ({
     int generation, MediaItem? item, MediaEpisodeIdentity? identity,
@@ -49,6 +53,7 @@ class PlaybackQueueCoordinator {
   final Future<void> Function(
     MediaItem item, {bool showToast, RecentWatchEntry? recent, PlaybackQueue? localQueue}
   ) _openMediaItem;
+  final Future<int?> Function(MediaItem, PlaybackQueue?)? _openDroppedMedia;
   final Future<void> Function(
     LogicalEpisodeKey, {required bool showToast, required bool automatic}
   )? _openLogicalEpisode;
@@ -204,8 +209,9 @@ class PlaybackQueueCoordinator {
               FileSystemEntityType.directory;
         }
       }
+      final generation = _mediaSessionGeneration;
       final selection = needsExpansion ? await expandDroppedPaths(paths) : null;
-      if (_disposed) return;
+      if (!_isCurrentMediaSession(generation)) return;
       await _openLocalSelection(
         selection?.paths ?? paths,
         expandedDirectory: selection?.expandedDirectory ?? false,
@@ -291,12 +297,15 @@ class PlaybackQueueCoordinator {
           _onChanged();
         }
       } else {
-        final pending = _openMediaItem(_localPlaybackItem(first), localQueue: queue);
-        final openedGeneration = _mediaSessionGeneration;
-        await pending;
-        // A busy controller can decline the video open without changing media.
-        if (openedGeneration == generation) return;
-        generation = openedGeneration;
+        final item = _localPlaybackItem(first);
+        final open = _openDroppedMedia;
+        if (open == null) {
+          await _openMediaItem(item, localQueue: queue);
+          return; // Standalone clients cannot attest to a media generation.
+        }
+        final opened = await open(item, queue);
+        if (opened == null || !_hasCurrentMedia(opened)) return;
+        generation = opened;
       }
     }
     if (!_isCurrentMediaSession(generation)) return;
@@ -435,9 +444,9 @@ class PlaybackQueueCoordinator {
     setQueue(PlaybackQueue(entries: paths.map(_localQueueEntry).toList()), currentPath);
   }
 
-  void setQueue(PlaybackQueue queue, String locator) {
+  void setQueue(PlaybackQueue queue, String locator, {bool selected = false}) {
     // Logical identity already selected the index. Locators can be shared.
-    if (queue.current?.logicalEpisodeKey != null) {
+    if (selected || queue.current?.logicalEpisodeKey != null) {
       _queue.value = queue;
       return;
     }
@@ -452,6 +461,7 @@ class PlaybackQueueCoordinator {
     _queue.value = index < 0
         ? const PlaybackQueue.empty()
         : PlaybackQueue(entries: queue.entries, currentIndex: index);
+    _sourceChapters?.bindLocal(() => _queue.value, historyStore);
   }
 
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
@@ -543,6 +553,11 @@ class PlaybackQueueCoordinator {
       _manualNavigationGeneration = null;
     }
     if (_isOpeningBlocked()) return;
+    final source = _sourceChapters;
+    if (source != null && source.handlesNavigation) {
+      await (automatic ? source.autoNext() : source.select(target));
+      return;
+    }
     if (logical != null) {
       final generation = _mediaSessionGeneration;
       if (!automatic) _manualNavigationGeneration = generation;

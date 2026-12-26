@@ -37,13 +37,15 @@ extension _MediaOpen on PlaybackSession {
     bool showToast = true,
     RecentWatchEntry? recent,
     PlaybackQueue? localQueue,
+    void Function(int)? onOpened,
+    SourceChapterOpen? chapter,
     _MultiSourceOpenContext? sourceContext,
   }) async {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
       return false;
     }
-    // Direct URLs can arrive via the file entry point. History also relies
-    // on the kind to decide whether it should stat a local file revision.
+    if (chapter != null && item.providerId != mediaProvider.providerId) return false;
+    // History must not stat direct URLs as local files.
     if (item.kind == MediaSourceKind.localFile && DanmakuSessionCoordinator.isOnline(item)) {
       item = MediaItem(
         id: item.id,
@@ -86,11 +88,12 @@ extension _MediaOpen on PlaybackSession {
       await multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: true);
       if (!canOpen()) return false;
     }
+    if (chapter?.current() == false) return false;
     policy.cancelHoldCompare();
     final hadDirectHistory = playbackQueueCoordinator.historyStore.findByLocator(item.locator) != null;
     playbackQueueCoordinator.resetInheritance(hadDirectHistory: hadDirectHistory);
     playbackQueueCoordinator.clearPendingInheritance();
-    final generation = _advanceMediaSession();
+    final generation = _advanceMediaSession(keepDirectory: chapter != null);
     systemWatchAidsCoordinator.setSleepTimerAction(SleepTimerAction.off);
     if (!isCurrent(generation)) return false;
     _openingMediaNotifier.value = opening;
@@ -112,7 +115,7 @@ extension _MediaOpen on PlaybackSession {
     try {
       await enqueue(() async {
         try {
-          work = await _executeOpen(item, generation, preferredSlot, recent, localQueue, sourceContext);
+          work = await _executeOpen(item, generation, preferredSlot, recent, localQueue, sourceContext, chapter);
           opened = work != null && _currentItemIsOpen && isCurrent(generation);
         } on PlaybackConnectionFailure catch (failure) {
           connectionFailure = failure;
@@ -144,9 +147,8 @@ extension _MediaOpen on PlaybackSession {
       }
       final pending = work;
       if (pending == null || !opened || !isCurrent(generation)) return false;
-      if (showToast) {
-        pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
-      }
+      onOpened?.call(generation);
+      if (showToast) pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
       if (!isCurrent(generation)) return true;
       // Close/dispose also release the caller (including the serial drop
       // consumer) when filesystem work outlives the episode.
@@ -163,7 +165,7 @@ extension _MediaOpen on PlaybackSession {
       await enqueue(() async {
         if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return;
         if (localQueue != null) {
-          playbackQueueCoordinator.setQueue(localQueue, item.locator);
+          playbackQueueCoordinator.setQueue(localQueue, item.locator, selected: chapter != null);
         } else if (sourceContext == null) {
           playbackQueueCoordinator.setLocalPlaylist(siblings ?? const [], item.locator);
         }
@@ -189,7 +191,9 @@ extension _MediaOpen on PlaybackSession {
           }
         }
 
-        if (sourceContext != null && item.kind == MediaSourceKind.communityExtension) {
+        if (sourceContext == null && sourceChapters.session != null) {
+          sourceChapters.session!.loadDanmaku();
+        } else if (sourceContext != null && item.kind == MediaSourceKind.communityExtension) {
           unawaited(streamSessionBinding.whenVerifiedOutput(generation, loadDanmaku));
         } else {
           loadDanmaku();
@@ -223,6 +227,7 @@ extension _MediaOpen on PlaybackSession {
     RecentWatchEntry? recent,
     PlaybackQueue? localQueue,
     _MultiSourceOpenContext? sourceContext,
+    SourceChapterOpen? chapter,
   ) async {
     final provider = mediaProvider;
     final localProvider =
@@ -268,7 +273,7 @@ extension _MediaOpen on PlaybackSession {
     _currentItemIsOpen = false;
     _evidence = IdentityEvidenceSink(
       item: item,
-      inheritPlayback: sourceContext == null,
+      inheritPlayback: sourceContext == null && chapter == null,
       generation: generation,
       isCurrent: isCurrent,
       queue: playbackQueueCoordinator,
@@ -304,7 +309,7 @@ extension _MediaOpen on PlaybackSession {
     if (localProvider != null && localQueue == null && sourceContext == null) {
       playlist = playbackQueueCoordinator.findLocalPlaylist(item, localProvider).catchError((Object _) => const <String>[]);
     }
-    if (localProvider != null) {
+    if (localProvider != null && chapter == null) {
       unawaited(tracks.discoverOpeningSubtitles(localProvider, item.locator, generation));
     }
     danmakuSessionCoordinator.onMediaOpening(generation);
@@ -325,6 +330,7 @@ extension _MediaOpen on PlaybackSession {
     final slot = recent != null ? enhancementCoordinator.resumeSlotFor(recent) : preferredSlot;
     final resolved =
         sourceContext?.preResolvedRequest ??
+        (chapter == null ? null : await provider.resolvePlayable(item)) ??
         localProvider?.resolveLocalPlaybackStart(item) ??
         (provider is LocalFileMediaSourceProvider && DanmakuSessionCoordinator.isOnline(item)
             ? MediaOpenRequest(uri: item.locator)
@@ -332,22 +338,13 @@ extension _MediaOpen on PlaybackSession {
     if (!isCurrent(generation)) return null;
     final preferences = _playbackPreferences.value;
     final localResume =
-        sourceContext == null && item.kind == MediaSourceKind.localFile && !DanmakuSessionCoordinator.isOnline(item);
+        chapter == null && sourceContext == null && item.kind == MediaSourceKind.localFile && !DanmakuSessionCoordinator.isOnline(item);
     final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(item.locator) : null;
-    final request = localResume && (history != null || !preferences.autoResumeLastPosition)
-        ? MediaOpenRequest(
-            startPosition: Duration(
-              milliseconds: preferences.resumeTargetMs(
-                resolved.startPosition.inMilliseconds,
-                history?.lastOpenedAt,
-                DateTime.now(),
-              ),
-            ),
-            uri: resolved.uri,
-            headers: resolved.headers,
-            autoPlay: resolved.autoPlay,
-            externalSubtitles: resolved.externalSubtitles,
-          )
+    final request = chapter != null
+        ? atChapterPosition(resolved, chapter.position)
+        : localResume && (history != null || !preferences.autoResumeLastPosition)
+        ? atChapterPosition(resolved, Duration(milliseconds: preferences.resumeTargetMs(
+            resolved.startPosition.inMilliseconds, history?.lastOpenedAt, DateTime.now())))
         : resolved;
     await stage.setVideoAspectPreset(preferences.defaultAspectPreset);
     if (!isCurrent(generation)) return null;
@@ -375,9 +372,11 @@ extension _MediaOpen on PlaybackSession {
     await tracks.prepareSubtitlePresentation(item, generation);
     if (!isCurrent(generation)) return null;
     if (sourceContext?.isCurrentOperation() == false) return null;
+    if (chapter?.current() == false) throw StateError('Source directory changed');
     if (item.kind == MediaSourceKind.communityExtension) streamSessionBinding.onBackendOpen(generation);
     await playerBackend.open(request);
     if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
+    if (chapter?.current() == false) throw StateError('Source directory changed');
     final playbackError = _backendOpeningError;
     if (playbackError != null) throw StateError(playbackError);
     _currentItemIsLibrary = sourceContext != null;
