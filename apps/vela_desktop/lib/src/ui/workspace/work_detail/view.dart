@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../immersive_scrollbar.dart';
+import '../offline_metadata_notice.dart';
 import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
@@ -384,6 +385,11 @@ class WorkDetailViewState extends WorkChaptersState {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      OfflineMetadataNotice(
+                        workId: model.workId,
+                        unmatched: model.title.trim().isEmpty,
+                        onSearch: widget.onOpenSourceProbeSheet,
+                      ),
                       if (model.isLoading) ...[
                         buildLoadingCard(tokens, model),
                         const SizedBox(height: 14),

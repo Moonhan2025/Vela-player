@@ -11,6 +11,7 @@ import '../appearance_tokens_ext.dart';
 import '../home_matrix_background.dart';
 import '../vela_poster_card.dart';
 import 'immersive_scrollbar.dart';
+import 'offline_metadata_notice.dart';
 import 'workspace_cinema_hero.dart';
 import 'workspace_continue_card.dart';
 import 'workspace_library_view.dart';
@@ -130,6 +131,15 @@ class WorkspaceHomeView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final scope = OfflineMetadataScope.of(context);
+    final notice = OfflineMetadataNotice(
+      home: true,
+      unmatched: libraryItems.isNotEmpty && libraryItems.every(
+        (item) => item.matchStatus == WorkspaceMatchStatus.unmatched &&
+            item.discoverySubject == null,
+      ),
+      onSearch: onOpenSourcesTap,
+    );
     final admittedContinue = continueItems
         .where((item) => item.action.showInContinueWatching)
         .toList(growable: false);
@@ -153,7 +163,7 @@ class WorkspaceHomeView extends StatelessWidget {
               heroItems.isEmpty;
 
           if (isEmpty) {
-            return WorkspaceStarOrbitEmptyState(
+            final empty = WorkspaceStarOrbitEmptyState(
               brandMarkKey: brandMarkKey,
               hideBrandMark: hideBrandMark,
               onOpenLocalVideo: onOpenLocalVideo,
@@ -163,6 +173,11 @@ class WorkspaceHomeView extends StatelessWidget {
               onImportTap: onImportTap,
               onOpenSourcesTap: onOpenSourcesTap,
             );
+            if (scope == null) return empty;
+            return Column(children: [
+              Padding(padding: EdgeInsets.symmetric(horizontal: horizontalPad), child: notice),
+              Expanded(child: empty),
+            ]);
           }
 
           final feed = _HomeFeed(
@@ -179,6 +194,7 @@ class WorkspaceHomeView extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  notice,
                   if (layoutMode == HomeLayoutMode.cinemaFocus &&
                       heroItems.isNotEmpty) ...<Widget>[
                     GestureDetector(
@@ -187,7 +203,7 @@ class WorkspaceHomeView extends StatelessWidget {
                       behavior: HitTestBehavior.opaque,
                       onTap: () {},
                       child: WorkspaceCinemaHero(
-                        items: heroItems,
+                        items: scope == null ? heroItems : heroItems.map(scope.hero).toList(),
                         selectedIndex: selectedHeroIndex,
                         onSelectIndex: onSelectHeroIndex ?? (_) {},
                         onPlay: onPlayHero ?? (_) {},
@@ -219,7 +235,7 @@ class WorkspaceHomeView extends StatelessWidget {
                             key: ValueKey<String>(
                               'workspace-continue-card-${item.seriesCanonicalId}',
                             ),
-                            model: item,
+                            model: scope?.continuing(item) ?? item,
                             onTap: () => onOpenContinueDrawer(item),
                             onQuickPlay: () => onPlayContinue(item),
                             onOpenDrawer: () => onOpenContinueDrawer(item),
@@ -251,17 +267,20 @@ class WorkspaceHomeView extends StatelessWidget {
                       columns: columns,
                       gap: gap,
                       children: <Widget>[
-                        for (final series in preview.take(columns * 2))
-                          VelaPosterCard(
+                        ...preview.take(columns * 2).map((series) {
+                          final art = scope?.cover(
+                            series.canonicalId, series.posterFile, series.remoteCoverUrl,
+                          ) ?? (file: series.posterFile, url: series.remoteCoverUrl);
+                          return VelaPosterCard(
                             homeShelf: true,
                             key: ValueKey<String>(
                               'workspace-home-poster-${series.canonicalId}',
                             ),
-                            title: series.title,
+                            title: scope?.title(series.canonicalId, series.title) ?? series.title,
                             // Library rule: NO progress bar, NO current episode number.
                             subtitle: series.librarySubtitle,
-                            posterFile: series.posterFile,
-                            remoteCoverUrl: series.remoteCoverUrl,
+                            posterFile: art.file,
+                            remoteCoverUrl: art.url,
                             persistentBadgeText: series.isOnlineOnly
                                 ? '在线'
                                 : null,
@@ -276,7 +295,8 @@ class WorkspaceHomeView extends StatelessWidget {
                               onRetryUnavailable: onRetryUnavailable,
                             ),
                             onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
-                          ),
+                          );
+                        }),
                       ],
                     ),
                   ],

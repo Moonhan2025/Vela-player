@@ -7,7 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
-
+import '../offline_metadata_notice.dart';
 import 'controls.dart';
 import 'hero_widgets.dart';
 import 'models.dart';
@@ -17,9 +17,9 @@ abstract class WorkHeroState extends WorkControlsState {
     VelaVisualTokens tokens,
     WorkDetailViewModel model,
   ) {
-    final backdropUrl = model.subjectDetail?.coverUrl ?? model.posterUrl;
-    final backdropFile = model.posterFile ?? model.fallbackThumbnailFile;
-
+    final poster = model.posterModel(context);
+    final backdropUrl = poster.subjectDetail?.coverUrl ?? poster.posterUrl;
+    final backdropFile = poster.posterFile ?? poster.fallbackThumbnailFile;
     return Stack(
       children: <Widget>[
         Positioned(
@@ -132,8 +132,7 @@ abstract class WorkHeroState extends WorkControlsState {
     WorkDetailViewModel model, {
     bool compact = false,
   }) {
-    final detail = model.subjectDetail;
-    final collection = detail?.collection;
+    final collection = model.subjectDetail?.collection;
     final hasStats =
         collection != null &&
         (collection.collect > 0 || collection.doing > 0 || collection.wish > 0);
@@ -159,7 +158,7 @@ abstract class WorkHeroState extends WorkControlsState {
             borderRadius: VelaVisualTokensFlutterX.posterRadius,
             child: AspectRatio(
               aspectRatio: 2 / 3,
-              child: buildPoster(model, tokens),
+              child: buildPoster(model.posterModel(context), tokens),
             ),
           ),
         ),
@@ -432,7 +431,7 @@ abstract class WorkHeroState extends WorkControlsState {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
-          model.title,
+          OfflineMetadataScope.of(context)?.title(model.workId, model.title) ?? model.title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(

@@ -75,6 +75,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
     final requiresAck = preview.hasPermissionExpansion;
     final hasQualified = preview.qualifiedCount > 0;
     final canConfirm =
+        !widget.model.isLoading &&
         hasQualified &&
         (!requiresAck || repoPermissionAcknowledged) &&
         widget.onConfirmInstallPreview != null;
@@ -137,7 +138,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
               children: <Widget>[
                 TextButton(
                   key: const ValueKey<String>('repository-cancel-preview'),
-                  onPressed: widget.onCancelInstallPreview,
+                  onPressed: widget.model.isLoading ? null : widget.onCancelInstallPreview,
                   child: const Text('取消'),
                 ),
                 FilledButton(

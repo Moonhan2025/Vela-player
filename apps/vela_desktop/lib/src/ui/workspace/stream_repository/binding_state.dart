@@ -128,6 +128,9 @@ abstract class RepositoryBindingState
     repoDisposed = true;
     repoGeneration += 1;
     repoCancellation?.cancel();
+    repoCancellation = null;
+    repoBusy = false;
+    repoLoadingStage = null;
     super.dispose();
   }
 
@@ -211,8 +214,11 @@ abstract class RepositoryBindingState
     repoViewRevision += 1;
   }
 
-  Future<void> cancelLoading() async {
-    repoCancellation?.cancel();
+  Future<void> cancelLoading([StreamRequestCancellation? expected]) async {
+    final current = repoCancellation;
+    if (repoDisposed || !repoBusy || current == null) return;
+    if (expected != null && expected != current) return;
+    current.cancel();
     repoGeneration += 1;
     finishBusy(error: '已取消，未写入任何更改。');
   }
@@ -226,9 +232,6 @@ abstract class RepositoryBindingState
     StreamRuleBindingSnapshot? rules,
     Map<String, Object?>? preferences,
   }) async {
-    if (repoDisposed || (guardToken != null && guardToken != repoGeneration)) {
-      return false;
-    }
     final base = repoDocument;
     final aggregate = repoAggregate.copyWith(
       collection: nextCollection,
@@ -239,13 +242,35 @@ abstract class RepositoryBindingState
     if (repoDisposed || (guardToken != null && guardToken != repoGeneration)) {
       return false;
     }
-    final result = await repoSnapshotBinding.confirm(preview);
-    if (repoDisposed) return false;
-    if (result.outcome != StreamRuleSnapshotSaveOutcome.added) {
-      finishBusy(error: '保存来源配置冲突或失败，已保留原配置。');
-      return false;
+    final StreamSourceSnapshotDocument? updated;
+    if (guardToken != null) {
+      if (!repoBusy || repoCancellation == null) return false;
+      setState(() {
+        repoCancellation = null;
+        repoLoadingStage = '正在保存来源配置…';
+        repoNoticeMessage = null;
+      });
+      final saved = await saveRepositoryPreview(repoSnapshotBinding, preview, () => repoDisposed);
+      if (repoDisposed) return false;
+      updated = saved.document;
+      if (saved.error != null) {
+        if (updated != null && updated.snapshotId != base?.snapshotId) {
+          health = {};
+          clearStreamRuleSessions();
+          repoDocument = updated;
+        }
+        rejectPendingInstall(saved.error!);
+        return false;
+      }
+    } else {
+      final result = await repoSnapshotBinding.confirm(preview);
+      if (repoDisposed) return false;
+      if (result.outcome != StreamRuleSnapshotSaveOutcome.added) {
+        finishBusy(error: '保存来源配置冲突或失败，已保留原配置。');
+        return false;
+      }
+      updated = await repoSnapshotBinding.read();
     }
-    final updated = await repoSnapshotBinding.read();
     if (repoDisposed) return false;
     setState(() {
       if (!orderOnly) {
@@ -786,6 +811,7 @@ abstract class RepositoryBindingState
       )) {
         return;
       }
+      if (repoDisposed || token != repoGeneration) return;
       repoSessions.removeWhere(
         (_, s) => s.location.indexUri == location.indexUri,
       );

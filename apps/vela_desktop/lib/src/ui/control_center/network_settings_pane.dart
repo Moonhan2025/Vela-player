@@ -155,6 +155,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
         customProxyUrl: raw,
       ),
     );
+    if (!mounted) return;
     widget.onToast?.call('自定义代理已生效');
   }
 
@@ -166,6 +167,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     if (!custom) {
       _bangumiUrlController.clear();
       await _store.resetBangumiBaseUrl();
+      if (!mounted) return;
       widget.onToast?.call('已恢复 Bangumi 官方源');
     }
   }
@@ -185,17 +187,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     final normalized = validation.normalizedUrl ?? '';
     _bangumiUrlController.text = normalized;
     await _store.setBangumiBaseUrl(normalized);
+    if (!mounted) return;
     widget.onToast?.call('Bangumi 数据源已更新');
-  }
-
-  Future<void> _resetBangumiUrl() async {
-    setState(() {
-      _customBangumiSelected = false;
-      _bangumiError = null;
-    });
-    _bangumiUrlController.clear();
-    await _store.resetBangumiBaseUrl();
-    widget.onToast?.call('已恢复 Bangumi 官方源');
   }
 
   Future<void> _saveAcceleration() async {
@@ -211,15 +204,18 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return;
     }
     setState(() => _error = null);
+    final backup = _backup.text, image = _image.text, prefix = _prefix.text;
+    final auto = _auto, follow = _follow;
     await _store.mutate(
       (current) => current.copyWith(
-        bangumiFallbackBaseUrl: _backup.text,
-        bangumiAutoFallback: _auto,
-        bangumiImageMirrorBaseUrl: _image.text,
-        bangumiImageFollowApi: _follow,
-        ruleRepositoryAcceleratorPrefix: _prefix.text,
+        bangumiFallbackBaseUrl: backup,
+        bangumiAutoFallback: auto,
+        bangumiImageMirrorBaseUrl: image,
+        bangumiImageFollowApi: follow,
+        ruleRepositoryAcceleratorPrefix: prefix,
       ),
     );
+    if (!mounted) return;
     widget.onToast?.call('访问加速设置已保存');
   }
 
@@ -300,6 +296,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     if (_clearingCache) return;
     setState(() => _clearingCache = true);
     final ok = await _cache.clear();
+    if (!mounted) return;
     await _refreshCacheStats();
     if (!mounted) return;
     setState(() => _clearingCache = false);
@@ -589,7 +586,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       key: const ValueKey<String>('bangumi-custom-url-reset'),
                       label: '恢复默认',
                       icon: Icons.restore_rounded,
-                      onPressed: () => unawaited(_resetBangumiUrl()),
+                      onPressed: () => unawaited(_selectBangumiSource(custom: false)),
                     ),
                   ],
                 ),

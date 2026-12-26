@@ -495,7 +495,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
   }
 
   Future<void> cancelInstallPreview() async {
-    if (repoBusy) return;
+    if (repoDisposed || repoBusy || repoPendingInstall == null) return;
     setState(() {
       repoPendingInstall = null;
       repoInstallPreview = null;
@@ -531,7 +531,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
 
   Future<void> confirmInstallPreview() async {
     final pending = repoPendingInstall;
-    if (pending == null || repoBusy) return;
+    if (repoDisposed || pending == null || repoBusy) return;
     final previewSummary = pending.viewPreview;
     final token = ++repoGeneration;
     final cancellation = StreamRequestCancellation();
@@ -742,8 +742,6 @@ mixin InstallPreviewActions on RepositoryBindingState {
         if (!completed || repoDisposed || token != repoGeneration) return;
       }
       if (repoDisposed || token != repoGeneration) return;
-      repoBusy = false;
-      repoLoadingStage = null;
       final saved = await commitCollection(
         evolving,
         notice: '已应用所选更新。',
@@ -762,6 +760,8 @@ mixin InstallPreviewActions on RepositoryBindingState {
           .length;
       setState(() {
         clearPendingInstallState();
+        repoBusy = false;
+        repoLoadingStage = null;
         repoInstallResult = StreamRepositoryResult(
           title: '安装结果',
           message: canContinue
@@ -798,7 +798,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
               ? error.message
               : error is StreamStorageRejected
               ? error.message
-              : '确认失败，未写入配置。',
+              : '确认失败，请重新读取来源配置核实。',
         );
       }
     }
