@@ -16,6 +16,7 @@ import 'workspace_cinema_hero.dart';
 import 'workspace_continue_card.dart';
 import 'workspace_library_view.dart';
 import 'workspace_models.dart';
+import 'workspace_sidebar.dart' show WorkspaceWindowChromeStrip;
 import 'workspace_star_orbit_empty_state.dart';
 
 /// Both home shelves share the same grid even when a row is incomplete.
@@ -175,7 +176,11 @@ class WorkspaceHomeView extends StatelessWidget {
             );
             if (scope == null) return empty;
             return Column(children: [
-              Padding(padding: EdgeInsets.symmetric(horizontal: horizontalPad), child: notice),
+              Padding(
+                padding: EdgeInsets.fromLTRB(horizontalPad,
+                    immersive ? WorkspaceWindowChromeStrip.barHeight : 0, horizontalPad, 0),
+                child: notice,
+              ),
               Expanded(child: empty),
             ]);
           }
@@ -187,7 +192,7 @@ class WorkspaceHomeView extends StatelessWidget {
               controller: controller,
               padding: EdgeInsets.fromLTRB(
                 horizontalPad,
-                20,
+                immersive && scope != null ? WorkspaceWindowChromeStrip.barHeight : 20,
                 horizontalPad,
                 32,
               ),

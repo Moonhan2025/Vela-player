@@ -116,7 +116,12 @@ class AppSettingsStore {
     return VelaDataDir.current().child('vela_settings.json');
   }
 
+  // Startup readers and writers share the barrier. Recovery itself calls
+  // reload() directly, so it never waits for its own transaction.
+  Future<void>? startupRecovery;
+
   Future<void> load() async {
+    if (startupRecovery case final ready?) await ready;
     if (persistToDisk) await (_loadFuture ??= _load());
   }
 

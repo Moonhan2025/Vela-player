@@ -169,7 +169,9 @@ final class SourceChapters {
 
   // Keep the normal local provider's resume/slot policy until disconnect.
   bool _local = false;
+  bool _workspaceOnly = false;
   bool get handlesNavigation =>
+      !_workspaceOnly &&
       _session != null &&
       (!_local || _session!.phase != ConnectionPhase.online);
 
@@ -226,6 +228,8 @@ final class SourceChapters {
     required PlaybackQueue Function() directory,
     required WatchSnapshot Function(MediaItem? item) snapshot,
     required void Function(MetadataPatch) commit,
+    MetadataChain? metadataChain,
+    bool workspaceOnly = false,
     Map<MetadataSourceTier, MetadataRead> readers = const {},
     List<String> Function()? calendar,
     Iterable<MediaItem> Function(String)? searchIndex,
@@ -234,10 +238,11 @@ final class SourceChapters {
     ChapterProof? Function(MediaItem)? proof,
   }) {
     clear();
+    _workspaceOnly = workspaceOnly;
     final admission = catalog == null
         ? null
         : ChapterAdmission(catalog.engine, catalog.offline, catalog.memory);
-    final chain = MetadataChain(readers);
+    final chain = metadataChain ?? MetadataChain(readers);
     _key = key;
     _chain = chain;
     late final OfflineSession owner;
@@ -256,6 +261,8 @@ final class SourceChapters {
     }
 
     Future<bool> dispatch(ChapterAction action) async {
+      // The workspace displays the queue but never admits raw chapter opens.
+      if (workspaceOnly) return false;
       final item = action.item;
       final source = queue();
       final index = source.entries.indexWhere((e) => identical(e.item, item));

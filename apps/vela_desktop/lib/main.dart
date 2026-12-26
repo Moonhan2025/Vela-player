@@ -7,23 +7,28 @@ import 'package:vela_core/vela_core.dart';
 
 import 'src/app/app_settings_store.dart';
 import 'src/app/appearance_store.dart';
+import 'src/app/playback_orchestrator/sleep_recovery.dart';
 import 'src/app/shortcut_coordinator.dart';
 import 'src/app/vela_player_controller.dart';
 import 'src/config/vela_data_dir.dart';
 import 'src/config/vela_runtime_config.dart';
 import 'src/danmaku/danmu_api_sidecar_client.dart';
-import 'src/danmaku/vela_danmaku_pipeline.dart';
-import 'src/media/recent_thumb_cache.dart';
-import 'src/media/stream_cover_cache.dart';
+import 'src/media/bangumi/index.dart';
 import 'src/quality/network_settings.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
 import 'src/startup/startup_env_cache_store.dart';
+import 'src/startup/startup_env_probe.dart';
 import 'src/startup/startup_gate.dart';
 import 'src/startup/startup_timing.dart';
 import 'src/testing/vela_test_bridge.dart';
 import 'src/ui/appearance_tokens_ext.dart';
+import 'src/ui/home_landing_slot.dart';
+import 'src/ui/shell/workspace_shell_coordinator.dart';
 import 'src/ui/vela_shell_page.dart';
+import 'src/ui/workspace/offline_metadata_notice.dart';
+import 'src/ui/workspace/work_detail/models.dart';
+import 'src/ui/workspace/workspace_models.dart';
 
 void main(List<String> args) {
   StartupTimingRecorder.instance.startMain();
@@ -41,74 +46,507 @@ void main(List<String> args) {
     RecentThumbCache.alternatePostersEnabled =
         settings.runtimePreferences.alternatePosters;
   }
+
   settings.runtimePreferencesListenable.addListener(syncPosterPolicy);
   final appearance = AppearanceStore();
   final shortcuts = ShortcutCoordinator();
   final cacheStore = StartupEnvCacheStore();
-  final controller = createDesktopVelaController(
+  final owner = VelaPlayerController.createSleepRecovery(
     runtimeConfig,
     settingsStore: settings,
     scheduleStartupBatch: session == null ? null : Timer.new,
   );
-  if (kVelaTestBridgeEnabled) {
-    unawaited(VelaTestBridge(controller, appearanceStore: appearance).start());
-  }
-  // Kick off independent store reads concurrently while the boot gate checks
-  // the environment; each store's load() is idempotent and shares its Future.
-  unawaited(settings.load().then((_) => syncPosterPolicy()));
-  unawaited(
-    settings.load().then((_) async {
-      final pipeline = controller.danmakuPipeline;
-      if (pipeline is VelaDanmakuPipeline) {
-        final lifecycle = pipeline.sidecarLifecycle;
-        if (lifecycle is DanmuApiSidecarClient) {
-          await lifecycle.applyOutboundProxy(settings.danmakuOutboundProxy);
-        }
-      }
-    }),
-  );
   unawaited(appearance.load());
   unawaited(shortcuts.load());
-  if (Platform.isWindows) {
-    unawaited(
-      settings.load().then(
-        (_) => LocalStartupService.syncAllowMultiInstanceMarker(
-          settings.allowMultiInstance,
-        ),
-      ),
-    );
-  }
   if (session != null) {
     unawaited(
       SingleInstanceIpc.tryStart(
         directory: Directory(VelaDataDir.current().rootPath),
         session: session,
         onLaunch: (payload) {
-          controller.dispatchForwardedLaunch(payload);
+          owner.value.dispatchForwardedLaunch(payload);
           Timer.run(SingleInstanceIpc.activateMainWindow);
         },
       ),
     );
   }
-  // The gate runs the Vulkan/libmpv pre-flight before the shell (and therefore
-  // `controller.initialize()`) is ever constructed. A failed machine gets an
-  // opaque Chinese diagnosis page; the desktop app is built only on success.
   runApp(
-    StartupGate(
-      controller: controller,
+    VelaDesktopRoot(
+      owner: owner,
+      startupArgs: args,
+      shortcuts: shortcuts,
+      appearance: appearance,
       cacheStore: cacheStore,
-      disposeController: true,
-      theme: velaDesktopTheme(),
-      readyBuilder: (context) => VelaDesktopApp(
-        controller: controller,
-        startupArgs: args,
-        shortcutCoordinator: shortcuts,
-        appearanceStore: appearance,
-        recentThumbCache: controller.workspaceLibrary.thumbCache,
-        disposeController: false,
-      ),
     ),
   );
+}
+
+class VelaDesktopRoot extends StatefulWidget {
+  const VelaDesktopRoot({
+    super.key,
+    required this.owner,
+    required this.startupArgs,
+    this.shortcuts,
+    this.appearance,
+    this.probe = const StartupEnvironmentProbe(),
+    this.cacheStore,
+  });
+  final SleepRecovery<VelaPlayerController> owner;
+  final List<String> startupArgs;
+  final ShortcutCoordinator? shortcuts;
+  final AppearanceStore? appearance;
+  final StartupEnvCacheStore? cacheStore;
+  final StartupEnvironmentProbe probe;
+  @override
+  State<VelaDesktopRoot> createState() => _VelaDesktopRootState();
+}
+
+class _VelaDesktopRootState extends State<VelaDesktopRoot> {
+  VelaTestBridge? _bridge;
+  Future<void> _bridgeWork = Future.value();
+  late List<String> _args;
+
+  @override
+  void initState() {
+    super.initState();
+    _args = widget.startupArgs;
+    widget.owner.addListener(_replace);
+    _attach();
+  }
+
+  void _replace() {
+    _attach();
+    setState(() => _args = const []);
+  }
+
+  void _attach() {
+    final controller = widget.owner.value;
+    bool current() => mounted && identical(controller, widget.owner.value);
+    unawaited(prepareDesktopController(controller, current));
+    if (kVelaTestBridgeEnabled) {
+      _bridgeWork = _bridgeWork.then((_) async {
+        await _bridge?.close();
+        if (!current()) return;
+        final next = VelaTestBridge(
+          controller,
+          appearanceStore: widget.appearance,
+        );
+        _bridge = next;
+        await next.start();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.owner.removeListener(_replace);
+    if (kVelaTestBridgeEnabled) {
+      unawaited(_bridgeWork.then((_) => _bridge?.close()));
+    }
+    widget.owner.dispose();
+    widget.shortcuts?.dispose();
+    widget.appearance?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.owner.value;
+    return StartupGate(
+      key: ValueKey(controller),
+      controller: controller,
+      cacheStore: widget.cacheStore,
+      probe: widget.probe,
+      theme: velaDesktopTheme(),
+      readyBuilder: (_) => _DesktopMetadata(
+        controller: controller,
+        child: VelaDesktopApp(
+          key: ValueKey(controller),
+          controller: controller,
+          startupArgs: _args,
+          shortcutCoordinator: widget.shortcuts,
+          appearanceStore: widget.appearance,
+          recentThumbCache: controller.workspaceLibrary.thumbCache,
+          disposeController: false,
+        ),
+      ),
+    );
+  }
+}
+
+/// Install the rollback hook synchronously. Only the continuation waits for
+/// the shell's first frame, never runApp or the native startup probe.
+Future<void> prepareDesktopController(
+  VelaPlayerController controller,
+  bool Function() current,
+) async {
+  final settings = controller.settingsStore;
+  final library = controller.library;
+  library?.onSettingsRecovery = settings.reload;
+  final ready = settings.startupRecovery = library?.ready();
+  await ready;
+  if (!current()) return;
+  settings.startupRecovery = null;
+  await settings.load();
+  if (!current()) return;
+  RecentThumbCache.alternatePostersEnabled =
+      settings.runtimePreferences.alternatePosters;
+  final lifecycle = controller.sidecarLifecycle;
+  await Future.wait([
+    controller.loadPlaybackUiSettings(),
+    if (Platform.isWindows && settings.persistToDisk && library != null)
+      LocalStartupService.syncAllowMultiInstanceMarker(
+        settings.allowMultiInstance,
+        directory: Directory(library.dataDir.rootPath),
+      ),
+    if (lifecycle is DanmuApiSidecarClient)
+      lifecycle.applyOutboundProxy(settings.danmakuOutboundProxy),
+  ]);
+}
+
+/// Owns only a display projection. Logical queues and explicit selections
+/// remain under the shell's existing admission and source checks.
+class _DesktopMetadata extends StatefulWidget {
+  const _DesktopMetadata({required this.controller, required this.child});
+  final VelaPlayerController controller;
+  final Widget child;
+  @override
+  State<_DesktopMetadata> createState() => _DesktopMetadataState();
+}
+
+class _DesktopMetadataState extends State<_DesktopMetadata> {
+  VelaPlayerController get player => widget.controller;
+  final network = VelaNetworkSettingsStore.instance;
+  WorkspaceShellCoordinator? workspace;
+  WorkDetailViewModel? detail;
+  OfflineSession? projection;
+  OfflineIndex? index;
+  Map<int, BangumiSubjectCandidate> subjects = const {};
+  List<String> calendar = const [];
+  MetadataPatch? supplement;
+  String workId = '';
+  String? _boundKey;
+  bool offline = false;
+  int revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _bind();
+    player.addListener(_changed);
+    player.queueListenable.addListener(_changed);
+    network.bangumiChanges.addListener(_policy);
+    BangumiDiscoveryCache.changes.addListener(_policy);
+    BangumiDiscoveryStore.onFeed = _feed;
+    unawaited(_loadCatalog());
+  }
+
+  @override
+  void dispose() {
+    player.removeListener(_changed);
+    player.queueListenable.removeListener(_changed);
+    network.bangumiChanges.removeListener(_policy);
+    BangumiDiscoveryCache.changes.removeListener(_policy);
+    if (BangumiDiscoveryStore.onFeed == _feed) {
+      BangumiDiscoveryStore.onFeed = null;
+    }
+    projection?.lostNetwork();
+    super.dispose();
+  }
+
+  void _policy() {
+    index = null;
+    subjects = const {};
+    calendar = const [];
+    supplement = null;
+    _bind(force: true);
+    setState(() {});
+    unawaited(_loadCatalog());
+  }
+
+  Future<void> _loadCatalog() async {
+    final ticket = ++revision;
+    final loading = network.loading;
+    await network.ensureLoaded();
+    if (!mounted || ticket != revision) return;
+    if (!network.canRequestBangumi) _connection(false);
+    if (loading) _bind(force: true);
+    final fallback = BangumiDataFallbackClient.shared;
+    final catalog = await fallback.offlineCatalog();
+    final entries = await fallback.offlineSubjects();
+    if (!mounted || ticket != revision) return;
+    index = catalog.index;
+    subjects = entries;
+    try {
+      final cached = await BangumiDiscoveryCache.instance.readCalendar(
+        'calendar',
+        policy: BangumiDiscoveryCache.sourcePolicyHash(),
+      );
+      if (!mounted || ticket != revision) return;
+      if (cached != null && calendar.isEmpty) calendar = _titles(cached.value);
+    } on FileSystemException {
+      // A missing snapshot never blocks source search.
+    }
+    if (mounted && ticket == revision) setState(() {});
+  }
+
+  List<String> _titles(BangumiCalendarResult result) => [
+    for (final day in result.days)
+      for (final item in day.items)
+        item.nameCn.isEmpty ? item.name : item.nameCn,
+  ];
+
+  void _feed(
+    BangumiFetchStatus status,
+    BangumiFetchIssue? issue,
+    BangumiCalendarResult? value,
+  ) {
+    if (!mounted) return;
+    if (status == BangumiFetchStatus.complete) {
+      if (value != null) setState(() => calendar = _titles(value));
+      _connection(true);
+    } else if (issue == BangumiFetchIssue.offline ||
+        issue == BangumiFetchIssue.timeout ||
+        issue == BangumiFetchIssue.configuration ||
+        issue == BangumiFetchIssue.httpError) {
+      _connection(false);
+    }
+  }
+
+  void _connection(bool online) {
+    final session = player.offlineSession;
+    offline = !online;
+    if (!online) {
+      session?.lostNetwork();
+      setState(() {});
+    } else if (session != null && session.phase == ConnectionPhase.offline) {
+      unawaited(_refresh(session));
+    }
+  }
+
+  Future<void> _refresh(OfflineSession session) async {
+    final result = session.recover();
+    setState(() {});
+    final response = await result;
+    if (!mounted ||
+        session != player.offlineSession ||
+        session.phase != ConnectionPhase.online) {
+      return;
+    }
+    if (response.patch == null &&
+        response.attempts.any(
+          (a) =>
+              a.failure != MetadataFailure.cancelled &&
+              a.failure != MetadataFailure.miss,
+        )) {
+      _connection(false);
+    } else {
+      setState(() {});
+    }
+  }
+
+  void _detail(WorkDetailViewModel model, bool visible) {
+    if (!mounted || !visible && detail != model) return;
+    detail = visible ? model : null;
+    _changed();
+  }
+
+  void _changed() {
+    _bind();
+    setState(() {});
+  }
+
+  RecentWatchEntry? get recent => player.recentWatch.firstOrNull;
+
+  String get _activeId {
+    final series = player.streamPlaybackSession.currentIdentity?.series;
+    if (player.mediaVisible && series != null) {
+      return series.librarySeriesId ?? series.canonicalId;
+    }
+    return detail?.workId ?? recent?.seriesKey ?? recent?.episodeKey ?? '';
+  }
+
+  void _bind({bool force = false}) {
+    final id = _activeId;
+    final subject = detail == null ? recent?.bangumiSubjectId : null;
+    final key = subject != null ? 'bangumi:$subject' : id;
+    final changed = workId != id || key != _boundKey;
+    if (changed) supplement = null;
+    workId = id;
+    final session = player.offlineSession;
+    if (session != null && session != projection) {
+      if (offline && session.phase == ConnectionPhase.online) {
+        session.lostNetwork();
+      }
+      return;
+    }
+    if (session != null && !changed && !force) return;
+    if (player.mediaVisible || player.busy) return;
+    _boundKey = key;
+    final client = player.streamPlaybackSession.streamSubjectClient;
+    final chain =
+        RegExp(r'^bangumi:[1-9]\d*$').hasMatch(key) && !network.loading
+        ? client?.metadataChain()
+        : null;
+    final chapters = player.streamPlaybackSession.sourceChapters;
+    chapters.bind(
+      key: key,
+      directory: () => player.queueListenable.value,
+      workspaceOnly: true,
+      snapshot: (_) => _snapshot(key),
+      commit: (patch) => supplement = patch,
+      metadataChain: chain,
+      searchIndex: _search,
+      calendar: () => calendar,
+    );
+    projection = player.offlineSession!;
+    if (offline) projection!.lostNetwork();
+    if (chain != null && projection!.missingMetadata) {
+      unawaited(_lookup(projection!));
+    }
+  }
+
+  // Cold lookup includes local caches and bangumi-data. Only a subsequent
+  // successful feed request starts a remote-only recovery.
+  Future<void> _lookup(OfflineSession session) async {
+    final phase = session.phase;
+    final result = await player.streamPlaybackSession.sourceChapters.lookup();
+    if (!mounted ||
+        result == null ||
+        player.offlineSession != session ||
+        phase != session.phase ||
+        supplement != null) {
+      return;
+    }
+    if (result.patch != null) supplement = result.patch;
+    if (result.attempts.any(
+          (a) =>
+              (a.tier == MetadataSourceTier.bangumiPrimary ||
+                  a.tier == MetadataSourceTier.bangumiNext) &&
+              a.failure != null &&
+              a.failure != MetadataFailure.cancelled,
+        ) &&
+        result.source != MetadataSourceTier.bangumiNext) {
+      _connection(false);
+    } else if (result.patch != null) {
+      setState(() {});
+    }
+  }
+
+  WatchSnapshot _snapshot(String key) {
+    final entry = detail == null ? recent : null;
+    final title = detail?.title ?? entry?.bangumiChineseTitle;
+    final cover =
+        detail?.subjectDetail?.coverUrl ??
+        detail?.posterUrl ??
+        entry?.bangumiCoverUrl;
+    final patch = supplement?.key == key ? supplement : null;
+    final cached = title == null && cover == null
+        ? patch
+        : MetadataPatch(
+            key,
+            title?.trim().isNotEmpty == true ? title! : patch?.title ?? '',
+            cover: cover?.trim().isNotEmpty == true ? cover : patch?.cover,
+            synopsis: detail?.subjectDetail?.summary.trim().isNotEmpty == true
+                ? detail!.subjectDetail!.summary
+                : patch?.synopsis,
+          );
+    return (
+      progress:
+          entry?.lastPosition ??
+          Duration(milliseconds: detail?.resume.positionMs ?? 0),
+      manualTitle: entry == null
+          ? null
+          : player.historyStore.getManualTitle(entry.episodeKey),
+      cached: cached,
+    );
+  }
+
+  Iterable<MediaItem> _search(String text) sync* {
+    final cards = workspace?.libraryItems;
+    if (cards != null) {
+      for (final card in cards) {
+        if (card.matchesQuery(text)) {
+          yield MediaItem(
+            id: card.canonicalId,
+            providerId: 'library',
+            kind: MediaSourceKind.privateCloud,
+            displayTitle: card.title,
+            locator: '',
+          );
+        }
+      }
+    }
+    for (final match in index?.lookup(text) ?? const <OfflineSubject>[]) {
+      final candidate = subjects[match.id];
+      if (candidate != null) {
+        yield MediaItem(
+          id: match.id.toString(),
+          providerId: 'bangumi-data',
+          kind: MediaSourceKind.communityExtension,
+          displayTitle: match.title,
+          locator: '',
+        );
+      }
+    }
+  }
+
+  String? _query;
+  void _searchSources(String query) {
+    final ws = workspace;
+    if (ws == null || ws.controller != player || player.mediaVisible) return;
+    setState(() => _query = query);
+    ws.selectTab(WorkspaceTab.discovery);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _query = null;
+    });
+  }
+
+  void _open(MediaItem item) {
+    final rows = player.queueListenable.value.entries;
+    final selected = rows.indexWhere((row) => identical(row.item, item));
+    if (selected >= 0) {
+      unawaited(player.playbackQueueCoordinator.playLocalQueueIndex(selected));
+      return;
+    }
+    final ws = workspace;
+    if (ws == null ||
+        ws.controller != player ||
+        player.offlineSession != projection) {
+      return;
+    }
+    if (item.providerId == 'library' &&
+        ws.libraryItems.any((card) => card.canonicalId == item.id)) {
+      unawaited(ws.openSeriesDrawer(item.id));
+    } else if (item.providerId == 'bangumi-data') {
+      final subject = subjects[int.tryParse(item.id)];
+      if (subject != null) ws.onOpenDiscoverySubject?.call(subject);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = player.offlineSession ?? projection;
+    if (session == null) return widget.child;
+    return OfflineMetadataScope(
+      workId: player.offlineSession == null ? '' : workId,
+      session: session,
+      onOpenItem: _open,
+      onDetail: _detail,
+      onSearchSources: _searchSources,
+      takeQuery: () {
+        final query = _query;
+        _query = null;
+        return query;
+      },
+      onSearchStart: (context) {
+        workspace = context
+            .findAncestorWidgetOfExactType<HomeLandingSlot>()
+            ?.workspaceCoordinator;
+      },
+      child: widget.child,
+    );
+  }
 }
 
 /// Shared dark theme for the desktop shell and the boot gate screens.

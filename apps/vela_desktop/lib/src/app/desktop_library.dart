@@ -35,6 +35,7 @@ final class DesktopLibrary {
       _closing == null ? _repository : null;
   VelaProfileBackupService? _backup;
   VelaProfileBackupService? get backup => _closing == null ? _backup : null;
+  Future<void> Function()? onSettingsRecovery;
   Future<void>? _loading;
   Future<void>? _closing;
   bool _storageWarningPending = false;
@@ -162,6 +163,7 @@ final class DesktopLibrary {
       );
       final recovery = await service.recoverPendingImport();
       if (!recovery.success) throw StateError('Pending import failed');
+      if (recovery.needsReload) await onSettingsRecovery?.call();
       phase = 'upgradeSchema';
       await repo.ensureCurrentSchema();
       phase = 'stores';

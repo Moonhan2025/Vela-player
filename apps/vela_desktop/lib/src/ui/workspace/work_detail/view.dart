@@ -101,6 +101,22 @@ class WorkDetailViewState extends WorkChaptersState {
     super.initState();
     _network.listenable.addListener(_stopWarm);
   }
+  void Function(WorkDetailViewModel, bool)? _publishDetail;
+  WorkDetailViewModel? _published;
+
+  void _syncDetail(bool visible) {
+    _publishDetail = OfflineMetadataScope.of(context)?.onDetail;
+    final previous = _published;
+    final next = visible ? widget.model : null;
+    if (previous == next || _publishDetail == null) return;
+    _published = next;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _published == next) {
+        _publishDetail?.call(next ?? previous!, visible);
+      }
+    });
+  }
+
   Object? _scheduledWork;
   Object? _target;
   int _revision = 0;
@@ -346,6 +362,10 @@ class WorkDetailViewState extends WorkChaptersState {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    if (_published case final previous?) {
+      final publish = _publishDetail;
+      scheduleMicrotask(() => publish?.call(previous, false));
+    }
     _network.listenable.removeListener(_stopWarm);
     _stopWarm();
     _preheat.cancel();
@@ -358,6 +378,7 @@ class WorkDetailViewState extends WorkChaptersState {
     final model = widget.model;
     final visible = TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
+    _syncDetail(visible);
     syncFrameViewport(visible);
     _syncCatalog(visible);
     final selectedSeason = this.selectedSeason;

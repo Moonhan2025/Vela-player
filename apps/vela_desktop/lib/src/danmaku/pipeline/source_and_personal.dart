@@ -287,12 +287,17 @@ extension PersonalAccess on SourceAndPersonal {
     );
   }
 
+  // A type lookup alone can report notFound on access errors. Require both
+  // probes to agree before treating a path as safe to create.
   Future<String?> _readIfPresent(File file) async {
+    // Start both operations together to keep a cold miss to one I/O round.
+    final missing = FileSystemEntity.type(file.path, followLinks: false)
+        .then((type) => type == FileSystemEntityType.notFound)
+        .onError<FileSystemException>((_, _) => false);
     try {
       return await file.readAsString();
     } on PathNotFoundException {
-      final type = await FileSystemEntity.type(file.path, followLinks: false);
-      if (type != FileSystemEntityType.notFound) rethrow;
+      if (!await missing) rethrow;
       return null;
     }
   }

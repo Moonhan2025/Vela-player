@@ -38,12 +38,20 @@ class OfflineMetadataScope extends InheritedWidget {
     required this.workId,
     required this.session,
     required this.onOpenItem,
+    this.onSearchStart,
+    this.onSearchSources,
+    this.takeQuery,
+    this.onDetail,
     required super.child,
   });
 
   final String workId;
   final OfflineSession session;
   final ValueChanged<MediaItem> onOpenItem;
+  final ValueChanged<BuildContext>? onSearchStart;
+  final ValueChanged<String>? onSearchSources;
+  final String? Function()? takeQuery;
+  final void Function(WorkDetailViewModel, bool)? onDetail;
 
   static OfflineMetadataScope? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<OfflineMetadataScope>();
@@ -174,17 +182,29 @@ class OfflineMetadataNotice extends StatelessWidget {
           SearchAnchor(
             viewHintText: '搜索已装片源',
             builder: (_, controller) => TextButton(
-              onPressed: controller.openView,
+              onPressed: () {
+                scope.onSearchStart?.call(context);
+                controller.openView();
+              },
               child: const Text('搜索片源'),
             ),
             suggestionsBuilder: (_, controller) {
               final query = controller.text.trim();
               if (query.isEmpty) return const <Widget>[];
               final items = scope.session.search(query);
-              if (items.isEmpty) {
+              if (items.isEmpty && scope.onSearchSources == null) {
                 return const [ListTile(title: Text('没有匹配的片源'))];
               }
               return [
+                if (scope.onSearchSources case final search?)
+                  ListTile(
+                    title: const Text('在已装片源中搜索'),
+                    onTap: () {
+                      if (!context.mounted) return;
+                      controller.closeView(null);
+                      search(query);
+                    },
+                  ),
                 for (final item in items)
                   ListTile(
                     title: Text(item.displayTitle),

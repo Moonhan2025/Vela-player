@@ -6,6 +6,8 @@ import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
 
 import '../../control_center/network_settings_pane.dart';
+import '../offline_metadata_notice.dart';
+import '../stream_workspace/navigation.dart';
 import 'cards.dart';
 import 'models.dart';
 import 'requests.dart';
@@ -56,6 +58,19 @@ class StreamDiscoveryView extends StatefulWidget {
 class _StreamDiscoveryViewState extends DiscoveryResultsState {
   @override
   Widget build(BuildContext context) {
+    final scope = OfflineMetadataScope.of(context);
+    if (TickerMode.valuesOf(context).enabled) {
+      final query = scope?.takeQuery?.call();
+      if (query != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !TickerMode.valuesOf(context).enabled) return;
+          selectSection(StreamDiscoverySection.search);
+          searchController.text = query;
+          final workspace = context.findAncestorStateOfType<StreamNavigationState>();
+          (widget.onFallbackSearch ?? workspace?.searchSources)?.call(query);
+        });
+      }
+    }
     final tokens = VelaAppearanceScope.of(context);
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 600;

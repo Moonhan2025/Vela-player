@@ -49,6 +49,7 @@ typedef BangumiDiscoveryScope = (int, int, String, int, int);
 /// expired snapshots stay readable, and partial/failed refreshes never
 /// overwrite a previously stored complete value.
 class BangumiDiscoveryStore {
+  static void Function(BangumiFetchStatus, BangumiFetchIssue?, BangumiCalendarResult?)? onFeed;
   BangumiDiscoveryStore({
     required this.client,
     DateTime Function()? clock,
@@ -443,9 +444,7 @@ class BangumiDiscoveryStore {
         );
       }
       final diskEntry = await readDisk();
-      if (initial != scope) {
-        return cancelled();
-      }
+      if (initial != scope) return cancelled();
       if (diskEntry != null) {
         final diskSnapshot = BangumiDiscoverySnapshot<T>(
           value: diskEntry.value,
@@ -467,11 +466,12 @@ class BangumiDiscoveryStore {
         }
       }
     }
+    final report = onFeed;
     final attempt = await fetch();
     final now = _clock();
-    if (initial != scope) {
-      return cancelled();
-    }
+    if (initial != scope) return cancelled();
+    final feed = attempt.attemptedValue;
+    report?.call(attempt.status, attempt.issue, feed is BangumiCalendarResult ? feed : null);
     if (attempt.status == BangumiFetchStatus.complete && attempt.attemptedValue != null) {
       final value = attempt.attemptedValue as T;
       final effectiveTtl = writeDisk != null ? (diskCache?.ttl ?? ttl) : ttl;
