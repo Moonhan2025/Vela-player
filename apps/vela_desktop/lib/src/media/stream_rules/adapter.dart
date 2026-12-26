@@ -4,6 +4,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:xml/xml.dart';
 
 import 'challenge_classifier.dart';
+import 'delimited_chapters.dart';
 import 'diagnostics.dart';
 import 'direct_extract.dart';
 import 'dom.dart';
@@ -544,90 +545,37 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     StreamRuleChapterConfig config,
     Uri? baseUri,
   ) {
-    final roadNamesPlan = config.roadNamesPlan;
-    final roadEpisodesPlan = config.roadEpisodesPlan;
-    final roadSeparator = config.roadSeparator;
-    final episodeSeparator = config.episodeSeparator;
-    final fieldSeparator = config.fieldSeparator;
-    if (roadNamesPlan == null ||
-        roadEpisodesPlan == null ||
-        roadSeparator == null ||
-        episodeSeparator == null ||
-        fieldSeparator == null) {
-      throw const StreamRuleFormatException('stage_not_compiled');
-    }
-    final namesValue = document.selectRootValue(roadNamesPlan);
-    final episodesValue = document.selectRootValue(roadEpisodesPlan);
-    if (episodesValue == null) {
-      throw const StreamRuleFormatException('missing_field');
-    }
-    List<String> splitSegments(Object? value) {
-      if (value == null) return const <String>[];
-      if (value is String) return value.split(roadSeparator);
-      if (value is List) {
-        return <String>[
-          for (final item in value)
-            if (item == null) '' else item.toString(),
-        ];
-      }
-      return <String>[value.toString()];
-    }
-
-    final roadNames = splitSegments(namesValue);
-    final roadEpisodes = splitSegments(episodesValue);
-    if (roadEpisodes.length == 1 &&
-        roadEpisodes.first.isEmpty &&
-        roadNames.every((name) => name.isEmpty)) {
-      return const <StreamRuleChapterRoad>[];
-    }
-    final roadCount = roadNames.length > roadEpisodes.length
-        ? roadNames.length
-        : roadEpisodes.length;
-    if (roadCount > maxChapters) {
-      throw const StreamRuleFormatException('too_many_chapters');
-    }
-    var totalEpisodes = 0;
     final roads = <StreamRuleChapterRoad>[];
-    for (var roadIndex = 0; roadIndex < roadCount; roadIndex++) {
-      final roadName = roadIndex < roadNames.length
-          ? (_cleanText(roadNames[roadIndex]) ?? '')
-          : '';
-      final rawRoad = roadIndex < roadEpisodes.length
-          ? roadEpisodes[roadIndex]
-          : '';
+    for (final row in delimitedRoads(document, config, maxChapters)) {
+      final index = roads.length;
+      final name = _cleanText(row.name) ?? '';
       final episodes = <StreamRuleChapter>[];
-      if (rawRoad.isNotEmpty) {
-        for (final segment in rawRoad.split(episodeSeparator)) {
-          if (segment.isEmpty) continue;
-          totalEpisodes += 1;
-          if (totalEpisodes > maxChapters) {
-            throw const StreamRuleFormatException('too_many_chapters');
-          }
-          final split = segment.indexOf(fieldSeparator);
-          final rawName = split < 0 ? segment : segment.substring(0, split);
-          final rawUrl = split < 0 ? segment : segment.substring(split + fieldSeparator.length);
-          final name = _requireText(_cleanText(rawName));
-          episodes.add(
-            _makeChapter(
-              episodeIndex: episodes.length,
-              name: name,
-              rawUrl: _requireRaw(rawUrl),
-              baseUri: baseUri,
-              roadIndex: roadIndex,
-              roadNumber: roadIndex + 1,
-              roadName: roadName.isEmpty ? null : roadName,
-            ),
-          );
+      for (final entry in row.episodes) {
+        final episode = _makeChapter(
+          episodeIndex: episodes.length,
+          name: _requireText(_cleanText(entry.name)),
+          rawUrl: entry.url,
+          baseUri: baseUri,
+          roadIndex: index,
+          roadNumber: index + 1,
+          roadName: name.isEmpty ? null : name,
+        );
+        final raw = episode.rawUrl!;
+        final uri = episode.url!;
+        if (uri.hasFragment || StreamRuleSafety.hasCredentials(uri) ||
+            StreamRuleChapterConfig.hasUnsafeEscape(raw) || raw.startsWith('//') ||
+            !raw.toLowerCase().startsWith('https://') &&
+                (Uri.parse(raw).hasScheme || uri.origin != baseUri?.origin)) {
+          throw const StreamRuleFormatException('unsafe_url');
         }
+        episodes.add(episode);
       }
-      roads.add(
-        StreamRuleChapterRoad(
-          index: roadIndex,
-          number: roadIndex + 1,
-          name: roadName,
-          episodes: List.unmodifiable(episodes),
-        ),
-      );
+      roads.add(StreamRuleChapterRoad(
+        index: index,
+        number: index + 1,
+        name: name,
+        episodes: List.unmodifiable(episodes),
+      ));
     }
     return List.unmodifiable(roads);
   }

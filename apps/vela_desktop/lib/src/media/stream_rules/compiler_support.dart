@@ -1,11 +1,18 @@
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
+
 import 'diagnostics.dart';
 import 'models.dart';
 import 'safety.dart';
 import 'selectors.dart';
 import 'templates.dart';
 import 'xpath_parser.dart';
+
+const playSelectorKeys = [
+  'urlPath', 'playUrlPath', 'mediaUrlPath', 'videoUrlPath',
+  'jsonPath', 'resultPath', 'path',
+];
 
 abstract class RuleCompilation {
   RuleCompilation(this.document);
@@ -15,33 +22,195 @@ abstract class RuleCompilation {
 
   Map<String, Object?> get payload => document.payload;
 
-  // Some exports split a single API request between the episode URL and
-  // the response selector. Never choose between two competing endpoints.
+  static const _episodeFields = {
+    'url', 'method', 'headers', 'query', 'body', 'data',
+    'bodyType', 'contentType', 'charset', 'requestCharset',
+  };
+
+  // Normalize every declaration before handing the single request back to
+  // the regular stage compiler. No field gets precedence by map order.
   Map<String, Object?>? combineEpisodeRequest(Object? page, Object? play) {
-    if (page is! Map || play is! Map || play.containsKey('steps') ||
-        play.containsKey('requests') || play.containsKey('url') ||
-        page.keys.any((k) => k != 'url' && k != 'query')) return null;
-    final request = play['request'];
-    if (request is! Map || (request['url'] ?? '') != '') return null;
-    final query = page['query'] ?? const {};
-    final params = request['query'] ?? const {};
-    if (query is! Map || params is! Map ||
-        query.keys.any((k) => params.containsKey(k) && params[k] != query[k])) {
+    if (page is! Map || play is! Map) return null;
+    const empty = <String, Object?>{};
+    final request = play.containsKey('request') ? play['request'] : empty;
+    final response = play.containsKey('response') ? play['response'] : empty;
+    const apiFields = {..._episodeFields, ...playSelectorKeys};
+    const stepFields = {...apiFields, 'request', 'response'};
+    if (request is! Map || response is! Map ||
+        !page.keys.every(_episodeFields.contains) ||
+        !play.keys.every(stepFields.contains) ||
+        !request.keys.every(apiFields.contains) ||
+        !response.keys.every(playSelectorKeys.contains)) {
       return null;
     }
+    const equal = DeepCollectionEquality();
+    final query = <String, Object?>{};
+    final headers = <String, String>{};
+    final urls = <String>{};
+    final methods = <String>{};
+    final types = <StreamRuleBodyType>{};
+    String? typeName;
+    Object? selector;
+    Object? body;
+    for (final source in [page, play, request, response]) {
+      final fields = castMap(source);
+      for (final key in playSelectorKeys.where(fields.containsKey)) {
+        final path = fields[key];
+        if (path == null || selector != null && !equal.equals(selector, path)) {
+          return null;
+        }
+        selector = path;
+      }
+      final url = fields['url'];
+      if (url != null && url != '') {
+        if (url is! String || url.trim() != url) return null;
+        urls.add(url);
+      }
+      if (fields.containsKey('method')) {
+        final method = fields['method'];
+        if (method is! String || method.trim().isEmpty) return null;
+        methods.add(method.trim().toUpperCase());
+      }
+      if (fields.containsKey('query')) {
+        final params = fields['query'];
+        if (params is! Map) return null;
+        for (final entry in params.entries) {
+          final key = entry.key;
+          if (key is! String || query.containsKey(key) && query[key] != entry.value) {
+            return null;
+          }
+          query[key] = entry.value;
+        }
+      }
+      if (fields.containsKey('headers') &&
+          (fields['headers'] is! Map ||
+              !mergeHeaders(headers, fields['headers'], rejectConflicts: true))) {
+        return null;
+      }
+      if (!validateCharset(fields)) return null;
+      for (final key in const ['bodyType', 'contentType']) {
+        if (!fields.containsKey(key)) continue;
+        final raw = fields[key];
+        if (raw is! String || raw.trim().isEmpty) return null;
+        final type = parseFormBodyType(raw);
+        if (type == null) return null;
+        types.add(type);
+        typeName = raw;
+      }
+      for (final key in const ['body', 'data']) {
+        final value = fields[key];
+        if (_emptyBody(value)) {
+          body ??= value;
+        } else {
+          if (!_emptyBody(body) && !equal.equals(body, value)) return null;
+          body = value;
+        }
+      }
+    }
+    if (urls.length > 1 || methods.length > 1 || types.length > 1) return null;
+    if (urls.isEmpty) {
+      reportError('missing_request_url', '播放接口地址缺失');
+      return null;
+    }
+    // buildStageRequest overlays the query map onto the URL. Only allow
+    // that replacement if it preserves an identical, single value.
+    if (query.isNotEmpty && urls.single.contains('?')) {
+      try {
+        final inline = Uri.parse(urls.single).queryParametersAll;
+        for (final entry in query.entries) {
+          final values = inline[entry.key];
+          if (values != null &&
+              (values.length != 1 || values.single != entry.value.toString())) {
+            return null;
+          }
+        }
+      } on FormatException {
+        return null;
+      }
+    }
     return {
-      ...castMap(play),
       'request': {
-        ...castMap(request),
-        'url': page['url'],
-        'query': {...query, ...params},
+        'url': urls.single,
+        if (methods.isNotEmpty) 'method': methods.single,
+        'query': query,
+        'headers': headers,
+        'body': ?body,
+        'bodyType': ?typeName,
       },
+      'urlPath': selector,
     };
   }
 
-  bool mergeHeaders(Map<String, String> headers, Object? rawHeaders) {
+  bool _emptyBody(Object? value) =>
+      value == null || value == '' ||
+      value is Map && value.isEmpty || value is List && value.isEmpty;
+
+  bool validateChapterLayout(Map<String, Object?> config, String format) {
+    const nested = {
+      'roadsPath', 'roadNamePath', 'episodesPath', 'episodeNamePath',
+      'episodeUrlPath', 'episodeIdPath', 'episodeUrlTemplate',
+    };
+    const delimited = {
+      'roadNamesPath', 'roadEpisodesPath', 'roadSeparator',
+      'episodeSeparator', 'fieldSeparator',
+    };
+    if (format == 'nested' && config.keys.any(delimited.contains) ||
+        format == 'delimited' && config.keys.any(nested.contains)) {
+      reportError('invalid_field', '章节响应不能同时声明两种结构');
+      return false;
+    }
+    return true;
+  }
+
+  bool validateChapterEndpoint(String url, Uri? baseUri) {
+    final probe = url.replaceAll(templatePattern, 'value');
+    final parsed = Uri.tryParse(probe);
+    if (parsed == null || parsed.hasFragment || url.startsWith('//') ||
+        probe.contains('{') || probe.contains('}') ||
+        templatePattern.firstMatch(url)?.group(0) == url ||
+        StreamRuleChapterConfig.hasUnsafeEscape(url) ||
+        parsed.hasScheme && !url.toLowerCase().startsWith('https://') ||
+        !parsed.hasScheme && (baseUri == null || parsed.hasAuthority)) {
+      reportError('unsafe_url', '章节请求需要固定公开主机或同源相对路径');
+      return false;
+    }
+    if (!validateUrlTemplate(url, baseUri) ||
+        probe != url && !validateUrlTemplate(probe, baseUri)) {
+      return false;
+    }
+    if (StreamRuleSafety.hasCredentials(baseUri?.resolveUri(parsed) ?? parsed)) {
+      reportError('unsafe_url', '章节请求不能包含凭据');
+      return false;
+    }
+    return true;
+  }
+
+  // Scan execution declarations, not arbitrary text such as a rule title.
+  bool hasProtobufConfig(Object? value) {
+    if (value is List) return value.any(hasProtobufConfig);
+    if (value is! Map) return false;
+    const protocols = {'protobuf', 'protobufhttp'};
+    for (final entry in value.entries) {
+      final key = entry.key.toString().toLowerCase();
+      final field = entry.value;
+      if (protocols.contains(key) || key == 'protobufconfig' ||
+          key == 'protobufhttpconfig' ||
+          field is String &&
+              (key.endsWith('mode') || key.endsWith('format') ||
+               key.endsWith('type') || key == 'protocol' || key == 'encoding') &&
+              protocols.contains(field.trim().toLowerCase()) ||
+          hasProtobufConfig(field)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool mergeHeaders(Map<String, String> headers, Object? rawHeaders, {
+    bool rejectConflicts = false,
+  }) {
     if (rawHeaders != null) {
-      if (rawHeaders is! Map) {
+      if (rawHeaders is! Map || rawHeaders.keys.any((key) => key is! String)) {
         reportError('invalid_field', '请求头必须为对象');
         return false;
       }
@@ -74,6 +243,11 @@ abstract class RuleCompilation {
           return false;
         }
         final lower = name.toLowerCase();
+        if (rejectConflicts && headers.entries.any(
+          (entry) => entry.key.toLowerCase() == lower && entry.value != value,
+        )) {
+          return false;
+        }
         headers.removeWhere((key, _) => key.toLowerCase() == lower);
         headers[name] = value;
       }
@@ -219,8 +393,7 @@ abstract class RuleCompilation {
     Object? body,
     Map<String, String> headers,
   ) {
-    final empty = body == null || body == '' ||
-        body is Map && body.isEmpty || body is List && body.isEmpty;
+    final empty = _emptyBody(body);
     if (method == 'GET' && !empty) {
       reportError('body_requires_post', '请求体仅支持 POST');
       return null;

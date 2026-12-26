@@ -214,6 +214,10 @@ mixin K1Compilation on RuleCompilation {
     Map<String, String> headers,
   ) {
     final before = diagnostics.length;
+    if (hasProtobufConfig(document.payload)) {
+      reportError('unsupported_protocol', '不支持二进制协议配置');
+      return null;
+    }
     final mode =
         (firstString(
                   <Map<String, Object?>?>[payload],
@@ -307,15 +311,16 @@ mixin K1Compilation on RuleCompilation {
       reportError('missing_request_url', '章节 API 地址缺失');
       return null;
     }
-    if (!validateUrlTemplate(url, baseUri)) return null;
-    final method =
-        (firstString(
-                  <Map<String, Object?>?>[request],
-                  const <String>['method'],
-                ) ??
-                'GET')
-            .toUpperCase();
-    if (method != 'GET' && method != 'POST') {
+    final format = (firstString([config], const ['format']) ?? 'nested').toLowerCase();
+    if (!validateChapterLayout(config, format)) return null;
+    final validUrl = format == 'delimited'
+        ? validateChapterEndpoint(url, baseUri)
+        : validateUrlTemplate(url, baseUri);
+    if (!validUrl) return null;
+    final method = request.containsKey('method')
+        ? firstString([request], const ['method'])?.toUpperCase()
+        : 'GET';
+    if (method == null || method != 'GET' && method != 'POST') {
       reportError('unsupported_request_method', '仅支持 GET 与 POST 请求');
       return null;
     }
@@ -342,13 +347,6 @@ mixin K1Compilation on RuleCompilation {
         bodyTypeRaw, body, headers);
     if (bodyType == null) return null;
 
-    final format =
-        (firstString(
-                  <Map<String, Object?>?>[config],
-                  const <String>['format'],
-                ) ??
-                'nested')
-            .toLowerCase();
     if (format == 'nested') {
       final roadsRaw = firstSelector(
         <Map<String, Object?>?>[config],
@@ -456,38 +454,21 @@ mixin K1Compilation on RuleCompilation {
       );
     }
     if (format == 'delimited') {
-      final roadNamesRaw = firstSelector(
-        <Map<String, Object?>?>[config],
-        const <String>['roadNamesPath'],
-      );
-      final roadEpisodesRaw = firstSelector(
-        <Map<String, Object?>?>[config],
-        const <String>['roadEpisodesPath'],
-      );
-      final roadSeparator = firstString(
-        <Map<String, Object?>?>[config],
-        const <String>['roadSeparator'],
-      );
-      final episodeSeparator = firstString(
-        <Map<String, Object?>?>[config],
-        const <String>['episodeSeparator'],
-      );
-      final fieldSeparator = firstString(
-        <Map<String, Object?>?>[config],
-        const <String>['fieldSeparator'],
-      );
-      if (roadNamesRaw == null ||
-          roadEpisodesRaw == null ||
-          roadSeparator == null ||
-          episodeSeparator == null ||
-          fieldSeparator == null) {
+      final roadNamesRaw = firstSelector([config], const ['roadNamesPath']);
+      final roadEpisodesRaw = firstSelector([config], const ['roadEpisodesPath']);
+      final roadSeparator = config['roadSeparator'];
+      final episodeSeparator = config['episodeSeparator'];
+      final fieldSeparator = config['fieldSeparator'];
+      if (roadNamesRaw == null || roadEpisodesRaw == null ||
+          roadSeparator is! String || episodeSeparator is! String ||
+          fieldSeparator is! String) {
         reportError('missing_selector', '章节分隔配置缺失');
         return null;
       }
-      if (roadSeparator.length > 16 ||
-          episodeSeparator.length > 16 ||
-          fieldSeparator.length > 16) {
-        reportError('invalid_field', '章节分隔符过长');
+      final separators = {roadSeparator, episodeSeparator, fieldSeparator};
+      if (separators.length != 3 ||
+          separators.any((s) => s.isEmpty || s.length > 16)) {
+        reportError('invalid_field', '章节分隔符须互异且长度为 1 到 16');
         return null;
       }
       final roadNamesPlan = compileSelector(roadNamesRaw, StreamRuleResponseFormat.api,
@@ -582,15 +563,7 @@ mixin K1Compilation on RuleCompilation {
         final response = castMap(step['response']);
         final path = firstSelector(
           [step, response, castMap(request), if (next == null) config],
-          const [
-            'urlPath',
-            'playUrlPath',
-            'mediaUrlPath',
-            'videoUrlPath',
-            'jsonPath',
-            'resultPath',
-            'path',
-          ],
+          playSelectorKeys,
         );
         final selectors = <String, Object>{};
         if (next == null) {
@@ -646,7 +619,7 @@ mixin K1Compilation on RuleCompilation {
     }
     final episodePageRaw = chapter['episodePage'];
     if (episodePageRaw == null) {
-      if (payload['chapterMode']?.toString().toLowerCase() != 'api' ||
+      if (payload['chapterMode']?.toString().trim().toLowerCase() != 'api' ||
           chapter['format']?.toString().trim().toLowerCase() != 'delimited' &&
           chapter['episodeUrlTemplate'] == null && chapter['episodeUrlPath'] == null) {
         return null;
@@ -689,17 +662,15 @@ mixin K1Compilation on RuleCompilation {
       reportError('missing_request_url', '播放页地址缺失');
       return null;
     }
-    if (!validateUrlTemplate(url, baseUri)) return null;
-    if (isPlayApi) {
+    final chapter = castMap(payload['chapterApiConfig']);
+    if (chapter.containsKey('play') || chapter.containsKey('episodePage')) {
+      if (!validateChapterEndpoint(url, baseUri)) return null;
+    } else if (!validateUrlTemplate(url, baseUri)) {
+      return null;
+    } else if (isPlayApi) {
       final probe = url.replaceAll(templatePattern, 'value');
       final placeholder = templatePattern.firstMatch(url);
       final dynamicUrl = placeholder != null && placeholder.group(0) == url;
-      if (castMap(payload['chapterApiConfig']).containsKey('play') &&
-          (dynamicUrl || url.startsWith('//') ||
-              Uri.tryParse(probe)?.hasScheme == true && !url.toLowerCase().startsWith('https://'))) {
-        reportError('unsafe_url', '章节播放接口需要固定公开主机或同源相对路径');
-        return null;
-      }
       if (!dynamicUrl && !validateUrlTemplate(probe, baseUri)) return null;
       if (probe.contains('#') ||
           probe.contains('{') ||
