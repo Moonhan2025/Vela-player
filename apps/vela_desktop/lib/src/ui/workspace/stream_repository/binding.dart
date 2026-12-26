@@ -4,7 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../app/stream_play/management_index.dart';
-import '../../../app/playback_orchestrator/index.dart' show WorkspaceRepositoryResolver;
+import '../../../app/playback_orchestrator/index.dart'
+    show WorkspaceRepositoryResolver, StreamRuleSnapshotSaveOutcome, StreamRuleSnapshotSaveResult;
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_share_binding.dart';
@@ -91,6 +92,39 @@ final class _RepositoryShareClipboard implements StreamShareClipboardAdapter {
     final selected = delegate ?? const SystemStreamShareClipboardAdapter();
     return selected.readText();
   }
+}
+
+// Once dispatched, never retry CAS. A failed acknowledgement may hide a
+// committed write. Only retry the read, and verify the exact saved revision.
+Future<({StreamSourceSnapshotDocument? document, String? error})>
+    saveRepositoryPreview(
+  StreamSourceSnapshotBinding binding,
+  StreamSourceSnapshotPreview preview,
+  bool Function() disposed,
+) async {
+  StreamRuleSnapshotSaveResult? result;
+  try {
+    result = await binding.confirm(preview);
+  } catch (_) {
+    // Reconcile below. Without an acknowledgement ownership is unknown.
+  }
+  if (disposed()) return (document: null, error: null);
+  var latest = await binding.read();
+  if (latest == null && !disposed()) latest = await binding.read();
+  final String? error;
+  if (latest == null) {
+    error = result?.outcome == StreamRuleSnapshotSaveOutcome.added
+        ? '已保存，但无法重读来源配置，请重新打开来源页核实。'
+        : '无法核实保存结果，请重新打开来源页检查配置。';
+  } else if (result == null) {
+    error = '无法确认本次保存结果，已重新读取来源配置，请核实。';
+  } else if (result.outcome != StreamRuleSnapshotSaveOutcome.added ||
+      latest.snapshotId != result.snapshot?.snapshotId) {
+    error = '保存来源配置冲突，已重新读取最新配置，请重新预览。';
+  } else {
+    error = null;
+  }
+  return (document: latest, error: error);
 }
 
 class _StreamRepositoryBindingViewState extends RepositoryBindingState
@@ -444,6 +478,11 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
     if (!repoActive && _lastView != null) return _lastView!;
     final topSnapshot = repoDocument?.top ?? StreamRuleBindingSnapshot.empty();
     final viewModel = _buildViewModel(topSnapshot);
+    final cancellation = repoCancellation;
+    final generation = repoGeneration;
+    final pending = repoPendingInstall;
+    bool currentPreview() => !repoDisposed && !repoBusy &&
+        generation == repoGeneration && pending == repoPendingInstall;
     return _lastView = StreamRepositoryView(
       key: ValueKey<String>('stream-repository-binding-view-$repoViewRevision'),
       model: viewModel,
@@ -473,8 +512,12 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       onRollbackRepository: (id) => unawaited(rollbackRepository(id)),
       onPreviewSelection: (request) => unawaited(runPreviewSelection(request)),
       onRetryInstallFailed: (entry) => unawaited(retryPreviewFailure(entry)),
-      onConfirmInstallPreview: () => unawaited(confirmInstallPreview()),
-      onCancelInstallPreview: () => unawaited(cancelInstallPreview()),
+      onConfirmInstallPreview: repoBusy ? null : () {
+        if (currentPreview()) unawaited(confirmInstallPreview());
+      },
+      onCancelInstallPreview: repoBusy ? null : () {
+        if (currentPreview()) unawaited(cancelInstallPreview());
+      },
       onPauseAllInstalled: () => unawaited(pauseAll(true)),
       onResumeAllInstalled: () => unawaited(pauseAll(false)),
       onUpdateAllInstalled: () => unawaited(updateAllInstalled()),
@@ -493,9 +536,9 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       onRetryNetwork: () => unawaited(retryNetwork()),
       onAddSourceAndContinue: _addSourceAndContinue,
       onCancelMissingSource: _cancelMissingSource,
-      onCancelLoading: repoCancellation == null
+      onCancelLoading: cancellation == null
           ? null
-          : () => unawaited(cancelLoading()),
+          : () => unawaited(cancelLoading(cancellation)),
       onContinueResult: () => unawaited(continueFromResult()),
       onDismissResult: () => unawaited(dismissResult()),
     );
