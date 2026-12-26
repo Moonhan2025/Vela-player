@@ -214,10 +214,6 @@ mixin K1Compilation on RuleCompilation {
     Map<String, String> headers,
   ) {
     final before = diagnostics.length;
-    if (hasProtobufConfig(document.payload)) {
-      reportError('unsupported_protocol', '不支持二进制协议配置');
-      return null;
-    }
     final mode =
         (firstString(
                   <Map<String, Object?>?>[payload],

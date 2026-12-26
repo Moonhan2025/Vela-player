@@ -25,7 +25,7 @@ Future<StreamRuleResolutionResult> resolveStreamSelection(
   bool detailProbe = false,
   Set<String> excluded = const {},
   StreamResolutionTrace? onPhase,
-  Set<Uri>? failedPages,
+  Set<String>? failedPages,
 }) {
   final request = probe.request;
   final StreamWebViewSniffer? browser = probe.sniffer;

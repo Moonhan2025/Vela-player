@@ -375,7 +375,7 @@ abstract final class StreamRuleSafety {
               if (code != null) record(code);
             }
           }
-          final headers = snapshot && DeclarativeHeaders.isHeaderMap(key);
+          final headers = snapshot && isDeclarativeHeaderMap(key);
           if (headers) {
             final code = declarativeHeaderRejectionCode(child, ruleBaseUri: base);
             if (code != null) record(code);
@@ -668,6 +668,8 @@ abstract final class StreamRuleSafety {
     required Uri? ruleBaseUri,
     bool expanded = false,
   }) => _headers.check(rawHeaders, ruleBaseUri, expanded: expanded);
+
+  static bool isDeclarativeHeaderMap(String key) => DeclarativeHeaders.isHeaderMap(key);
 
   static String? snapshotRejectionCode(Object? root) => rejectionCode(root, snapshot: true);
 

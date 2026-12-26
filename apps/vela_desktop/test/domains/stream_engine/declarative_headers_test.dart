@@ -1,11 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
+import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
+import 'package:vela_desktop/src/media/stream_rules/resolution/models.dart' show validateRuleOutbound;
 import 'package:vela_desktop/src/media/stream_rules/compiler_support.dart';
 import 'package:vela_desktop/src/storage/stream_repository/validation.dart';
 
-import '../../stream_k1_v112_test.dart' show imported, importer, rule, origin;
+import '../../stream_k1_v112_test.dart' show imported, importer, rule, origin, Sniffer;
+import '../../stream_play_request_test.dart' show FakeRuleHttpClient, fixtureOk;
 import 'delimited_chapters_test.dart' show chapterRule;
 
 final class _Compilation extends RuleCompilation {
@@ -13,6 +17,84 @@ final class _Compilation extends RuleCompilation {
 }
 
 void main() {
+  const multipart = {
+    'url': '/play',
+    'urlPath': 'data.url',
+    'method': 'POST',
+    'bodyType': 'multipart/form-data',
+    'body': {'k': 'abc'},
+  };
+  test('100 generated multipart posts reach HTTP exactly once even on TLS failure', () async {
+    final browser = Sniffer();
+    final boundaries = <String>{};
+    final results = <StreamRuleResolutionResult>[];
+    final http = FakeRuleHttpClient((_) => fixtureOk('{"data":{"url":"/ok.mp4"}}'));
+    for (var i = 0; i < 100; i++) {
+      final compiled = imported(rule(multipart)).compiled!;
+      final client = i == 99
+          ? FakeRuleHttpClient((_) => const StreamRuleHttpResult.failure(StreamFetchStatus.tlsError))
+          : http;
+      final before = client.requests.length;
+      final result = await StreamRuleResolver(
+        transport: client,
+        approvedHosts: const ['example.invalid'],
+        webViewSniffer: browser,
+      ).resolve(
+        rule: compiled,
+        keyword: 'fixture',
+        workMatchIndex: StreamRuleCallbackWorkMatchIndex((_) => 0),
+        chapterSelection: const StreamRuleChapterSelection(roadIndex: 0, episodeIndex: 0),
+        preloadedWorkItem: const StreamRuleSearchItem(name: 'fixture', source: 's'),
+        preloadedChapterRoads: [
+          StreamRuleChapterRoad(index: 0, number: 1, name: 'A', episodes: [
+            StreamRuleChapter(name: '01', url: Uri.parse('$origin/a'), rawUrl: '/a'),
+          ]),
+        ],
+      );
+      results.add(result);
+      final sent = client.requests.skip(before);
+      expect(sent.length, lessThanOrEqualTo(1));
+      for (final request in sent) {
+        expect(request.method, 'POST');
+        final type = request.headers['Content-Type']!;
+        final boundary = type.split('boundary=').last;
+        expect(type, 'multipart/form-data; boundary=$boundary');
+        expect(boundary, matches(RegExp(r'^[A-Za-z0-9_-]{32}$')));
+        expect(
+          request.bodyText,
+          '--$boundary\r\nContent-Disposition: form-data; name="k"\r\n\r\nabc\r\n--$boundary--\r\n',
+        );
+        boundaries.add(boundary);
+      }
+    }
+    expect(boundaries, hasLength(100), reason: results.first.fetchStatus.toString());
+    expect(results.take(99).every((e) => e.ok), isTrue);
+    expect(results.last.fetchStatus, StreamFetchStatus.tlsError);
+    expect(browser.captures, 0);
+    expect(browser.calls, isEmpty);
+  });
+  test('a declared or copied multipart header has no generated boundary privilege', () {
+    const boundary = 'aB2cD3eF4gH5iJ6kaB2cD3eF4gH5iJ6k';
+    const value = 'multipart/form-data; boundary=$boundary';
+    for (final name in ['Content-Type', 'X-Video']) {
+      for (final raw in [value, 'Bearer private']) {
+        final rejected = imported(rule({...multipart, 'headers': {name: raw}}));
+        expect(rejected.compiled, isNull);
+        expect(rejected.diagnostics.map((e) => e.code), contains('secret_field'));
+      }
+    }
+    final built = const StreamRuleAdapter().buildRequest(
+      imported(rule(multipart)).compiled!, StreamRuleStageKind.play, const {},
+    );
+    for (final copied in [true, false]) {
+      final request = StreamRuleTransportRequest(
+        stage: built.stage, format: built.format, method: built.method, uri: built.uri,
+        headers: copied ? {...built.headers, 'Content-Type': value} : built.headers,
+        body: copied ? '--$boundary\r\nContent-Disposition: form-data; name="k"\r\n\r\nabc\r\n--$boundary--\r\n' : 'tampered',
+      );
+      expect(validateRuleOutbound(request, {built.uri.host}, {}), StreamFetchStatus.blockedHeader);
+    }
+  });
   test('merge checks declarations and the effective set before transport', () {
     final document = imported(rule()).rule!;
     for (final (raw, code) in [

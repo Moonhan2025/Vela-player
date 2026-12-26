@@ -80,7 +80,7 @@ Map<String, Object?> _streamNormalizeJsonMap(
     if (code != null) throw StreamStorageRejected(code, '规则内容未通过安全检查');
   }
   var nodes = 0;
-  Object? clone(Object? value, int depth, {bool antiCrawlerConfig = false}) {
+  Object? clone(Object? value, int depth, {bool antiCrawlerConfig = false, bool headerMap = false}) {
     if (depth > 32) {
       throw const StreamStorageRejected('payload_too_deep', '存储内容嵌套过深');
     }
@@ -129,12 +129,14 @@ Map<String, Object?> _streamNormalizeJsonMap(
         _streamRejectUnsafeKey(
           key,
           template: template,
-          allowAntiCrawlerDeclarative: allowAntiCrawler,
+          // Snapshot validation already classified these HTTP names.
+          skipBusinessKeyCheck: allowAntiCrawler || headerMap,
         );
         result[key] = clone(
           entry.value,
           depth + 1,
           antiCrawlerConfig: key == 'antiCrawlerConfig' && (template || depth == 0),
+          headerMap: template && StreamRuleSafety.isDeclarativeHeaderMap(key),
         );
       }
       if (!template && StreamRuleSafety.isStructuredCookie(result)) {
@@ -266,7 +268,7 @@ const Set<String> _streamAntiCrawlerDeclarativeKeys = <String>{
 void _streamRejectUnsafeKey(
   String key, {
   required bool template,
-  bool allowAntiCrawlerDeclarative = false,
+  bool skipBusinessKeyCheck = false,
 }) {
   final tokens = _streamKeyTokens(key);
   final joined = tokens.join();
@@ -284,7 +286,7 @@ void _streamRejectUnsafeKey(
       template ? '规则包含敏感参数，已拒绝保存' : '存储内容包含敏感字段，已拒绝保存',
     );
   }
-  if (!allowAntiCrawlerDeclarative && _streamIsDangerousKey(tokens, joined)) {
+  if (!skipBusinessKeyCheck && _streamIsDangerousKey(tokens, joined)) {
     throw const StreamStorageRejected('dangerous_field', '存储内容包含危险字段，已拒绝保存');
   }
 }

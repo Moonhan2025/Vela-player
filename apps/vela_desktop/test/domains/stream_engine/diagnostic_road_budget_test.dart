@@ -7,6 +7,7 @@ import 'package:vela_desktop/src/ui/workspace/stream_rule_diagnostic.dart';
 
 import '../../stream_play_request_test.dart' hide main;
 import '../../stream_startup_speedup_s1_test.dart' show Sniffer;
+import 'delimited_chapters_test.dart' show delimited;
 
 class _RoadBrowser extends Sniffer {
   _RoadBrowser(this.scenario);
@@ -92,6 +93,48 @@ void main() {
     expect(result.opened, isFalse);
     expect(result.failureHint, contains('播放器嵌套页连接失败'));
   });
+  for (final header in ['Referer', 'User-Agent']) {
+    test('same URL with different $header can win after iframe failure', () async {
+      final web = _RoadBrowser('webview_iframe_failed');
+      final rule = fixtureCompile({
+        ...fixtureRulePayload(name: 'Roads', extra: {'useWebview': true}),
+        'chapterMode': 'api',
+        'chapterApiConfig': {
+          ...delimited,
+          'episodePage': {
+            'url': '/watch',
+            'headers': {
+              header: header == 'Referer' ? '{baseUrl}/line/@roadNumber' : 'agent/@roadNumber',
+            },
+          },
+        },
+      });
+      final client = FakeRuleHttpClient(
+        (r) => r.stage == StreamRuleStageKind.search
+            ? fixtureOk(fixtureSearchBody('Target Work 第二季', '/work'))
+            : fixtureOk('{"names":"first|second","episodes":"01:/a|01:/b"}'),
+      );
+      final result = await openStreamPlayRequest(
+        StreamPlayRequest(
+          lifecycle: StreamOpenLifecycle(),
+          rules: [rule],
+          work: fixtureWork(),
+          episode: fixtureEpisode,
+          httpClient: client,
+          webViewSniffer: web,
+          leaseFactory: FakeLeaseFactory().open,
+          open: (h) async {
+            await h.release();
+            return true;
+          },
+        ),
+      );
+      final prefix = header == 'Referer' ? 'https://alpha.example.test/line' : 'agent';
+      expect(web.requests.map((r) => r.headers[header]), ['$prefix/1', '$prefix/2']);
+      expect(web.requests.map((r) => r.url.path), ['/watch', '/watch']);
+      expect(result.opened, isTrue);
+    });
+  }
   for (final scenario in ['slow', 'webview_iframe_failed', 'navigation_failed', 'stall', 'all']) {
     testWidgets('diagnostic road $scenario respects active deadlines and winner', (tester) async {
       final web = _RoadBrowser(scenario);

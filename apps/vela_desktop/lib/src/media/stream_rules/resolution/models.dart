@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show TlsException;
+
+import 'package:crypto/crypto.dart';
 
 import '../../remote/auth/stream_transport.dart';
 import '../../stream_rule_adapter.dart';
 import '../../webview_media_sniffer.dart';
+import '../templates.dart' show StageHeaders;
 
 enum StreamRuleResolutionStatus {
   ok('解析成功'),
@@ -407,6 +411,13 @@ Set<String> normalizeApprovedHosts(Iterable<String> hosts) {
   return Set<String>.unmodifiable(normalized);
 }
 
+// The round only retains a digest of what the WebView actually receives.
+String browserPageKey(Uri page, String method, Map<String, String> grantHeaders) {
+  final headers = sanitizeWebViewSniffHeaders(grantHeaders);
+  final parts = [page.normalizePath().toString(), method, headers['Referer'], headers['User-Agent']];
+  return sha256.convert(utf8.encode(jsonEncode(parts))).toString();
+}
+
 StreamFetchStatus? validateRuleOutbound(
   StreamRuleTransportRequest request, Set<String> approvedHosts, Set<String> playHosts,
 ) {
@@ -423,7 +434,12 @@ StreamFetchStatus? validateRuleOutbound(
     return StreamFetchStatus.hostNotAllowed;
   }
   try {
-    for (final entry in request.headers.entries) {
+    final headers = request.headers;
+    for (final entry in headers.entries) {
+      if (entry.key == 'Content-Type' && headers is StageHeaders && headers.generatedMultipart) {
+        if (!headers.matchesMultipart(request)) return StreamFetchStatus.blockedHeader;
+        continue;
+      }
       StreamRuleSafety.validateHeader(entry.key, entry.value);
     }
   } on StreamRuleFormatException {

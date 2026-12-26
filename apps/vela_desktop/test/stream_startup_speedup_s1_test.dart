@@ -1042,7 +1042,7 @@ void main() {
       );
       expect(resNetErr.outcome, StreamOpenOutcome.opened);
       expect(clientNetErr.requests.map((r) => r.uri.path), ['/r1/search']);
-      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/search', '/r1/work/1']);
+      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/search', '/r1/work/1', '/r1/play/1']);
 
       final postRule = fixtureCompile(
         fixtureRulePayload(name: 'Post No Fallback Rule', extra: const <String, Object?>{'usePost': true}),
@@ -1063,7 +1063,7 @@ void main() {
         ),
       );
       expect(resPost.outcome, StreamOpenOutcome.failed);
-      expect(sniffer.pageRequests, hasLength(3));
+      expect(sniffer.pageRequests, hasLength(4));
     },
   );
 }

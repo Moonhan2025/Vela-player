@@ -9,8 +9,16 @@ import 'safety.dart';
 // The page capture boundary only receives headers. Keep the method local
 // without adding a wire header or changing the transport interface.
 final class StageHeaders extends UnmodifiableMapView<String, String> {
-  StageHeaders(super.map, this.method);
+  StageHeaders._(super.map, this.method, this._multipartBody);
   final String method;
+  // Only the encoder below can bind its generated Content-Type to the
+  // complete immutable body. Copying header values does not copy this proof.
+  final String? _multipartBody;
+
+  bool get generatedMultipart => _multipartBody != null;
+
+  bool matchesMultipart(StreamRuleTransportRequest request) =>
+      method == 'POST' && request.method == method && _multipartBody == request.body;
 }
 
 bool validMultipartFields(Object? fields) {
@@ -349,6 +357,7 @@ mixin StreamRequestTemplates {
         if (remaining < 0) throw const StreamRuleFormatException('body_too_large');
       }
     }
+    String? multipartBody;
     Object? body;
     if (stage.method == 'GET' || stage.bodyType == StreamRuleBodyType.none) {
       headers.removeWhere((key, _) => key.toLowerCase() == 'content-type');
@@ -359,7 +368,8 @@ mixin StreamRequestTemplates {
         headers['Content-Type'] = 'text/plain; charset=utf-8';
         body = substituteRaw(stage.bodyTemplate as String, normalizedVariables);
       } else {
-        body = _encodeMultipart(substituteBody(stage.bodyTemplate, normalizedVariables), headers);
+        multipartBody = _encodeMultipart(substituteBody(stage.bodyTemplate, normalizedVariables), headers);
+        body = multipartBody;
       }
     } else if (stage.formBody &&
         stage.bodyTemplate == null &&
@@ -430,7 +440,7 @@ mixin StreamRequestTemplates {
       format: stage.requestFormat,
       method: stage.method,
       uri: uri,
-      headers: StageHeaders(headers, stage.method),
+      headers: StageHeaders._(headers, stage.method, multipartBody),
       body: body,
     );
   }

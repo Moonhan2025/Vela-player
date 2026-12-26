@@ -43,7 +43,10 @@ class _Web extends Sniffer {
     pages.add(request.url);
     if (handler != null) return handler!(request.url);
     return WebViewPageResult.page(
-      html: request.url.path.startsWith('/api') ? '<html>shell</html>' : _body(request.url.path),
+      html: switch (request.url.path) {
+        '/r1/search' || '/work' => _body(request.url.path),
+        _ => '<html>shell</html>',
+      },
       text: _body(request.url.path),
       statusCode: 200,
       finalUrl: request.url,
@@ -209,7 +212,7 @@ void main() {
     final result = await probe.resolvePage(binding, match, match.chapterSelection, cancel);
     expect(result.ok, isTrue);
     expect(http.requests.single.stage, StreamRuleStageKind.search);
-    expect(web.pages.map((u) => u.path), ['/r1/search', '/work']);
+    expect(web.pages.map((u) => u.path), ['/r1/search', '/work', '/r1/play/1']);
     expect(web.media.single.path, '/r1/play/1');
     expect(binding.tls.prefersBrowser(source.baseUri!), isTrue);
     binding.session.closeOwnedOnce();
@@ -229,8 +232,87 @@ void main() {
     expect(events.first, (StreamResolutionPhase.staticPage, StreamFetchStatus.tlsError, null));
     expect(events.last.$3, 'certificate_error');
     expect(web.media, hasLength(1));
-    expect(web.pages, isEmpty);
+    expect(web.pages.single.path, '/play');
   });
+  test('ordinary sniff without a TLS capture never establishes a preference', () async {
+    final source = _source();
+    final state = StreamTlsFallbackState(source);
+    final web = _Web();
+    final result = await _run(
+      source,
+      FakeRuleHttpClient((_) => fixtureOk('<html>shell</html>')),
+      web,
+      tls: state,
+    );
+    expect(result.ok, isTrue);
+    expect(web.pages, isEmpty);
+    expect(state.prefersBrowser(web.media.single), isFalse);
+  });
+  test('TLS capture failure keeps browser evidence without a second navigation', () async {
+    final source = _source();
+    final state = StreamTlsFallbackState(source);
+    final web = _Web()..handler = (_) => const WebViewPageResult.error(errorCode: 'certificate_error');
+    final phases = <StreamResolutionPhase>[];
+    final result = await _run(
+      source,
+      FakeRuleHttpClient((_) => _tls),
+      web,
+      tls: state,
+      trace: (phase, status, http, fetch, code) => phases.add(phase),
+    );
+    expect(phases, [StreamResolutionPhase.staticPage, StreamResolutionPhase.browser]);
+    expect(result.diagnosticCode, 'certificate_error');
+    expect(result.fetchStatus, StreamFetchStatus.tlsError);
+    expect(web.media, isEmpty);
+    expect(state.prefersBrowser(web.pages.single), isFalse);
+  });
+  for (final reason in ['host', 'http', 'port', 'missing']) {
+    test('ordinary TLS capture rejects $reason before sniff and confirmation', () async {
+      final source = _source();
+      final state = StreamTlsFallbackState(source);
+      final web = _Web()
+        ..handler = (uri) => WebViewPageResult.page(
+          statusCode: 200,
+          html: '<video src="/unsafe.mp4"></video>',
+          text: '',
+          finalUrl: switch (reason) {
+            'host' => uri.replace(host: 'other.example.test'),
+            'http' => uri.replace(scheme: 'http'),
+            'port' => uri.replace(port: 8443),
+            _ => null,
+          },
+        );
+      final result = await _run(source, FakeRuleHttpClient((_) => _tls), web, tls: state);
+      expect(result.ok, isFalse);
+      expect(result.fetchStatus, StreamFetchStatus.blockedRedirect);
+      expect(web.media, isEmpty);
+      expect(state.prefersBrowser(web.pages.single), isFalse);
+    });
+  }
+  for (final staticMedia in [true, false]) {
+    test('ordinary TLS validates each capture before media (static=$staticMedia)', () async {
+      final source = _source();
+      final state = StreamTlsFallbackState(source);
+      final http = FakeRuleHttpClient((_) => _tls);
+      final web = _Web()
+        ..handler = (uri) => WebViewPageResult.page(
+          statusCode: 200,
+          html: staticMedia ? '<video src="static.mp4"></video>' : '<html>shell</html>',
+          text: '',
+          finalUrl: uri.replace(port: 443, path: '/redirect/index'),
+        );
+      final result = await _run(source, http, web, tls: state);
+      expect(result.ok, isTrue);
+      expect(result.lease!.consume().grant!.mediaUri.path, staticMedia ? '/redirect/static.mp4' : '/ok.mp4');
+      expect(web.media.map((u) => u.path), [if (!staticMedia) '/redirect/index']);
+      expect(state.prefersBrowser(web.pages.single), isTrue);
+      web.handler = (uri) => const WebViewPageResult.page(statusCode: 200, html: 'shell', text: '');
+      expect((await _run(source, http, web, tls: state)).ok, isFalse);
+      expect(http.requests, hasLength(1));
+      expect(web.pages, hasLength(2));
+      expect(web.media, hasLength(staticMedia ? 0 : 1));
+    });
+  }
   testWidgets('TLS retry shares the original road deadline and ignores late media', (tester) async {
     final source = _source(_get);
     final web = _Web();
@@ -306,11 +388,11 @@ void main() {
           web.pages,
           hasLength(
             i *
-                (stage == StreamRuleStageKind.search
-                    ? 2
-                    : stage == StreamRuleStageKind.chapter
-                    ? 1
-                    : 0),
+                switch (stage) {
+                  StreamRuleStageKind.search => 3,
+                  StreamRuleStageKind.chapter => 2,
+                  _ => 1,
+                },
           ),
         );
         expect(web.media, hasLength(i));
@@ -345,14 +427,17 @@ void main() {
     final source = _source({
       'steps': [
         {'url': '/start', 'urlPath': 'next'},
-        {'url': '{nextUrl}', 'extract': {'vid': 'data.id'}},
+        {
+          'url': '{nextUrl}',
+          'extract': {'vid': 'data.id'},
+        },
         {'url': 'https://other.example.test/api/{vid}', 'urlPath': 'data.url'},
       ],
     });
     final web = _Web();
-    final http = FakeRuleHttpClient((r) => r.uri.path == '/start'
-        ? fixtureOk('{"next":"https://other.example.test/api"}')
-        : _tls);
+    final http = FakeRuleHttpClient(
+      (r) => r.uri.path == '/start' ? fixtureOk('{"next":"https://other.example.test/api"}') : _tls,
+    );
     final result = await _run(source, http, web);
     expect(http.requests.map((r) => r.uri.path), ['/start', '/api']);
     expect(result.fetchStatus, StreamFetchStatus.tlsError);

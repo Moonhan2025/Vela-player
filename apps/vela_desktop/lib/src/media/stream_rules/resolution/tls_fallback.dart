@@ -121,15 +121,16 @@ final class StreamTlsFallbackState {
     return available ? null : 'browser_unavailable';
   }
 
+  static bool isValidCapturedOrigin(Uri requested, Uri? finalUri) =>
+      finalUri != null &&
+      finalUri.scheme == 'https' &&
+      StreamRuleUrlGuard.isSafeUri(finalUri) &&
+      finalUri.origin == requested.origin &&
+      !finalUri.hasFragment &&
+      !StreamRuleSafety.hasCredentials(finalUri);
+
   static StreamFetchStatus? invalidPage(WebViewPageResult result, Uri requested, {required bool preferText}) {
-    final finalUri = result.finalUrl;
-    if (finalUri == null ||
-        finalUri.scheme != 'https' ||
-        finalUri.origin != requested.origin ||
-        finalUri.userInfo.isNotEmpty ||
-        finalUri.hasFragment ||
-        StreamRuleSafety.hasCredentials(finalUri) ||
-        !StreamRuleUrlGuard.isSafeUri(finalUri)) {
+    if (!isValidCapturedOrigin(requested, result.finalUrl)) {
       return StreamFetchStatus.blockedRedirect;
     }
     if (result.statusCode < 200 || result.statusCode >= 300) return StreamFetchStatus.httpError;

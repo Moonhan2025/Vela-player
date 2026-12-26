@@ -94,6 +94,10 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       });
       return StreamRuleCompileResult(compiled: null, diagnostics: List.unmodifiable(diagnostics));
     }
+    if (hasProtobufConfig(document.payload)) {
+      reportError('unsupported_protocol', '不支持二进制协议配置');
+      return StreamRuleCompileResult(compiled: null, diagnostics: List.unmodifiable(diagnostics));
+    }
     if (!StreamRuleSafety.validApiLevels(payload)) {
       reportError('invalid_api_level', '规则 API 级别须为 1 到 99 的整数');
     }

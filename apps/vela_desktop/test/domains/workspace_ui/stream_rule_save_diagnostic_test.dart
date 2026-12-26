@@ -19,6 +19,32 @@ import 'package:vela_desktop/src/ui/workspace/stream_workspace/store.dart'
 import '../../stream_k1_v112_test.dart' show rule;
 
 void main() {
+  for (final header in ['X-Webview-Version', 'X-WebView-Version', 'X-Client-Webview']) {
+    test('editor saves and reloads $header without a dangerous field error', () async {
+      final root = await Directory.systemTemp.createTemp();
+      final repo = await SqliteLibraryRepository.open(
+        VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      );
+      final binding = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+      final controller = StreamRuleBindingController(
+        readSnapshot: binding.readRuleSnapshot,
+        writeSnapshot: binding.writeRuleSnapshot,
+      );
+      addTearDown(() async {
+        controller.dispose();
+        binding.cache.dispose();
+        await repo.close();
+        await root.delete(recursive: true);
+      });
+      await controller.initialize();
+      controller.previewImport([
+        jsonEncode({...rule(), 'enabled': true, 'headers': {header: 'v2'}}),
+      ]);
+      expect(await controller.confirmImport(), isTrue, reason: controller.errorMessage);
+      expect(controller.errorMessage, isNull);
+      expect((await binding.read())!.top!.rules.single.document.payload['headers'], {header: 'v2'});
+    });
+  }
   test(
     'editor failures are local, CAS is distinct and success clears errors',
     () async {

@@ -23,6 +23,35 @@ Map<String, Object?> _dual(Object page, Object play) =>
     chapterRule({'episodePage': page, 'play': play});
 
 void main() {
+  for (final flat in [true, false]) {
+    Map<String, Object?> payload([String? protocol]) => {
+      if (flat) ..._dual(_page, _selector) else ...{
+        'baseUrl': origin,
+        'chapter': {'url': '/chapters', 'list': '//li', 'name': './a', 'result': './a/@href'},
+        'play': {'url': '/play', 'list': '//source', 'name': './@label', 'result': './@src'},
+      },
+      'name': 'protobuf sample',
+      'description': 'protobufHttp text',
+      'search': {
+        'request': {'url': '/find', 'protocol': ?protocol},
+        'list': '//article',
+        'name': './a/text()',
+        'result': './a/@href',
+      },
+    };
+    test('protocol words in metadata are harmless (flat=$flat)', () {
+      expect(imported(payload()).compiled!.canResolve, isTrue);
+    });
+    for (final value in ['protobuf', 'protobufHttp', 'ProToBuF', 'PROTOBUFHTTP']) {
+      for (final nested in [true, false]) {
+        test('reject $value config (flat=$flat, nested=$nested)', () {
+          final entry = imported(nested ? payload(value) : {...payload(), value: <String, Object?>{}});
+          expect(entry.compiled, isNull);
+          expect(entry.diagnostics.map((e) => e.code), contains('unsupported_protocol'));
+        });
+      }
+    }
+  }
   test('expanded payload and unsafe headers fail before transport', () async {
     for (final page in [
       {..._page, 'method': 'POST', 'bodyType': 'text', 'body': '{episodeUrl}' * 100},

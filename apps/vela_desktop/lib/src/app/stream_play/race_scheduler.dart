@@ -281,7 +281,7 @@ final class StreamRace {
     final control = b.resolution!;
     // Scoped to this road loop. Only native navigation evidence can exclude
     // a page, never timeouts, a missing media tag or a lease rejection.
-    final failedPages = <Uri>{};
+    final failedPages = <String>{};
     Never finishFailure() {
       final failure = control.roadFailure;
       if (failure == null) throw const ResolveFailure(StreamRuleResolutionStatus.noMedia);

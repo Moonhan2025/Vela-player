@@ -214,7 +214,14 @@ void main() {
 
   for (final cause in [StreamFetchStatus.tlsError, StreamFetchStatus.hostNotAllowed]) {
     test('preserves static transport cause and gates browser for $cause', () async {
-      final sniffer = _FakeSniffer();
+      final sniffer = _FakeSniffer(
+        pageHandler: (req) async => WebViewPageResult.page(
+          statusCode: 200,
+          html: '<div>player</div>',
+          text: 'player',
+          finalUrl: req.url,
+        ),
+      );
       addTearDown(sniffer.dispose);
       final phases = <StreamResolutionPhase>[];
       await _resolve(
@@ -1423,9 +1430,9 @@ void main() {
       );
       expect(netRes.ok, isTrue);
       expect(netErrTransport.requests.map((r) => r.stage), [StreamRuleStageKind.search]);
-      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/work/1']);
+      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/work/1', '/r1/play/1']);
       expect(sniffer.requests.single.url.path, '/r1/play/1');
-      expect(captureCalls, 2);
+      expect(captureCalls, 3);
 
       final blockedHostTransport = _FakeTransport((request) async {
         if (request.stage == StreamRuleStageKind.search) {
@@ -1449,7 +1456,7 @@ void main() {
         ),
       );
       expect(blockedHostRes.ok, isFalse);
-      expect(captureCalls, 2);
+      expect(captureCalls, 3);
     });
   });
 }

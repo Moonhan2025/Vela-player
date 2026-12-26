@@ -1,8 +1,32 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/storage/stream_repository/validation.dart';
+
+import '../../stream_k1_v112_test.dart' show imported, rule;
 
 void main() {
   const base = 'https://fixture.invalid';
+  for (final header in ['X-Webview-Version', 'X-WebView-Version', 'X-Client-Webview']) {
+    test('template accepts validated $header only in header context', () {
+      final entry = imported(rule({
+        'url': '/api',
+        'urlPath': 'data.url',
+        'headers': {header: 'v2'},
+      }));
+      expect(entry.compiled!.canResolve, isTrue);
+      final doc = entry.rule!.toJson();
+      expect(StreamRuleSafety.snapshotRejectionCode(doc), isNull);
+      expect(streamValidatedTemplate(doc), doc);
+      expect(() => streamValidatedPayload(doc), throwsA(isA<StreamStorageRejected>()));
+      if (header != 'X-WebView-Version') {
+        expect(() => streamValidatedTemplate({header: 'v2'}), throwsA(isA<StreamStorageRejected>()));
+      }
+      expect(
+        () => streamValidatedTemplate({'headers': {header: 'Bearer value'}}),
+        throwsA(isA<StreamStorageRejected>()),
+      );
+    });
+  }
   for (final key in [
     'headers',
     'request_headers',
