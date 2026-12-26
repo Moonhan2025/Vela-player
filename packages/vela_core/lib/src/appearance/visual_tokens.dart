@@ -4,6 +4,12 @@ import 'package:meta/meta.dart';
 
 import '../config/app_runtime_preferences.dart';
 import '../json_fields.dart';
+import 'oklch_color.dart';
+
+enum VelaSurfaceTheme { chromaticDark, chromaticLight, oledBlack }
+
+/// Rendering policy for consumers. Only cinema animates the ambient palette.
+enum VisualQualityTier { balanced, cinema, lite }
 
 enum VelaAccentPalette {
   sakuraPink('sakura_pink', '樱粉（默认）', 0xFFFB7299, 0xFFFF9DB8),
@@ -60,7 +66,10 @@ enum WorkspaceNavLayout { sidebar, topBar }
 final class AppearancePreferences {
   const AppearancePreferences({
     this.accent = VelaAccentPalette.sakuraPink,
-    this.oledPureBlack = false,
+    bool oledPureBlack = false,
+    VelaSurfaceTheme? surfaceTheme,
+    this.followSystemBrightness = false,
+    this.qualityTier = VisualQualityTier.balanced,
     this.reduceMotion = false,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.homeAmbientTintEnabled = true,
@@ -68,13 +77,19 @@ final class AppearancePreferences {
     this.defaultStartTab = WorkspaceStartTab.home,
     this.minimalHideTopBar = false,
     this.navLayout = WorkspaceNavLayout.sidebar,
-  });
+  }) : surfaceTheme =
+           surfaceTheme ??
+           (oledPureBlack
+               ? VelaSurfaceTheme.oledBlack
+               : VelaSurfaceTheme.chromaticDark);
 
   static const int currentSchemaVersion = 1;
   static const AppearancePreferences defaults = AppearancePreferences();
 
   final VelaAccentPalette accent;
-  final bool oledPureBlack;
+  final VelaSurfaceTheme surfaceTheme;
+  final bool followSystemBrightness;
+  final VisualQualityTier qualityTier;
   final bool reduceMotion;
   final HomeBackgroundTexture backgroundTexture;
   final bool homeAmbientTintEnabled;
@@ -83,11 +98,25 @@ final class AppearancePreferences {
   final bool minimalHideTopBar;
   final WorkspaceNavLayout navLayout;
 
+  bool get oledPureBlack => surfaceTheme == VelaSurfaceTheme.oledBlack;
   bool get effectiveHomeAmbientTint => homeAmbientTintEnabled && !oledPureBlack;
+
+  /// System brightness is transient. Persist only the user's explicit choice.
+  VelaSurfaceTheme resolveSurfaceTheme({bool? systemIsDark}) {
+    if (oledPureBlack || !followSystemBrightness || systemIsDark == null) {
+      return surfaceTheme;
+    }
+    return systemIsDark
+        ? VelaSurfaceTheme.chromaticDark
+        : VelaSurfaceTheme.chromaticLight;
+  }
 
   AppearancePreferences copyWith({
     VelaAccentPalette? accent,
     bool? oledPureBlack,
+    VelaSurfaceTheme? surfaceTheme,
+    bool? followSystemBrightness,
+    VisualQualityTier? qualityTier,
     bool? reduceMotion,
     HomeBackgroundTexture? backgroundTexture,
     bool? homeAmbientTintEnabled,
@@ -98,10 +127,20 @@ final class AppearancePreferences {
   }) {
     return AppearancePreferences(
       accent: accent ?? this.accent,
-      oledPureBlack: oledPureBlack ?? this.oledPureBlack,
+      surfaceTheme:
+          surfaceTheme ??
+          switch (oledPureBlack) {
+            true => VelaSurfaceTheme.oledBlack,
+            false when this.oledPureBlack => VelaSurfaceTheme.chromaticDark,
+            _ => this.surfaceTheme,
+          },
+      followSystemBrightness:
+          followSystemBrightness ?? this.followSystemBrightness,
+      qualityTier: qualityTier ?? this.qualityTier,
       reduceMotion: reduceMotion ?? this.reduceMotion,
       backgroundTexture: backgroundTexture ?? this.backgroundTexture,
-      homeAmbientTintEnabled: homeAmbientTintEnabled ?? this.homeAmbientTintEnabled,
+      homeAmbientTintEnabled:
+          homeAmbientTintEnabled ?? this.homeAmbientTintEnabled,
       homeLayoutMode: homeLayoutMode ?? this.homeLayoutMode,
       defaultStartTab: defaultStartTab ?? this.defaultStartTab,
       minimalHideTopBar: minimalHideTopBar ?? this.minimalHideTopBar,
@@ -112,6 +151,9 @@ final class AppearancePreferences {
   Map<String, Object?> toJson() => <String, Object?>{
     'accent': accent.storageKey,
     'oledPureBlack': oledPureBlack,
+    'surfaceTheme': surfaceTheme.name,
+    'followSystemBrightness': followSystemBrightness,
+    'qualityTier': qualityTier.name,
     'reduceMotion': reduceMotion,
     'backgroundTexture': backgroundTexture.storageKey,
     'homeAmbientTintEnabled': homeAmbientTintEnabled,
@@ -125,12 +167,23 @@ final class AppearancePreferences {
     if (raw is! Map<Object?, Object?>) return defaults;
     return AppearancePreferences(
       accent: VelaAccentPalette.fromStorage(raw['accent']),
-      homeLayoutMode: jsonEnum(raw['homeLayoutMode'], HomeLayoutMode.values) ??
+      surfaceTheme: jsonEnum(raw['surfaceTheme'], VelaSurfaceTheme.values),
+      followSystemBrightness:
+          jsonBool(raw['followSystemBrightness']) ??
+          defaults.followSystemBrightness,
+      qualityTier:
+          jsonEnum(raw['qualityTier'], VisualQualityTier.values) ??
+          defaults.qualityTier,
+      homeLayoutMode:
+          jsonEnum(raw['homeLayoutMode'], HomeLayoutMode.values) ??
           defaults.homeLayoutMode,
-      defaultStartTab: jsonEnum(raw['defaultStartTab'], WorkspaceStartTab.values) ??
+      defaultStartTab:
+          jsonEnum(raw['defaultStartTab'], WorkspaceStartTab.values) ??
           defaults.defaultStartTab,
-      minimalHideTopBar: jsonBool(raw['minimalHideTopBar']) ?? defaults.minimalHideTopBar,
-      navLayout: jsonEnum(raw['navLayout'], WorkspaceNavLayout.values) ??
+      minimalHideTopBar:
+          jsonBool(raw['minimalHideTopBar']) ?? defaults.minimalHideTopBar,
+      navLayout:
+          jsonEnum(raw['navLayout'], WorkspaceNavLayout.values) ??
           defaults.navLayout,
       oledPureBlack: jsonBool(raw['oledPureBlack']) ?? defaults.oledPureBlack,
       reduceMotion: jsonBool(raw['reduceMotion']) ?? defaults.reduceMotion,
@@ -138,7 +191,8 @@ final class AppearancePreferences {
         raw['backgroundTexture'],
       ),
       homeAmbientTintEnabled:
-          jsonBool(raw['homeAmbientTintEnabled']) ?? defaults.homeAmbientTintEnabled,
+          jsonBool(raw['homeAmbientTintEnabled']) ??
+          defaults.homeAmbientTintEnabled,
     );
   }
 
@@ -146,7 +200,9 @@ final class AppearancePreferences {
   bool operator ==(Object other) =>
       other is AppearancePreferences &&
       accent == other.accent &&
-      oledPureBlack == other.oledPureBlack &&
+      surfaceTheme == other.surfaceTheme &&
+      followSystemBrightness == other.followSystemBrightness &&
+      qualityTier == other.qualityTier &&
       reduceMotion == other.reduceMotion &&
       backgroundTexture == other.backgroundTexture &&
       homeLayoutMode == other.homeLayoutMode &&
@@ -158,7 +214,9 @@ final class AppearancePreferences {
   @override
   int get hashCode => Object.hash(
     accent,
-    oledPureBlack,
+    surfaceTheme,
+    followSystemBrightness,
+    qualityTier,
     reduceMotion,
     backgroundTexture,
     homeLayoutMode,
@@ -189,7 +247,10 @@ final class VelaVisualTokens {
     required this.hairlineBorderArgb,
     required this.oledPureBlack,
     required this.reduceMotion,
-  }) : stageMaskArgb = oledPureBlack
+    bool isLight = false,
+    this.qualityTier = VisualQualityTier.balanced,
+  }) : isLight = !oledPureBlack && isLight,
+       stageMaskArgb = oledPureBlack
            ? 0xFF000000
            : 0xFF000000 | (stageMaskArgb & 0x00FFFFFF);
 
@@ -215,22 +276,81 @@ final class VelaVisualTokens {
   final int hairlineBorderArgb;
   final bool oledPureBlack;
   final bool reduceMotion;
+  final bool isLight;
+  final VisualQualityTier qualityTier;
+
+  int get canvasArgb => oledPureBlack
+      ? 0xFF000000
+      : isLight
+      ? 0xFFFAF9FC
+      : 0xFF0D0D0D;
+  int get sidebarSurfaceArgb => isLight ? 0xFFE9ECF3 : insetSurfaceArgb;
+  int get elevatedSurfaceArgb => isLight
+      ? 0xFFFFFFFF
+      : oledPureBlack
+      ? 0xFF151517
+      : 0xFF20232C;
+  int get textPrimaryArgb => isLight ? 0xFF191B26 : 0xFFF8F8FC;
+  int get textSecondaryArgb => isLight ? 0xFF414657 : 0xFFCED2DE;
+  int get textMutedArgb => isLight ? 0xFF585E70 : 0xFFA2A9BC;
+  int get specularHighlightArgb => isLight ? 0xD9FFFFFF : 0x40FFFFFF;
+  int get cardInnerBorderArgb => isLight ? 0xA6FFFFFF : 0x26FFFFFF;
+  int get shadowTintArgb => isLight ? 0x292B3351 : 0x66000000;
+
+  /// Three opaque stops in paint order. Light stops leave room for 8-bit
+  /// rounding inside L 0.92–0.96 and C 0.025–0.045 across all six accents.
+  List<int> get ambientBlobColors {
+    if (oledPureBlack) return const [];
+    final h = OklchColor.fromArgb(accentArgb).h;
+    return List.unmodifiable(
+      isLight
+          ? [
+              OklchColor(0.935, 0.033, h).toArgb(),
+              OklchColor(0.929, 0.032, h - 55).toArgb(),
+              OklchColor(0.932, 0.032, h - 115).toArgb(),
+            ]
+          : [
+              OklchColor(0.300, 0.078, h - 12).toArgb(),
+              OklchColor(0.252, 0.080, h - 82).toArgb(),
+              OklchColor(0.280, 0.044, h - 168).toArgb(),
+            ],
+    );
+  }
 
   factory VelaVisualTokens.fromPreferences(
     AppearancePreferences prefs, {
     AppRuntimePreferences? runtimePreferences,
     bool? effectiveReduceMotion,
+    bool? systemIsDark,
   }) {
     final oled = prefs.oledPureBlack;
+    final light =
+        prefs.resolveSurfaceTheme(systemIsDark: systemIsDark) ==
+        VelaSurfaceTheme.chromaticLight;
     return VelaVisualTokens(
+      isLight: light,
+      qualityTier: prefs.qualityTier,
       accentArgb: prefs.accent.primaryArgb,
       accentSoftArgb: prefs.accent.softArgb,
-      stageMaskArgb: 0xFF0D0D0D,
-      surfaceArgb: oled ? 0xFF0B0B0C : 0xFF14161D,
-      insetSurfaceArgb: oled ? 0xFF050506 : 0xFF0F1117,
-      hairlineBorderArgb: oled ? 0x24FFFFFF : 0x1FFFFFFF,
+      stageMaskArgb: light ? 0xFFFAF9FC : 0xFF0D0D0D,
+      surfaceArgb: light
+          ? 0xFFF5F6FA
+          : oled
+          ? 0xFF0B0B0C
+          : 0xFF14161D,
+      insetSurfaceArgb: light
+          ? 0xFFEFF1F7
+          : oled
+          ? 0xFF050506
+          : 0xFF0F1117,
+      hairlineBorderArgb: light
+          ? 0x1F202438
+          : oled
+          ? 0x24FFFFFF
+          : 0x1FFFFFFF,
       oledPureBlack: oled,
-      reduceMotion: effectiveReduceMotion ??
+      reduceMotion:
+          effectiveReduceMotion ??
           runtimePreferences?.effectiveReduceMotion ??
           prefs.reduceMotion,
     );
@@ -239,6 +359,8 @@ final class VelaVisualTokens {
   @override
   bool operator ==(Object other) =>
       other is VelaVisualTokens &&
+      isLight == other.isLight &&
+      qualityTier == other.qualityTier &&
       accentArgb == other.accentArgb &&
       accentSoftArgb == other.accentSoftArgb &&
       stageMaskArgb == other.stageMaskArgb &&
@@ -251,6 +373,8 @@ final class VelaVisualTokens {
   @override
   int get hashCode => Object.hash(
     accentArgb,
+    isLight,
+    qualityTier,
     accentSoftArgb,
     stageMaskArgb,
     surfaceArgb,
@@ -263,12 +387,7 @@ final class VelaVisualTokens {
 
 /// WCAG relative luminance of opaque sRGB. Composite translucent inputs first.
 double wcagRelativeLuminance(int argb) {
-  double linear(int shift) {
-    final channel = ((argb >> shift) & 255) / 255;
-    return channel <= 0.04045
-        ? channel / 12.92
-        : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
-  }
+  double linear(int shift) => OklchColor.linearChannel((argb >> shift) & 255);
   return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
 }
 

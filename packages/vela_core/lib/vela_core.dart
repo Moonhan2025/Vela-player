@@ -2,6 +2,8 @@
 library;
 
 export 'src/appearance/ambient_tint_color.dart';
+export 'src/appearance/motion_tokens.dart';
+export 'src/appearance/oklch_color.dart';
 export 'src/appearance/visual_tokens.dart';
 export 'src/config/app_runtime_preferences.dart';
 export 'src/config/download_source_config.dart';
