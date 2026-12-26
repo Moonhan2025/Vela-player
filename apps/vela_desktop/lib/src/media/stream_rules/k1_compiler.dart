@@ -538,10 +538,13 @@ mixin K1Compilation on RuleCompilation {
     Map<String, String> headers,
   ) {
     final chapter = castMap(payload['chapterApiConfig']);
-    final nested = chapter['play'];
+    final combined = chapter.containsKey('play') && chapter.containsKey('episodePage');
+    final nested = combined
+        ? combineEpisodeRequest(chapter['episodePage'], chapter['play'])
+        : chapter['play'];
     final entries = [
       if (chapter.containsKey('play')) nested,
-      if (chapter.containsKey('episodePage')) chapter['episodePage'],
+      if (!combined && chapter.containsKey('episodePage')) chapter['episodePage'],
       if (payload.containsKey('playApiConfig')) payload['playApiConfig'],
       if (payload.containsKey('playApi')) payload['playApi'],
     ];
@@ -641,13 +644,11 @@ mixin K1Compilation on RuleCompilation {
       }
       return next;
     }
-    final configRaw = payload['chapterApiConfig'];
-    if (configRaw is! Map) return null;
-    final config = castMap(configRaw);
-    final episodePageRaw = config['episodePage'];
+    final episodePageRaw = chapter['episodePage'];
     if (episodePageRaw == null) {
       if (payload['chapterMode']?.toString().toLowerCase() != 'api' ||
-          config['episodeUrlTemplate'] == null && config['episodeUrlPath'] == null) {
+          chapter['format']?.toString().trim().toLowerCase() != 'delimited' &&
+          chapter['episodeUrlTemplate'] == null && chapter['episodeUrlPath'] == null) {
         return null;
       }
       return _compileEpisodeRequest(baseUri, {...headers}, {'url': '{chapterUrl}'});
@@ -656,15 +657,14 @@ mixin K1Compilation on RuleCompilation {
       reportError('invalid_field', '播放页配置必须为对象');
       return null;
     }
-    final episodePage = castMap(episodePageRaw);
     headers = {...headers};
-    final chapterRequest = config['request'];
-    if (!mergeHeaders(headers, config['headers']) ||
+    final chapterRequest = chapter['request'];
+    if (!mergeHeaders(headers, chapter['headers']) ||
         (chapterRequest is Map &&
             !mergeHeaders(headers, chapterRequest['headers']))) {
       return null;
     }
-    return _compileEpisodeRequest(baseUri, headers, episodePage);
+    return _compileEpisodeRequest(baseUri, headers, castMap(episodePageRaw));
   }
 
   CompiledStreamRuleStage? _compileEpisodeRequest(

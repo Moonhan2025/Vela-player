@@ -15,6 +15,30 @@ abstract class RuleCompilation {
 
   Map<String, Object?> get payload => document.payload;
 
+  // Some exports split a single API request between the episode URL and
+  // the response selector. Never choose between two competing endpoints.
+  Map<String, Object?>? combineEpisodeRequest(Object? page, Object? play) {
+    if (page is! Map || play is! Map || play.containsKey('steps') ||
+        play.containsKey('requests') || play.containsKey('url') ||
+        page.keys.any((k) => k != 'url' && k != 'query')) return null;
+    final request = play['request'];
+    if (request is! Map || (request['url'] ?? '') != '') return null;
+    final query = page['query'] ?? const {};
+    final params = request['query'] ?? const {};
+    if (query is! Map || params is! Map ||
+        query.keys.any((k) => params.containsKey(k) && params[k] != query[k])) {
+      return null;
+    }
+    return {
+      ...castMap(play),
+      'request': {
+        ...castMap(request),
+        'url': page['url'],
+        'query': {...query, ...params},
+      },
+    };
+  }
+
   bool mergeHeaders(Map<String, String> headers, Object? rawHeaders) {
     if (rawHeaders != null) {
       if (rawHeaders is! Map) {

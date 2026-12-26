@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "baseline": {
-    "ref": "v1.1.4",
-    "commit": "11e907f151583911ea3996d8495433611c74a210"
+    "ref": "v1.1.6",
+    "commit": "508a0b09155bea401c64e601bde5692ac9fcbd61"
   },
   "wave": "W7",
   "limits": {

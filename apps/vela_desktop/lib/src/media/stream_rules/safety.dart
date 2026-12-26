@@ -204,47 +204,16 @@ abstract final class StreamRuleSafety {
   static final RegExp _controlOrBreak = RegExp(r'[\x00-\x1f\x7f]');
 
   static const Set<String> _forbiddenHeaders = <String>{
-    'host',
-    'range',
-    'if-range',
-    'content-range',
-    'expect',
-    'content-length',
-    'transfer-encoding',
-    'connection',
-    'proxy-connection',
-    'upgrade',
-    'te',
-    'trailer',
-    'cookie',
-    'set-cookie',
-    'authorization',
-    'proxy-authorization',
-    'x-api-key',
+    'host', 'range', 'if-range', 'content-range', 'expect', 'content-length',
+    'transfer-encoding', 'connection', 'proxy-connection', 'upgrade', 'te', 'trailer',
+    'cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key',
   };
 
   static const Set<String> _dangerousKeyTokens = <String>{
-    'script',
-    'scripts',
-    'javascript',
-    'eval',
-    'exec',
-    'execute',
-    'command',
-    'commands',
-    'cmd',
-    'shell',
-    'powershell',
-    'bash',
-    'plugin',
-    'plugins',
-    'function',
-    'functions',
-    'sourcecode',
-    'inject',
-    'injection',
-    'hook',
-    'hooks',
+    'script', 'scripts', 'javascript', 'eval', 'exec', 'execute',
+    'command', 'commands', 'cmd', 'shell', 'powershell', 'bash',
+    'plugin', 'plugins', 'function', 'functions', 'sourcecode',
+    'inject', 'injection', 'hook', 'hooks',
   };
 
   static const Set<String> _dangerousKeyExact = <String>{'code', 'expression'};
@@ -695,11 +664,30 @@ abstract final class StreamRuleSafety {
         isSensitiveKey(name);
   }
 
+  static bool canStoreHeader(String name, String value) {
+    try {
+      validateHeader(name, value);
+    } on StreamRuleFormatException {
+      return false;
+    }
+    return const {'accept', 'accept-language', 'content-type',
+      'x-bangumi-app', 'referer'}.contains(name.toLowerCase()) &&
+        (name.toLowerCase() != 'referer' || _publicOrigin(value));
+  }
+
+  static bool _publicOrigin(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null && uri.scheme == 'https' && StreamRuleUrlGuard.isSafeUri(uri) &&
+        (value == uri.origin || value == '${uri.origin}/');
+  }
+
   static void validateHeader(String name, String value) {
     if (!_headerName.hasMatch(name) || isForbiddenHeaderName(name)) {
       throw const StreamRuleFormatException('forbidden_header');
     }
     if (value.isEmpty ||
+        name.toLowerCase() == 'x-bangumi-app' &&
+            !RegExp(r'^[a-zA-Z0-9._-]{1,64}$').hasMatch(value) ||
         value.length > 512 ||
         _controlOrBreak.hasMatch(value) ||
         containsSecretValue(value, headerContext: true) ||

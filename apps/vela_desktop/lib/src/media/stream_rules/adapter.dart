@@ -603,9 +603,9 @@ final class StreamRuleAdapter with StreamRequestTemplates {
           if (totalEpisodes > maxChapters) {
             throw const StreamRuleFormatException('too_many_chapters');
           }
-          final parts = segment.split(fieldSeparator);
-          final rawName = parts.isNotEmpty ? parts[0] : '';
-          final rawUrl = parts.length > 1 ? parts[1] : rawName;
+          final split = segment.indexOf(fieldSeparator);
+          final rawName = split < 0 ? segment : segment.substring(0, split);
+          final rawUrl = split < 0 ? segment : segment.substring(split + fieldSeparator.length);
           final name = _requireText(_cleanText(rawName));
           episodes.add(
             _makeChapter(

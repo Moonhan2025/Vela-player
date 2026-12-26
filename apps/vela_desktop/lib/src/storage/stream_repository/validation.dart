@@ -268,21 +268,14 @@ const Set<String> _streamAntiCrawlerDeclarativeKeys = <String>{
   'captchascript',
 };
 
-const Set<String> _streamSafeDeclarativeHeaderNames = <String>{
-  'accept',
-  'accept-language',
-  'content-type',
-};
-
 bool _streamIsSafeDeclarativeHeaderMap(Object? value) {
-  if (value is! Map) return false;
+  if (value is! Map || value.length > 24) return false;
   for (final entry in value.entries) {
     final key = entry.key;
-    if (key is! String) return false;
-    if (!_streamSafeDeclarativeHeaderNames.contains(key.trim().toLowerCase())) {
+    final text = entry.value;
+    if (key is! String || text is! String || !StreamRuleSafety.canStoreHeader(key, text)) {
       return false;
     }
-    if (entry.value is! String) return false;
   }
   return true;
 }
@@ -299,7 +292,7 @@ void _streamRejectUnsafeKey(
     throw const StreamStorageRejected('secret_field', '不保存会话凭据');
   }
   if (_streamHeaderKeys.contains(joined) && !allowSafeHeaders) {
-    throw const StreamStorageRejected('header_not_allowed', '不保存请求头');
+    throw const StreamStorageRejected('header_not_allowed', '请求头不在允许保存的范围内或格式无效。');
   }
   // Only the path-aware pass above can authorize these declarative fields.
   final classified = template && const {'auth', 'tokenPath', 'signatureField'}.contains(key);

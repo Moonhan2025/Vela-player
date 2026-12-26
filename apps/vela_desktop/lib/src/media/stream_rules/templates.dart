@@ -67,7 +67,7 @@ const episodeVariableNames = {
 };
 
 final RegExp templatePattern = RegExp(
-  r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}|@(keyword)\b|(?<![A-Za-z0-9._%+-])@([A-Za-z_][A-Za-z0-9_]*)',
+  r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}|@(keyword)\b|(?<![A-Za-z0-9._%+])@([A-Za-z_][A-Za-z0-9_]*)',
 );
 
 String templateVariableName(Match match) =>

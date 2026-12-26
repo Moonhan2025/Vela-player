@@ -528,8 +528,18 @@ final class _XPathEvaluator {
     return _compareScalar(operator, left, right);
   }
 
+  static final _wordSeparator = RegExp(r'[\t\n\f\r ]+');
+
   bool _compareScalar(String operator, Object? left, Object? right) {
     budget.consume();
+    if (operator == '*=' || operator == '~=' || operator == '^=') {
+      final value = _xpathStringValue(left);
+      final needle = _xpathStringValue(right);
+      if (needle.isEmpty) return false;
+      if (operator == '*=') return value.contains(needle);
+      if (operator == '^=') return value.startsWith(needle);
+      return value.split(_wordSeparator).contains(needle);
+    }
     num? leftNum;
     num? rightNum;
     if (left is num) leftNum = left;

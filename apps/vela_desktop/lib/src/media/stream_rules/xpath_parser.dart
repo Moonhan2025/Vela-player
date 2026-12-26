@@ -210,6 +210,13 @@ List<_XPathToken> _tokenizeXPath(String source) {
       index += 2;
       continue;
     }
+    // Match the dialect's two-character comparisons before wildcard '*'.
+    if (index + 1 < length && source[index + 1] == '=' &&
+        '!*~^<>'.contains(source[index])) {
+      tokens.add(_XPathToken(_XPathTokenKind.operator, source.substring(index, index + 2)));
+      index += 2;
+      continue;
+    }
     if (code == 0x28 ||
         code == 0x29 ||
         code == 0x5b ||
@@ -234,28 +241,9 @@ List<_XPathToken> _tokenizeXPath(String source) {
       index++;
       continue;
     }
-    if (code == 0x3d) {
-      tokens.add(const _XPathToken(_XPathTokenKind.operator, '='));
+    if (code == 0x3d || code == 0x3c || code == 0x3e) {
+      tokens.add(_XPathToken(_XPathTokenKind.operator, source[index]));
       index++;
-      continue;
-    }
-    if (code == 0x21) {
-      if (index + 1 < length && source.codeUnitAt(index + 1) == 0x3d) {
-        tokens.add(const _XPathToken(_XPathTokenKind.operator, '!='));
-        index += 2;
-        continue;
-      }
-      throw const SelectorSyntaxException();
-    }
-    if (code == 0x3c || code == 0x3e) {
-      final symbol = String.fromCharCode(code);
-      if (index + 1 < length && source.codeUnitAt(index + 1) == 0x3d) {
-        tokens.add(_XPathToken(_XPathTokenKind.operator, '$symbol='));
-        index += 2;
-      } else {
-        tokens.add(_XPathToken(_XPathTokenKind.operator, symbol));
-        index++;
-      }
       continue;
     }
     if (_isXPathNameStart(code)) {
