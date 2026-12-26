@@ -18,6 +18,28 @@ import 'package:vela_desktop/src/app/stream_play/index.dart'
 
 import '../../control_center_ui_test.dart';
 
+class _Backend extends ControlCenterFakePlayerBackend {
+  final requests = <MediaOpenRequest>[];
+
+  @override
+  Future<void> open(MediaOpenRequest request) {
+    requests.add(request);
+    return super.open(request);
+  }
+}
+
+class _Provider extends LocalFileMediaSourceProvider {
+  _Provider(LocalWatchHistoryStore history) : super(historyStore: history);
+  VoidCallback? duringResolve;
+
+  @override
+  Future<MediaOpenRequest> resolvePlayable(MediaItem item) async {
+    final request = await super.resolvePlayable(item);
+    duringResolve?.call();
+    return request;
+  }
+}
+
 class _Probe extends StartupEnvironmentProbe {
   @override
   Future<StartupEnvironmentSnapshot> probe({Object? runtimeConfig}) async =>
@@ -177,12 +199,13 @@ void main() {
       );
       addTearDown(client.close);
       final history = LocalWatchHistoryStore(persistToDisk: false);
-      final provider = LocalFileMediaSourceProvider(historyStore: history);
+      final provider = _Provider(history);
+      final backend = _Backend();
       final owner = VelaPlayerController.createSleepRecovery(
         kTestRuntimeConfig,
         create: () => VelaPlayerController(
           runtimeConfig: kTestRuntimeConfig,
-          playerBackend: ControlCenterFakePlayerBackend(),
+          playerBackend: backend,
           qualityEngine: ControlCenterFakeQualityEngine(),
           danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
           mediaProvider: provider,
@@ -221,6 +244,17 @@ void main() {
         return result;
       }
 
+      Future<bool> advance(MediaItem target) async {
+        await withIO(
+          player.playNextLocalEpisode(
+            silent: true,
+            respectSkipNonMainFeature: true,
+          ),
+        );
+        return identical(player.currentItem, target);
+      }
+
+      late PlaybackQueue prepared;
       Future<bool> resume(
         String name, {
         bool wrongId = false,
@@ -229,22 +263,33 @@ void main() {
         bool automatic = false,
       }) async {
         final file = File.fromUri(dir.uri.resolve('$name.mkv'))
+          ..createSync(recursive: true)
           ..writeAsStringSync(name);
         final item = provider.createLocalPlaybackItem(file.path);
-        await history.upsert(
+        Future<void> save(String? revision) => history.upsert(
           RecentWatchEntry(
             locator: item.locator,
             displayTitle: item.displayTitle,
             episodeKey: 'local-$name',
-            lastPosition: const Duration(seconds: 64),
+            lastPosition: Duration(
+              seconds: revision == 'different-version' ? 99 : 64,
+            ),
             duration: const Duration(minutes: 24),
             lastOpenedAt: DateTime.now(),
-            bangumiSubjectId: 12,
+            bangumiSubjectId: name == 'show-02' ? 72 : 12,
             episodeNumber: episode,
-            seriesKey: 'Helios S2',
-            localFileRevision: item.metadata['localFileRevision'],
+            seriesKey: name == 'show-02' ? 'show' : 'Helios S2',
+            localFileRevision: revision,
           ),
         );
+        await save(item.metadata['localFileRevision']);
+        if (name == 'show-02') {
+          await save('different-version');
+          expect(
+            history.findByLocator(item.locator)?.localFileRevision,
+            'different-version',
+          );
+        }
         final target = wrongId
             ? MediaItem(
                 id: 'foreign-source',
@@ -266,19 +311,14 @@ void main() {
             PlaybackQueueEntry(item: target, seasonNumber: season),
           ],
         );
+        prepared = queue;
         session.playbackQueueCoordinator.setQueue(
           queue,
           queue.entries.first.item.locator,
         );
         player.offlineSession!.lostNetwork();
         if (automatic) {
-          await withIO(
-            player.playNextLocalEpisode(
-              silent: true,
-              respectSkipNonMainFeature: true,
-            ),
-          );
-          return identical(player.currentItem, target);
+          return advance(target);
         }
         return withIO(session.sourceChapters.resume());
       }
@@ -297,6 +337,10 @@ void main() {
         expect((await client.fetchEpisodeCatalog(12)).isComplete, isTrue);
         final catalog = await withIO(fallback.offlineCatalog());
         expect(catalog.subjects.last.trusted, isTrue);
+        expect(await resume('wrong/Helios S2E2', automatic: true), isFalse);
+        final wrongQueue = prepared;
+        final wrong = wrongQueue.entries.last.item;
+        expect(backend.requests, isEmpty);
         expect(await resume('Helios S2E29', episode: 29), isFalse);
         expect(
           await resume('Helios S2E29', episode: 29, automatic: true),
@@ -319,6 +363,54 @@ void main() {
         expect(next.subjects.last.trusted, isFalse);
         expect(await session.sourceChapters.resume(), isFalse);
         expect(await withIO(session.sourceChapters.select(0)), isTrue);
+
+        final opens = backend.requests.length;
+        session.playbackQueueCoordinator.setQueue(
+          wrongQueue,
+          wrongQueue.entries.first.item.locator,
+        );
+        player.offlineSession!.lostNetwork();
+        expect(await advance(wrong), isFalse, reason: 'withdrawn S2E2 vs E1');
+        session.playbackQueueCoordinator.setQueue(
+          PlaybackQueue(entries: wrongQueue.entries, currentIndex: 1),
+          wrong.locator,
+        );
+        player.offlineSession!.lostNetwork();
+        expect(await withIO(session.sourceChapters.resume()), isFalse);
+        expect(backend.requests, hasLength(opens));
+        expect(await withIO(session.sourceChapters.select(1)), isTrue);
+        expect(backend.requests.last.uri, wrong.locator);
+        expect(
+          await resume('Helios S2E29', episode: 29, automatic: true),
+          isFalse,
+        );
+        expect(
+          await resume('Helios S2E1', season: 1, automatic: true),
+          isFalse,
+        );
+        expect(await resume('Helios E2', automatic: true), isFalse);
+        expect(await resume('Helios S1E1', automatic: true), isFalse);
+        expect(await resume('valid/Helios S2E1', automatic: true), isTrue);
+        expect(
+          backend.requests.last.startPosition,
+          const Duration(seconds: 64),
+        );
+        expect(await resume('show-02', episode: 2, automatic: true), isTrue);
+        expect(
+          backend.requests.last.startPosition,
+          const Duration(seconds: 64),
+        );
+
+        final beforeChange = backend.requests.length;
+        session.sourceChapters.replaceCatalog(catalog);
+        var changed = false;
+        provider.duringResolve = () {
+          changed = true;
+          session.sourceChapters.replaceCatalog(next);
+        };
+        expect(await resume('pending/Helios S2E1'), isFalse);
+        expect(changed, isTrue);
+        expect(backend.requests, hasLength(beforeChange));
       }
       await tester.pumpWidget(const SizedBox.shrink());
     },

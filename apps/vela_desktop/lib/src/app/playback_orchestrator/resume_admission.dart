@@ -239,6 +239,9 @@ final class SourceChapters {
   final _memory = SessionBindings();
   ChapterAdmission? _admission;
   Map<int, EpisodeAlignment> _alignments = const {};
+  // Session-only vetoes. A reload clears alignments before the new snapshot
+  // arrives. Only a later complete season can supersede its known limits.
+  final _seasonLimits = <int, ({int? season, int count})>{};
 
   void replaceCatalog(
     ({
@@ -252,6 +255,14 @@ final class SourceChapters {
   ) {
     _memory.refresh(catalog?.subjects ?? const []);
     _alignments = catalog?.alignments ?? const {};
+    for (final MapEntry(key: id, value: alignment) in _alignments.entries) {
+      if (alignment.catalogComplete) {
+        _seasonLimits[id] = (
+          season: alignment.targetSeasonNumber,
+          count: alignment.seasonEpisodeNumbers.length,
+        );
+      }
+    }
     _admission = catalog == null
         ? null
         : ChapterAdmission(
@@ -386,7 +397,11 @@ final class SourceChapters {
             row.isNonMainFeature) {
           return null;
         }
-        final entry = localHistory.findByLocator(item.locator);
+        final entry = localHistory.findByLocator(
+          item.locator,
+          fileRevision: item.metadata['localFileRevision'],
+          partialHash16Mb: item.episodeIdentity?.partialFileHash16Mb,
+        );
         if (entry == null ||
             entry.bangumiSubjectId == null ||
             entry.episodeNumber == null ||
@@ -394,15 +409,31 @@ final class SourceChapters {
             localHistory.findManualBangumiBindingForEntry(entry) != null) {
           return null;
         }
-        // An exact queue advance requires no inference if the schedule has
-        // no corresponding season. Only the provider can supply a bookmark.
-        if (target != null &&
-            item.id == entry.locator.replaceAll('\\', '/') &&
+        if (target == null) return entry;
+        // Exact navigation may skip inference, never contradictory claims.
+        final label = TitleEvidence.parse(item.displayTitle);
+        final season = row.seasonNumber ?? label.season;
+        if (season != null && _alignments.containsKey(entry.bangumiSubjectId)) {
+          return entry;
+        }
+        final limits = _seasonLimits[entry.bangumiSubjectId];
+        final episode = entry.episodeNumber!;
+        final seasons = {
+          ?row.seasonNumber,
+          ?label.season,
+          ?limits?.season,
+          if (season != null) ?TitleEvidence.parse(entry.seriesKey!).season,
+        };
+        if (label.conflict ||
+            seasons.length > 1 ||
+            (row.episodeNumber ?? episode) != episode ||
+            (label.episode ?? episode) != episode ||
+            limits != null && episode > limits.count) {
+          return entry;
+        }
+        if (item.id == entry.locator.replaceAll('\\', '/') &&
             entry.localFileRevision != null &&
-            item.metadata['localFileRevision'] == entry.localFileRevision &&
-            (!_alignments.containsKey(entry.bangumiSubjectId) ||
-                row.seasonNumber == null &&
-                    TitleEvidence.parse(item.displayTitle).season == null)) {
+            item.metadata['localFileRevision'] == entry.localFileRevision) {
           return null;
         }
         return entry;
