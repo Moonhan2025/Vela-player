@@ -67,11 +67,17 @@ const episodeVariableNames = {
 };
 
 final RegExp templatePattern = RegExp(
-  r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}|@(keyword)\b|(?<![A-Za-z0-9._%+])@([A-Za-z_][A-Za-z0-9_]*)',
+  r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}|\{([A-Za-z_][A-Za-z0-9_]*)\}|'
+  r'(?<![A-Za-z0-9._%+])@'
+  // Protect a hyphen-ended mailbox local part (up to 64 ASCII characters).
+  // Exclude a preceding @name so chained templates still expand before .html.
+  r'(?!(?<=(?<![A-Za-z0-9._%+@-])[A-Za-z0-9._%+-]{1,63}-@)'
+  r'[A-Za-z0-9-]+\.[A-Za-z0-9])'
+  r'([A-Za-z_][A-Za-z0-9_]*)',
 );
 
 String templateVariableName(Match match) =>
-    match.group(1) ?? match.group(2) ?? match.group(3) ?? match.group(4)!;
+    match.group(1) ?? match.group(2) ?? match.group(3)!;
 
 String substituteUrl(String template, Map<String, String> variables) {
   final single = templatePattern.firstMatch(template);

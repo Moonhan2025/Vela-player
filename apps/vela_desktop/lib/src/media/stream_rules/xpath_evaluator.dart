@@ -528,17 +528,25 @@ final class _XPathEvaluator {
     return _compareScalar(operator, left, right);
   }
 
-  static final _wordSeparator = RegExp(r'[\t\n\f\r ]+');
+  static final _word = RegExp(r'[^\t\n\f\r ]+');
 
   bool _compareScalar(String operator, Object? left, Object? right) {
     budget.consume();
-    if (operator == '*=' || operator == '~=' || operator == '^=') {
+    if (const {'*=', '~=', '^=', r'$='}.contains(operator)) {
       final value = _xpathStringValue(left);
       final needle = _xpathStringValue(right);
       if (needle.isEmpty) return false;
       if (operator == '*=') return value.contains(needle);
       if (operator == '^=') return value.startsWith(needle);
-      return value.split(_wordSeparator).contains(needle);
+      if (operator == r'$=') return value.endsWith(needle);
+      for (final word in _word.allMatches(value)) {
+        budget.consume();
+        if (word.end - word.start == needle.length &&
+            value.startsWith(needle, word.start)) {
+          return true;
+        }
+      }
+      return false;
     }
     num? leftNum;
     num? rightNum;

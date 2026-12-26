@@ -134,6 +134,19 @@ bool _isXPathNamePart(int code) =>
 
 List<_XPathToken> _tokenizeXPath(String source) {
   final tokens = <_XPathToken>[];
+  var hasOperand = false;
+  void emit(_XPathToken token) {
+    // Operator names and '*' are also valid path tests in operand position.
+    hasOperand = switch (token.kind) {
+      _XPathTokenKind.name => !hasOperand ||
+          !const {'and', 'or', 'div', 'mod', '*'}.contains(token.text.toLowerCase()),
+      _XPathTokenKind.string || _XPathTokenKind.number || _XPathTokenKind.dot ||
+      _XPathTokenKind.dotDot || _XPathTokenKind.rParen || _XPathTokenKind.rBracket => true,
+      _ => false,
+    };
+    tokens.add(token);
+  }
+
   var index = 0;
   final length = source.length;
   while (index < length) {
@@ -150,7 +163,7 @@ List<_XPathToken> _tokenizeXPath(String source) {
         index++;
       }
       if (index >= length) throw const SelectorSyntaxException();
-      tokens.add(
+      emit(
         _XPathToken(_XPathTokenKind.string, source.substring(start, index)),
       );
       index++;
@@ -173,76 +186,45 @@ List<_XPathToken> _tokenizeXPath(String source) {
         if (next < 0x30 || next > 0x39) break;
         index++;
       }
-      tokens.add(
+      emit(
         _XPathToken(_XPathTokenKind.number, source.substring(start, index)),
       );
       continue;
     }
-    if (code == 0x2f) {
-      if (index + 1 < length && source.codeUnitAt(index + 1) == 0x2f) {
-        tokens.add(const _XPathToken(_XPathTokenKind.doubleSlash, '//'));
-        index += 2;
-      } else {
-        tokens.add(const _XPathToken(_XPathTokenKind.slash, '/'));
-        index++;
-      }
-      continue;
-    }
-    if (code == 0x2e) {
-      if (index + 1 < length && source.codeUnitAt(index + 1) == 0x2e) {
-        tokens.add(const _XPathToken(_XPathTokenKind.dotDot, '..'));
-        index += 2;
-      } else {
-        tokens.add(const _XPathToken(_XPathTokenKind.dot, '.'));
-        index++;
-      }
-      continue;
-    }
-    if (code == 0x40) {
-      tokens.add(const _XPathToken(_XPathTokenKind.at, '@'));
-      index++;
-      continue;
-    }
-    if (code == 0x3a &&
-        index + 1 < length &&
-        source.codeUnitAt(index + 1) == 0x3a) {
-      tokens.add(const _XPathToken(_XPathTokenKind.doubleColon, '::'));
-      index += 2;
-      continue;
-    }
-    // Match the dialect's two-character comparisons before wildcard '*'.
-    if (index + 1 < length && source[index + 1] == '=' &&
-        '!*~^<>'.contains(source[index])) {
-      tokens.add(_XPathToken(_XPathTokenKind.operator, source.substring(index, index + 2)));
-      index += 2;
-      continue;
-    }
-    if (code == 0x28 ||
-        code == 0x29 ||
-        code == 0x5b ||
-        code == 0x5d ||
-        code == 0x2c ||
-        code == 0x7c ||
-        code == 0x2b ||
-        code == 0x2d ||
-        code == 0x2a) {
-      final kind = switch (code) {
-        0x28 => _XPathTokenKind.lParen,
-        0x29 => _XPathTokenKind.rParen,
-        0x5b => _XPathTokenKind.lBracket,
-        0x5d => _XPathTokenKind.rBracket,
-        0x2c => _XPathTokenKind.comma,
-        0x7c => _XPathTokenKind.pipe,
-        0x2b => _XPathTokenKind.plus,
-        0x2d => _XPathTokenKind.minus,
-        _ => _XPathTokenKind.name,
+    if (index + 1 < length) {
+      final pair = source.substring(index, index + 2);
+      final kind = switch (pair) {
+        '//' => _XPathTokenKind.doubleSlash,
+        '..' => _XPathTokenKind.dotDot,
+        '::' => _XPathTokenKind.doubleColon,
+        '*=' when hasOperand => _XPathTokenKind.operator,
+        '!=' || '~=' || '^=' || r'$=' || '<=' || '>=' => _XPathTokenKind.operator,
+        _ => null,
       };
-      tokens.add(_XPathToken(kind, String.fromCharCode(code)));
-      index++;
-      continue;
+      if (kind != null) {
+        emit(_XPathToken(kind, pair));
+        index += 2;
+        continue;
+      }
     }
-    if (code == 0x3d || code == 0x3c || code == 0x3e) {
-      tokens.add(_XPathToken(_XPathTokenKind.operator, source[index]));
+    final kind = switch (source[index]) {
+      '/' => _XPathTokenKind.slash,
+      '.' => _XPathTokenKind.dot,
+      '@' => _XPathTokenKind.at,
+      '(' => _XPathTokenKind.lParen,
+      ')' => _XPathTokenKind.rParen,
+      '[' => _XPathTokenKind.lBracket,
+      ']' => _XPathTokenKind.rBracket,
+      ',' => _XPathTokenKind.comma,
+      '|' => _XPathTokenKind.pipe,
+      '+' => _XPathTokenKind.plus,
+      '-' => _XPathTokenKind.minus,
+      '*' => _XPathTokenKind.name,
+      '=' || '<' || '>' => _XPathTokenKind.operator,
+      _ => null,
+    };
+    if (kind != null) {
+      emit(_XPathToken(kind, source[index]));
       index++;
       continue;
     }
@@ -265,7 +247,7 @@ List<_XPathToken> _tokenizeXPath(String source) {
         }
         break;
       }
-      tokens.add(
+      emit(
         _XPathToken(_XPathTokenKind.name, source.substring(start, index)),
       );
       continue;
