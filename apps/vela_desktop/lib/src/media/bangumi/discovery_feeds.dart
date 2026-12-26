@@ -524,7 +524,7 @@ final class BangumiDiscoveryFeeds {
       return failed(BangumiFetchIssue.httpError, httpStatus: response.status);
     }
     final decoded = response.body;
-    if (decoded is! Map<Object?, Object?>) {
+    if (decoded is! Map<Object?, Object?> || hasBangumiError(decoded)) {
       return failed(BangumiFetchIssue.invalidPayload);
     }
     final data = decoded['data'];

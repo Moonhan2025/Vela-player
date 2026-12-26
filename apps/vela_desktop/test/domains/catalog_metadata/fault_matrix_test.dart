@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
@@ -102,6 +104,65 @@ void main() {
       server.waiting.future.timeout(const Duration(seconds: 3));
   Future<void> cancelled() =>
       server.cancelled.future.timeout(const Duration(seconds: 3));
+
+  const warm = '{"total":1,"data":[{"id":12,"type":2,"name":"Warm"}]}';
+  for (final fault in [
+    '{"success":false,"total":0,"data":[]}',
+    '{"error":"maintenance","total":1,"data":[{"id":13,"type":2,"name":"Bad"}]}',
+    '<html>under maintenance</html>',
+  ]) {
+    test('popular HTTP 200 preserves offline snapshot on $fault', () async {
+      var body = warm;
+      final source = HttpBangumiSearchClient(
+        client: MockClient(
+          (_) async => http.Response(
+            body,
+            200,
+            headers: {
+              'content-type': body.startsWith('<')
+                  ? 'text/html'
+                  : 'application/json',
+            },
+          ),
+        ),
+      );
+      addTearDown(source.close);
+      final feeds = BangumiDiscoveryStore(client: source, diskCache: disk);
+      final before = (await feeds.refreshPopular()).snapshot!;
+      expect(before.value.items.single.id, 12);
+      final file = disk.directory.listSync().whereType<File>().singleWhere(
+        (file) => file.path.endsWith('.json'),
+      );
+      final bytes = await file.readAsBytes();
+      final reports = <BangumiFetchStatus>[];
+      final previous = BangumiDiscoveryStore.onFeed;
+      addTearDown(() => BangumiDiscoveryStore.onFeed = previous);
+      BangumiDiscoveryStore.onFeed = (status, _, _) => reports.add(status);
+      body = fault;
+      final result = await feeds.refreshPopular(forceRefresh: true);
+      expect(reports, [BangumiFetchStatus.failed]);
+      expect(result.preservedPrevious, isTrue);
+      expect(feeds.readPopular(), same(before));
+      expect(await file.readAsBytes(), bytes);
+    });
+  }
+
+  test('search accepts a legitimate empty HTTP 200 page', () async {
+    final source = HttpBangumiSearchClient(
+      client: MockClient(
+        (_) async => http.Response(
+          '{"total":0,"data":[]}',
+          200,
+          headers: {'content-type': 'application/json'},
+        ),
+      ),
+    );
+    addTearDown(source.close);
+    final feeds = BangumiDiscoveryStore(client: source, diskCache: disk);
+    final result = await feeds.refreshSearchPage('Missing');
+    expect(result.status, BangumiFetchStatus.complete);
+    expect(result.snapshot!.value.items, isEmpty);
+  });
 
   test('01 HTTP failures yield to Next once, never follow redirects', () async {
     final chain = client.metadataChain(store: store);

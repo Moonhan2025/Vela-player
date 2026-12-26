@@ -217,6 +217,10 @@ class _DesktopMetadata extends StatefulWidget {
 class _DesktopMetadataState extends State<_DesktopMetadata> {
   VelaPlayerController get player => widget.controller;
   final network = VelaNetworkSettingsStore.instance;
+  late final fallback =
+      player.streamPlaybackSession.streamSubjectClient?.offlineSource ??
+      BangumiDataFallbackClient.shared;
+  late final StreamSubscription<void> catalogChanges;
   WorkspaceShellCoordinator? workspace;
   WorkDetailViewModel? detail;
   OfflineSession? projection;
@@ -237,6 +241,7 @@ class _DesktopMetadataState extends State<_DesktopMetadata> {
     player.queueListenable.addListener(_changed);
     network.bangumiChanges.addListener(_policy);
     BangumiDiscoveryCache.changes.addListener(_policy);
+    catalogChanges = fallback.catalogChanges.listen((_) => _reloadCatalog());
     BangumiDiscoveryStore.onFeed = _feed;
     unawaited(_loadCatalog());
   }
@@ -247,6 +252,7 @@ class _DesktopMetadataState extends State<_DesktopMetadata> {
     player.queueListenable.removeListener(_changed);
     network.bangumiChanges.removeListener(_policy);
     BangumiDiscoveryCache.changes.removeListener(_policy);
+    unawaited(catalogChanges.cancel());
     if (BangumiDiscoveryStore.onFeed == _feed) {
       BangumiDiscoveryStore.onFeed = null;
     }
@@ -255,11 +261,16 @@ class _DesktopMetadataState extends State<_DesktopMetadata> {
   }
 
   void _policy() {
-    index = null;
-    subjects = const {};
     calendar = const [];
     supplement = null;
     _bind(force: true);
+    _reloadCatalog();
+  }
+
+  void _reloadCatalog() {
+    index = null;
+    subjects = const {};
+    player.streamPlaybackSession.sourceChapters.replaceCatalog(null);
     setState(() {});
     unawaited(_loadCatalog());
   }
@@ -271,12 +282,14 @@ class _DesktopMetadataState extends State<_DesktopMetadata> {
     if (!mounted || ticket != revision) return;
     if (!network.canRequestBangumi) _connection(false);
     if (loading) _bind(force: true);
-    final fallback = BangumiDataFallbackClient.shared;
-    final catalog = await fallback.offlineCatalog();
-    final entries = await fallback.offlineSubjects();
+    final snapshot = await fallback.offlineSnapshot();
     if (!mounted || ticket != revision) return;
-    index = catalog.index;
-    subjects = entries;
+    index = snapshot.catalog.index;
+    subjects = snapshot.subjects;
+    player.streamPlaybackSession.sourceChapters.replaceCatalog(
+      snapshot.catalog,
+    );
+    setState(() {});
     try {
       final cached = await BangumiDiscoveryCache.instance.readCalendar(
         'calendar',

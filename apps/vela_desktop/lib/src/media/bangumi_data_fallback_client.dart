@@ -42,6 +42,16 @@ final class BangumiDataFallbackClient {
   Future<_Index>? _index;
   _Stamp? _indexedFile;
   var _evidence = OfflineEvidence(1);
+  final _changes = StreamController<void>.broadcast(sync: true);
+  int _revision = 0;
+  int get catalogRevision => _revision;
+  Stream<void> get catalogChanges => _changes.stream;
+
+  void _publishRevision([OfflineEvidence? evidence]) {
+    _invalidateIndex(evidence);
+    _revision++;
+    _changes.add(null);
+  }
 
   /// Replace the whole revision, including withdrawals. Never contacts a provider.
   void replaceOfflineEvidence({
@@ -54,7 +64,7 @@ final class BangumiDataFallbackClient {
       graph: graph,
       catalogs: catalogs,
     );
-    _invalidateIndex(evidence);
+    _publishRevision(evidence);
   }
 
   void _invalidateIndex([OfflineEvidence? replacement]) {
@@ -66,6 +76,14 @@ final class BangumiDataFallbackClient {
   }
 
   Future<OfflineCatalog> offlineCatalog() async => (await _offlineIndex()).$3;
+
+  Future<({
+    OfflineCatalog catalog,
+    Map<int, BangumiSubjectCandidate> subjects,
+  })> offlineSnapshot() async {
+    final snapshot = await _offlineIndex();
+    return (catalog: snapshot.$3, subjects: snapshot.$1);
+  }
 
   Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async =>
       (await _offlineIndex()).$1;
@@ -313,7 +331,7 @@ final class BangumiDataFallbackClient {
           return [];
         }
         temp.renameSync(file.path);
-        _invalidateIndex();
+        _publishRevision();
       } on FileSystemException {
         // Read-only profiles can still use the downloaded schedule.
       }

@@ -9,6 +9,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
 import '../../control_center_ui_test.dart';
 
@@ -97,8 +98,9 @@ void main() {
   late VelaPlayerController player;
   late PlaybackQueue directory;
   late LocalWatchHistoryStore history;
+  late Directory dir;
   setUp(() async {
-    final dir = await Directory.systemTemp.createTemp('vela-directory-');
+    dir = await Directory.systemTemp.createTemp('vela-directory-');
     addTearDown(() => dir.delete(recursive: true));
     backend = _Backend();
     provider = _Provider();
@@ -141,6 +143,125 @@ void main() {
     );
     player.offlineSession!.lostNetwork();
   });
+
+  for (final (mode, seconds, expected) in [
+    ('manual', 600, 600),
+    ('auto', 600, 600),
+    ('disabled', 600, 0),
+    ('near EOF', 1430, 0),
+  ]) {
+    test('offline SQLite bookmark $mode survives immediate close', () async {
+      final data = VelaDataDir.resolve({'LOCALAPPDATA': dir.path});
+      final folder = dir.path.replaceAll('\\', '/');
+      final a = File('$folder/show-01.mkv')..writeAsStringSync('first');
+      final b = File('$folder/show-02.mkv')..writeAsStringSync('second');
+      final revision = LocalFileMediaSourceProvider.localFileRevisionFor(
+        b.path,
+      );
+      expect(revision, isNotNull);
+      final db = await SqliteLibraryRepository.open(data);
+      final store = LocalWatchHistoryStore(repository: db);
+      final local = LocalFileMediaSourceProvider(historyStore: store);
+      final identity = (await local.resolveFromLocalFile(b.path))!;
+      final localBackend = _Backend();
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: localBackend,
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: _BrokenComments(),
+        mediaProvider: local,
+        identityResolver: local,
+        settingsStore: AppSettingsStore(persistToDisk: false),
+        historyStore: store,
+        dataDir: data,
+      );
+      try {
+        await controller.initialize();
+        await controller.syncStageBounds(
+          const Rect.fromLTWH(0, 0, 800, 450),
+          1,
+        );
+        await store.upsert(
+          RecentWatchEntry(
+            locator: b.path,
+            displayTitle: 'show-02',
+            episodeKey: identity.episodeKey,
+            partialHash16Mb: identity.partialFileHash16Mb,
+            bangumiSubjectId: 72,
+            seriesKey: 'show',
+            episodeNumber: 2,
+            lastPosition: Duration(seconds: seconds),
+            duration: const Duration(seconds: 1440),
+            lastOpenedAt: DateTime.now(),
+            localFileRevision: revision,
+          ),
+        );
+        if (mode == 'disabled') {
+          await controller.setPlaybackPreferences(
+            controller.playbackPreferencesNotifier.value.copyWith(
+              autoResumeLastPosition: false,
+            ),
+          );
+        }
+        await controller.handleDroppedPaths([a.path, b.path]);
+        controller.offlineSession!.lostNetwork();
+        if (mode == 'auto') {
+          await controller.playNextLocalEpisode(
+            silent: true,
+            respectSkipNonMainFeature: true,
+          );
+        } else {
+          await controller.playLocalQueueIndex(1);
+        }
+        expect(localBackend.requests.last.uri, b.path);
+        await controller.closeCurrentMedia();
+      } finally {
+        controller.dispose();
+        await store.close();
+        await db.close();
+      }
+      final reopened = await SqliteLibraryRepository.open(data);
+      addTearDown(reopened.close);
+      final restored = LocalWatchHistoryStore(repository: reopened);
+      await restored.load();
+      expect(
+        [
+          localBackend.requests.last.startPosition.inSeconds,
+          restored
+              .findByLocator(b.path, fileRevision: revision)
+              ?.lastPosition
+              .inSeconds,
+        ],
+        [expected, seconds],
+      );
+    });
+  }
+
+  for (final skip in [true, false]) {
+    for (final tail in [true, false]) {
+      test('offline NCOP skip=$skip tail=$tail', () async {
+        await player.handleDroppedPaths([
+          '01.mkv',
+          '02 NCOP.mkv',
+          if (!tail) '03.mkv',
+        ]);
+        player.offlineSession!.lostNetwork();
+        await player.setPlaybackPreferences(
+          player.playbackPreferencesNotifier.value.copyWith(
+            skipNonMainFeatureOnAutoNext: skip,
+          ),
+        );
+        await player.playNextLocalEpisode(
+          silent: true,
+          respectSkipNonMainFeature: true,
+        );
+        expect(backend.requests.map((r) => r.uri), [
+          '01.mkv',
+          if (!skip) '02 NCOP.mkv' else if (!tail) '03.mkv',
+        ]);
+      });
+    }
+  }
 
   test('zero cache, exact resume, select and same-source automatic advance survive comment failure', () async {
     final chapters = player.streamPlaybackSession.sourceChapters;

@@ -555,7 +555,9 @@ class PlaybackQueueCoordinator {
     if (_isOpeningBlocked()) return;
     final source = _sourceChapters;
     if (source != null && source.handlesNavigation) {
-      await (automatic ? source.autoNext() : source.select(target));
+      await (automatic
+          ? source.autoNext((index: target, item: entry.item))
+          : source.select(target));
       return;
     }
     if (logical != null) {

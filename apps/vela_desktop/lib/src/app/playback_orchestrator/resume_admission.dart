@@ -1,6 +1,7 @@
 import 'package:vela_core/vela_core.dart';
 
-import '../../media/bangumi/index.dart' show LocalWatchHistoryStore;
+import '../../media/bangumi/index.dart'
+    show LocalWatchHistoryStore, RecentWatchEntry;
 import '../stream_play/index.dart' show StreamOpenBusinessFailure;
 import '../workspace_library_coordinator.dart';
 
@@ -65,7 +66,11 @@ final class ChapterAdmission {
   final OfflineIdentity offline;
   final SessionBindings memory;
 
-  StreamOpenBusinessFailure? check(PlaybackQueueEntry row, ChapterProof proof) {
+  StreamOpenBusinessFailure? check(
+    PlaybackQueueEntry row,
+    ChapterProof proof, {
+    RecentWatchEntry? local,
+  }) {
     final query = proof.query;
     final evidence = offline.resolve(query.input);
     final result = engine.resolve(query, memory: memory, offline: evidence);
@@ -105,7 +110,16 @@ final class ChapterAdmission {
     final chapter = subject.chapters
         .where((c) => c.number == result.local.singleOrNull)
         .singleOrNull;
-    if (chapter == null || chapter.ids[item.providerId] != item.id) {
+    if (chapter == null) return wrong;
+    // Local IDs are provider locators, never Bangumi IDs. Join the saved
+    // source independently at admission, without polluting the global engine.
+    if (local == null) {
+      if (chapter.ids[item.providerId] != item.id) return wrong;
+    } else if (evidence.status != ResolutionStatus.matched ||
+        evidence.subject?.id != local.bangumiSubjectId ||
+        subject.ids['bangumi'] != local.bangumiSubjectId.toString() ||
+        local.episodeNumber != chapter.number ||
+        local.locator.replaceAll('\\', '/') != item.id) {
       return wrong;
     }
     final external = int.tryParse(chapter.ids['bangumi'] ?? '');
@@ -133,11 +147,67 @@ final class ChapterAdmission {
     ]);
     return actual.byEpisodeKey[item.id] == external ? null : wrong;
   }
+
+  bool admitsLocal(
+    PlaybackQueueEntry row,
+    RecentWatchEntry entry,
+    EpisodeAlignment alignment,
+  ) {
+    final item = row.item;
+    final label = TitleEvidence.parse(item.displayTitle);
+    final series = entry.seriesKey;
+    final episode = entry.episodeNumber;
+    final season = row.seasonNumber ?? label.season;
+    if (season == null ||
+        episode == null ||
+        series == null ||
+        !LogicalEpisodeKey.isValid(series, entry.episodeKey) ||
+        entry.rejectedBangumiSubjectId == entry.bangumiSubjectId ||
+        entry.localFileRevision == null ||
+        label.season != null && label.season != season ||
+        row.episodeNumber != null && row.episodeNumber != episode) {
+      return false;
+    }
+    final key = LogicalEpisodeKey(series, entry.episodeKey);
+    final target = StreamIdentity(
+      episode: key,
+      sourceKey: (endpointId: item.providerId, providerItemId: item.id),
+      assetRevision: item.metadata['localFileRevision'],
+      bindingRevision: entry.episodeKey,
+    );
+    final reference = StreamIdentity(
+      episode: key,
+      sourceKey: (
+        endpointId: item.providerId,
+        providerItemId: entry.locator.replaceAll('\\', '/'),
+      ),
+      assetRevision: entry.localFileRevision,
+      bindingRevision: entry.episodeKey,
+    );
+    final claims = PlaybackQueueEntry(
+      item: item,
+      seasonNumber: season,
+      episodeNumber: episode,
+      isNonMainFeatureOverride: row.isNonMainFeature,
+    );
+    return check(claims, (
+          query: Query(
+            item.displayTitle,
+            sourceSeason: season,
+            subjectIds: {'bangumi': entry.bangumiSubjectId.toString()},
+          ),
+          target: target,
+          reference: reference,
+          alignment: alignment,
+        ), local: entry) ==
+        null;
+  }
 }
 
 typedef SourceChapterOpen = ({
   PlaybackQueue queue,
   Duration position,
+  bool localNavigation,
   bool Function() current,
 });
 
@@ -166,6 +236,30 @@ final class SourceChapters {
   OfflineSession? get session => _session;
   MetadataChain? _chain;
   String? _key;
+  final _memory = SessionBindings();
+  ChapterAdmission? _admission;
+  Map<int, EpisodeAlignment> _alignments = const {};
+
+  void replaceCatalog(
+    ({
+      OfflineIndex index,
+      IdentityEngine engine,
+      List<Subject> subjects,
+      Map<int, EpisodeAlignment> alignments,
+      int identityVersion,
+    })?
+    catalog,
+  ) {
+    _memory.refresh(catalog?.subjects ?? const []);
+    _alignments = catalog?.alignments ?? const {};
+    _admission = catalog == null
+        ? null
+        : ChapterAdmission(
+            catalog.engine,
+            OfflineIdentity(catalog.index),
+            _memory,
+          );
+  }
 
   // Keep the normal local provider's resume/slot policy until disconnect.
   bool _local = false;
@@ -184,6 +278,7 @@ final class SourceChapters {
     bind(
       key: first.providerId,
       directory: directory,
+      localHistory: history,
       snapshot: (item) {
         final entry = item == null
             ? null
@@ -230,6 +325,7 @@ final class SourceChapters {
     required void Function(MetadataPatch) commit,
     MetadataChain? metadataChain,
     bool workspaceOnly = false,
+    LocalWatchHistoryStore? localHistory,
     Map<MetadataSourceTier, MetadataRead> readers = const {},
     List<String> Function()? calendar,
     Iterable<MediaItem> Function(String)? searchIndex,
@@ -266,6 +362,14 @@ final class SourceChapters {
       final item = action.item;
       final source = queue();
       final index = source.entries.indexWhere((e) => identical(e.item, item));
+      final target = _automaticTarget;
+      if (target != null &&
+          (index != target.index ||
+              !identical(item, target.item) ||
+              source.current?.item.providerId != item.providerId ||
+              index <= source.currentIndex)) {
+        return false;
+      }
       if (index < 0 ||
           item.id.isEmpty ||
           item.providerId.isEmpty ||
@@ -273,6 +377,47 @@ final class SourceChapters {
         return false;
       }
       final row = source.entries[index];
+      // Direct selection and existing manual/logical identities take priority.
+      // Only a source with independent historical claims can request inference.
+      RecentWatchEntry? candidate() {
+        if (localHistory == null ||
+            item.episodeIdentity != null ||
+            row.logicalEpisodeKey != null ||
+            row.isNonMainFeature) {
+          return null;
+        }
+        final entry = localHistory.findByLocator(item.locator);
+        if (entry == null ||
+            entry.bangumiSubjectId == null ||
+            entry.episodeNumber == null ||
+            entry.seriesKey == null ||
+            localHistory.findManualBangumiBindingForEntry(entry) != null) {
+          return null;
+        }
+        // An exact queue advance requires no inference if the schedule has
+        // no corresponding season. Only the provider can supply a bookmark.
+        if (target != null &&
+            item.id == entry.locator.replaceAll('\\', '/') &&
+            entry.localFileRevision != null &&
+            item.metadata['localFileRevision'] == entry.localFileRevision &&
+            (!_alignments.containsKey(entry.bangumiSubjectId) ||
+                row.seasonNumber == null &&
+                    TitleEvidence.parse(item.displayTitle).season == null)) {
+          return null;
+        }
+        return entry;
+      }
+
+      final prior = _selecting ? null : candidate();
+      final guard = _admission;
+      if (prior != null) {
+        final alignment = _alignments[prior.bangumiSubjectId];
+        if (guard == null ||
+            alignment == null ||
+            !guard.admitsLocal(row, prior, alignment)) {
+          return false;
+        }
+      }
       final evidence = _selecting ? null : proof?.call(item);
       if (!_selecting && (proof != null || admission != null)) {
         if (admission == null ||
@@ -288,6 +433,17 @@ final class SourceChapters {
         if (index >= rows.length || !identical(rows[index].item, item)) {
           return false;
         }
+        if (prior != null) {
+          final now = candidate();
+          return identical(guard, _admission) &&
+              identical(row, rows[index]) &&
+              now?.episodeKey == prior.episodeKey &&
+              now?.localFileRevision == prior.localFileRevision &&
+              now?.bangumiSubjectId == prior.bangumiSubjectId &&
+              now?.rejectedBangumiSubjectId == prior.rejectedBangumiSubjectId &&
+              now?.seriesKey == prior.seriesKey &&
+              now?.episodeNumber == prior.episodeNumber;
+        }
         if (evidence == null) return true;
         final latest = proof!(item);
         return identical(rows[index], row) &&
@@ -299,6 +455,7 @@ final class SourceChapters {
       return _open((
         queue: PlaybackQueue(entries: source.entries, currentIndex: index),
         position: action.position,
+        localNavigation: _local,
         current: current,
       ));
     }
@@ -345,25 +502,33 @@ final class SourceChapters {
   // emitted by this call, never a pending operation from an earlier selection.
   Future<bool>? _sent;
   bool _selecting = false;
+  ({int index, MediaItem item})? _automaticTarget;
   Future<bool> _issue(
     void Function(OfflineSession) command, {
     bool selecting = false,
+    ({int index, MediaItem item})? automaticTarget,
   }) {
     final owner = _session;
     if (owner == null) return Future.value(false);
     _sent = null;
     _selecting = selecting;
+    _automaticTarget = automaticTarget;
     try {
       command(owner);
       return _sent ?? Future.value(false);
     } finally {
       _sent = null;
       _selecting = false;
+      _automaticTarget = null;
     }
   }
 
   Future<bool> resume() => _issue((s) => s.resume());
   Future<bool> select(int index) =>
       _issue((s) => s.select(index), selecting: true);
-  Future<bool> autoNext() => _issue((s) => s.autoNext());
+  // Use the coordinator's live skip preference without granting manual admission.
+  Future<bool> autoNext([({int index, MediaItem item})? target]) =>
+      target == null
+      ? _issue((s) => s.autoNext())
+      : _issue((s) => s.select(target.index), automaticTarget: target);
 }

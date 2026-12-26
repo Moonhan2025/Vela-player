@@ -7,6 +7,7 @@ import 'catalog_models.dart';
 typedef OfflineCatalog = ({
   OfflineIndex index,
   IdentityEngine engine,
+  Map<int, EpisodeAlignment> alignments,
   List<Subject> subjects,
   int identityVersion,
 });
@@ -14,6 +15,7 @@ typedef OfflineCatalog = ({
 OfflineCatalog emptyCatalog(int version) => (
   index: OfflineIndex(const []),
   engine: IdentityEngine(const []),
+  alignments: const {},
   subjects: const [],
   identityVersion: version,
 );
@@ -24,6 +26,7 @@ typedef _Season = ({
   int? season,
   Set<String> names,
   List<Chapter> chapters,
+  EpisodeAlignment alignment,
 });
 
 /// Snapshot only the directed, complete mainline. Heat-search additions,
@@ -126,6 +129,11 @@ final class OfflineEvidence {
             ...node.subject.aliases,
           }..removeWhere((name) => name.trim().isEmpty),
           chapters: chapters,
+          alignment: EpisodeAlignment(
+            catalog: regular,
+            isCatalogComplete: true,
+            targetSeasonNumber: seasons.length + 1,
+          ),
         ));
         offset += chapters.length;
       } on FormatException {
@@ -211,6 +219,10 @@ final class OfflineEvidence {
     return (
       index: OfflineIndex(rows.values),
       engine: IdentityEngine(subjects),
+      alignments: Map.unmodifiable({
+        for (final proof in _seasons)
+          if (chapters.containsKey(proof.id)) proof.id: proof.alignment,
+      }),
       subjects: subjects,
       identityVersion: version,
     );

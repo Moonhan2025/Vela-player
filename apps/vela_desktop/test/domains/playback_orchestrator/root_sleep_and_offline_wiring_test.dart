@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,7 +93,137 @@ class _Player extends VelaPlayerController {
   }
 }
 
+class _DelayedFile extends Fake implements File {
+  _DelayedFile(this.file);
+  final File file;
+  final reading = Completer<void>();
+  final release = Completer<void>();
+  bool rechecked = false;
+  bool delay = false;
+
+  @override
+  String get path => file.path;
+  @override
+  Directory get parent => file.parent;
+  @override
+  Future<int> length() => file.length();
+  @override
+  Future<FileStat> stat() async {
+    final result = await file.stat();
+    // The delayed decode checks the stamp again before returning to the root.
+    if (release.isCompleted) rechecked = true;
+    return result;
+  }
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await file.readAsBytes();
+    if (delay && !reading.isCompleted) {
+      reading.complete();
+      await release.future;
+    }
+    return bytes;
+  }
+}
+
 void main() {
+  testWidgets('root reloads downloaded and replaced schedules in place', (
+    tester,
+  ) async {
+    StartupTimingRecorder.instance.startMain();
+    final temp = Directory.systemTemp.createTempSync('vela-catalog-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': temp.path});
+    final file = _DelayedFile(File.fromUri(temp.uri.resolve('schedule.json')));
+    var title = 'Archive';
+    final fallback = BangumiDataFallbackClient(
+      cache: file,
+      download: () async => utf8.encode(
+        jsonEncode({
+          'items': [
+            {
+              'type': 'tv',
+              'title': title,
+              'begin': '2026-05-01',
+              'sites': [
+                {'site': 'bangumi', 'id': title == 'Archive' ? '51' : '52'},
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    final client = HttpBangumiSearchClient(
+      fallback: fallback,
+      client: MockClient((_) async => http.Response('', 503)),
+    );
+    addTearDown(client.close);
+    final library = DesktopLibrary(
+      data,
+      open: (_) async => throw const FileSystemException('Unreachable library'),
+    );
+    final owner = VelaPlayerController.createSleepRecovery(
+      kTestRuntimeConfig,
+      create: () =>
+          _Player(data, ControlCenterFakeMediaProvider(), client, library),
+    );
+    await tester.pumpWidget(
+      desktop.VelaDesktopRoot(
+        owner: owner,
+        probe: _Probe(),
+        startupArgs: const [],
+        shortcuts: ShortcutCoordinator(directory: temp),
+        appearance: AppearanceStore(directory: temp),
+      ),
+    );
+    await tester.pump();
+    BangumiDiscoveryStore.onFeed!(
+      BangumiFetchStatus.failed,
+      BangumiFetchIssue.offline,
+      null,
+    );
+    await tester.pump();
+    final session = tester
+        .widget<OfflineMetadataScope>(find.byType(OfflineMetadataScope))
+        .session;
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    expect(session.search('Archive'), isEmpty);
+    final now = DateTime(2026, 5, 20);
+    await tester.runAsync(() async {
+      expect((await fallback.load(now: now)).single.subject.id, 51);
+    });
+    await until(() => session.search('Archive').isNotEmpty);
+    expect(session.search('Archive').map((item) => item.id), ['51']);
+    file.delay = true;
+    fallback.replaceOfflineEvidence(identityVersion: 2);
+    await until(() => file.reading.isCompleted);
+    expect(file.reading.isCompleted, isTrue);
+    title = 'Replacement';
+    file.file.setLastModifiedSync(now.subtract(const Duration(days: 2)));
+    await tester.runAsync(() async {
+      expect((await fallback.load(now: now)).single.subject.id, 51);
+    });
+    await until(() => session.search('Replacement').isNotEmpty);
+    expect(session.search('Replacement').map((item) => item.id), ['52']);
+    expect(session.search('Archive'), isEmpty);
+    file.release.complete();
+    await until(() => file.rechecked);
+    expect(file.rechecked, isTrue);
+    await tester.pump();
+    expect(session.search('Replacement').map((item) => item.id), ['52']);
+    expect(session.search('Archive'), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await library.close();
+  });
   for (final denied in [false, true]) {
     testWidgets(
       'root replaces gate, shell and offline directory on sleep return denied=$denied',
@@ -231,7 +363,7 @@ void main() {
                 valueListenable: title,
                 builder: (_, text, _) => WorkDetailView(
                   model: WorkDetailViewModel(
-                    workId: 'bangumi:42',
+                    workId: text == 'Other' ? 'bangumi:43' : 'bangumi:42',
                     title: text,
                     resume: const WorkResumeViewData(
                       chapterKey: 'ep-1',
@@ -277,6 +409,13 @@ void main() {
           54000,
         );
         expect(find.text('Edited'), findsOneWidget);
+        expect(find.text('Added').hitTestable(), findsOneWidget);
+        title.value = 'Other';
+        await tester.pump();
+        await tester.pump();
+        expect(scope().workId, 'bangumi:43');
+        expect(find.text('Other'), findsOneWidget);
+        expect(find.text('Added'), findsNothing);
         navigator.pop();
         await tester.pump();
         await tester.pump();

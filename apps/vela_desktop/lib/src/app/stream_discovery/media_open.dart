@@ -328,8 +328,7 @@ extension _MediaOpen on PlaybackSession {
     }
 
     final slot = recent != null ? enhancementCoordinator.resumeSlotFor(recent) : preferredSlot;
-    final resolved =
-        sourceContext?.preResolvedRequest ??
+    final resolved = sourceContext?.preResolvedRequest ??
         (chapter == null ? null : await provider.resolvePlayable(item)) ??
         localProvider?.resolveLocalPlaybackStart(item) ??
         (provider is LocalFileMediaSourceProvider && DanmakuSessionCoordinator.isOnline(item)
@@ -337,10 +336,11 @@ extension _MediaOpen on PlaybackSession {
             : await provider.resolvePlayable(item));
     if (!isCurrent(generation)) return null;
     final preferences = _playbackPreferences.value;
-    final localResume =
-        chapter == null && sourceContext == null && item.kind == MediaSourceKind.localFile && !DanmakuSessionCoordinator.isOnline(item);
-    final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(item.locator) : null;
-    final request = chapter != null
+    final localResume = sourceContext == null && item.kind == MediaSourceKind.localFile &&
+        !DanmakuSessionCoordinator.isOnline(item) && (chapter == null || (chapter.localNavigation && localProvider != null));
+    final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(
+        item.locator, fileRevision: item.metadata['localFileRevision'], partialHash16Mb: item.episodeIdentity?.partialFileHash16Mb) : null;
+    final request = chapter != null && !localResume
         ? atChapterPosition(resolved, chapter.position)
         : localResume && (history != null || !preferences.autoResumeLastPosition)
         ? atChapterPosition(resolved, Duration(milliseconds: preferences.resumeTargetMs(

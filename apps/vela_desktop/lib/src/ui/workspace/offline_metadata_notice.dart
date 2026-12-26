@@ -31,7 +31,7 @@ extension HeroArtwork on WorkDetailViewModel {
 }
 
 /// The owner rebuilds this scope on snapshot, phase and catalogue changes.
-/// Only the active work can inherit the session's title and cover.
+/// Only the active work can inherit the session's metadata.
 class OfflineMetadataScope extends InheritedWidget {
   const OfflineMetadataScope({
     super.key,
@@ -63,6 +63,11 @@ class OfflineMetadataScope extends InheritedWidget {
     if (id != workId) return fallback;
     final value = session.detailTitle.trim();
     return value.isEmpty || value == '暂无元数据' ? fallback : value;
+  }
+
+  String synopsis(String id, String subtitle) {
+    if (subtitle.isNotEmpty || id != workId) return subtitle;
+    return session.home?.synopsis?.trim() ?? '';
   }
 
   // A file supplied by the model or the shared cover cache is decoded by

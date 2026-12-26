@@ -73,6 +73,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     ProxyAwareHttpClientProvider? proxyClientProvider,
   }) {
     final source = fallback ?? (client == null ? BangumiDataFallbackClient.shared : null);
+    offlineSource = source;
     final disk = client == null || stillDirectory != null ? EpisodeStillCache(stillDirectory) : null;
     final now = clock ?? DateTime.now;
     _transport = BangumiProxyTransport(
@@ -94,6 +95,42 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     _metadata = BangumiMetadataReaders(_transport, _details, source);
   }
 
+  late final BangumiDataFallbackClient? offlineSource;
+  // Graph and pages arrive in either order. Keep only this client's bounded
+  // working set. A new network policy, file or external withdrawal retires it.
+  final _pages = <int, BangumiEpisodeCatalog>{};
+  final _pendingEvidence = <(bool, int), Object>{};
+  BangumiSeriesGraph? _graph;
+  (int, int)? _scope;
+
+  (int, int) get _currentScope => (bangumiNetwork.bangumiScopeRevision, offlineSource!.catalogRevision);
+
+  bool Function() _observe(int id, {bool graph = false}) {
+    if (offlineSource == null) return () => false;
+    if (_scope != _currentScope) {
+      _pages.clear();
+      _pendingEvidence.clear();
+      _graph = null;
+      _scope = _currentScope;
+    }
+    final key = (graph, id);
+    final ticket = _pendingEvidence[key] = Object();
+    return () {
+      if (_pendingEvidence[key] != ticket) return false;
+      _pendingEvidence.remove(key);
+      return _scope == _currentScope;
+    };
+  }
+
+  void _publishEvidence(BangumiSeriesGraph graph) {
+    final source = offlineSource!;
+    source.replaceOfflineEvidence(
+      identityVersion: source.catalogRevision + 2,
+      graph: graph,
+      catalogs: graph.nodes.map((n) => _pages[n.subject.id]).nonNulls,
+    );
+    _scope = _currentScope;
+  }
   late final BangumiMetadataReaders _metadata;
   late final BangumiProxyTransport _transport;
   late final BangumiSubjectDetails _details;
@@ -204,15 +241,28 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     int trustedTotal = 0,
     bool mainOnly = false,
     Future<void>? abortTrigger,
-  }) => _episodes.fetchEpisodeCatalog(
-    subjectId,
-    pageSize: pageSize,
-    maxPages: maxPages,
-    knownCount: knownCount,
-    trustedTotal: trustedTotal,
-    mainOnly: mainOnly,
-    abortTrigger: abortTrigger,
-  );
+  }) async {
+    final current = _observe(subjectId);
+    final page = await _episodes.fetchEpisodeCatalog(
+      subjectId,
+      pageSize: pageSize,
+      maxPages: maxPages,
+      knownCount: knownCount,
+      trustedTotal: trustedTotal,
+      mainOnly: mainOnly,
+      abortTrigger: abortTrigger,
+    );
+    if (current() && page.isComplete && page.issue == null) {
+      _pages.remove(subjectId);
+      _pages[subjectId] = page;
+      if (_pages.length > 40) _pages.remove(_pages.keys.first);
+      final graph = _graph;
+      if (graph != null && graph.nodes.any((n) => n.subject.id == subjectId)) {
+        _publishEvidence(graph);
+      }
+    }
+    return page;
+  }
 
   Future<BangumiSubjectPage> searchAnimePage(
     String cleanKeyword, {
@@ -250,7 +300,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     BangumiSubjectCandidate root, {
     bool bypassCache = false,
     Future<void>? abortTrigger,
-  }) => _feeds.fetchSeriesGraph(root, bypassCache: bypassCache, abortTrigger: abortTrigger);
+  }) async {
+    final current = _observe(0, graph: true);
+    final graph = await _feeds.fetchSeriesGraph(root, bypassCache: bypassCache, abortTrigger: abortTrigger);
+    if (current() && graph != null && !identical(graph, _graph)) {
+      _graph = graph;
+      _publishEvidence(graph);
+    }
+    return graph;
+  }
 
   Future<BangumiSubjectPage> fetchCurrentSeason({
     int limit = 20,
@@ -295,6 +353,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   /// Releases the client owned by this adapter (no-op for injected clients).
   void close() {
+    _pendingEvidence.clear();
+    _pages.clear();
+    _graph = null;
     _metadata.close();
     _episodes.cancelAll();
     _feeds.cancelSeriesFlights();

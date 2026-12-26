@@ -408,9 +408,10 @@ abstract class WorkHeroState extends WorkControlsState {
       if (!metaParts.contains(trimmed)) metaParts.add(trimmed);
     }
 
+    final scope = OfflineMetadataScope.of(context);
     final synopsis = (detail != null && detail.summary.trim().isNotEmpty)
         ? detail.summary.trim()
-        : model.subtitle.trim();
+        : scope?.synopsis(model.workId, model.subtitle.trim()) ?? model.subtitle.trim();
     final canExpandSynopsis = synopsis.length > 110 || synopsis.contains('\n');
     final topTags =
         detail?.tags.take(8).toList(growable: false) ??
@@ -431,7 +432,7 @@ abstract class WorkHeroState extends WorkControlsState {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
-          OfflineMetadataScope.of(context)?.title(model.workId, model.title) ?? model.title,
+          scope?.title(model.workId, model.title) ?? model.title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(

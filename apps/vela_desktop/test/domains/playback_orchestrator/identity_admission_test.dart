@@ -1,8 +1,28 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' as desktop;
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/bangumi/index.dart';
+import 'package:vela_desktop/src/startup/startup_env_probe.dart';
+import 'package:vela_desktop/src/startup/startup_timing.dart';
 import 'package:vela_desktop/src/app/playback_orchestrator/resume_admission.dart';
 import 'package:vela_desktop/src/app/stream_play/index.dart'
     show StreamOpenBusinessFailure;
+
+import '../../control_center_ui_test.dart';
+
+class _Probe extends StartupEnvironmentProbe {
+  @override
+  Future<StartupEnvironmentSnapshot> probe({Object? runtimeConfig}) async =>
+      const StartupEnvironmentSnapshot(status: StartupStatus.ready);
+}
 
 const _row = PlaybackQueueEntry(
   item: MediaItem(
@@ -95,6 +115,215 @@ ChapterAdmission _admission({
 );
 
 void main() {
+  testWidgets(
+    'root joins the real season graph, episode pages and local source history',
+    (tester) async {
+      StartupTimingRecorder.instance.startMain();
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final dir = Directory.systemTemp.createTempSync('vela-admission-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final data = File.fromUri(dir.uri.resolve('catalog.json'));
+      data.writeAsStringSync(
+        jsonEncode({
+          'items': [
+            for (final s in [1, 2])
+              {
+                'title': s == 1 ? 'Helios' : 'Helios S2',
+                'sites': [
+                  {'site': 'bangumi', 'id': 10 + s},
+                ],
+              },
+          ],
+        }),
+      );
+      final fallback = BangumiDataFallbackClient(cache: data);
+      var withdrawn = false;
+      final client = HttpBangumiSearchClient(
+        fallback: fallback,
+        baseUrl: 'https://api.bgm.tv',
+        client: MockClient((request) async {
+          final uri = request.url;
+          final id =
+              int.tryParse(uri.queryParameters['subject_id'] ?? '') ??
+              (uri.path.contains('/12/') ? 12 : 11);
+          final body = switch (uri.path) {
+            '/v0/subjects/11/subjects' => [
+              {'id': 12, 'type': 2, 'name': 'Helios S2', 'relation': 'sequel'},
+            ],
+            '/v0/subjects/12/subjects' => const <Object>[],
+            '/v0/search/subjects' => {'total': 0, 'data': const <Object>[]},
+            _ => {
+              'total': withdrawn ? 0 : 2,
+              'data': [
+                if (!withdrawn)
+                  for (final n in [1, 2])
+                    {
+                      'id': id * 10 + n,
+                      'subjectID': id,
+                      'type': 0,
+                      'sort': n,
+                      'name': 'EP$n',
+                    },
+              ],
+            },
+          };
+          return http.Response(
+            jsonEncode(body),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+      final history = LocalWatchHistoryStore(persistToDisk: false);
+      final provider = LocalFileMediaSourceProvider(historyStore: history);
+      final owner = VelaPlayerController.createSleepRecovery(
+        kTestRuntimeConfig,
+        create: () => VelaPlayerController(
+          runtimeConfig: kTestRuntimeConfig,
+          playerBackend: ControlCenterFakePlayerBackend(),
+          qualityEngine: ControlCenterFakeQualityEngine(),
+          danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+          mediaProvider: provider,
+          identityResolver: ControlCenterFakeMediaProvider(),
+          historyStore: history,
+          bangumiSearchClient: client,
+          dataDir: VelaDataDir.resolve({'LOCALAPPDATA': dir.path}),
+        ),
+      );
+      await tester.pumpWidget(
+        desktop.VelaDesktopRoot(
+          owner: owner,
+          probe: _Probe(),
+          startupArgs: const [],
+        ),
+      );
+      await tester.pump();
+      final player = owner.value;
+      final session = player.streamPlaybackSession;
+      await tester.pump();
+      BangumiDiscoveryStore.onFeed!(
+        BangumiFetchStatus.failed,
+        BangumiFetchIssue.offline,
+        null,
+      );
+      Future<T> withIO<T>(Future<T> work) async {
+        var done = false;
+        final result = work.whenComplete(() => done = true);
+        for (var i = 0; !done && i < 200; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(done, isTrue, reason: 'pending $T');
+        return result;
+      }
+
+      Future<bool> resume(
+        String name, {
+        bool wrongId = false,
+        int? season,
+        int episode = 1,
+        bool automatic = false,
+      }) async {
+        final file = File.fromUri(dir.uri.resolve('$name.mkv'))
+          ..writeAsStringSync(name);
+        final item = provider.createLocalPlaybackItem(file.path);
+        await history.upsert(
+          RecentWatchEntry(
+            locator: item.locator,
+            displayTitle: item.displayTitle,
+            episodeKey: 'local-$name',
+            lastPosition: const Duration(seconds: 64),
+            duration: const Duration(minutes: 24),
+            lastOpenedAt: DateTime.now(),
+            bangumiSubjectId: 12,
+            episodeNumber: episode,
+            seriesKey: 'Helios S2',
+            localFileRevision: item.metadata['localFileRevision'],
+          ),
+        );
+        final target = wrongId
+            ? MediaItem(
+                id: 'foreign-source',
+                providerId: item.providerId,
+                kind: item.kind,
+                displayTitle: item.displayTitle,
+                locator: item.locator,
+                metadata: item.metadata,
+              )
+            : item;
+        final queue = PlaybackQueue(
+          entries: [
+            if (automatic)
+              PlaybackQueueEntry(
+                item: provider.createLocalPlaybackItem(
+                  File.fromUri(dir.uri.resolve('previous.mkv')).path,
+                ),
+              ),
+            PlaybackQueueEntry(item: target, seasonNumber: season),
+          ],
+        );
+        session.playbackQueueCoordinator.setQueue(
+          queue,
+          queue.entries.first.item.locator,
+        );
+        player.offlineSession!.lostNetwork();
+        if (automatic) {
+          await withIO(
+            player.playNextLocalEpisode(
+              silent: true,
+              respectSkipNonMainFeature: true,
+            ),
+          );
+          return identical(player.currentItem, target);
+        }
+        return withIO(session.sourceChapters.resume());
+      }
+
+      {
+        expect((await client.fetchEpisodeCatalog(11)).isComplete, isTrue);
+        final graph = await client.fetchSeriesGraph(
+          const BangumiSubjectCandidate(
+            id: 11,
+            name: 'Helios',
+            nameCn: '',
+            episodeCount: 2,
+          ),
+        );
+        expect(graph?.complete, isTrue);
+        expect((await client.fetchEpisodeCatalog(12)).isComplete, isTrue);
+        final catalog = await withIO(fallback.offlineCatalog());
+        expect(catalog.subjects.last.trusted, isTrue);
+        expect(await resume('Helios S2E29', episode: 29), isFalse);
+        expect(
+          await resume('Helios S2E29', episode: 29, automatic: true),
+          isFalse,
+        );
+        expect(await resume('Helios S2E2'), isFalse);
+        expect(await resume('Helios S2E1', season: 1), isFalse);
+        expect(await resume('Helios S2E1', wrongId: true), isFalse);
+        expect(player.currentItem, isNull);
+        expect(
+          await resume('Helios S2E2', episode: 2, automatic: true),
+          isTrue,
+        );
+        expect(await resume('Helios S2E1'), isTrue);
+        expect(player.currentItem?.displayTitle, 'Helios S2E1.mkv');
+        withdrawn = true;
+        await client.fetchEpisodeCatalog(12);
+        final next = await withIO(fallback.offlineCatalog());
+        expect(next.identityVersion, greaterThan(catalog.identityVersion));
+        expect(next.subjects.last.trusted, isFalse);
+        expect(await session.sourceChapters.resume(), isFalse);
+        expect(await withIO(session.sourceChapters.select(0)), isTrue);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   test('verified identity still needs source season, actual chapter, alignment and partition', () {
     final admission = _admission();
     expect(admission.check(_row, _proof()), isNull);
