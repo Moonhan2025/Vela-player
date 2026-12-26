@@ -51,7 +51,10 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get focusRingColor => statusFg(accentColor);
 
   ButtonStyle get workspaceActionStyle => TextButton.styleFrom(
-    foregroundColor: isLight ? focusRingColor : accentColor,
+    // Leave contrast headroom for hover over the translucent probe sheet.
+    foregroundColor: isLight
+        ? Color.lerp(focusRingColor, textPrimaryColor, .18)
+        : accentColor,
     disabledForegroundColor: textDisabledColor,
     overlayColor: accentColor,
   );
@@ -152,6 +155,30 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
 
   Duration effectiveDuration(Duration normal) =>
       reduceMotion ? Duration.zero : normal;
+}
+
+Widget workspaceSimpleDialog(BuildContext context, SimpleDialog dialog) {
+  final tokens = VelaAppearanceScope.of(context);
+  final base = Theme.of(context);
+  final surface = tokens.oledPureBlack ? tokens.canvasColor : tokens.surfaceColor;
+  final text = tokens.textPrimaryColor;
+  return Theme(
+    data: base.copyWith(
+      colorScheme: base.colorScheme.copyWith(
+        brightness: tokens.isLight ? Brightness.light : Brightness.dark,
+        surface: surface,
+        onSurface: text,
+        onSurfaceVariant: tokens.textSecondaryColor,
+        primary: tokens.accentColor,
+      ),
+      textTheme: base.textTheme.apply(bodyColor: text, displayColor: text),
+      dialogTheme: base.dialogTheme.copyWith(
+        backgroundColor: surface,
+        surfaceTintColor: surface.withAlpha(0),
+      ),
+    ),
+    child: dialog,
+  );
 }
 
 class VelaAppearanceScope extends InheritedTheme {

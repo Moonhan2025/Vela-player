@@ -634,14 +634,14 @@ abstract class StreamPlaybackState extends StreamSessionState {
         if (!current() || failedVerification == null) return;
         setState(() => failedVerification = null);
         final selectedRule = await showWorkspaceDialog<CompiledStreamRule>(
-          (dialog) => SimpleDialog(
+          (dialog) => workspaceSimpleDialog(dialog, SimpleDialog(
             title: const Text('打开验证窗口'),
             children: [
               for (final rule in restricted)
                 SimpleDialogOption(onPressed: () => Navigator.pop(dialog, rule),
                     child: Text(rule.document.name)),
             ],
-          ),
+          )),
         );
         if (selectedRule == null || !current()) return;
         final latest = playableRulesFromSnapshot(
@@ -676,7 +676,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         (relative != null || q.inferredPart != null) &&
         manualRuleId != null) {
       final chosen = await showWorkspaceDialog<int>(
-        (ctx) => SimpleDialog(
+        (ctx) => workspaceSimpleDialog(ctx, SimpleDialog(
           title: Text('确认「${model.title}」在此来源的集号'),
           children: [
             for (final n in {absolute, ?relative})
@@ -698,7 +698,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
                 ),
               ),
           ],
-        ),
+        )),
       );
       if (!mounted || chosen == null || request.generation != workGeneration) return result;
       _numbering[(model.workId, manualRuleId, q.seasonNumber ?? 1, numberingKey(choice?.item))] =

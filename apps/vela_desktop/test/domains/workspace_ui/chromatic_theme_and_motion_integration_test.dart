@@ -143,7 +143,7 @@ void main() {
       final header = find.descendant(of: find.byType(WorkSourceProbeSheet), matching: find.text('播放来源'));
       expect(tester.widget<Text>(header).style!.color, tokens.textPrimaryColor);
       final route = tester.widget<TextButton>(_key('probe-route-toggle'));
-      expect(route.style!.foregroundColor!.resolve({}), light ? tokens.focusRingColor : tokens.accentColor);
+      expect(route.style!.foregroundColor!.resolve({}), light ? Color.lerp(tokens.focusRingColor, tokens.textPrimaryColor, .18) : tokens.accentColor);
       await _escape(tester);
     }
     await _unmount(tester);
