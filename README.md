@@ -56,8 +56,8 @@ v1.1.7 聚焦 Kazumi-Plus 规则兼容跃升与诊断精修：扩展 XPath `*=`/
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.1.6.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.6/Vela-Setup-1.1.6.exe) | 72.31 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.1.6-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.6/Vela-1.1.6-portable.zip) | 105.52 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.1.7.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-Setup-1.1.7.exe) | 72.32 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.1.7-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-1.1.7-portable.zip) | 105.54 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -78,11 +78,11 @@ v1.1.7 聚焦 Kazumi-Plus 规则兼容跃升与诊断精修：扩展 XPath `*=`/
 **SHA256**
 
 ```text
-ae3c4ee88c8be7837ae571c81a91028536d338a34010923c2a0f849c25c121ad  Vela-Setup-1.1.6.exe  75,827,537 bytes
-ed98633b8b30bd194cca3bff8bce87648c9dacd6ef4013a3ae48ee4bc0a76819  Vela-1.1.6-portable.zip  110,640,489 bytes
+9b3639cb0df01780cc90a331372546b5b3832327a5f89f771e5384b64237f37d  Vela-Setup-1.1.7.exe  75,829,468 bytes
+99ec9c69d3f2f0d53a2e1b33f8973454aa5d0c8ba143204650c3fd333519bbf9  Vela-1.1.7-portable.zip  110,664,391 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.1.6.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.1.7.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
