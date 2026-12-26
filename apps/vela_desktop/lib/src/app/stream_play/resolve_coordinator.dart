@@ -36,6 +36,7 @@ Future<StreamResolveResult> resolveStream(StreamResolveRequest request) async {
     return mapped;
   } finally {
     for (final b in state.probes.order) {
+      b.tls.clear();
       if (b.watch.isRunning && !b.session.hasTransferredLease) state.probes.cancel(b);
     }
     await state.releaseUntransferred();

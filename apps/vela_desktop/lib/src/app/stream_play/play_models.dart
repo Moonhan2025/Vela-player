@@ -32,6 +32,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.onRoads,
     super.confirmedRuleId,
     this.onWinner,
+    this.onRoadStart,
     this.preferredRuleId,
     this.elapsedBeforeOpen = Duration.zero,
     this.ruleSetRevision,
@@ -80,6 +81,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   }
 
   final void Function(StreamEpisodeProbeMatch)? onWinner;
+  final void Function(int roadIndex)? onRoadStart;
   final String? preferredRuleId, ruleSetRevision;
   final Duration elapsedBeforeOpen;
   final StreamOpenLifecycle lifecycle;
@@ -164,6 +166,14 @@ final class RuleCandidate extends StreamProbeSource {
       ..addAll(other._inPlaceRetries);
   }
 
+  bool _diagnosticVerificationUsed = false;
+  bool claimVerification(StreamOpenBudgetConfig budget) {
+    if (budget.roadPolicy != StreamRoadBudgetPolicy.diagnostic) return true;
+    if (_diagnosticVerificationUsed) return false;
+    _diagnosticVerificationUsed = true;
+    return true;
+  }
+
   final cancel = StreamRequestCancellation();
   final nativeTime = Stopwatch(), queueTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
@@ -184,7 +194,9 @@ final class RuleCandidate extends StreamProbeSource {
   PreparedStreamEpisode? cached;
   String? sniffCode;
 
-  RuleCandidate(super.request, super.rule, this.candidate);
+  RuleCandidate(super.request, super.rule, this.candidate) {
+    cancel.addListener(tls.clear);
+  }
   final SourceItemRef candidate;
 }
 

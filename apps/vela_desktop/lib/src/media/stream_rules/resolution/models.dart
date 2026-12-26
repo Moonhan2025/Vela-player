@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io' show TlsException;
+
 import '../../remote/auth/stream_transport.dart';
 import '../../stream_rule_adapter.dart';
 import '../../webview_media_sniffer.dart';
@@ -139,10 +142,8 @@ final class StreamTransportRuleHttpClient implements StreamRuleHttpClient {
           StreamFetchStatus.invalidRequest,
         );
       }
-    } catch (_) {
-      return const StreamRuleHttpResult.failure(
-        StreamFetchStatus.protocolError,
-      );
+    } catch (error) {
+      return ruleHttpException(error);
     }
     if (!result.ok || result.response == null) {
       return StreamRuleHttpResult.failure(
@@ -376,3 +377,92 @@ StreamRuleResolutionResult resolutionSuccess({
     afterLeaseRejection: afterLeaseRejection,
   );
 }
+
+StreamRuleHttpResult ruleHttpException(Object error) => StreamRuleHttpResult.failure(
+  error is TlsException ? StreamFetchStatus.tlsError : StreamFetchStatus.protocolError,
+);
+
+Set<String> normalizeApprovedHosts(Iterable<String> hosts) {
+  final normalized = <String>{};
+  for (final raw in hosts) {
+    final host = raw.trim().toLowerCase();
+    if (host.isEmpty ||
+        host.length > 253 ||
+        host.contains('/') ||
+        host.contains('\\') ||
+        host.contains('@') ||
+        host.contains(' ') ||
+        host.endsWith('.')) {
+      throw ArgumentError.value(raw, 'approvedHosts');
+    }
+    if (!host.contains(':')) {
+      final labels = host.split('.');
+      final labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+      if (labels.any((label) => !labelPattern.hasMatch(label))) {
+        throw ArgumentError.value(raw, 'approvedHosts');
+      }
+    }
+    normalized.add(host);
+  }
+  return Set<String>.unmodifiable(normalized);
+}
+
+StreamFetchStatus? validateRuleOutbound(
+  StreamRuleTransportRequest request, Set<String> approvedHosts, Set<String> playHosts,
+) {
+  if (request.method != 'GET' && request.method != 'POST') return StreamFetchStatus.invalidRequest;
+  final uri = request.uri;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return StreamFetchStatus.schemeNotAllowed;
+  if (uri.hasFragment || uri.userInfo.isNotEmpty || !StreamRuleUrlGuard.isSafeUri(uri)) {
+    return StreamFetchStatus.invalidRequest;
+  }
+  final host = uri.host.toLowerCase();
+  final declared = request.stage == StreamRuleStageKind.play &&
+      uri.scheme == 'https' && playHosts.contains(host);
+  if (host.endsWith('.') || (!approvedHosts.contains(host) && !declared)) {
+    return StreamFetchStatus.hostNotAllowed;
+  }
+  try {
+    for (final entry in request.headers.entries) {
+      StreamRuleSafety.validateHeader(entry.key, entry.value);
+    }
+  } on StreamRuleFormatException {
+    return StreamFetchStatus.blockedHeader;
+  }
+  return null;
+}
+
+/// Both directory and play HTTP operations cancel only their own hop on
+/// timeout. The parent token remains usable for a different road.
+Future<StreamRuleHttpResult> fetchRuleHttp(
+  StreamRuleHttpClient client, StreamRuleTransportRequest request,
+  StreamRequestCancellation parent, Duration timeout,
+) async {
+  if (parent.isCancelled) return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
+  final local = StreamRequestCancellation();
+  final completer = Completer<StreamRuleHttpResult>();
+  void stop(StreamFetchStatus reason) {
+    if (completer.isCompleted) return;
+    completer.complete(StreamRuleHttpResult.failure(reason));
+    local.cancel();
+  }
+  final detach = parent.addListener(() => stop(StreamFetchStatus.cancelled));
+  final timer = Timer(timeout, () => stop(StreamFetchStatus.timeout));
+  try {
+    unawaited(Future.sync(() => client.send(request, cancellation: local)).then<void>(
+      (result) {
+        if (!completer.isCompleted) completer.complete(result);
+      },
+      onError: (Object error) {
+        if (!completer.isCompleted) completer.complete(ruleHttpException(error));
+      },
+    ));
+    return await completer.future;
+  } finally {
+    timer.cancel();
+    detach();
+  }
+}
+
+bool fallbackHttpStatus(int? status) =>
+    const {403, 429, 503, 520, 521, 522, 525}.contains(status);

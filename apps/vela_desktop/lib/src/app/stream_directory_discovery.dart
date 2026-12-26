@@ -12,6 +12,9 @@ import '../quality/network_settings.dart';
 import '../media/stream_episode_match.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
+import '../media/stream_rules/resolution/models.dart'
+    show validateRuleOutbound, fetchRuleHttp, ruleHttpException, fallbackHttpStatus;
+import '../media/stream_rules/resolution/tls_fallback.dart';
 import '../media/stream_rules/resolution/webview_bridge.dart' show WebViewChallengePolicy;
 import '../media/stream_search_query_planner.dart';
 import '../media/stream_source_probe_pool.dart';
@@ -222,39 +225,41 @@ final class StreamEpisodeProbe {
     final rule = match.rule;
     final timeout = request.httpRequestTimeout ?? request.budgetConfig.resolveTimeout;
     const fast = Duration(milliseconds: 2500);
-    Future<StreamRuleResolutionResult> run(StreamWebViewSniffer? web, bool sniff) =>
+    final route = pageRoute(rule, force: force, hasBrowser: sniffer != null);
+    Future<StreamRuleResolutionResult> run() =>
         StreamRuleResolver(
           adapter: const StreamRuleAdapter(preferDirectMedia: true),
           transport: b.session._client,
           approvedHosts: b.approvedHosts,
           requestTimeout: rule.requiresWebview && timeout > fast ? fast : timeout,
           clock: request.clock,
-          webViewSniffer: web,
+          webViewSniffer: silent ? null : sniffer,
           webViewTimeout: request.webViewTimeout,
           onWebViewChallengeRequired: silent ? null : request.onWebViewChallengeRequired,
         ).resolve(
-          rule: rule,
+          rule: rule, tls: b.tls,
           keyword: match.keyword,
           workMatchIndex: StreamRuleCallbackWorkMatchIndex((_) => match.workIndex),
           chapterSelection: selection,
           cancellation: cancellation,
-          forceWebViewSniff: sniff,
+          mode: silent ? StreamResolutionMode.staticOnly : StreamResolutionMode.automatic,
+          tryStaticFirst: route.tryStatic,
+          forceWebViewSniff: !silent && route.sniff && !route.tryStatic,
           excludedMediaUrls: excludedMediaUrls,
           preloadedWorkItem: match.selectedItem,
           preloadedChapterRoads: match.chapterRoads,
         );
-    if (silent) return run(null, false);
-    final route = pageRoute(rule, force: force, hasBrowser: sniffer != null);
-    if (route.tryStatic) {
-      final staticResult = await run(null, false);
-      if (staticResult.ok || cancellation.isCancelled) return staticResult;
+    try {
+      return await runZoned(run, zoneValues: {StreamAddressPolicy: b.addressPolicy});
+    } finally {
+      if (cancellation.isCancelled) b.tls.clear();
     }
-    return runZoned(() => run(sniffer, route.sniff),
-        zoneValues: {StreamAddressPolicy: b.addressPolicy});
   }
 
   Future<StreamEpisodeProbeOutcome> runProbe(StreamProbeSource binding, StreamRequestCancellation cancellation) =>
-      _discover(binding, cancellation);
+      _discover(binding, cancellation).whenComplete(() {
+        if (cancellation.isCancelled) binding.tls.clear();
+      });
 
   StreamEpisodeProbeMatch selectRoad(StreamEpisodeProbeMatch match, StreamRuleChapterSelection selection, {
     List<StreamRuleChapterSelection>? remainingRoads,
@@ -308,49 +313,6 @@ final class StreamEpisodeProbe {
     );
   }
 
-  Future<StreamRuleHttpResult> _fetchForProbe(
-    StreamProbeSource binding,
-    StreamRuleTransportRequest request,
-    StreamRequestCancellation cancellation,
-    Duration timeout,
-  ) {
-    final blocked = binding.session._client.validateOutbound(request);
-    if (blocked != null) {
-      return Future<StreamRuleHttpResult>.value(StreamRuleHttpResult.failure(blocked));
-    }
-    if (cancellation.isCancelled) {
-      return Future<StreamRuleHttpResult>.value(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
-    }
-    final local = StreamRequestCancellation();
-    unawaited(cancellation.whenCancelled.then((_) => local.cancel()));
-    final completer = Completer<StreamRuleHttpResult>();
-    final timer = Timer(timeout, () {
-      if (completer.isCompleted) return;
-      local.cancel();
-      completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.timeout));
-    });
-    unawaited(
-      cancellation.whenCancelled.then((_) {
-        if (completer.isCompleted) return;
-        timer.cancel();
-        completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
-      }),
-    );
-    Future<StreamRuleHttpResult>.sync(() => binding.session._client.send(request, cancellation: local)).then(
-      (result) {
-        if (completer.isCompleted) return;
-        timer.cancel();
-        completer.complete(result);
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (completer.isCompleted) return;
-        timer.cancel();
-        completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError));
-      },
-    );
-    return completer.future;
-  }
-
   Future<_ProbeStageFetchResult> _fetchForProbeStage(
     StreamProbeSource binding,
     StreamRuleTransportRequest request,
@@ -360,8 +322,26 @@ final class StreamEpisodeProbe {
     required bool allowWebViewCapture,
     (String, int)? searchKey,
   }) async {
+    final client = binding.session._client;
+    final blocked = client.validateOutbound(request);
+    if (blocked != null) return _ProbeStageFetchResult(StreamRuleHttpResult.failure(blocked));
+    final clock = Stopwatch()..start();
+    final tls = binding.tls;
+    final prefer = tls.prefersBrowser(request.uri) && tls.rejection(request, available: sniffer != null) == null;
+    Future<_ProbeStageFetchResult> retry(bool reuse) async {
+      if (!allowWebViewCapture) {
+        return const _ProbeStageFetchResult(StreamRuleHttpResult.failure(StreamFetchStatus.tlsError));
+      }
+      final captured = await _captureForProbeStage(binding, request, cancellation,
+          timeout - clock.elapsed, responseFormat, tlsRetry: true, reuse: reuse);
+      return _ProbeStageFetchResult(captured, usedWebView: true, tlsRetry: true);
+    }
+    if (cancellation.isCancelled || !tls.current || !identical(tls.rule, binding.rule)) {
+      return const _ProbeStageFetchResult(StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+    }
+    if (prefer) return retry(true);
     Future<StreamRuleHttpResult> fetch(StreamRequestCancellation token) =>
-        _fetchForProbe(binding, request, token, timeout);
+        fetchRuleHttp(client, request, token, timeout);
     final initial = searchKey == null
         ? await fetch(cancellation)
         : await StreamSearchFlights.send(
@@ -372,6 +352,10 @@ final class StreamEpisodeProbe {
             cancellation: cancellation,
             fetch: fetch,
           );
+    if (initial.status == StreamFetchStatus.tlsError) return retry(false);
+    if (cancellation.isCancelled || !tls.current) {
+      return const _ProbeStageFetchResult(StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+    }
     final response = initial.response;
     final block = response == null ? initial.blockCode : streamRuleBlockCode(
         response.headers, response.bodyText, statusCode: response.statusCode);
@@ -384,7 +368,7 @@ final class StreamEpisodeProbe {
             StreamFetchStatus.httpError, statusCode: status, blockCode: code));
       }
     }
-    final canUseWebView = binding.rule.requiresWebview || sniffer != null;
+    final canUseWebView = sniffer != null;
     if (!canUseWebView || !allowWebViewCapture || !_probeBlocked(initial, request)) {
       return _ProbeStageFetchResult(initial);
     }
@@ -397,23 +381,55 @@ final class StreamEpisodeProbe {
     StreamRuleTransportRequest request,
     StreamRequestCancellation cancellation,
     Duration timeout,
-    StreamRuleResponseFormat responseFormat,
-  ) async {
-    if (sniffer == null || cancellation.isCancelled) {
-      return const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError);
+    StreamRuleResponseFormat responseFormat, {
+    bool tlsRetry = false, bool reuse = false,
+  }) async {
+    final tls = binding.tls;
+    if (cancellation.isCancelled || !tls.current) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
     }
+    if (tlsRetry) {
+      final code = tls.rejection(request, available: sniffer != null);
+      if (code != null) {
+        StreamTlsFallbackState.reportRejection(request.stage, code);
+        binding.recordCaptureFailure(StreamRulePageCaptureResult.failure(
+          StreamRuleResolutionStatus.transportFailure, fetchStatus: StreamFetchStatus.tlsError, diagnosticCode: code));
+        return const StreamRuleHttpResult.failure(StreamFetchStatus.tlsError);
+      }
+    }
+    if (sniffer == null || !StreamTlsFallbackState.readOnly(request)) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.invalidRequest);
+    }
+    final limit = this.request.webViewTimeout;
+    final active = tlsRetry && sniffer is! BudgetedWebViewSniffer && timeout < limit ? timeout : limit;
+    if (active <= Duration.zero) return const StreamRuleHttpResult.failure(StreamFetchStatus.timeout);
+    final control = binding.captureControl ?? binding.session._client.directoryControl;
+    if (control?.reserveDirectoryRequest(request.stage == StreamRuleStageKind.search) == false) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
+    }
+    (reuse ? StreamBrowserEvent.reuseTls : tlsRetry ? StreamBrowserEvent.retryTls : StreamBrowserEvent.capture)
+        .report(request.stage);
     final capture = await runZoned(() => captureStreamRulePage(
       sniffer: sniffer,
       url: request.uri,
       approvedHosts: binding.approvedHosts,
       preferText: responseFormat == StreamRuleResponseFormat.api,
       headers: request.headers,
-      timeout: this.request.webViewTimeout,
+      timeout: active, tlsRetry: tlsRetry,
       cancel: cancellation,
       sessionId: nextPageCaptureSessionId(binding.rule),
       onChallengeRequired: this.request.onWebViewChallengeRequired,
     ), zoneValues: {StreamAddressPolicy: binding.addressPolicy});
-    if (capture.ok) return StreamRuleHttpResult.success(capture.response!);
+    if (cancellation.isCancelled || !tls.current) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
+    }
+    if (capture.ok) {
+      if (tlsRetry) StreamBrowserEvent.verified.report(request.stage);
+      return StreamRuleHttpResult.success(capture.response!);
+    }
+    if (tlsRetry) {
+      StreamBrowserEvent.failure(capture.status).report(request.stage);
+    }
     // The bridge already notifies WebViewChallengePolicy once. Preserve the
     // same failure on this directory before reducing it to an HTTP status.
     binding.recordCaptureFailure(capture);
@@ -427,42 +443,39 @@ final class StreamEpisodeProbe {
     if (status == StreamRuleResolutionStatus.challengeDetected || status == StreamRuleResolutionStatus.siteBlocked) {
       return const StreamRuleHttpResult.failure(StreamFetchStatus.httpError);
     }
-    return const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError);
+    return StreamRuleHttpResult.failure(capture.fetchStatus ??
+        (tlsRetry ? StreamFetchStatus.tlsError : StreamFetchStatus.protocolError));
   }
 
   bool _probeBlocked(StreamRuleHttpResult result, StreamRuleTransportRequest request) {
-    if (request.method.toUpperCase() != 'GET') return false;
+    if (!StreamTlsFallbackState.readOnly(request) ||
+        !{StreamFetchStatus.ok, StreamFetchStatus.httpError, StreamFetchStatus.unreachable,
+          StreamFetchStatus.protocolError}.contains(result.status)) {
+      return false;
+    }
     if (result.blockCode == 'challenge_detected') return true;
     if (result.ok && result.response != null) {
       final response = result.response!;
-      if (_isWebViewFallbackHttpStatus(response.statusCode)) {
+      if (fallbackHttpStatus(response.statusCode)) {
         return true;
       }
       return streamRuleLooksLikeChallenge(response.headers, response.bodyText, statusCode: response.statusCode);
     }
     final statusCode = result.statusCode;
-    if (statusCode != null && _isWebViewFallbackHttpStatus(statusCode)) {
+    if (statusCode != null && fallbackHttpStatus(statusCode)) {
       return true;
     }
-    return result.status == StreamFetchStatus.tlsError ||
-        result.status == StreamFetchStatus.unreachable ||
+    return result.status == StreamFetchStatus.unreachable ||
         result.status == StreamFetchStatus.protocolError;
   }
 
-  static bool _isWebViewFallbackHttpStatus(int statusCode) =>
-      statusCode == 403 ||
-      statusCode == 429 ||
-      statusCode == 503 ||
-      statusCode == 520 ||
-      statusCode == 521 ||
-      statusCode == 522 ||
-      statusCode == 525;
 }
 
 base class StreamProbeSource {
-  StreamProbeSource(StreamEpisodeProbeInput request, this.rule) {
+  StreamProbeSource(StreamEpisodeProbeInput request, this.rule, {StreamTlsFallbackState? tls}) {
     final route = request.addressPolicy.routeFor(rule);
     addressPolicy = route == null ? request.addressPolicy : request.addressPolicy.forRule(route);
+    this.tls = tls ?? StreamTlsFallbackState(rule, route);
     final supplied = request.transport;
     final reuse = supplied != null && identical(supplied.ruleRoute, route);
     final transport = reuse ? supplied : StreamTransport(
@@ -475,11 +488,13 @@ base class StreamProbeSource {
     session = StreamRuleHttpSession._(
       approvedHosts: approvedHosts,
       transport: transport,
-      ownsTransport: !reuse,
+      ownsTransport: !reuse, onClose: tls == null ? this.tls.clear : null,
       client: _RuleScopedHttpClient(client, approvedHosts, rule.declaredPlayHosts, rule.stages[StreamRuleStageKind.play]),
     );
   }
   final CompiledStreamRule rule;
+  late final StreamTlsFallbackState tls;
+  StreamOpenTaskControl? captureControl;
   late final StreamAddressPolicy addressPolicy;
   late final Set<String> approvedHosts = _ruleApprovedHosts(rule);
   late final StreamRuleHttpSession session;
@@ -508,7 +523,7 @@ final class StreamRuleHttpSession {
     required this.approvedHosts,
     required this._client,
     required this.transport,
-    required this.ownsTransport,
+    required this.ownsTransport, required this.onClose,
   });
 
   final Set<String> approvedHosts;
@@ -522,6 +537,7 @@ final class StreamRuleHttpSession {
   set directoryControl(StreamOpenTaskControl control) => _client.directoryControl = control;
   final StreamTransport transport;
   final bool ownsTransport;
+  final void Function()? onClose;
   bool _leaseTransferred = false;
   bool _closed = false;
 
@@ -534,6 +550,7 @@ final class StreamRuleHttpSession {
   void closeOwnedOnce() {
     if (_closed) return;
     _closed = true;
+    onClose?.call();
     if (ownsTransport) transport.close();
   }
 }
@@ -550,33 +567,8 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
   final Set<String> _playHosts;
   final Map<String, StreamRuleHttpResult> _cache = <String, StreamRuleHttpResult>{};
 
-  StreamFetchStatus? validateOutbound(StreamRuleTransportRequest request) {
-    if (request.method != 'GET' && request.method != 'POST') {
-      return StreamFetchStatus.invalidRequest;
-    }
-    final uri = request.uri;
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') {
-      return StreamFetchStatus.schemeNotAllowed;
-    }
-    if (uri.hasFragment || uri.userInfo.isNotEmpty || !StreamRuleUrlGuard.isSafeUri(uri)) {
-      return StreamFetchStatus.invalidRequest;
-    }
-    final host = uri.host.toLowerCase();
-    final declared = request.stage == StreamRuleStageKind.play &&
-        scheme == 'https' && _playHosts.contains(host);
-    if (host.endsWith('.') || (!_approvedHosts.contains(host) && !declared)) {
-      return StreamFetchStatus.hostNotAllowed;
-    }
-    for (final entry in request.headers.entries) {
-      try {
-        StreamRuleSafety.validateHeader(entry.key, entry.value);
-      } on StreamRuleFormatException {
-        return StreamFetchStatus.blockedHeader;
-      }
-    }
-    return null;
-  }
+  StreamFetchStatus? validateOutbound(StreamRuleTransportRequest request) =>
+      validateRuleOutbound(request, _approvedHosts, _playHosts);
 
   @override
   Future<StreamRuleHttpResult> send(StreamRuleTransportRequest request, {required StreamRequestCancellation cancellation}) {
@@ -623,7 +615,7 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
       }
       if (key != null && checked.ok) _cache[key] = checked;
       return checked;
-    }, onError: (Object error, StackTrace stackTrace) => const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError));
+    }, onError: (Object error, StackTrace stackTrace) => ruleHttpException(error));
   }
 
   StreamRuleHttpResult _checkFinalAuthority(StreamRuleTransportRequest request, StreamRuleHttpResult result) {
@@ -658,10 +650,10 @@ final class _RuleScopedHttpClient implements StreamRuleHttpClient {
 }
 
 final class _ProbeStageFetchResult {
-  const _ProbeStageFetchResult(this.result, {this.usedWebView = false});
+  const _ProbeStageFetchResult(this.result, {this.usedWebView = false, this.tlsRetry = false});
 
   final StreamRuleHttpResult result;
-  final bool usedWebView;
+  final bool usedWebView, tlsRetry;
 }
 
 final class StreamEpisodeProbeMatch {
@@ -1151,6 +1143,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         } catch (_) {}
       }
     }
+    if (searchStage.tlsRetry && items.isNotEmpty && !cancellation.isCancelled) binding.tls.confirmBrowser(searchRequest.uri);
     return items;
   }
 
@@ -1229,6 +1222,7 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     if (roads.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.wrongEpisode));
     }
+    if (chapterStage.tlsRetry && !cancellation.isCancelled) binding.tls.confirmBrowser(chapterRequest.uri);
     roads = StreamRuleAdapter.indexedRoads(roads);
     final chapterRoads = <StreamChapterRoad>[
       for (var i = 0; i < roads.length; i++)

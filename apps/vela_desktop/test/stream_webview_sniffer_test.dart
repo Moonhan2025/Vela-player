@@ -1390,9 +1390,8 @@ void main() {
         pageHandler: (request) async {
           captureCalls++;
           return WebViewPageResult.page(
-              statusCode: 200,
-            html:
-                '<li class="hit"><span class="name">Target</span><a href="/r1/work/1">go</a></li>',
+            statusCode: 200,
+            html: request.url.path == '/r1/search' ? _searchBody : _chapterBody,
             text: 'Target',
             finalUrl: request.url,
           );
@@ -1423,7 +1422,10 @@ void main() {
         ),
       );
       expect(netRes.ok, isTrue);
-      expect(captureCalls, 1);
+      expect(netErrTransport.requests.map((r) => r.stage), [StreamRuleStageKind.search]);
+      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/work/1']);
+      expect(sniffer.requests.single.url.path, '/r1/play/1');
+      expect(captureCalls, 2);
 
       final blockedHostTransport = _FakeTransport((request) async {
         if (request.stage == StreamRuleStageKind.search) {
@@ -1447,7 +1449,7 @@ void main() {
         ),
       );
       expect(blockedHostRes.ok, isFalse);
-      expect(captureCalls, 1);
+      expect(captureCalls, 2);
     });
   });
 }

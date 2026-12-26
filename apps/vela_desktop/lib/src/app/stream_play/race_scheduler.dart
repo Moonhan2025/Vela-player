@@ -197,6 +197,7 @@ final class StreamRace {
               probes.catalog,
               control: control,
               onSource: b.directories.add,
+              tls: b.tls,
               onHit: (hit) => b.catalogHit = hit,
             );
       var outcome = b.cached == null ? await discover() : StreamEpisodeProbeOutcome.matched(b.cached!.match);
@@ -278,6 +279,9 @@ final class StreamRace {
     final match = b.match!;
     final roads = [match.chapterSelection, if (!_manualRoad) ...match.fallbackChapterSelections];
     final control = b.resolution!;
+    // Scoped to this road loop. Only native navigation evidence can exclude
+    // a page, never timeouts, a missing media tag or a lease rejection.
+    final failedPages = <Uri>{};
     Never finishFailure() {
       final failure = control.roadFailure;
       if (failure == null) throw const ResolveFailure(StreamRuleResolutionStatus.noMedia);
@@ -290,6 +294,7 @@ final class StreamRace {
       StreamRuleChapterSelection selection,
       StreamRequestCancellation cancellation,
     ) async {
+      request.onRoadStart?.call(selection.roadIndex);
       // Scope newly observed access evidence to this road. Earlier verdicts
       // survive only in the ranked record, never on the next road's result.
       control.accessFailure = null;
@@ -316,6 +321,7 @@ final class StreamRace {
                 cancellation,
                 mode: mode,
                 onPhase: request.onResolutionPhase,
+                failedPages: failedPages,
                 excluded: b.failedMedia.map((uri) => uri.toString()).toSet(),
               );
         if (cancellation.isCancelled) return null;
