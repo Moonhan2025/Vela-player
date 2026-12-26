@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/index.dart';
@@ -14,9 +15,21 @@ import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../storage/index.dart';
 import 'desktop_library.dart';
+import 'playback_orchestrator/sleep_recovery.dart';
+import 'system_watch_aids_coordinator.dart';
 
 /// Assembles one shared production dependency graph per desktop player.
 abstract final class DesktopPlayerFactory {
+  /// The root owns this handle. Each replacement gets a new desktop graph.
+  static SleepRecovery<T> createSleepRecovery<T extends ChangeNotifier>({
+    required T Function() create,
+    required SystemWatchAidsCoordinator Function(T) watchAids,
+  }) => SleepRecovery(
+    create,
+    (player, resume) => watchAids(player).onSleepReturn = resume,
+    (player) => watchAids(player).reportSleepFailure(),
+  );
+
   static BoundedOfflineDanmakuArchive createOfflineArchive(
     DesktopLibrary library,
   ) => _LazyOfflineDanmakuArchive(library);

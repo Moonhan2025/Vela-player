@@ -141,6 +141,21 @@ final class PlaybackEvidence {
     _hasObservedPosition = true;
   }
 
+  // Same URI and backend generation across replay. A queued EOF may arrive
+  // just after playing at the head. Explicit seeks update the anchor in seek().
+  bool isStaleReplayEnd(PlaybackState state) {
+    if (!_hasObservedPosition ||
+        _knownDuration <= Duration.zero ||
+        (state.errorMessage?.trim().isNotEmpty ?? false)) {
+      return false;
+    }
+    final jump = _maxTrustedJump(_knownDuration);
+    return _knownDuration > jump * 2 &&
+        _lastObservedPosition <= jump &&
+        state.position - _lastObservedPosition > jump &&
+        (state.position - _knownDuration).abs() <= _tailEofTolerance(_knownDuration);
+  }
+
   ({bool admitted, String message}) admitOnlineCompletion(
     BackendSessionSnapshot session,
     PlaybackState state, {

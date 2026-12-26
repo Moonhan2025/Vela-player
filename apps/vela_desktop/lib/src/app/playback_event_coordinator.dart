@@ -26,6 +26,8 @@ typedef BackendSessionSnapshot = ({
   bool open,
 });
 
+enum _ReplayPhase { awaitingStart, started }
+
 class PlaybackEventCoordinator {
   PlaybackEventCoordinator({
     required this.playerBackend,
@@ -89,6 +91,7 @@ class PlaybackEventCoordinator {
 
   PlaybackState _playbackState = const PlaybackState();
   bool _completionLatched = false;
+  _ReplayPhase? _replayPhase;
   final _evidence = PlaybackEvidence();
   int? _acceptedNaturalEofGeneration;
   String? _acceptedNaturalEofUri;
@@ -107,6 +110,7 @@ class PlaybackEventCoordinator {
   ValueListenable<PlaybackTelemetry> get telemetryListenable => _telemetryNotifier;
 
   void resetCompletion() {
+    _replayPhase = null;
     _completionLatched = false;
     _evidence.reset();
     _acceptedNaturalEofGeneration = null;
@@ -114,6 +118,22 @@ class PlaybackEventCoordinator {
     _onlineFailedGeneration = null;
     _onlineFailedUri = null;
     _lastRejectionNoticeKey = null;
+  }
+
+  bool beginReplay() {
+    if (_replayPhase == _ReplayPhase.awaitingStart) return false;
+    final completed = _playbackState.status == PlaybackStatus.completed;
+    resetCompletion();
+    if (!completed) return false;
+    // Exact seek can echo the previous completed state at both EOF and zero.
+    // Do not feed either sample to the new tracker or online EOF admission.
+    _replayPhase = _ReplayPhase.awaitingStart;
+    _playbackState = _playbackState.copyWith(
+      position: Duration.zero,
+      status: PlaybackStatus.paused,
+    );
+    _playbackPositionNotifier.value = _playbackState;
+    return true;
   }
 
   void publish(PlaybackState state) {
@@ -258,6 +278,22 @@ class PlaybackEventCoordinator {
             (state.status == PlaybackStatus.error && !matches) ||
             (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
           return;
+        }
+        if (_replayPhase != null && matches) {
+          if (state.status == PlaybackStatus.completed) {
+            if (_replayPhase == _ReplayPhase.awaitingStart) return;
+            // A standalone file without a queue has no watch partition or
+            // successor. Keep its normal end screen even with sparse samples.
+            if (playbackQueueCoordinator.queueListenable.value.hasCurrent &&
+                _evidence.isStaleReplayEnd(state)) {
+              return;
+            }
+            _replayPhase = null;
+          } else if (state.isPlaying) {
+            _replayPhase = _ReplayPhase.started;
+          } else if (state.status == PlaybackStatus.error) {
+            _replayPhase = null;
+          }
         }
         final stateUri = state.currentUri ?? session.uri;
         final online = matches && _isOnlineStreamSession();

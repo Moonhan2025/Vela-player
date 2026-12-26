@@ -61,6 +61,8 @@ final class ActivePlayback {
   StreamAdmissionDecision? _activeAdmission;
 
   EffectiveWatchTracker? _activeTracker;
+  int _watchGeneration = 0;
+  int get watchGeneration => _watchGeneration;
   int _subtitleVersionEpoch = 0;
   SubtitleIdentity? _activeSubtitleIdentity;
   bool _disposed = false;
@@ -135,6 +137,7 @@ final class ActivePlayback {
   void assignGeneration(AdmittedSource target, int gen) {
     final AdmittedSource(:plan, :candidate, :policyIdentity, :hasOwnBreakpoint, :nearbyAttempt) = target;
     final episode = plan.logicalKey;
+    final previous = _activeTracker;
     if (policyIdentity == null) {
       _activeTracker ??= EffectiveWatchTracker(episode);
     } else {
@@ -149,8 +152,30 @@ final class ActivePlayback {
         );
       }
     }
+    if (!identical(previous, _activeTracker)) _watchGeneration++;
     _activePlaybackGeneration = gen;
     _setActiveSubtitleIdentity(generation: gen, sourceKey: candidate.key, facts: plan.facts[candidate.key]);
+  }
+
+  // EOF closes the tracker even below the watch threshold. Replay keeps the
+  // admitted source, exact partition, subtitles and backend generation.
+  void beginReplay() {
+    final previous = _activeTracker;
+    if (_disposed || previous == null || !_activeOpened) return;
+    _activeTracker = EffectiveWatchTracker(
+      previous.episode,
+      stream: previous.streamIdentity,
+      streamAdmission: _streamAdmission,
+    );
+    _watchGeneration++;
+    _activeCompletedEof = false;
+    _activeFailed = false;
+    _lastKnownPositionMs = 0;
+    _restoreBookmarkMs = null;
+    _restoreTargetMs = 0;
+    _closingChapters = null;
+    _pendingDiscontinuity = true;
+    _publishSnapshot();
   }
 
   void opened() {

@@ -64,11 +64,12 @@ class PlayerShutdownCoordinator {
   final AsyncCallback? closeLibrary;
   VelaSelfUpdateController? _selfUpdate;
   Future<void>? _updateShutdown;
+  Future<void>? _sleepShutdown;
   Future<void>? _windowClose;
   Future<void>? _warmupDrain;
   bool _disposed = false;
 
-  bool get updating => _updateShutdown != null;
+  bool get updating => _updateShutdown != null || _sleepShutdown != null;
   bool get closing => _windowClose != null;
   DanmakuPipeline get danmakuPipeline => danmakuSessionCoordinator.danmakuPipeline;
   QualityProfileEngine get qualityEngine => enhancement.qualityEngine;
@@ -91,6 +92,18 @@ class PlayerShutdownCoordinator {
   }
 
   Future<void> _closeWindow() async {
+    final sleeping = _sleepShutdown;
+    if (sleeping != null) {
+      // The timer already owns the progress write and the entire drain.
+      try {
+        await sleeping;
+      } catch (error) {
+        debugPrint('Sleep drain failed before close: ${error.runtimeType}');
+      }
+      if (!_disposed) await playerBackend.surfaceHost.closeWindow();
+      return;
+    }
+    final pendingProgress = systemWatchAidsCoordinator.pendingCompletion;
     final drain = _cancelWarmup();
     systemWatchAidsCoordinator.onUpdateShutdown();
     final coverShutdown = readDrain()?.call();
@@ -106,7 +119,8 @@ class PlayerShutdownCoordinator {
       // Never block window close if installer cancellation throws.
     }
     try {
-      await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+      await (pendingProgress ??
+          playbackQueueCoordinator.persistCurrentWatchProgress(force: true));
     } catch (error) {
       debugPrint('Final progress write failed: ${error.runtimeType}');
     }
@@ -146,15 +160,22 @@ class PlayerShutdownCoordinator {
   Future<void> shutdownPlaybackForUpdate() {
     final pending = _updateShutdown;
     if (pending != null) return pending;
-    if (_disposed || busy()) {
+    if (_disposed || closing || _sleepShutdown != null || busy()) {
       throw const FormatException('播放器正在切换媒体或画质，请稍后重试');
     }
     return _updateShutdown = _releasePlaybackForUpdate();
   }
 
   Future<void> releaseForSleep() {
+    if (_disposed || closing || _updateShutdown != null) {
+      throw StateError('Player shutdown already started');
+    }
+    return _sleepShutdown ??= Future.microtask(_drainForSleep);
+  }
+
+  Future<void> _drainForSleep() async {
     markClosed();
-    return _updateShutdown = _releasePlaybackForUpdate(keepWindow: true);
+    await _releasePlaybackForUpdate(keepWindow: true);
   }
 
   Future<void> _releasePlaybackForUpdate({bool keepWindow = false}) async {
@@ -175,12 +196,22 @@ class PlayerShutdownCoordinator {
     Object? failure;
     StackTrace? failureStack;
     for (final release in <Future<void> Function()>[
+      if (keepWindow) () async {
+        final generation = stage.readGeneration();
+        await stage.leavePip(generation);
+        if (_disposed) return;
+        stage.hide();
+        stage.notifyListeners();
+        await stage.syncHome(generation);
+      },
       () async { await policy.comparisonTransition; },
       () async { await coverShutdown; },
       enhancement.cancelManagedRuntimeDownload,
       () async {
         try {
-          await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+          if (!keepWindow) {
+            await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+          }
           await onBeforeLibraryClose?.call();
         } finally {
           markClosed();
@@ -215,7 +246,7 @@ class PlayerShutdownCoordinator {
     chapters.dispose();
     stage.dispose();
     policy.dispose();
-    final audioShutdown = audioCoordinator.dispose();
+    final audioShutdown = updating ? null : audioCoordinator.dispose();
     if (!closing && !updating) {
       final progress = playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
       final flushed = onBeforeLibraryClose == null
@@ -225,6 +256,13 @@ class PlayerShutdownCoordinator {
     }
     playbackQueueCoordinator.dispose();
     enhancement.dispose();
+    if (_sleepShutdown != null) {
+      // The sleep path retained the native host for exit requests. Its
+      // handler must be detached synchronously before root replacement.
+      final host = playerBackend.surfaceHost;
+      if (host is Win32PlanBSurfaceHost) unawaited(host.dispose());
+      return;
+    }
     if (_updateShutdown != null) {
       final host = playerBackend.surfaceHost;
       if (host is Win32PlanBSurfaceHost) {
@@ -238,7 +276,7 @@ class PlayerShutdownCoordinator {
     unawaited(danmakuPipeline.dispose());
     void disposeBackend() {
       unawaited(qualityEngine.dispose());
-      unawaited(audioShutdown.then((_) => playerBackend.dispose()));
+      unawaited(audioShutdown!.then((_) => playerBackend.dispose()));
     }
     if (drain == null || startup.initialized) {
       disposeBackend();
