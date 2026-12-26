@@ -380,11 +380,6 @@ void main() {
         'request': {'method': 'POST'},
       },
       {
-        'request': {
-          'headers': {'Accept': 'a', 'accept': 'b'},
-        },
-      },
-      {
         'request': {'method': 'POST', 'bodyType': 'json', 'contentType': 'text'},
       },
       {
@@ -399,6 +394,14 @@ void main() {
       expect(entry.compiled, isNull, reason: '$play');
       expect(entry.diagnostics.first.code, 'invalid_play_api', reason: '$play');
     }
+    final dupHeaderEntry = imported(_dual(_page, {
+      ..._selector,
+      'request': {
+        'headers': {'Accept': 'a', 'accept': 'b'},
+      },
+    }));
+    expect(dupHeaderEntry.compiled, isNull);
+    expect(dupHeaderEntry.diagnostics.first.code, 'invalid_header');
     for (final (a, b) in <(Map<String, Object?>, Map<String, Object?>)>[
       ({'method': 'POST'}, {'method': 'GET'}),
       (

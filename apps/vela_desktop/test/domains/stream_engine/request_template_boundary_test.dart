@@ -2,10 +2,45 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/media/stream_rules/templates.dart';
 
-import '../../stream_k1_v112_test.dart' show imported, rule, Http, Sniffer, run;
+import '../../stream_k1_v112_test.dart'
+    show imported, origin, rule, Http, Sniffer, run;
 
 void main() {
   const adapter = StreamRuleAdapter();
+  test('expanded play headers trust only the rule origin', () {
+    const api = 'https://other.invalid';
+    final compiled = imported(
+      rule({
+        'url': '$api/play',
+        'urlPath': 'media',
+        'headers': {'Referer': '{baseUrl}/watch/@vid', 'X-Video': '@source'},
+      }),
+    ).compiled!;
+    StreamRuleTransportRequest build({
+      String vid = '42',
+      String base = origin,
+      String source = 'client',
+    }) => adapter.buildRequest(compiled, StreamRuleStageKind.play, {
+      'baseUrl': base,
+      'vid': vid,
+      'source': source,
+    });
+    final valid = build();
+    expect(valid.uri.origin, api);
+    expect(valid.headers['Referer'], '$origin/watch/42');
+    expect(valid.headers['X-Video'], 'client');
+    final rejected = throwsA(
+      isA<StreamRuleFormatException>().having(
+        (e) => e.code,
+        'code',
+        'invalid_header',
+      ),
+    );
+    expect(() => build(base: api), rejected);
+    expect(() => build(vid: '{vid}'), rejected);
+    expect(() => build(source: 'token'), rejected);
+    expect(() => build(source: '%250A'), rejected);
+  });
   const variables = {
     'keyword': 'a b',
     'source': 's',

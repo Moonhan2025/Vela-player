@@ -1,9 +1,100 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
+import 'package:vela_desktop/src/media/stream_rules/compiler_support.dart';
+import 'package:vela_desktop/src/storage/stream_repository/validation.dart';
 
-import '../../stream_k1_v112_test.dart' show imported, rule, origin;
+import '../../stream_k1_v112_test.dart' show imported, importer, rule, origin;
+import 'delimited_chapters_test.dart' show chapterRule;
+
+final class _Compilation extends RuleCompilation {
+  _Compilation(super.document);
+}
 
 void main() {
+  test('merge checks declarations and the effective set before transport', () {
+    final document = imported(rule()).rule!;
+    for (final (raw, code) in [
+      ('bad', 'invalid_field'),
+      ({'Accept': 1}, 'invalid_header'),
+      ({'Accept': 'a', 'accept': 'a'}, 'invalid_header'),
+      ({'X-Video': 'Bearer value'}, 'secret_field'),
+      ({'X-Video': 'javascript:foo'}, 'dangerous_field'),
+      ({'Referer': 'https://other.invalid/'}, 'unsafe_referer'),
+      ({for (var i = 0; i < 24; i++) 'X-$i': 'v'}, 'too_many_headers'),
+    ]) {
+      final state = _Compilation(document);
+      expect(state.mergeHeaders({'Accept': 'text/plain'}, raw), isFalse);
+      expect(state.diagnostics.single.code, code);
+    }
+    final headers = {'Accept': 'text/plain'};
+    expect(
+      _Compilation(document).mergeHeaders(headers, {'accept': 'text/html'}),
+      isTrue,
+    );
+    expect(headers, {'accept': 'text/html'});
+  });
+
+  const app = {'X-Bangumi-App': 'client'};
+  const ref = {'Referer': '{baseUrl}/watch/@source'};
+  Map<String, Object?> dual({
+    Map<String, String> chapter = ref,
+    Map<String, String> play = ref,
+  }) => chapterRule({
+    'headers': {...app, ...chapter},
+    'episodePage': {'url': '/resolve/@source', 'headers': app},
+    'play': {
+      'request': {
+        'headers': {'x-bangumi-app': 'client', ...play},
+      },
+      'urlPath': 'data.media',
+    },
+  });
+
+  test('delimited and merged play headers survive storage and expansion', () {
+    final entry = imported(dual());
+    expect(entry.compiled, isNotNull, reason: entry.diagnostics.toString());
+    final saved = streamValidatedTemplate(entry.rule!.toJson());
+    final restored = importer
+        .importPersistedJson(jsonEncode(saved))
+        .entries
+        .single;
+    for (final compiled in [entry.compiled!, restored.compiled!]) {
+      for (final stage in [
+        StreamRuleStageKind.chapter,
+        StreamRuleStageKind.play,
+      ]) {
+        final request = const StreamRuleAdapter().buildRequest(
+          compiled,
+          stage,
+          {'source': 's2'},
+        );
+        expect(request.headers['Referer'], '$origin/watch/s2');
+        expect(
+          request.headers.entries
+              .where((e) => e.key.toLowerCase() == 'x-bangumi-app')
+              .map((e) => e.value),
+          ['client'],
+        );
+      }
+    }
+  });
+
+  test('reject unsafe delimited and merged play declarations on import', () {
+    for (final (headers, code) in [
+      ({'Referer': 'https://other.invalid/@source'}, 'unsafe_referer'),
+      ({'Keep-Alive': 'timeout=5'}, 'forbidden_header'),
+      ({'X-Token': 'value'}, 'secret_field'),
+    ]) {
+      for (final payload in [dual(chapter: headers), dual(play: headers)]) {
+        final entry = imported(payload);
+        expect(entry.compiled, isNull);
+        expect(entry.diagnostics.map((d) => d.code), contains(code));
+      }
+    }
+  });
+
   test('control headers fail even before storage', () {
     for (final name in [
       'Keep-Alive',

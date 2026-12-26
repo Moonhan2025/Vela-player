@@ -328,15 +328,15 @@ mixin StreamRequestTemplates {
       uri = uri.replace(queryParameters: query);
     }
 
-    final headers = <String, String>{};
-    for (final entry in stage.headers.entries) {
-      final value = substituteRaw(entry.value, normalizedVariables);
-      try {
-        StreamRuleSafety.validateHeader(entry.key, value);
-      } on StreamRuleFormatException {
-        throw const StreamRuleFormatException('invalid_header');
-      }
-      headers[entry.key] = value;
+    final headers = stage.headers.map(
+      (name, value) => MapEntry(name, substituteRaw(value, normalizedVariables)),
+    );
+    if (StreamRuleSafety.declarativeHeaderRejectionCode(
+          headers,
+          ruleBaseUri: rule.baseUri,
+          expanded: true,
+        ) != null) {
+      throw const StreamRuleFormatException('invalid_header');
     }
 
     if (stage.method == 'POST' && stage.bodyTemplate != null) {

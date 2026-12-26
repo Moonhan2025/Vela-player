@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 
+import 'declarative_headers.dart';
 import 'diagnostics.dart';
 import 'models.dart';
 import 'safety.dart';
@@ -206,6 +207,23 @@ abstract class RuleCompilation {
     return false;
   }
 
+  late final Uri? _headerBaseUri = DeclarativeHeaders.ruleBase(payload);
+
+  bool _validateHeaders(Map<Object?, Object?> headers) {
+    final code = StreamRuleSafety.declarativeHeaderRejectionCode(
+      headers,
+      ruleBaseUri: _headerBaseUri,
+    );
+    if (code == null) return true;
+    reportError(code == 'dangerous_value' ? 'dangerous_field' : code, switch (code) {
+      'too_many_headers' => '请求头数量超限',
+      'secret_field' => '规则包含敏感请求头，已拒绝导入',
+      'dangerous_field' || 'dangerous_value' => '规则包含危险字段，已拒绝导入',
+      _ => '请求头不安全',
+    });
+    return false;
+  }
+
   bool mergeHeaders(Map<String, String> headers, Object? rawHeaders, {
     bool rejectConflicts = false,
   }) {
@@ -214,34 +232,10 @@ abstract class RuleCompilation {
         reportError('invalid_field', '请求头必须为对象');
         return false;
       }
-      final map = castMap(rawHeaders);
-      if (map.length > 24) {
-        reportError('too_many_headers', '请求头数量超限');
-        return false;
-      }
-      for (final entry in map.entries) {
-        if (entry.value is! String) {
-          reportError('invalid_header', '请求头名称和值必须为字符串');
-          return false;
-        }
+      if (!_validateHeaders(rawHeaders)) return false;
+      for (final entry in rawHeaders.cast<String, String>().entries) {
         final name = entry.key;
-        final value = entry.value as String;
-        if (StreamRuleSafety.isSensitiveKey(name) ||
-            StreamRuleSafety.containsSecretValue(value, headerContext: true)) {
-          reportError('secret_field', '规则包含敏感请求头，已拒绝导入');
-          return false;
-        }
-        if (StreamRuleSafety.isDangerousKey(name) ||
-            StreamRuleSafety.containsDangerousValue(value)) {
-          reportError('dangerous_field', '规则包含危险字段，已拒绝导入');
-          return false;
-        }
-        try {
-          StreamRuleSafety.validateHeader(name, value);
-        } on StreamRuleFormatException catch (error) {
-          reportError(error.code, '请求头不安全');
-          return false;
-        }
+        final value = entry.value;
         final lower = name.toLowerCase();
         if (rejectConflicts && headers.entries.any(
           (entry) => entry.key.toLowerCase() == lower && entry.value != value,
@@ -253,11 +247,7 @@ abstract class RuleCompilation {
       }
     }
 
-    if (headers.length > 24) {
-      reportError('too_many_headers', '请求头数量超限');
-      return false;
-    }
-    return true;
+    return _validateHeaders(headers);
   }
 
   bool validateUrlTemplate(String template, Uri? baseUri) {
