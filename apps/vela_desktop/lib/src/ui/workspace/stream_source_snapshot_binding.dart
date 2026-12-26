@@ -321,7 +321,8 @@ _ProjectedJsonRule _projectItem(
     );
   }
   if (StreamRuleSafety.snapshotRejectionCode(persistedMap) case final code?) {
-    throw StreamSourceCollectionException(code, '规则内容未通过安全检查');
+    currentRuleEditor?.reject(code);
+    throw const StreamSourceCollectionException('dangerous_rule', '规则包含危险或敏感内容');
   }
   final persistedBatch = importSnapshotRule(persistedMap,persisted:true);
   if (persistedBatch.entries.length != 1) {
@@ -348,7 +349,8 @@ _ProjectedJsonRule _projectItem(
     payload.remove('useWebview');
   }
   if (StreamRuleSafety.snapshotRejectionCode(payload) case final code?) {
-    throw StreamSourceCollectionException(code, '规则内容未通过安全检查');
+    currentRuleEditor?.reject(code);
+    throw const StreamSourceCollectionException('dangerous_rule', '规则包含危险或敏感内容');
   }
   final batch = importSnapshotRule(payload);
   if (batch.entries.length != 1) {

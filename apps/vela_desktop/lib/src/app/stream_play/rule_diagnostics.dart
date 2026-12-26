@@ -323,12 +323,16 @@ Future<void> runStreamRuleDiagnostic({
     }
     if (winner != null) phases.add('线路 $winner · 解析成功');
     emit(4, '嗅探/解析', matched ? phases.join('\n') : '跳过，未匹配章节');
+    final sourceLabel = StreamSourceHealthStore.sanitizeLabel(
+      rule.document.name,
+      fallback: rule.document.id,
+    );
     emit(
       5,
       '租约校验',
       lease != null && result.opened && winner != null
-          ? '最终线路 $winner · 租约已建立，未验证播放器输出'
-          : '未建立租约，$failure',
+          ? '来源：$sourceLabel · 最终线路 $winner · 租约已建立，未验证播放器输出'
+          : '来源：$sourceLabel · 未建立租约，$failure',
     );
   } finally {
     await lease?.release();
