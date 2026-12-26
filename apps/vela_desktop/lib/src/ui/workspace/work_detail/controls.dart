@@ -80,22 +80,14 @@ abstract class WorkControlsState extends WorkSelectionState {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 for (final mode in WorkSourceMode.values)
-                  ChoiceChip(
+                  tokens.choiceChip(
                     key: ValueKey<String>('work-detail-mode-${mode.name}'),
-                    label: Text(
-                      mode.label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: tokens.textPrimaryColor,
-                      ),
-                    ),
+                    label: mode.label,
+                    fontSize: 12,
                     selected: model.sourceMode == mode,
                     visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    chipAnimationStyle: controlCenterChipAnimation(tokens),
-                    backgroundColor: tokens.cardSurfaceColor,
-                    selectedColor: tokens.controlActiveFillColor,
-                    checkmarkColor: tokens.accentColor,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    animationStyle: controlCenterChipAnimation(tokens),
                     onSelected: widget.onSourceModeChanged == null
                         ? null
                         : (_) => widget.onSourceModeChanged!(mode),

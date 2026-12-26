@@ -306,15 +306,11 @@ class _StreamRepositoryViewState extends RepositoryViewState
       runSpacing: 8,
       children: <Widget>[
         for (final tab in StreamRepositoryTab.values)
-          ChoiceChip(
+          tokens.choiceChip(
             key: ValueKey<String>('repository-tab-${tab.name}'),
-            label: Text(tab.label),
+            label: tab.label,
             selected: repoTab == tab,
-            chipAnimationStyle: controlCenterChipAnimation(tokens),
-            selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-            checkmarkColor: tokens.focusRingColor,
-            labelStyle: TextStyle(color: tokens.textPrimaryColor),
-            backgroundColor: tokens.cardSurfaceColor,
+            animationStyle: controlCenterChipAnimation(tokens),
             onSelected: (_) => selectRepositoryTab(tab),
           ),
       ],

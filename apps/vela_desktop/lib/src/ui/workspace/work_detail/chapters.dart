@@ -176,15 +176,11 @@ abstract class WorkChaptersState extends WorkHeroState {
       runSpacing: 8,
       children: <Widget>[
         for (final season in model.seasons)
-          ChoiceChip(
+          tokens.choiceChip(
             key: ValueKey<String>('work-detail-season-${season.seasonKey}'),
-            label: Text(season.label),
+            label: season.label,
             selected: selectedSeason?.seasonKey == season.seasonKey,
-            chipAnimationStyle: controlCenterChipAnimation(tokens),
-            labelStyle: TextStyle(color: tokens.textPrimaryColor),
-            backgroundColor: tokens.cardSurfaceColor,
-            selectedColor: tokens.controlActiveFillColor,
-            checkmarkColor: tokens.accentColor,
+            animationStyle: controlCenterChipAnimation(tokens),
             onSelected: (_) => selectSeason(season),
           ),
       ],
@@ -215,21 +211,15 @@ abstract class WorkChaptersState extends WorkHeroState {
       runSpacing: 4,
       children: [
         for (var start = 0; start < count; start += chapterPageSize)
-          ChoiceChip(
+          tokens.choiceChip(
             key: ValueKey('work-detail-range-$start'),
-            label: Text(
-              '${start + 1}-${(start + chapterPageSize).clamp(0, count)}',
-            ),
+            label: '${start + 1}-${(start + chapterPageSize).clamp(0, count)}',
             selected: page == start ~/ chapterPageSize,
             showCheckmark: false,
             visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            chipAnimationStyle: controlCenterChipAnimation(tokens),
-            labelStyle: TextStyle(color: tokens.textPrimaryColor),
-            backgroundColor: tokens.cardSurfaceColor,
-            selectedColor: tokens.controlActiveFillColor,
-            onSelected: (_) =>
-                setState(() => _pageOverride = start ~/ chapterPageSize),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            animationStyle: controlCenterChipAnimation(tokens),
+            onSelected: (_) => setState(() => _pageOverride = start ~/ chapterPageSize),
           ),
       ],
     );

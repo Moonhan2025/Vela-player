@@ -865,4 +865,45 @@ void main() {
     await t.pumpAndSettle();
     expect(_key('workspace-sources-form-pane'), findsOneWidget);
   });
+
+  testWidgets('light workspace choice chips stay opaque with AA contrast under dark root ThemeData', (t) async {
+    for (final accent in VelaAccentPalette.values) {
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences.defaults.copyWith(
+          surfaceTheme: VelaSurfaceTheme.chromaticLight,
+          accent: accent,
+        ),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true),
+          home: VelaAppearanceScope(
+            tokens: tokens,
+            child: Scaffold(
+              body: Column(
+                children: [
+                  Expanded(
+                    child: WorkDetailView(
+                      model: _model(1),
+                      onBack: () {},
+                      onSourceModeChanged: (_) {},
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final chips = t.widgetList<ChoiceChip>(find.byType(ChoiceChip)).toList();
+      expect(chips, isNotEmpty);
+      for (final chip in chips) {
+        final bg = chip.selected ? chip.selectedColor! : chip.backgroundColor!;
+        expect(bg.a, 1.0);
+        final fg = chip.labelStyle!.color!;
+        expect(wcagContrastRatio(fg.toARGB32(), bg.toARGB32()), greaterThanOrEqualTo(4.5));
+      }
+    }
+  });
 }

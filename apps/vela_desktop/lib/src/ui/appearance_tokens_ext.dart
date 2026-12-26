@@ -153,6 +153,40 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
     );
   }
 
+  /// Opaque ChoiceChip styling safe under the dark root MaterialApp theme.
+  ChoiceChip choiceChip({
+    Key? key,
+    required String label,
+    required bool selected,
+    required ValueChanged<bool>? onSelected,
+    ChipAnimationStyle? animationStyle,
+    bool showCheckmark = true,
+    double? fontSize,
+    VisualDensity? visualDensity,
+    MaterialTapTargetSize? tapTargetSize,
+  }) {
+    final badge = statusColors(accentColor);
+    return ChoiceChip(
+      key: key,
+      label: Text(label),
+      selected: selected,
+      showCheckmark: showCheckmark,
+      visualDensity: visualDensity,
+      materialTapTargetSize: tapTargetSize,
+      chipAnimationStyle: animationStyle,
+      backgroundColor: cardSurfaceColor,
+      selectedColor: badge.bg,
+      disabledColor: insetSurfaceColor,
+      checkmarkColor: badge.fg,
+      side: BorderSide(color: selected ? badge.border : hairlineBorderColor),
+      labelStyle: TextStyle(
+        fontSize: fontSize,
+        color: selected ? badge.fg : textPrimaryColor,
+      ),
+      onSelected: onSelected,
+    );
+  }
+
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
   static const startupMask = Color(0xff0d0d0d);

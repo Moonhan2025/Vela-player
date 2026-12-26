@@ -68,17 +68,13 @@ Widget buildFormPane(
             runSpacing: 8,
             children: <Widget>[
               for (final protocol in MediaSourceProtocol.values)
-                ChoiceChip(
+                tokens.choiceChip(
                   key: ValueKey<String>(
                     'workspace-source-protocol-${protocol.name}',
                   ),
-                  label: Text(protocol.displayLabel),
-                  labelStyle: TextStyle(color: tokens.textPrimaryColor),
-                  backgroundColor: tokens.cardSurfaceColor,
+                  label: protocol.displayLabel,
                   selected: formProtocol == protocol,
-                  chipAnimationStyle: controlCenterChipAnimation(tokens),
-                  selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-                  checkmarkColor: tokens.focusRingColor,
+                  animationStyle: controlCenterChipAnimation(tokens),
                   onSelected: isEdit
                       ? null
                       : (_) => onProtocolChanged(protocol),

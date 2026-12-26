@@ -491,15 +491,11 @@ class _StreamWorkspaceState extends StreamNavigationState {
             index: sourcesTab.index,
             children: <Widget>[
               for (final tab in SourcesTab.values)
-                ChoiceChip(
+                tokens.choiceChip(
                   key: ValueKey<String>('stream-sources-tab-${tab.name}'),
-                  label: Text(_sourcesTabLabel(tab)),
-                  labelStyle: TextStyle(color: tokens.textPrimaryColor),
-                  backgroundColor: tokens.cardSurfaceColor,
-                  selectedColor: tokens.controlActiveFillColor,
-                  checkmarkColor: tokens.focusRingColor,
+                  label: _sourcesTabLabel(tab),
                   selected: sourcesTab == tab,
-                  chipAnimationStyle: ChipAnimationStyle(
+                  animationStyle: ChipAnimationStyle(
                     selectAnimation: AnimationStyle.noAnimation,
                     avatarDrawerAnimation: AnimationStyle.noAnimation,
                   ),

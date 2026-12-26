@@ -257,24 +257,16 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                     runSpacing: 8,
                                     children: <Widget>[
                                       for (final route in _routes)
-                                        ChoiceChip(
+                                        tokens.choiceChip(
                                           key: ValueKey<String>(
                                             'work-detail-route-option-${route.routeId}',
                                           ),
-                                          label: Text(route.displayLabel),
+                                          label: route.displayLabel,
                                           selected: _routeId == route.routeId,
-                                          chipAnimationStyle:
+                                          animationStyle:
                                               controlCenterChipAnimation(
                                                 tokens,
                                               ),
-                                          labelStyle: TextStyle(
-                                            color: tokens.textPrimaryColor,
-                                          ),
-                                          backgroundColor:
-                                              tokens.cardSurfaceColor,
-                                          selectedColor:
-                                              tokens.controlActiveFillColor,
-                                          checkmarkColor: tokens.accentColor,
                                           onSelected: route.available
                                               ? (_) => setState(
                                                   () =>
@@ -298,51 +290,33 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                   spacing: 8,
                                   runSpacing: 8,
                                   children: <Widget>[
-                                    ChoiceChip(
+                                    tokens.choiceChip(
                                       key: const ValueKey<String>(
                                         'work-detail-scope-thisTime',
                                       ),
-                                      label: Text(
-                                        WorkSourcePickScope.thisTime.label,
-                                      ),
+                                      label: WorkSourcePickScope.thisTime.label,
                                       selected:
                                           _scope ==
                                           WorkSourcePickScope.thisTime,
-                                      chipAnimationStyle:
+                                      animationStyle:
                                           controlCenterChipAnimation(tokens),
-                                      labelStyle: TextStyle(
-                                        color: tokens.textPrimaryColor,
-                                      ),
-                                      backgroundColor: tokens.cardSurfaceColor,
-                                      selectedColor:
-                                          tokens.controlActiveFillColor,
-                                      checkmarkColor: tokens.accentColor,
                                       onSelected: (_) => setState(
                                         () => _scope =
                                             WorkSourcePickScope.thisTime,
                                       ),
                                     ),
-                                    ChoiceChip(
+                                    tokens.choiceChip(
                                       key: const ValueKey<String>(
                                         'work-detail-scope-workPreference',
                                       ),
-                                      label: Text(
-                                        WorkSourcePickScope
-                                            .workPreference
-                                            .label,
-                                      ),
+                                      label: WorkSourcePickScope
+                                          .workPreference
+                                          .label,
                                       selected:
                                           _scope ==
                                           WorkSourcePickScope.workPreference,
-                                      chipAnimationStyle:
+                                      animationStyle:
                                           controlCenterChipAnimation(tokens),
-                                      labelStyle: TextStyle(
-                                        color: tokens.textPrimaryColor,
-                                      ),
-                                      backgroundColor: tokens.cardSurfaceColor,
-                                      selectedColor:
-                                          tokens.controlActiveFillColor,
-                                      checkmarkColor: tokens.accentColor,
                                       onSelected: (_) => setState(
                                         () => _scope =
                                             WorkSourcePickScope.workPreference,
