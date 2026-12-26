@@ -22,8 +22,8 @@ Future<void> confirmWorkspaceReset(BuildContext context, Future<void> Function()
     content: Text('将清除自动匹配结果并重新获取番剧信息与封面。手动绑定和观看进度会保留。',
         style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
     actions: [
-      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-      TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('重新匹配')),
+      TextButton(style: tokens.workspaceActionStyle, onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+      TextButton(style: tokens.workspaceActionStyle, onPressed: () => Navigator.pop(ctx, true), child: const Text('重新匹配')),
     ],
   ));
   if (proceed == true && context.mounted) await reset();
@@ -99,6 +99,7 @@ Future<void> showWorkspaceUnavailableDialog(
       ),
       actions: <Widget>[
         TextButton(
+          style: tokens.workspaceActionStyle,
           onPressed: () => Navigator.of(dialogContext).pop(),
           child: const Text('关闭'),
         ),
@@ -271,6 +272,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
         ),
         actions: <Widget>[
           TextButton(
+            style: tokens.workspaceActionStyle,
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('取消'),
           ),
@@ -560,7 +562,11 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
               child: Row(children: [
                 Expanded(child: Text('多部番剧匹配到了同一作品，封面或标题可能有误。',
                   style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.body))),
-                TextButton(onPressed: () => confirmWorkspaceReset(context, catalog.reset), child: const Text('重置自动匹配')),
+                TextButton(
+                  style: tokens.workspaceActionStyle,
+                  onPressed: () => confirmWorkspaceReset(context, catalog.reset),
+                  child: const Text('重置自动匹配'),
+                ),
                 IconButton(tooltip: '关闭提示', onPressed: catalog.dismiss,
                     icon: Icon(Icons.close, size: 16, color: tokens.textSecondaryColor)),
               ]),
@@ -587,6 +593,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                         if (onImportTap != null) ...<Widget>[
                           const SizedBox(height: 12),
                           OutlinedButton(
+                            style: tokens.workspaceActionStyle,
                             onPressed: onImportTap,
                             child: const Text('导入媒体或扫描片源'),
                           ),

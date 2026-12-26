@@ -23,6 +23,8 @@ import 'package:vela_desktop/src/ui/home_matrix_background.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart' show VelaLeftSlideToast;
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
+import 'package:vela_desktop/src/ui/workspace/work_source_probe_sheet.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 import '../../control_center_ui_test.dart'
@@ -112,6 +114,41 @@ Future<void> _escape(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('probe dialog inherits the live workspace palette on every open', (tester) async {
+    final app = await mountChromaticShell(tester);
+    await tester.tap(_key('workspace-tab-underline-discovery'));
+    await tester.pump();
+    final workspace = _key('stream-workspace-discovery');
+    tester.widget<StreamWorkspace>(workspace).controller!.openSubject(
+      const BangumiSubjectCandidate(id: 0, name: 'Local', nameCn: ''),
+    );
+    await tester.pumpAndSettle();
+    for (final theme in VelaSurfaceTheme.values) {
+      final light = theme == VelaSurfaceTheme.chromaticDark;
+      tester.binding.platformDispatcher.platformBrightnessTestValue =
+          theme == VelaSurfaceTheme.chromaticLight ? Brightness.dark : Brightness.light;
+      await tester.runAsync(() => app.store.update(_light.copyWith(
+        surfaceTheme: theme, followSystemBrightness: true,
+      )));
+      await tester.pumpAndSettle();
+      final button = _key('work-detail-open-source-probe');
+      final tokens = VelaAppearanceScope.of(tester.element(button));
+      expect(tokens.isLight, light);
+      expect(tokens.oledPureBlack, theme == VelaSurfaceTheme.oledBlack);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(_theme(tester, WorkSourceProbeSheet), same(tokens));
+      final sheet = tester.widget<Container>(_key('work-source-probe-sheet'));
+      expect((sheet.decoration as BoxDecoration).color, tokens.overlaySurfaceColor);
+      final header = find.descendant(of: find.byType(WorkSourceProbeSheet), matching: find.text('播放来源'));
+      expect(tester.widget<Text>(header).style!.color, tokens.textPrimaryColor);
+      final route = tester.widget<TextButton>(_key('probe-route-toggle'));
+      expect(route.style!.foregroundColor!.resolve({}), light ? tokens.focusRingColor : tokens.accentColor);
+      await _escape(tester);
+    }
+    await _unmount(tester);
+  });
+
   testWidgets(
     'workspace and open settings switch in one frame without writing preferences',
     (tester) async {
@@ -125,19 +162,10 @@ void main() {
         final bytes = app.file.readAsBytesSync();
         app.file.setLastModifiedSync(DateTime.utc(2001));
         final modified = app.file.lastModifiedSync();
-        for (final brightness in [
-          Brightness.light,
-          Brightness.dark,
-          Brightness.light,
-        ]) {
-          tester.binding.platformDispatcher.platformBrightnessTestValue =
-              brightness;
+        for (final brightness in [Brightness.light, Brightness.dark, Brightness.light]) {
+          tester.binding.platformDispatcher.platformBrightnessTestValue = brightness;
           await tester.pump();
-          for (final type in [
-            WorkspaceTopBar,
-            ControlCenterOverlay,
-            ControlCenterSearchBar,
-          ]) {
+          for (final type in [WorkspaceTopBar, ControlCenterOverlay, ControlCenterSearchBar]) {
             final tokens = _theme(tester, type);
             expect(tokens.isLight, !oled && brightness == Brightness.light);
             expect(tokens.oledPureBlack, oled);
@@ -158,13 +186,8 @@ void main() {
       final app = await mountChromaticShell(tester);
       await tester.runAsync(
         () => app.player.openMediaItem(
-          const MediaItem(
-            id: 'demo',
-            providerId: 'fake',
-            kind: MediaSourceKind.localFile,
-            displayTitle: 'One',
-            locator: 'one.mkv',
-          ),
+          const MediaItem(id: 'demo', providerId: 'fake', kind: MediaSourceKind.localFile,
+              displayTitle: 'One', locator: 'one.mkv'),
           showToast: false,
         ),
       );
@@ -231,19 +254,8 @@ void main() {
       await tester.tap(_key('workspace-top-bar-settings-button'));
       await tester.pumpAndSettle();
       const sections = [
-        'playback',
-        'startup',
-        'appearance',
-        'video',
-        'enhancement',
-        'audio',
-        'subtitles',
-        'danmaku',
-        'shortcuts',
-        'library',
-        'network',
-        'updatesAndDiagnostics',
-        'about',
+        'playback', 'startup', 'appearance', 'video', 'enhancement', 'audio', 'subtitles',
+        'danmaku', 'shortcuts', 'library', 'network', 'updatesAndDiagnostics', 'about',
       ];
       expect(ControlCenterSection.values.map((s) => s.name), sections);
       final rows = <Rect>[];

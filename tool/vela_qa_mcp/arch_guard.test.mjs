@@ -16,13 +16,10 @@ function fixture(t) {
   t.after(() => rmSync(root, {force:true, recursive:true}));
   const budget = JSON.parse(readFileSync(new URL('./arch_guard_budget.json', import.meta.url)));
   budget.fileBudgets = {[controller]:budget.fileBudgets[controller]};
-  budget.aggregateBudgets = {};
-  budget.legacyParts = [];
-  budget.legacyEdges = [];
-  budget.hostImports = [];
-  budget.uiLeakAllowlist = [];
-  budget.legacyExports = {};
-  budget.uiCapabilities = {};
+  Object.assign(budget, {
+    aggregateBudgets:{}, legacyParts:[], legacyEdges:[], hostImports:[],
+    uiLeakAllowlist:[], legacyExports:{}, uiCapabilities:{},
+  });
   function put(path, content = '') {
     const file = join(root,path);
     mkdirSync(dirname(file),{recursive:true});
@@ -33,14 +30,20 @@ function fixture(t) {
   put('packages/vela_core/lib/contract.dart');
   put('packaging/example.ps1');
   dart(controller);
-  for (const [path, entry] of Object.entries(budget.barrels)) {
-    if (entry.barrelEnforced) dart(path);
-  }
+  for (const [path, entry] of Object.entries(budget.barrels)) if (entry.barrelEnforced) dart(path);
   function run(options) {
     put('tool/vela_qa_mcp/arch_guard_budget.json',JSON.stringify(budget));
     return runArchGuard({repoRoot:root, ...options});
   }
-  return {root, budget, put, dart, run};
+  function rejectEdge(file, content, reason) {
+    dart(file, content);
+    rejects(run(), 'domainBoundaries', reason);
+  }
+  return {root, budget, put, dart, run, rejectEdge};
+}
+
+function guardTest(name, body) {
+  test(name, t => body(fixture(t)));
 }
 
 function passes(result) {
@@ -54,20 +57,26 @@ function rejects(result, rule, part) {
     JSON.stringify(result.violations));
 }
 
-test('workspace and control center reject hardcoded theme whites in executable Dart', t => {
-  const {dart, run} = fixture(t);
+guardTest('workspace and control center reject hardcoded theme whites in executable Dart', ({dart, run}) => {
   const cards = 'ui/workspace/stream_discovery/cards.dart';
   const settings = 'ui/control_center/nested/settings.dart';
+  const equivalents = [
+    'Colors.white30', 'Color((0xFFFFFFFF))', 'Color(((0xFF0A0B0E)),)', 'Color((0xFF0D0D0D))',
+    'Color.fromARGB(255, 255, 255, 255)', 'Color.fromARGB(255, 10, 11, 14)',
+    'Color.fromARGB(255, 13, 13, 13)', 'Color.fromRGBO(255, 255, 255, 1)',
+    'Color.fromRGBO(255, 255, 255, 1.0,)', "'${Color.fromARGB(255, 10, 11, 14)}'",
+  ];
   const curtain = 'final overlay = tokens.curtainColor.withValues(alpha: .68);';
   dart(cards, curtain);
   dart(settings, [
-    'final foreground = tokens.textPrimaryColor;',
-    '// Colors.white70',
+    'final foreground = tokens.textPrimaryColor;', '// Colors.white70',
     '/* Colors.white /* Color(0xFFFFFFFF) */ Colors.white54 */',
     "const label = 'Colors.white60 Color(0xFF0D0D0D)';",
     "const raw = r'${Colors.white38}';",
-    'const mask = 0xffffffff;',
-    'const other = CupertinoColors.white;',
+    'final translucent = Color.fromARGB(254, 255, 255, 255);', 'final expression = Color((0xffffffff) & mask);',
+    'final partial = Color.fromRGBO(255, 255, 255, 0.1);',
+    "const example = 'Color.fromARGB(255, 255, 255, 255)'; // Colors.white30",
+    'const mask = 0xffffffff;', 'const other = CupertinoColors.white;',
   ].join('\n'));
   dart('ui/workspace_extra/view.dart', 'const color = Colors.white;');
   const clean = run();
@@ -77,12 +86,9 @@ test('workspace and control center reject hardcoded theme whites in executable D
   dart(cards, curtain + "\nfinal label = '${Colors.white}';");
   dart(settings, [
     ...[70,60,54,38,24,12,10].map(n => 'final c' + n + ' = Colors.white' + n + ';'),
-    'const c = Color(0xFF0A0B0E);',
-    'const d = Color(/* shade */ 0xff0d0d0d,);',
-    'const e = Color(',
-    '  0xFFFFFFFF);',
-    'final f = Colors /* inline */ .',
-    '  white.withValues(alpha: .6);',
+    'const c = Color(0xFF0A0B0E);', 'const d = Color(/* shade */ 0xff0d0d0d,);',
+    'const e = Color(', '  0xFFFFFFFF);',
+    'final f = Colors /* inline */ .', '  white.withValues(alpha: .6);',
   ].join('\n'));
   const result = run();
   rejects(result, 'noHardcodedThemeWhite', cards);
@@ -90,10 +96,16 @@ test('workspace and control center reject hardcoded theme whites in executable D
   assert.deepEqual(hits.filter(v => v.file === src + cards).map(v => v.line), [2]);
   assert.deepEqual(hits.filter(v => v.file === src + settings).map(v => v.line),
     [1,2,3,4,5,6,7,8,9,10,12]);
+  for (const path of [cards, settings]) dart(path, equivalents.map((v,i) => 'final c'+i+' = '+v+';').join('\n'));
+  const injected = run();
+  for (const path of [cards, settings]) {
+    rejects(injected, 'noHardcodedThemeWhite', path);
+    const found = injected.violations.filter(v => v.file === src+path && v.rule === 'noHardcodedThemeWhite');
+    assert.deepEqual(found.map(v => v.line), equivalents.map((_, i) => i+1));
+  }
 });
 
-test('physical and aggregate ratchets, dictionaries, real part directives and Rule of Two', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('physical and aggregate ratchets, dictionaries, real part directives and Rule of Two', ({budget,dart,run}) => {
   const owner = 'storage/main.dart', part = 'storage/item.dart';
   const data = 'media/stream_rules/public_suffix_data.dart';
   budget.legacyParts.push({owner,part});
@@ -134,14 +146,11 @@ test('physical and aggregate ratchets, dictionaries, real part directives and Ru
   assert.ok(run().violations.some(v=>v.rule==='controllerLineGuard' && v.line===1351));
 });
 
-test('DAG, conditional package URI, orphan, ambiguity and exact single-use history', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('DAG, conditional package URI, orphan, ambiguity and exact single-use history', ({budget,dart,run}) => {
   budget.wave = 'W3'; // Exercise the W4A migration on both sides of its deadline.
   const from = 'danmaku/load.dart', to = 'ui/panel.dart', uri = '../ui/panel.dart';
   budget.legacyEdges.push({from,to,directive:'import',uri,disposition:'migrate',removeBy:'W4A'});
-  dart(to);
-  dart('danmaku/model.dart');
-  dart('media/stream_internal.dart');
+  for (const file of [to,'danmaku/model.dart','media/stream_internal.dart']) dart(file);
   dart(from, "/* /* nested */ import 'missing.dart'; */\nimport '../ui/panel.dart';\n" +
     "import 'model.dart' deferred as m\n show DTO hide Secret;\nfinal s = \"export 'a.dart';\";");
   passes(run());
@@ -167,8 +176,7 @@ test('DAG, conditional package URI, orphan, ambiguity and exact single-use histo
   assert.ok(run().violations.some(v=>v.to===to));
 });
 
-test('a catalog split may relocate a dependency once, without changing its target or deadline', t => {
-  const {budget} = fixture(t);
+guardTest('a catalog split may relocate a dependency once, without changing its target or deadline', ({budget}) => {
   const from = 'media/bangumi_search_client.dart';
   const barrel = 'media/bangumi/index.dart';
   const edge = {from, to:'media/stream_episode_match.dart', uri:'stream_episode_match.dart',
@@ -197,8 +205,7 @@ test('a catalog split may relocate a dependency once, without changing its targe
   assert.ok(violations(moved).length);
 });
 
-test('enforced barrels, all six UI entries, explicit exports and transitive bypasses', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('enforced barrels, all six UI entries, explicit exports and transitive bypasses', ({budget,dart,run}) => {
   const panel = 'ui/panel.dart', management = 'app/stream_play/management_index.dart';
   const search = 'app/danmaku_session/search_index.dart';
   const imports = paths => paths.map(p => "import '../" + p + "';").join('\n');
@@ -211,9 +218,7 @@ test('enforced barrels, all six UI entries, explicit exports and transitive bypa
   budget.barrels[management].exports['app/stream_play/model.dart'] = ['DTO'];
   dart(management,"export 'model.dart' show DTO;");
   passes(run());
-  dart('storage/sqlite_library_repository.dart');
-  dart('app/stream_play/launch.dart');
-  dart('app/danmaku_session/session.dart');
+  for (const file of ['storage/sqlite_library_repository.dart','app/stream_play/launch.dart','app/danmaku_session/session.dart']) dart(file);
   dart('app/stream_play/bridge.dart',"export 'launch.dart' show openStreamPlayRequest;");
   dart(management,"export 'bridge.dart' show DTO;");
   dart(search,"export 'session.dart' show DanmakuSessionCoordinator;");
@@ -228,8 +233,7 @@ test('enforced barrels, all six UI entries, explicit exports and transitive bypa
   assert.ok(run().violations.some(v=>v.file===src+management));
 });
 
-test('stream compatibility shows do not grant UI access to the business barrel', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('stream compatibility shows do not grant UI access to the business barrel', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W3';
   const binding = 'app/stream_session_binding.dart', panel = 'ui/panel.dart';
   const uri = 'stream_play/index.dart';
@@ -239,19 +243,15 @@ test('stream compatibility shows do not grant UI access to the business barrel',
   dart(panel, "import '../app/stream_session_binding.dart';");
   dart('app/stream_discovery/play_models.dart');
   dart('app/'+uri, "export '../stream_discovery/play_models.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
-  dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase;");
-  rejects(run(),'domainBoundaries','Barrel required');
+  rejectEdge(binding, "export 'stream_play/index.dart' show StreamPlayPhase;",'Barrel required');
   // Replay the W3 path before O enforcement to exercise transitive shows.
   budget.barrels['app/playback_orchestrator/index.dart'].barrelEnforced = false;
   passes(run());
-  dart(binding, "export 'stream_play/index.dart' show StreamPlayPhase, StreamPlayLeaseFactory;");
-  rejects(run(),'domainBoundaries','UI re-export');
-  dart(binding, "export 'stream_play/index.dart';");
-  rejects(run(),'domainBoundaries','UI re-export');
+  rejectEdge(binding, "export 'stream_play/index.dart' show StreamPlayPhase, StreamPlayLeaseFactory;",'UI re-export');
+  rejectEdge(binding, "export 'stream_play/index.dart';",'UI re-export');
 });
 
-test('management denies playback capabilities even if added to the export manifest', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('management denies playback capabilities even if added to the export manifest', ({budget,dart,run}) => {
   const management = 'app/stream_play/management_index.dart';
   const denied = ('openStreamPlayRequest resolveStream StreamResolveRequest StreamResolveResult ' +
     'StreamPlayRequest StreamOpenLifecycle StreamPlayHandoff StreamPlayOpenHandoff StreamPlayLeaseFactory ' +
@@ -264,8 +264,7 @@ test('management denies playback capabilities even if added to the export manife
   assert.deepEqual(rejected.map(v => v.line),denied.map((_,i) => i+1));
 });
 
-test('only a named, single-use W6 stream import survives until the UI deadline', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('only a named, single-use W6 stream import survives until the UI deadline', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W3';
   const from = 'ui/workspace/stream_workspace/view.dart', to = 'media/webview_media_sniffer.dart';
   const uri = '../../../'+to, name = 'MethodChannelWebViewSniffer';
@@ -277,16 +276,13 @@ test('only a named, single-use W6 stream import survives until the UI deadline',
   dart(from,scoped+name+'? host;');
   passes(run());
   rejects(run({wave:'W6-c'}),'domainBoundaries','Expired');
-  dart(from,scoped+name+'? host; '+name+'? other;');
-  rejects(run(),'domainBoundaries','UI capability');
+  rejectEdge(from,scoped+name+'? host; '+name+'? other;','UI capability');
   for (const replacement of [scoped+scoped, "import '"+uri+"';", scoped.replace(name,name+', StreamTransport')]) {
-    dart(from,replacement);
-    rejects(run(),'domainBoundaries','Barrel required');
+    rejectEdge(from,replacement,'Barrel required');
   }
 });
 
-test('W4B permits only the exact outstanding W6 danmaku imports and counts real UI uses', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('W4B permits only the exact outstanding W6 danmaku imports and counts real UI uses', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W6-b'; // Replay the last pre-deadline manifest.
   const from = 'ui/danmaku_canvas_overlay.dart', to = 'danmaku/vela_danmaku_pipeline.dart';
   const uri = '../'+to, name = 'VelaDanmakuPipeline';
@@ -298,19 +294,16 @@ test('W4B permits only the exact outstanding W6 danmaku imports and counts real 
   dart(from,scoped+name+'? pipeline;');
   passes(run());
   rejects(run({wave:'W6-c'}),'domainBoundaries','Expired');
-  dart(from,scoped+name+'? pipeline; '+name+'? extra;');
-  rejects(run(),'domainBoundaries','UI capability');
+  rejectEdge(from,scoped+name+'? pipeline; '+name+'? extra;','UI capability');
   for (const bad of [scoped+scoped, "import '"+uri+"';", scoped.replace(name,name+', DanmakuVersionFence')]) {
-    dart(from,bad);
-    rejects(run(),'domainBoundaries','Barrel required');
+    rejectEdge(from,bad,'Barrel required');
   }
   dart(from,scoped);
   budget.uiLeakAllowlist = [];
   rejects(run(),'domainBoundaries','Barrel required');
 });
 
-test('danmaku search denies engine and revision writers even in a changed manifest', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('danmaku search denies engine and revision writers even in a changed manifest', ({budget,dart,run}) => {
   const search = 'app/danmaku_session/search_index.dart';
   const names = ('DanmakuSessionCoordinator DanmakuSessionFacade VelaDanmakuPipeline DanmuApiSidecarClient ' +
     'DanmuMatchService DanmuMatchRun DiskDanmakuBindingStore advanceSessionGeneration ' +
@@ -322,8 +315,7 @@ test('danmaku search denies engine and revision writers even in a changed manife
   assert.deepEqual(bad.map(v => v.line),names.map((_,i) => i+1));
 });
 
-test('W5A enforces storage alone, with single-use UI migrations that expire on schedule', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('W5A enforces storage alone, with single-use UI migrations that expire on schedule', ({budget,dart,run,rejectEdge}) => {
   const sql = 'storage/sqlite_library_repository.dart', config = 'config/vela_data_dir.dart';
   const update = 'app/release_update_check.dart', panel = 'ui/vela_shell_page.dart';
   const migrate = (from,to,removeBy) => ({from,to,uri:'../'+to,directive:'import',disposition:'migrate',removeBy});
@@ -344,21 +336,16 @@ test('W5A enforces storage alone, with single-use UI migrations that expire on s
   passes(run({wave:'W5B'}));
   rejects(run({wave:'W6-c'}),'domainBoundaries','Expired migration');
   budget.wave = 'W5A';
-  dart(panel,legacy + legacy);
-  rejects(run(),'domainBoundaries','Barrel required');
-  dart(panel,"import '../storage/index.dart';");
-  rejects(run(),'domainBoundaries','Forbidden barrel consumer');
+  rejectEdge(panel,legacy + legacy,'Barrel required');
+  rejectEdge(panel,"import '../storage/index.dart';",'Forbidden barrel consumer');
   dart(panel);
   budget.legacyEdges.push(migrate(controller,sql,'W6'));
-  dart(controller,legacy);
-  rejects(run(),'domainBoundaries','Barrel required');
+  rejectEdge(controller,legacy,'Barrel required');
   dart(controller);
-  dart('ui/other.dart',legacy);
-  rejects(run(),'domainBoundaries','Barrel required');
+  rejectEdge('ui/other.dart',legacy,'Barrel required');
 });
 
-test('P/O exports limit frozen configuration and exclude hidden controller exports', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('P/O exports limit frozen configuration and exclude hidden controller exports', ({budget,dart,run,rejectEdge}) => {
   const config = 'config/index.dart', network = 'quality/network_settings.dart';
   const orchestrator = 'app/playback_orchestrator/index.dart';
   dart('ui/panel.dart',"import '../config/index.dart';\nimport '../app/playback_orchestrator/index.dart';");
@@ -373,16 +360,13 @@ test('P/O exports limit frozen configuration and exclude hidden controller expor
   dart(orchestrator,"export '../vela_player_controller.dart' show VelaPlayerController;");
   passes(run());
   budget.barrels[config].exports[network].push('HttpClient');
-  dart(config,"export '../quality/network_settings.dart' show HttpClient;");
-  rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  rejectEdge(config,"export '../quality/network_settings.dart' show HttpClient;",'Unauthorized barrel export');
   dart(config);
   budget.barrels[orchestrator].exports[controller].push(flag);
-  dart(orchestrator,"export '../vela_player_controller.dart' show "+flag+";");
-  rejects(run(),'domainBoundaries','Barrel re-export');
+  rejectEdge(orchestrator,"export '../vela_player_controller.dart' show "+flag+";",'Barrel re-export');
 });
 
-test('only profile backup may move the binding schema dependency to the business barrel once', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('only profile backup may move the binding schema dependency to the business barrel once', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W4B';
   const from = 'config/vela_profile_backup_service.dart', to = 'app/danmaku_session/index.dart';
   const before = 'danmaku/danmaku_binding_store.dart';
@@ -402,16 +386,13 @@ test('only profile backup may move the binding schema dependency to the business
   passes(run());
   for (const bad of [good+good, good.replace(' show DiskDanmakuBindingStore',''),
     good.replace(';',', VelaDanmakuPipeline;')]) {
-    dart(from,bad);
-    rejects(run(),'domainBoundaries','Forbidden barrel consumer');
+    rejectEdge(from,bad,'Forbidden barrel consumer');
   }
   dart(from,good);
-  dart('config/new.dart',good);
-  rejects(run(),'domainBoundaries','Forbidden DAG direction');
+  rejectEdge('config/new.dart',good,'Forbidden DAG direction');
 });
 
-test('storage validator and artwork transport can migrate without broader stream access', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('storage validator and artwork transport can migrate without broader stream access', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W3';
   const from = 'storage/stream_repository/validation.dart', to = 'app/stream_play/index.dart';
   const uri = '../../'+to, cover = 'media/stream_cover_cache.dart';
@@ -430,14 +411,11 @@ test('storage validator and artwork transport can migrate without broader stream
   dart(cover,artwork);
   dart(from,"import '"+uri+"' show StreamRuleSafety;");
   passes(run());
-  dart(from,"import '"+uri+"' show StreamRuleSafety, StreamTransport;");
-  rejects(run(),'domainBoundaries','Forbidden barrel consumer');
-  dart('media/bangumi_search_client.dart',artwork);
-  rejects(run(),'domainBoundaries','Catalog transport only');
+  rejectEdge(from,"import '"+uri+"' show StreamRuleSafety, StreamTransport;",'Forbidden barrel consumer');
+  rejectEdge('media/bangumi_search_client.dart',artwork,'Catalog transport only');
 });
 
-test('diff base includes committed, index-only, dirty, renamed and untracked frozen paths', t => {
-  const {root,put,budget,run} = fixture(t);
+guardTest('diff base includes committed, index-only, dirty, renamed and untracked frozen paths', ({root,put,budget,run}) => {
   const git = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
   const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
     '-c','commit.gpgsign=false','commit','-qm','fixture');
@@ -465,8 +443,7 @@ test('diff base includes committed, index-only, dirty, renamed and untracked fro
   rejects(run({diffBase:'HEAD'}),'frozenPathLock','Unexpected baseline');
 });
 
-test('test naming is exact by package and path, business names stay valid', t => {
-  const {put,budget,run} = fixture(t);
+guardTest('test naming is exact by package and path, business names stay valid', ({put,budget,run}) => {
   const pending = tests+'v114_sample_pending_test.dart';
   budget.wave = 'W6-c';
   budget.pendingMigrationTests = {[pending]:[tests+'domains/stream_engine/transport_test.dart']};
@@ -490,14 +467,12 @@ test('test naming is exact by package and path, business names stay valid', t =>
     rejects(bad,'testNamingGuard',term);
 });
 
-test('W5B enforces O, config and update imports and restricts W6 exceptions to one exact use', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('W5B enforces O, config and update imports and restricts W6 exceptions to one exact use', ({budget,dart,run,rejectEdge}) => {
   budget.wave = 'W6-b'; // Replay the last pre-deadline manifest.
   const panel = 'ui/panel.dart';
   for (const to of ['app/audio_coordinator.dart','config/vela_data_dir.dart','update/vela_self_update_controller.dart']) {
     dart(to);
-    dart(panel, "import '../"+to+"';");
-    rejects(run(),'domainBoundaries','Barrel required');
+    rejectEdge(panel, "import '../"+to+"';",'Barrel required');
   }
   dart(panel);
   const from = 'ui/workspace/stream_repository/source_tabs.dart';
@@ -512,19 +487,16 @@ test('W5B enforces O, config and update imports and restricts W6 exceptions to o
   rejects(run({wave:'W6-c'}),'domainBoundaries','Expired migration');
   budget.wave = 'W5B';
   for (const directive of [narrow+narrow, "import '"+uri+"';", "import '"+uri+"' show StreamSessionBinding, Other;"]) {
-    dart(from,directive);
-    rejects(run(),'domainBoundaries','Barrel required');
+    rejectEdge(from,directive,'Barrel required');
   }
 });
 
-test('W5B rejects transports even if the O manifest requests one and protects update handoff', t => {
-  const {budget,dart,run} = fixture(t);
+guardTest('W5B rejects transports even if the O manifest requests one and protects update handoff', ({budget,dart,run,rejectEdge}) => {
   const o = 'app/playback_orchestrator/index.dart', actions = 'app/stream_controller_actions.dart';
   dart(actions);
   for (const name of ['StreamAddressPolicy','StreamPlayLeaseFactory','StreamTransport','StreamRuleHttpClient']) {
     budget.barrels[o].exports[actions] = [name];
-    dart(o,"export '../stream_controller_actions.dart' show "+name+";");
-    rejects(run(),'domainBoundaries','Unauthorized barrel export');
+    rejectEdge(o,"export '../stream_controller_actions.dart' show "+name+";",'Unauthorized barrel export');
   }
   dart(o);
   dart('update/windows_update_handoff.dart');
@@ -533,35 +505,28 @@ test('W5B rejects transports even if the O manifest requests one and protects up
   dart('ui/panel.dart',"import '../update/index.dart' show VelaReleaseInfo;");
   passes(run());
   for (const clause of ['', ' show WindowsUpdateHandoff']) {
-    dart('ui/panel.dart',"import '../update/index.dart'"+clause+";");
-    rejects(run(),'domainBoundaries','Update handoff');
+    rejectEdge('ui/panel.dart',"import '../update/index.dart'"+clause+";",'Update handoff');
   }
 });
 
-test('W5B keeps config platform adapters out of UI imports', t => {
-  const {dart,run} = fixture(t);
+guardTest('W5B keeps config platform adapters out of UI imports', ({dart,run,rejectEdge}) => {
   dart('platform/win32_wake_lock.dart');
   dart('config/index.dart',"export '../platform/win32_wake_lock.dart' show Win32WakeLock;");
   dart(controller,"import '../config/index.dart';");
   dart('ui/panel.dart',"import '../config/index.dart' show AppearanceStore;");
   passes(run());
   for (const clause of ['', ' show Win32WakeLock']) {
-    dart('ui/panel.dart',"import '../config/index.dart'"+clause+";");
-    rejects(run(),'domainBoundaries','Platform adapter');
+    rejectEdge('ui/panel.dart',"import '../config/index.dart'"+clause+";",'Platform adapter');
   }
 });
 
-test('W6A allows exact shell host import transfer only after UI import is removed', t => {
-  const {dart,run} = fixture(t);
-  dart('playback/thumbnail_preview_service.dart');
-  dart('playback/win32_ime_guard.dart');
-  dart('ui/vela_shell_page.dart');
+guardTest('W6A allows exact shell host import transfer only after UI import is removed', ({dart,run,rejectEdge}) => {
+  for (const file of ['playback/thumbnail_preview_service.dart','playback/win32_ime_guard.dart','ui/vela_shell_page.dart']) dart(file);
   dart('app/playback_orchestrator/index.dart',
     "import '../../playback/thumbnail_preview_service.dart' show ThumbnailPreviewService, DefaultThumbnailPreviewService;\n" +
     "import '../../playback/win32_ime_guard.dart' show PlatformImeGuard, Win32ImeGuard, NoopImeGuard;");
   passes(run());
-  dart('ui/vela_shell_page.dart',"import '../playback/win32_ime_guard.dart';");
-  rejects(run(),'domainBoundaries','New direct dependency');
+  rejectEdge('ui/vela_shell_page.dart',"import '../playback/win32_ime_guard.dart';",'New direct dependency');
   dart('ui/vela_shell_page.dart');
   dart('app/playback_orchestrator/index.dart',
     "import '../../playback/win32_ime_guard.dart' show PlatformImeGuard, Win32ImeGuard, NoopImeGuard, Extra;");
@@ -576,7 +541,7 @@ test('W6B permits one exact home or proxy import and rejects host re-exports', t
     ['config/index.dart', 'ui/control_center/network_settings_pane.dart', 'quality/windows_proxy_resolver.dart',
       'WindowsProxyResolver, ResolvedProxy, DiagnosticProxyMode'],
   ]) {
-    const {dart,run,budget} = fixture(t);
+    const {dart,run,budget,rejectEdge} = fixture(t);
     const uri = (owner === playback ? '../../' : '../') + target;
     const statement = "import '" + uri + "' show " + names + ";";
     dart(target);
@@ -589,17 +554,14 @@ test('W6B permits one exact home or proxy import and rejects host re-exports', t
     assert.ok(both.violations.some(v => v.file === src+owner && v.to === target));
     dart(original);
     for (const bad of [statement+statement, statement.replace(';',', Extra;'), "import '"+uri+"';"]) {
-      dart(owner,bad);
-      rejects(run(),'domainBoundaries','New direct dependency');
+      rejectEdge(owner,bad,'New direct dependency');
     }
     budget.barrels[owner].exports[target] = names.split(', ');
-    dart(owner,statement.replace('import','export'));
-    rejects(run(),'domainBoundaries','Unauthorized barrel export');
+    rejectEdge(owner,statement.replace('import','export'),'Unauthorized barrel export');
   }
 });
 
-test('W6B requires the four exact frozen OSD imports separately from UI barrels and migrations', t => {
-  const {dart,run,budget} = fixture(t);
+guardTest('W6B requires the four exact frozen OSD imports separately from UI barrels and migrations', ({dart,run,budget,rejectEdge}) => {
   const osd = 'ui/playback_osd_overlay.dart';
   const targets = [controller, 'danmaku/danmaku_style.dart', 'danmaku/vela_danmaku_pipeline.dart',
     'playback/thumbnail_preview_service.dart'];
@@ -613,27 +575,22 @@ test('W6B requires the four exact frozen OSD imports separately from UI barrels 
   assert.equal(ok.summary.uiBarrelImports,1);
   assert.equal(ok.summary.frozen,4);
   assert.deepEqual(ok.summary.uiLeakAllowlist,[]);
-  dart(osd,imports.slice(1).join('\n'));
-  rejects(run(),'domainBoundaries','Missing frozen edge');
-  dart(osd,imports.join('\n')+imports[0]);
-  rejects(run(),'domainBoundaries','Unexpected direct UI edge');
+  rejectEdge(osd,imports.slice(1).join('\n'),'Missing frozen edge');
+  rejectEdge(osd,imports.join('\n')+imports[0],'Unexpected direct UI edge');
   dart(osd,imports.join('\n'));
   budget.uiLeakAllowlist.push({from:'ui/panel.dart',to:controller,directive:'import',
     uri:'../'+controller,disposition:'migrate',removeBy:'W7'});
   rejects(run(),'domainBoundaries','uiLeakAllowlist must be empty');
 });
 
-test('W6B keeps the test server out of UI even with an edited manifest', t => {
-  const {dart,run,budget} = fixture(t);
+guardTest('W6B keeps the test server out of UI even with an edited manifest', ({dart,run,budget,rejectEdge}) => {
   const owner = 'app/playback_orchestrator/index.dart', probe = 'app/playback_orchestrator/workspace_probe.dart';
   dart(probe);
   dart(owner,"export 'workspace_probe.dart' show WorkspaceBridgeState, attachWorkspaceProbe, detachWorkspaceProbe;");
   passes(run());
   budget.barrels[owner].exports[probe].push('VelaTestBridge');
-  dart(owner,"export 'workspace_probe.dart' show VelaTestBridge;");
-  rejects(run(),'domainBoundaries','Unauthorized barrel export');
+  rejectEdge(owner,"export 'workspace_probe.dart' show VelaTestBridge;",'Unauthorized barrel export');
   dart(owner);
   dart('testing/vela_test_bridge.dart');
-  dart('ui/shell/workspace_shell_coordinator.dart',"import '../../testing/vela_test_bridge.dart' show WorkspaceBridgeState;");
-  rejects(run(),'domainBoundaries','Unexpected direct UI edge');
+  rejectEdge('ui/shell/workspace_shell_coordinator.dart',"import '../../testing/vela_test_bridge.dart' show WorkspaceBridgeState;",'Unexpected direct UI edge');
 });

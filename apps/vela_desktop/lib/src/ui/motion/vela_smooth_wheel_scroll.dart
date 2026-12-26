@@ -46,7 +46,8 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
   @override
   void didUpdateWidget(VelaSmoothWheelScroll oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller ||
+    if ((oldWidget.enabled && !widget.enabled) ||
+        oldWidget.controller != widget.controller ||
         oldWidget.scrollDirection != widget.scrollDirection) {
       _cancel();
     }

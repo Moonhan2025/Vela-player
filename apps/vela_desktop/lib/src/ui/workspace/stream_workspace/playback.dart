@@ -633,9 +633,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
       Future<void> choose() async {
         if (!current() || failedVerification == null) return;
         setState(() => failedVerification = null);
-        final selectedRule = await showDialog<CompiledStreamRule>(
-          context: context,
-          builder: (dialog) => SimpleDialog(
+        final selectedRule = await showWorkspaceDialog<CompiledStreamRule>(
+          (dialog) => SimpleDialog(
             title: const Text('打开验证窗口'),
             children: [
               for (final rule in restricted)
@@ -676,9 +675,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
         !q.numberingConfirmed &&
         (relative != null || q.inferredPart != null) &&
         manualRuleId != null) {
-      final chosen = await showDialog<int>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
+      final chosen = await showWorkspaceDialog<int>(
+        (ctx) => SimpleDialog(
           title: Text('确认「${model.title}」在此来源的集号'),
           children: [
             for (final n in {absolute, ?relative})
@@ -709,9 +707,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     if (recoverable) return result;
     setState(() => notice = '请选择对应的作品和季度');
-    await showDialog<void>(
-      context: context,
-      builder: (_) => WorkSourceProbeSheet(
+    await showWorkspaceDialog<void>(
+      (_) => WorkSourceProbeSheet(
         workTitle: '确认作品与季度 · ${model.title}',
         scopeChanges: detailScope.changes,
         allowProbe: () => mounted && request.generation == workGeneration && detailScope.isScopeStillValid(),
@@ -745,23 +742,27 @@ abstract class StreamPlaybackState extends StreamSessionState {
     return result;
   }
 
-  List<CompiledStreamRule> playableRulesFromSnapshot(
-    StreamRuleBindingSnapshot snapshot,
-  ) => <CompiledStreamRule>[
+  List<CompiledStreamRule> playableRulesFromSnapshot(StreamRuleBindingSnapshot snapshot) => <CompiledStreamRule>[
     for (final source in snapshot.enabledSources)
       if (source.compiled.compatible &&
           (source.compiled.playReady || source.compiled.requiresWebview))
         source.compiled,
   ];
 
-  List<String> _probeKeywordsForWork(
-    BangumiSubjectCandidate subject,
-    WorkDetailViewModel model,
-  ) {
+  List<String> _probeKeywordsForWork(BangumiSubjectCandidate subject, WorkDetailViewModel model) {
     final primary = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final aliases = _workAliases(subject, model);
     return StreamWorkAliases({?_reselectKeywords[model.workId], primary, ?aliases.originalTitle, ...aliases},
         originalTitle: aliases.originalTitle);
+  }
+
+  Future<T?> showWorkspaceDialog<T>(WidgetBuilder builder, {Color? barrierColor}) {
+    final tokens = VelaAppearanceScope.of(context);
+    return showDialog<T>(
+      context: context,
+      barrierColor: barrierColor,
+      builder: (_) => VelaAppearanceScope(tokens: tokens, child: Builder(builder: builder)),
+    );
   }
 
   Future<void> openWorkSourceProbeSheet() async {
@@ -804,10 +805,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
         cached.$1 == stamp() &&
         (widget.clock ?? DateTime.now)().difference(cached.$2) < const Duration(minutes: 5);
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
-    await showDialog<void>(
-      context: context,
-      barrierColor: VelaAppearanceScope.of(context).scrimColor,
-      builder: (_) => WorkSourceProbeSheet(
+    await showWorkspaceDialog<void>(
+      (_) => WorkSourceProbeSheet(
         workTitle: model.title,
         scopeChanges: scopeChanges,
         allowProbe: () => mounted && attempt == playAttempt && onlineAllowed &&
@@ -848,6 +847,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           );
         },
       ),
+      barrierColor: VelaAppearanceScope.of(context).scrimColor,
     );
   }
 

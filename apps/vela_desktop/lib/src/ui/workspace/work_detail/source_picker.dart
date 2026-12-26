@@ -19,7 +19,7 @@ Future<SourcePickerResult?> showSourcePicker({
     animationStyle: AnimationStyle.noAnimation,
     builder: (context) => VelaAppearanceScope(
       tokens: tokens,
-      child: Builder(builder: builder),
+      child: tokens.workspaceActions(Builder(builder: builder)),
     ),
   );
 }

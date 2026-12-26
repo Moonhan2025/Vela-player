@@ -138,9 +138,10 @@ class WorkspaceHomeView extends StatelessWidget {
     final tokens = VelaAppearanceScope.of(context);
     final scope = OfflineMetadataScope.of(context);
     final notice = DecoratedBox(
-      // The shared metadata notice uses light lettering and collapses when idle.
       decoration: BoxDecoration(
-        color: tokens.isLight ? tokens.curtainColor.withValues(alpha: .88) : null,
+        color: tokens.isLight ? tokens.elevatedSurfaceColor.withValues(alpha: .94) : null,
+        border: tokens.isLight ? Border.all(color: tokens.hairlineBorderColor) : null,
+        boxShadow: tokens.isLight ? tokens.cardDropShadows : null,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
       ),
       child: OfflineMetadataNotice(

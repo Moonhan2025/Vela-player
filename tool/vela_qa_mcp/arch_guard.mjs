@@ -12,15 +12,45 @@ const forbidden = /^(?:dart:(?:io|ffi|html)$|package:(?:flutter\/|http\/|vela_de
 const jargon = /VelaDataDir|\bBYOR\b|Plan\s+B\b|侧车|conf\s+overlay|DPAPI|\brehost\b|\bM5b\b|backend=TensorRT|（Reduce Motion）|（Pre-release \/ RC \/ Beta）/i;
 const secret = /(?<!\w)(?:[a-z]:[\\/]|[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b)/gi;
 
-// parseDart emits the leading zero and the rest of a hex literal separately.
+// Read only literal arguments. Keep grouping distinct from expressions and records.
+function themeLiteral(tokens, start) {
+  let i = start;
+  function take(word) {
+    if (tokens[i]?.word !== word) return false;
+    i++;
+    return true;
+  }
+  const named = take('.') && tokens[i++]?.word;
+  if (!take('(')) return false;
+  function number() {
+    let depth = 0;
+    while (take('(')) depth++;
+    // parseDart splits hex at the leading zero and decimals at the point.
+    let raw = tokens[i++]?.word ?? '';
+    if (raw === '0' && /^x/i.test(tokens[i]?.word)) raw += tokens[i++].word;
+    if (take('.')) raw += '.' + tokens[i++]?.word;
+    while (depth-- > 0) if (!take(')')) return NaN;
+    return Number(raw.replaceAll('_', ''));
+  }
+  let value = number();
+  if (named) {
+    if (named !== 'fromARGB' && named !== 'fromRGBO') return false;
+    const args = [value];
+    while (args.length < 4 && take(',')) args.push(number());
+    if (args.length !== 4) return false;
+    if (named === 'fromRGBO' && args.pop() !== 1) return false;
+    if (!args.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+    value = args.reduce((acc, n) => acc * 256 + n, named === 'fromARGB' ? 0 : 255);
+  }
+  take(',');
+  return take(')') && [0xff0a0b0e, 0xff0d0d0d, 0xffffffff].includes(value);
+}
+
 function checkThemeWhites(tokens, report) {
   for (const [i, {word, offset}] of tokens.entries()) {
     if (word === 'Colors' && tokens[i+1]?.word === '.' &&
-        /^white(?:70|60|54|38|24|12|10)?$/.test(tokens[i+2]?.word)) report(offset);
-    if (word !== 'Color' || tokens[i+1]?.word !== '(' || tokens[i+2]?.word !== '0') continue;
-    const hex = tokens[i+3]?.word?.replaceAll('_', '');
-    const end = tokens[i+4]?.word === ',' ? i+5 : i+4;
-    if (/^x(?:ff0a0b0e|ff0d0d0d|ffffffff)$/i.test(hex) && tokens[end]?.word === ')') report(offset);
+        /^white(?:70|60|54|38|30|24|12|10)?$/.test(tokens[i+2]?.word)) report(offset);
+    if (word === 'Color' && themeLiteral(tokens, i+1)) report(offset);
   }
 }
 

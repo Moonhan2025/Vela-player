@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
@@ -25,8 +26,10 @@ import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 import 'chromatic_theme_and_motion_integration_test.dart' show mountChromaticShell;
 
 const _cinema = AppearancePreferences(
-  qualityTier: VisualQualityTier.cinema,
-  surfaceTheme: VelaSurfaceTheme.chromaticLight,
+  qualityTier: VisualQualityTier.cinema, surfaceTheme: VelaSurfaceTheme.chromaticLight,
+);
+const _demo = MediaItem(
+  id: 'demo', providerId: 'fake', kind: MediaSourceKind.localFile, displayTitle: 'Demo', locator: 'demo.mkv',
 );
 const _show = BangumiSubjectCandidate(id: 17, name: 'Show', nameCn: '');
 const _unbound = BangumiSubjectCandidate(id: 0, name: 'Another / 中文', nameCn: '');
@@ -130,6 +133,24 @@ Widget _source(String path, ValueChanged<BangumiSubjectCandidate> open) {
   );
 }
 
+Widget _flightScene(VelaPosterFlightController flight, String path, AppearancePreferences prefs,
+    {bool loading = false}) {
+  WorkDetailViewModel? destination;
+  return _host(VelaPosterFlightScope(
+    controller: flight,
+    child: StatefulBuilder(builder: (_, rebuild) {
+      final detail = destination;
+      if (detail != null) {
+        return WorkspaceEntrance(identity: detail.workId, child: WorkDetailView(model: detail));
+      }
+      return _source(path, (subject) => rebuild(() {
+        final model = buildStreamWorkLoadingModel(subject: subject);
+        destination = loading ? model : WorkDetailViewModel(workId: model.workId, title: model.title);
+      }));
+    }),
+  ), prefs);
+}
+
 void main() {
   for (final path in ['hero', 'play', 'continue', 'wall', 'discovery', 'library', 'list', 'related']) {
     testWidgets('$path matches the production detail identity and releases its overlay', (t) async {
@@ -137,32 +158,7 @@ void main() {
       addTearDown(() => t.binding.setSurfaceSize(null));
       final flight = VelaPosterFlightController();
       addTearDown(flight.dispose);
-      WorkDetailViewModel? destination;
-      await t.pumpWidget(
-        _host(
-          VelaPosterFlightScope(
-            controller: flight,
-            child: StatefulBuilder(
-              builder: (_, rebuild) {
-                final detail = destination;
-                if (detail == null) {
-                  return _source(
-                    path,
-                    (subject) => rebuild(() {
-                      final loading = buildStreamWorkLoadingModel(subject: subject);
-                      destination = WorkDetailViewModel(workId: loading.workId, title: loading.title);
-                    }),
-                  );
-                }
-                return WorkspaceEntrance(
-                  identity: detail.workId,
-                  child: WorkDetailView(model: detail),
-                );
-              },
-            ),
-          ),
-        ),
-      );
+      await t.pumpWidget(_flightScene(flight, path, _cinema));
       await t.pumpAndSettle();
       if (path == 'related') {
         await t.tap(find.text('关联系列'));
@@ -214,29 +210,11 @@ void main() {
     testWidgets('$mode opens the same work without an overlay', (t) async {
       final flight = VelaPosterFlightController();
       addTearDown(flight.dispose);
-      WorkDetailViewModel? detail;
       final prefs = _cinema.copyWith(
         reduceMotion: mode == 'reduced',
         qualityTier: mode == 'lite' ? VisualQualityTier.lite : VisualQualityTier.cinema,
       );
-      await t.pumpWidget(
-        _host(
-          VelaPosterFlightScope(
-            controller: flight,
-            child: StatefulBuilder(
-              builder: (_, update) => detail != null
-                  ? WorkspaceEntrance(
-                      identity: detail!.workId,
-                      child: WorkDetailView(model: detail!),
-                    )
-                  : _source('wall', (subject) {
-                      update(() => detail = buildStreamWorkLoadingModel(subject: subject));
-                    }),
-            ),
-          ),
-          prefs,
-        ),
-      );
+      await t.pumpWidget(_flightScene(flight, 'wall', prefs, loading: true));
       await t.pumpAndSettle();
       if (mode == 'keyboard') {
         Focus.of(t.element(find.text('Shelf'))).requestFocus();
@@ -264,17 +242,13 @@ void main() {
     final flight = VelaPosterFlightController();
     addTearDown(flight.dispose);
     var backs = 0;
-    await t.pumpWidget(
-      _host(
-        VelaPosterFlightScope(
-          controller: flight,
-          child: WorkDetailView(
-            model: WorkDetailViewModel(workId: 'bangumi:17', title: 'Detail'),
-            onBack: () => backs++,
-          ),
-        ),
+    await t.pumpWidget(_host(VelaPosterFlightScope(
+      controller: flight,
+      child: WorkDetailView(
+        model: WorkDetailViewModel(workId: 'bangumi:17', title: 'Detail'),
+        onBack: () => backs++,
       ),
-    );
+    )));
     await t.pumpAndSettle();
     Future<void> start() async {
       flight.captureSource(workKey: 'bangumi:17', sourceContext: t.element(find.text('Detail')));
@@ -317,10 +291,7 @@ void main() {
       builder: (_) => VelaPosterFlightScope(
         controller: flight,
         child: const Positioned(
-          left: 200,
-          top: 120,
-          width: 120,
-          height: 180,
+          left: 200, top: 120, width: 120, height: 180,
           child: VelaPosterFlightTarget(workKey: 'movie', child: SizedBox.expand()),
         ),
       ),
@@ -329,18 +300,7 @@ void main() {
     flight.captureSource(workKey: 'movie', sourceContext: origin);
     await t.pump();
     expect(flight.hasActiveOverlay, isTrue);
-    await t.runAsync(
-      () => app.player.openMediaItem(
-        const MediaItem(
-          id: 'demo',
-          providerId: 'fake',
-          kind: MediaSourceKind.localFile,
-          displayTitle: 'Demo',
-          locator: 'demo.mkv',
-        ),
-        showToast: false,
-      ),
-    );
+    await t.runAsync(() => app.player.openMediaItem(_demo, showToast: false));
     await t.pump();
     expect(app.player.mediaVisible, isTrue);
     expect(flight.hasActiveOverlay, isFalse);
@@ -410,6 +370,59 @@ void main() {
     expect(t.binding.transientCallbackCount, 1);
     await t.pump(_ms(450));
     await _quiet(t);
+  });
+
+  testWidgets('shell settings cancel the wheel spring on playback and resume on exit', (t) async {
+    final app = await mountChromaticShell(t);
+    final wheel = find.descendant(of: find.byType(ControlCenterOverlay), matching: find.byType(VelaSmoothWheelScroll));
+    ScrollController scroll() => t.widget<VelaSmoothWheelScroll>(wheel).controller;
+    Ticker ticker() => t.state(wheel).toDiagnosticsNode().getProperties()
+        .singleWhere((p) => p.name == 'ticker').value as Ticker;
+    void send() => t.binding.handlePointerEvent(PointerScrollEvent(
+      position: t.getCenter(wheel), kind: PointerDeviceKind.mouse, scrollDelta: const Offset(0, 60),
+    ));
+    Future<void> transition() async {
+      await t.pump();
+      await t.pump(_ms(350));
+      await t.pump();
+    }
+    Future<void> open(String key) async {
+      await t.tap(_key(key));
+      await transition();
+      await t.tap(_key('control-center-nav-shortcuts'));
+      await transition();
+      expect(scroll().position.extentAfter, greaterThan(120));
+    }
+    await open('workspace-top-bar-settings-button');
+    send();
+    await t.pump();
+    await t.pump(_ms(35));
+    final spring = ticker();
+    expect(spring.isActive, isTrue);
+    expect(scroll().offset, inExclusiveRange(0, 60));
+    await t.runAsync(() => app.player.openMediaItem(_demo, showToast: false));
+    await t.pump();
+    expect(app.player.mediaVisible, isTrue);
+    expect(spring.isActive, isFalse);
+    expect(ticker(), same(spring));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await transition();
+    await open('osd-settings');
+    final before = scroll().offset;
+    send();
+    expect(ticker().isActive, isFalse);
+    expect(scroll().offset, before + 60);
+    await t.pump(_ms(35));
+    expect(ticker().isActive, isFalse);
+    await t.runAsync(app.player.closeCurrentMedia);
+    await t.pumpAndSettle();
+    expect(app.player.mediaVisible, isFalse);
+    send();
+    expect(ticker().isActive, isTrue);
+    await t.pumpAndSettle();
+    expect(scroll().offset, before + 120);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(_ms(3000));
   });
 
   testWidgets('discrete wheel eases, trackpad takes over with unmodified deltas', (t) async {
@@ -545,26 +558,17 @@ void main() {
     for (final surface in VelaSurfaceTheme.values) {
       final prefs = _cinema.copyWith(surfaceTheme: surface);
       final tokens = VelaVisualTokens.fromPreferences(prefs);
-      await t.pumpWidget(
-        _host(
-          Center(
-            child: SizedBox(
-              width: 240,
-              child: ControlCenterDropdown<int>(
-                value: 1,
-                onChanged: (_) {},
-                selectedLabel: 'Current',
-                items: const [
-                  ControlCenterOption(1, 'Selected'),
-                  ControlCenterOption(2, 'Default'),
-                  ControlCenterOption(3, 'Disabled', enabled: false),
-                ],
-              ),
-            ),
-          ),
-          prefs,
+      await t.pumpWidget(_host(Center(child: SizedBox(
+        width: 240,
+        child: ControlCenterDropdown<int>(
+          value: 1, onChanged: (_) {}, selectedLabel: 'Current',
+          items: const [
+            ControlCenterOption(1, 'Selected'),
+            ControlCenterOption(2, 'Default'),
+            ControlCenterOption(3, 'Disabled', enabled: false),
+          ],
         ),
-      );
+      )), prefs));
       final style = t.widget<OutlinedButton>(find.byType(OutlinedButton)).style!;
       for (final states in [
         <WidgetState>{},

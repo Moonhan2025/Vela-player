@@ -50,7 +50,7 @@ class AppearanceSettingsPane extends StatelessWidget {
           context,
           prefs,
           // Preview the preference locally without overriding runtime motion elsewhere.
-          effectiveReduceMotion: prefs.reduceMotion || (inheritedScope?.tokens.reduceMotion ?? false),
+          effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
         );
         final cardColor = tokens.insetSurfaceColor;
         const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
@@ -175,14 +175,6 @@ class AppearanceSettingsPane extends StatelessWidget {
                           ],
                         ),
                       ),
-                    ),
-                  if (onSurfaceThemeChanged != null && onReduceMotionChanged != null)
-                    ControlCenterSwitchRow(
-                      label: '减少动态效果',
-                      value: prefs.reduceMotion,
-                      card: false,
-                      contentPadding: switchPadding,
-                      onChanged: onReduceMotionChanged!,
                     ),
                   Padding(
                     padding: rowPadding,

@@ -698,22 +698,16 @@ abstract class RepositoryBindingState
     var value = repoCollection.repositoryOrNull(id)?.upstreamId ?? '';
     final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('编辑订阅地址'),
-        content: TextFormField(
-          initialValue: value,
-          onChanged: (s) => value = s,
+      builder: (ctx) => Theme(
+        data: controlCenterTheme(ctx, VelaAppearanceScope.of(ctx)),
+        child: AlertDialog(
+          title: const Text('编辑订阅地址'),
+          content: TextFormField(initialValue: value, onChanged: (s) => value = s),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, value), child: const Text('继续')),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, value),
-            child: const Text('继续'),
-          ),
-        ],
       ),
     );
     if (raw != null && mounted) await subscribe(raw, id: id);

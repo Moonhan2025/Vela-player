@@ -22,18 +22,11 @@ import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_canvas_overlay.dart';
 
 import 'control_center_ui_test.dart'
-    show
-        ControlCenterFakeDanmakuPipeline,
-        ControlCenterFakeMediaProvider,
-        ControlCenterFakePlayerBackend,
-        ControlCenterFakeQualityEngine,
-        ControlCenterFakeSurfaceHost,
-        kTestRuntimeConfig;
+    show ControlCenterFakeDanmakuPipeline, ControlCenterFakeMediaProvider, ControlCenterFakePlayerBackend,
+        ControlCenterFakeQualityEngine, ControlCenterFakeSurfaceHost, kTestRuntimeConfig;
 
 const _episode = MediaItem(
-  id: 'v094-episode',
-  providerId: 'fake',
-  kind: MediaSourceKind.localFile,
+  id: 'v094-episode', providerId: 'fake', kind: MediaSourceKind.localFile,
   displayTitle: 'Episode 01',
   locator: 'episode-01.mkv',
 );
@@ -46,8 +39,7 @@ const _beforeDebounce = Duration(milliseconds: 149);
 const _oneMillisecond = Duration(milliseconds: 1);
 
 void main() {
-  testWidgets('corrupt startup files recover through the shell and preserve S-01',
-      (tester) async {
+  testWidgets('corrupt startup files recover through the shell and preserve S-01', (tester) async {
     final directory = _temporaryDirectory();
     const damagedFiles = {
       'vela_appearance.json': '{"accent":',
@@ -89,20 +81,17 @@ void main() {
     final binding = find.byKey(const ValueKey((ShortcutAction.togglePlayPause, false)));
     await tester.ensureVisible(binding);
     await tester.tap(binding);
-    await tester.pump();
-    await tester.pump(_overlayAnimation);
+    await _pumpOverlay(tester);
     expect(find.text('清除绑定'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump();
-    await tester.pump(_overlayAnimation);
+    await _pumpOverlay(tester);
     expect(find.text('清除绑定'), findsNothing);
     expect(center, findsOneWidget);
     expect(shortcuts.config.toJson(), ShortcutConfig.defaults.toJson());
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump();
-    await tester.pump(_overlayAnimation);
+    await _pumpOverlay(tester);
     expect(center, findsNothing);
 
     await _showControlCenter(tester, 'appearance');
@@ -112,22 +101,18 @@ void main() {
       of: pane,
       matching: find.textContaining('系统标题栏', skipOffstage: false),
     ), findsNothing);
-    // OLED moved to the theme selector.
-    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(4));
-    for (final label in ['跟随系统', '减少动态效果', '主页封面环境光微渗色', '极简模式隐藏顶栏']) {
+    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(3));
+    expect(find.descendant(of: pane, matching: find.text('减少动态效果')), findsNothing);
+    for (final label in ['跟随系统', '主页封面环境光微渗色', '极简模式隐藏顶栏']) {
       expect(find.descendant(of: pane, matching: find.text(label)), findsOneWidget);
     }
 
     await tester.runAsync(() => appearance.setOledPureBlack(true));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump();
-    await tester.pump(_overlayAnimation);
+    await _pumpOverlay(tester);
     await tester.runAsync(controller.closeCurrentMedia);
-    await tester.pump();
-    await tester.pump(_overlayAnimation);
-    final mask = tester.widget<ColoredBox>(
-      find.byKey(const ValueKey('empty-stage-mask')),
-    );
+    await _pumpOverlay(tester);
+    final mask = tester.widget<ColoredBox>(find.byKey(const ValueKey('empty-stage-mask')));
     expect(appearance.tokens.stageMaskColor, const Color(0xFF000000));
     expect(appearance.tokens.stageMaskColor.a, 1.0);
     expect(mask.color, const Color(0xFF000000));
@@ -135,8 +120,7 @@ void main() {
     expect(controller.playerBackend.surfaceHost.currentWindowState.isStageVisible, isFalse);
   });
 
-  testWidgets('compare key debounces both edges and restores real RIFE policy on blur',
-      (tester) async {
+  testWidgets('compare key debounces both edges and restores real RIFE policy on blur', (tester) async {
     final directory = _temporaryDirectory();
     final conf = File(p.join(directory.path, 'animejanai.conf'))
       ..writeAsStringSync('''
@@ -147,12 +131,8 @@ profile_name=RIFE
 chain_1_rife=yes
 ''');
     final runtime = VelaRuntimeConfig(
-      ajiRuntimeRoot: directory.path,
-      animejanaiConfPath: conf.path,
-      defaultHwdec: 'nvdec',
-      defaultMediaDir: '',
-      danmuApiEndpoint: '',
-      danmuApiLauncherPath: '',
+      ajiRuntimeRoot: directory.path, animejanaiConfPath: conf.path, defaultHwdec: 'nvdec',
+      defaultMediaDir: '', danmuApiEndpoint: '', danmuApiLauncherPath: '',
     );
     final dllMarker = File(runtime.ajiDllPath);
     dllMarker.parent.createSync(recursive: true);
@@ -284,8 +264,7 @@ chain_1_rife=yes
     expect(tester.widget<DanmakuCanvasOverlay>(stage).topPadding, 12.0);
   });
 
-  testWidgets('MKV chapters drive seekbar ticks and manual OP plus automatic ED skip',
-      (tester) async {
+  testWidgets('MKV chapters drive seekbar ticks and manual OP plus automatic ED skip', (tester) async {
     final backend = _RecordingBackend();
     final controller = _controller(backend);
     await _mount(tester, controller);
@@ -332,8 +311,7 @@ chain_1_rife=yes
     expect(backend.seeks, hasLength(2));
   });
 
-  testWidgets('drop, delay shortcuts and native screenshot use the active engine session',
-      (tester) async {
+  testWidgets('drop, delay shortcuts and native screenshot use the active engine session', (tester) async {
     final directory = _temporaryDirectory();
     final drops = StreamController<List<String>>();
     addTearDown(drops.close);
@@ -378,8 +356,7 @@ chain_1_rife=yes
     });
   });
 
-  testWidgets('control center bottom safe margin moves live bottom-fixed danmaku',
-      (tester) async {
+  testWidgets('control center bottom safe margin moves live bottom-fixed danmaku', (tester) async {
     final backend = _RecordingBackend();
     final pipeline = VelaDanmakuPipeline();
     final controller = _controller(backend, pipeline: pipeline);
@@ -389,17 +366,11 @@ chain_1_rife=yes
       episodeKey: 'v094-episode',
       comments: const [
         DanmakuComment(
-          id: 'bottom',
-          sourceId: 'remote',
-          timestamp: Duration(seconds: 1),
-          text: 'Bottom',
-          mode: DanmakuMode.bottomFixed,
-          colorArgb: 0xFFFFFFFF,
+          id: 'bottom', sourceId: 'remote', timestamp: Duration(seconds: 1),
+          text: 'Bottom', mode: DanmakuMode.bottomFixed, colorArgb: 0xFFFFFFFF,
         ),
       ],
-      label: 'remote',
-      serverUrl: '',
-      serverLabel: '',
+      label: 'remote', serverUrl: '', serverLabel: '',
       sourceId: 'remote',
     );
     backend.position(const Duration(seconds: 2));
@@ -455,26 +426,10 @@ chain_1_rife=yes
       final shellStack = tester.widget<Stack>(
         find.descendant(of: find.byType(Scaffold), matching: find.byType(Stack)).first,
       );
-      final stageIndex = shellStack.children.indexWhere(
-        (child) =>
-            find
-                .descendant(
-                  of: find.byWidget(child),
-                  matching: find.byType(DanmakuCanvasOverlay),
-                )
-                .evaluate()
-                .isNotEmpty,
-      );
-      final titleBarIndex = shellStack.children.indexWhere(
-        (child) =>
-            find
-                .descendant(
-                  of: find.byWidget(child),
-                  matching: find.byType(CustomTitleBar),
-                )
-                .evaluate()
-                .isNotEmpty,
-      );
+      int layer(Type type) => shellStack.children.indexWhere((child) =>
+          find.descendant(of: find.byWidget(child), matching: find.byType(type)).evaluate().isNotEmpty);
+      final stageIndex = layer(DanmakuCanvasOverlay);
+      final titleBarIndex = layer(CustomTitleBar);
       expect(stageIndex, greaterThanOrEqualTo(0));
       expect(titleBarIndex, greaterThan(stageIndex));
 
@@ -508,15 +463,9 @@ VelaPlayerController _controller(
 }) {
   final provider = ControlCenterFakeMediaProvider();
   return VelaPlayerController(
-    runtimeConfig: runtime,
-    playerBackend: backend,
-    qualityEngine: engine ?? ControlCenterFakeQualityEngine(),
-    danmakuPipeline: pipeline ?? ControlCenterFakeDanmakuPipeline(),
-    mediaProvider: provider,
-    identityResolver: provider,
-    historyStore: LocalWatchHistoryStore(persistToDisk: false),
-    settingsStore: settings,
-    droppedFilesStream: drops,
+    runtimeConfig: runtime, playerBackend: backend, qualityEngine: engine ?? ControlCenterFakeQualityEngine(),
+    danmakuPipeline: pipeline ?? ControlCenterFakeDanmakuPipeline(), mediaProvider: provider, identityResolver: provider,
+    historyStore: LocalWatchHistoryStore(persistToDisk: false), settingsStore: settings, droppedFilesStream: drops,
     screenshotDirectory: screenshots,
     screenshotFallbackDirectory: screenshots,
   );
@@ -544,9 +493,7 @@ Future<void> _mount(
     ]),
   );
   await tester.pumpWidget(VelaDesktopApp(
-    controller: controller,
-    startupArgs: const ['skip'],
-    appearanceStore: appearanceStore,
+    controller: controller, startupArgs: const ['skip'], appearanceStore: appearanceStore,
     shortcutCoordinator: coordinator,
   ));
   await tester.pump();
@@ -566,13 +513,16 @@ Future<void> _open(
   expect(controller.playbackState.hasMedia, isTrue);
 }
 
+Future<void> _pumpOverlay(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(_overlayAnimation);
+}
+
 Future<void> _showControlCenter(WidgetTester tester, String section) async {
   await tester.tap(find.byKey(_settingsButton));
-  await tester.pump();
-  await tester.pump(_overlayAnimation);
+  await _pumpOverlay(tester);
   await tester.tap(find.byKey(ValueKey('control-center-nav-$section')));
-  await tester.pump();
-  await tester.pump(_overlayAnimation);
+  await _pumpOverlay(tester);
 }
 
 class _RecordingBackend extends ControlCenterFakePlayerBackend {
@@ -606,9 +556,7 @@ class _RecordingBackend extends ControlCenterFakePlayerBackend {
   @override
   Future<void> open(MediaOpenRequest request) async {
     _emit(PlaybackState(
-      currentUri: request.uri,
-      status: PlaybackStatus.playing,
-      duration: const Duration(seconds: 100),
+      currentUri: request.uri, status: PlaybackStatus.playing, duration: const Duration(seconds: 100),
     ));
   }
 

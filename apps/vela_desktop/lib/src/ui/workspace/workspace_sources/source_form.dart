@@ -168,6 +168,7 @@ Widget buildFormPane(
             mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
               TextButton(
+                style: tokens.workspaceActionStyle,
                 onPressed: closeForm,
                 child: const Text('取消'),
               ),

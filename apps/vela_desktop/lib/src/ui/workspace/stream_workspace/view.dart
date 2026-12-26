@@ -621,7 +621,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
       color: widget.topSafeInset > 0
           ? tokens.canvasColor.withValues(alpha: 0)
           : tokens.stageMaskColor,
-      child: Stack(
+      child: tokens.workspaceActions(Stack(
         fit: StackFit.expand,
         children: <Widget>[
           if (discoveryBuilt)
@@ -742,7 +742,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
               ),
             ),
         ],
-      ),
+      )),
     );
   }
 }

@@ -316,11 +316,13 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       Wrap(
         children: [
           TextButton.icon(
+            style: tokens.workspaceActionStyle,
             onPressed: () => _directSearch(searchController.text.trim()),
             icon: const Icon(Icons.travel_explore),
             label: const Text('直搜播放来源和本地番剧库'),
           ),
           TextButton(
+            style: tokens.workspaceActionStyle,
             onPressed: () {
               final query = searchController.text.trim();
               if (query.isNotEmpty) _searchLibrary(query);

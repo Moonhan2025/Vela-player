@@ -10,6 +10,8 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
+import 'package:vela_desktop/src/ui/home_landing_slot.dart';
+import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
 import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
@@ -18,6 +20,7 @@ import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 import '../../control_center_ui_test.dart'
     show createControlCenterTestController, testEnhancementStatus;
+import 'chromatic_theme_and_motion_integration_test.dart' show mountChromaticShell;
 
 final _search = find.byKey(const ValueKey('control-center-search'));
 final _mark = find.byKey(const ValueKey('control-center-search-highlight'));
@@ -73,6 +76,48 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('reduce motion search operates the live home motion policy', (tester) async {
+    final app = await mountChromaticShell(tester);
+    void check(bool reduced) {
+      final home = tester.element(find.byType(HomeLandingSlot));
+      expect(app.player.runtimePreferencesListenable.value.effectiveReduceMotion, reduced);
+      expect(VelaAppearanceScope.of(home).reduceMotion, reduced);
+      final policy = VelaMotionPolicy.of(home);
+      expect(policy.allowMatchedFlight, !reduced);
+      final flight = VelaPosterFlightScope.of(home);
+      final generation = flight.captureSource(workKey: 'motion', sourceContext: home);
+      expect(generation, reduced ? equals(0) : greaterThan(0));
+      flight.cancelActiveFlight();
+      expect(policy.allowFirstScreenStagger, !reduced);
+      expect(policy.allowSmoothWheel, !reduced);
+      expect(policy.themeDuration == Duration.zero, reduced);
+      expect(app.store.preferences.reduceMotion, isFalse);
+    }
+    check(false);
+    await tester.tap(find.byKey(const ValueKey('workspace-top-bar-settings-button')));
+    await tester.pumpAndSettle();
+    await _query(tester, '减少动态效果');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_mark).contains(tester.getCenter(find.text('低内存模式'))), isTrue);
+    await _tap(tester, '低内存模式');
+    check(true);
+    await _tap(tester, '减弱动画');
+    check(false);
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
+    await tester.pumpAndSettle();
+    await _query(tester, '减少动态效果');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_mark).contains(tester.getCenter(find.text('减弱动画'))), isTrue);
+    await _tap(tester, '减弱动画');
+    check(true);
+    await _tap(tester, '减弱动画');
+    check(false);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   const items = [
     '续播回退',
     '允许双开',
@@ -307,8 +352,8 @@ void main() {
       expect(tokens().oledPureBlack, isTrue);
       expect(tokens().isLight, isFalse);
       await _tap(tester, '轻快');
-      await _tap(tester, '减少动态效果');
-      expect(tokens().reduceMotion, isTrue);
+      expect(find.text('减少动态效果'), findsNothing);
+      expect(tokens().reduceMotion, isFalse);
       expect(store.preferences.accent, VelaAccentPalette.emeraldMint);
       expect(store.preferences.navLayout, WorkspaceNavLayout.topBar);
 

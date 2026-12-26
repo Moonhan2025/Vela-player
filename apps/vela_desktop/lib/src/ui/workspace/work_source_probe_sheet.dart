@@ -311,6 +311,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
           ),
           TextButton(
             key: const ValueKey('probe-route-toggle'),
+            style: tokens.workspaceActionStyle,
             onPressed: () async {
               try {
                 await _network.mutate(
@@ -915,6 +916,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                     _buildWorkItemCard(tokens, update, match),
                   if (count > 0 && count < ranked.length)
                     TextButton(
+                      style: tokens.workspaceActionStyle,
                       onPressed: () => setState(() {
                         if (showNoise) {
                           _showUnrelated.remove(update.ruleId);

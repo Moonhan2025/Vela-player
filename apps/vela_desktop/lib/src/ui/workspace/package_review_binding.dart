@@ -819,7 +819,7 @@ Future<void> showPackageReviewDialog(
           borderRadius: BorderRadius.circular(18),
           child: VelaAppearanceScope(
             tokens: tokens,
-            child: PackageReviewView(
+            child: tokens.workspaceActions(PackageReviewView(
               input: loaded.input,
               onCommit: (request) async {
                 final result = await binding.commit(
@@ -831,7 +831,7 @@ Future<void> showPackageReviewDialog(
               },
               onRevertRevision: binding.revertCallback,
               onCancel: () => Navigator.of(dialogContext).pop(),
-            ),
+            )),
           ),
         ),
       ),

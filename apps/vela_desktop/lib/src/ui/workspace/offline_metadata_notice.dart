@@ -191,6 +191,7 @@ class OfflineMetadataNotice extends StatelessWidget {
           SearchAnchor(
             viewHintText: '搜索已装片源',
             builder: (_, controller) => TextButton(
+              style: VelaAppearanceScope.of(context).workspaceActionStyle,
               onPressed: () {
                 scope.onSearchStart?.call(context);
                 controller.openView();
@@ -245,7 +246,11 @@ class OfflineMetadataNotice extends StatelessWidget {
             },
           )
         else if (onSearch != null)
-          TextButton(onPressed: onSearch, child: Text(home ? '查看来源' : '搜索片源')),
+          TextButton(
+            style: VelaAppearanceScope.of(context).workspaceActionStyle,
+            onPressed: onSearch,
+            child: Text(home ? '查看来源' : '搜索片源'),
+          ),
       ],
     );
   }

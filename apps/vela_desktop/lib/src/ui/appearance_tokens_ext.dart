@@ -1,4 +1,5 @@
-import 'package:flutter/widgets.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 extension VelaVisualTokensFlutterX on VelaVisualTokens {
@@ -48,6 +49,24 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get iconSecondaryColor => textSecondaryColor;
   Color get iconMutedColor => textMutedColor;
   Color get focusRingColor => statusFg(accentColor);
+
+  ButtonStyle get workspaceActionStyle => TextButton.styleFrom(
+    foregroundColor: isLight ? focusRingColor : accentColor,
+    disabledForegroundColor: textDisabledColor,
+    overlayColor: accentColor,
+  );
+
+  Widget workspaceActions(Widget child) {
+    final style = workspaceActionStyle;
+    return TextButtonTheme(
+      data: TextButtonThemeData(style: style),
+      child: OutlinedButtonTheme(
+        data: OutlinedButtonThemeData(style: style),
+        child: child,
+      ),
+    );
+  }
+
   Color get dangerColor => const Color(0xFFC42B1C);
   Color get brandCoolColor => Color(VelaAccentPalette.skyCyan.softArgb);
   Color get brandVioletColor =>
@@ -135,7 +154,7 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
       reduceMotion ? Duration.zero : normal;
 }
 
-class VelaAppearanceScope extends InheritedWidget {
+class VelaAppearanceScope extends InheritedTheme {
   const VelaAppearanceScope({
     super.key,
     required this.tokens,
@@ -153,6 +172,10 @@ class VelaAppearanceScope extends InheritedWidget {
           .dependOnInheritedWidgetOfExactType<VelaAppearanceScope>()
           ?.tokens ??
       _defaults;
+
+  @override
+  Widget wrap(BuildContext context, Widget child) =>
+      VelaAppearanceScope(tokens: tokens, child: child);
 
   @override
   bool updateShouldNotify(VelaAppearanceScope oldWidget) =>

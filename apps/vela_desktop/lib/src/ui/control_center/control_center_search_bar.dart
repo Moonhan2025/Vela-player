@@ -89,7 +89,7 @@ const _groups = <ControlCenterSection, Map<String, List<String>>>{
   ControlCenterSection.appearance: {
     '界面字体': ['全局字体'],
     '强调色': [],
-    '显示与纹理': ['表面主题', '跟随系统', '视觉画质档位', '减少动态效果', '主页背景纹理', '主页封面环境光微渗色'],
+    '显示与纹理': ['表面主题', '跟随系统', '视觉画质档位', '主页背景纹理', '主页封面环境光微渗色'],
     '工作台': ['导航布局', '首页布局', '默认启动页', '极简模式隐藏顶栏'],
   },
   ControlCenterSection.video: {
@@ -182,6 +182,7 @@ const _groups = <ControlCenterSection, Map<String, List<String>>>{
 final _aliases = {
   '全局字体': '本机字体名',
   '允许双开': '多实例',
+  '减弱动画': '减少动态效果',
   '续播回退': '回退秒数',
   '硬件解码': '硬解 hwdec 解码器',
   '表面主题': '黑苹果 白苹果 OLED 纯黑模式',
@@ -227,7 +228,8 @@ List<SettingsMatch> searchControlCenter(String query) {
           for (final action in ShortcutAction.values) action.displayLabel,
       ]) {
         if (!seen.add(label)) continue;
-        final result = (section: section, target: label, fallback: group.key);
+        final fallback = label == '减弱动画' ? '低内存模式' : group.key;
+        final result = (section: section, target: label, fallback: fallback);
         final name = _normalize(label);
         final aliases = (_aliases[label] ?? '').toLowerCase();
         if (name == q || aliases.split(' ').contains(q)) {

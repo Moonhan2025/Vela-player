@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' show velaDesktopTheme;
 import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart' show StreamCoverCache;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
@@ -23,6 +24,7 @@ import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/ui/workspace/offline_metadata_notice.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/discovery_pill_bar.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
@@ -33,9 +35,10 @@ import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
 const _light = AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight);
 final _tokens = VelaVisualTokens.fromPreferences(_light);
 Widget _host(Widget child, [AppearancePreferences prefs = _light]) => MaterialApp(
+  theme: velaDesktopTheme(AppFontConfig.defaults, prefs.accent),
   home: VelaAppearanceScope(
     tokens: VelaVisualTokens.fromPreferences(prefs),
-    child: Scaffold(body: child),
+    child: Scaffold(backgroundColor: VelaVisualTokens.fromPreferences(prefs).canvasColor, body: child),
   ),
 );
 
@@ -81,7 +84,93 @@ Future<void> _size(WidgetTester tester, Size size) async {
   addTearDown(() => tester.binding.setSurfaceSize(null));
 }
 
+Widget _home([List<WorkspaceSeriesCardModel> items = const []]) => WorkspaceHomeView(
+  layoutMode: HomeLayoutMode.efficiencyGrid, continueItems: const [], libraryItems: items,
+  onPlayContinue: (_) {}, onOpenContinueDrawer: (_) {}, onPlaySeries: (_) {}, onOpenSeriesDrawer: (_) {},
+);
+
+Widget _systemLight(Size size, Widget child) => MaterialApp(home: Scaffold(body: MediaQuery(
+  data: MediaQueryData(size: size, platformBrightness: Brightness.light), child: child,
+)));
+
 void main() {
+  testWidgets('light home notice stays readable offline, recovering and missing', (tester) async {
+    final pending = Completer<MetadataPatch?>();
+    final session = OfflineSession(
+      key: 'w', chain: MetadataChain({MetadataSourceTier.bangumiPrimary: (_, _) => pending.future}),
+      snapshot: () => (progress: Duration.zero, manualTitle: null, cached: null),
+      commit: (_) {}, queue: () => const PlaybackQueue.empty(), calendar: () => [],
+      searchSource: (_) => [], searchIndex: (_) => [], open: (_) {}, startDanmaku: (_) {},
+    );
+    Future<void> verify(String label) async {
+      await tester.pumpWidget(_host(OfflineMetadataScope(
+        workId: 'w', session: session, onOpenItem: (_) {},
+        child: _home(),
+      )));
+      final notice = find.byType(OfflineMetadataNotice);
+      final box = find.ancestor(of: notice, matching: find.byType(DecoratedBox)).first;
+      final fill = (tester.widget<DecoratedBox>(box).decoration as BoxDecoration).color!;
+      final fg = tester.widget<Text>(find.textContaining(label)).style!.color!;
+      for (final base in [_tokens.canvasColor, Colors.black, Colors.white]) {
+        final bg = Color.alphaBlend(fill, base);
+        expect(wcagContrastRatio(fg.toARGB32(), bg.toARGB32()), greaterThanOrEqualTo(4.5), reason: label);
+      }
+    }
+    await verify('暂无作品资料缓存');
+    session.lostNetwork();
+    await verify('Bangumi 离线');
+    final recovery = session.recover();
+    await verify('正在刷新资料');
+    pending.complete(null);
+    await recovery;
+  });
+
+  testWidgets('search and library actions are legible and operable in every light accent', (tester) async {
+    await _size(tester, const Size(1280, 800));
+    for (final accent in VelaAccentPalette.values) {
+      final prefs = _light.copyWith(accent: accent);
+      final tokens = VelaVisualTokens.fromPreferences(prefs);
+      final calls = <String>[];
+      Future<void> tap(String label) async {
+        final text = find.text(label);
+        final fg = DefaultTextStyle.of(tester.element(text)).style.color!;
+        expect(wcagContrastRatio(fg.toARGB32(), tokens.canvasArgb), greaterThanOrEqualTo(4.5), reason: '$label $accent');
+        final button = find.ancestor(of: text, matching: find.bySubtype<ButtonStyleButton>());
+        final style = tester.widget<ButtonStyleButton>(button).style!;
+        expect(style.foregroundColor!.resolve({WidgetState.disabled}), tokens.textDisabledColor);
+        final hover = style.overlayColor!.resolve({WidgetState.hovered})!;
+        expect(hover.a, greaterThan(0));
+        final bg = Color.alphaBlend(hover, tokens.canvasColor);
+        expect(wcagContrastRatio(fg.toARGB32(), bg.toARGB32()), greaterThanOrEqualTo(4.5));
+        await tester.tap(text);
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(_host(StreamDiscoveryView(
+        initialSection: StreamDiscoverySection.search, onFallbackSearch: calls.add,
+        onOpenSubject: (_) {}, onManageSources: () {},
+      ), prefs));
+      await tester.pumpAndSettle();
+      await tester.enterText(_key('stream-discovery-search-field'), ' test ');
+      await tap('仅搜本地');
+      expect(find.text('本地番剧库暂不可用'), findsOneWidget);
+      expect(calls, isEmpty);
+      await tap('直搜播放来源和本地番剧库');
+      expect(calls, ['test']);
+      await tester.pumpWidget(_host(WorkspaceLibraryView(
+        items: WorkspaceLibraryItems([], markVisible: (_) {}, reset: () async => calls.add('reset'),
+          dismiss: () {}, showWarning: true, filter: WorkspaceLibraryFilter.all, onFilter: (_) {}),
+        hasNetworkSources: false, activeFilter: WorkspaceSourceFilter.all, onFilterChanged: (_) {},
+        sort: WorkspaceLibrarySort.title, onSortChanged: (_) {}, viewMode: WorkspaceLibraryViewMode.grid,
+        onViewModeChanged: (_) {}, onPlaySeries: (_) {}, onOpenDrawer: (_) {}, onImportTap: () => calls.add('import'),
+      ), prefs));
+      await tester.pumpAndSettle();
+      await tap('导入媒体或扫描片源');
+      await tap('重置自动匹配');
+      await tap('重新匹配');
+      expect(calls, ['test', 'import', 'reset']);
+    }
+  });
+
   testWidgets('landing applies the 42px inset once in both layouts and releases hero tint', (
     tester,
   ) async {
@@ -112,27 +201,13 @@ void main() {
     addTearDown(ambient.dispose);
     addTearDown(appearance.dispose);
     addTearDown(thumbs.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: MediaQuery(
-            data: const MediaQueryData(size: Size(1280, 800), platformBrightness: Brightness.light),
-            child: ChromaticAmbientScope(
-              controller: ambient,
-              child: HomeLandingSlot(
-                controller: fixture.controller,
-                workspaceCoordinator: ws,
-                appearance: appearance,
-                thumbnails: thumbs,
-                brandMarkKey: GlobalKey(),
-                hideBrandMark: false,
-                onOpenControlCenter: () {},
-              ),
-            ),
-          ),
-        ),
+    await tester.pumpWidget(_systemLight(const Size(1280, 800), ChromaticAmbientScope(
+      controller: ambient,
+      child: HomeLandingSlot(
+        controller: fixture.controller, workspaceCoordinator: ws, appearance: appearance,
+        thumbnails: thumbs, brandMarkKey: GlobalKey(), hideBrandMark: false, onOpenControlCenter: () {},
       ),
-    );
+    )));
     await tester.pumpAndSettle();
     final hero = find.byType(WorkspaceCinemaHero);
     final mist = tester.widget<ChromaticMistBackground>(find.byType(ChromaticMistBackground));
@@ -168,25 +243,10 @@ void main() {
     final controller = emptyShellFixture(dir).controller;
     addTearDown(controller.dispose);
     for (final theme in [VelaSurfaceTheme.chromaticDark, VelaSurfaceTheme.oledBlack]) {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(800, 600),
-                platformBrightness: Brightness.light,
-              ),
-              child: EmptyStageHome(
-                controller: controller,
-                appearancePreferences: AppearancePreferences(
-                  surfaceTheme: theme,
-                  followSystemBrightness: true,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_systemLight(const Size(800, 600), EmptyStageHome(
+        controller: controller,
+        appearancePreferences: AppearancePreferences(surfaceTheme: theme, followSystemBrightness: true),
+      )));
       final mask = _key('empty-stage-mask');
       final tokens = VelaAppearanceScope.of(tester.element(mask));
       final oled = theme == VelaSurfaceTheme.oledBlack;
@@ -197,9 +257,7 @@ void main() {
     }
   });
 
-  testWidgets('wide home has six portrait columns and twelve distinct stagger slots', (
-    tester,
-  ) async {
+  testWidgets('wide home has six portrait columns and twelve distinct stagger slots', (tester) async {
     await _size(tester, const Size(1920, 1080));
     final action = SeriesPlaybackActionResolver.resolve(
       resolvedSeriesId: 'sample',
@@ -207,27 +265,10 @@ void main() {
       sources: const [],
       selection: SourceSelectionPolicy(identity: IdentityResolutionEngine(const [])),
     );
-    await tester.pumpWidget(
-      _host(
-        WorkspaceHomeView(
-          layoutMode: HomeLayoutMode.efficiencyGrid,
-          continueItems: const [],
-          libraryItems: List.generate(
-            15,
-            (i) => WorkspaceSeriesCardModel(
-              canonicalId: 'local-$i',
-              title: 'Title $i',
-              action: action,
-              episodeCount: i + 1,
-            ),
-          ),
-          onPlayContinue: (_) {},
-          onOpenContinueDrawer: (_) {},
-          onPlaySeries: (_) {},
-          onOpenSeriesDrawer: (_) {},
-        ),
-      ),
-    );
+    final items = List.generate(15, (i) => WorkspaceSeriesCardModel(
+      canonicalId: 'local-$i', title: 'Title $i', action: action, episodeCount: i + 1,
+    ));
+    await tester.pumpWidget(_host(_home(items)));
     await tester.pumpAndSettle();
     final cards = find.byType(VelaPosterCard);
     expect(cards, findsNWidgets(12));

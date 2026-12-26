@@ -190,9 +190,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
     );
     if (!mounted || !onlineAllowed || attempt != playAttempt || rules.isEmpty || pane != StreamPane.discovery) return;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => WorkSourceProbeSheet(
+    await showWorkspaceDialog<void>(
+      (_) => WorkSourceProbeSheet(
         workTitle: query,
         allowOpenDetail: true,
         rules: rules,

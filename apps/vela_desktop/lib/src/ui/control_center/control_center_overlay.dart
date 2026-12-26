@@ -515,6 +515,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             child: KeyedSubtree(
               key: ValueKey('control-center-section-motion-${_section.name}'),
               child: _SettingsPage(
+                controller: widget.controller,
                 revision: _searchRevision,
                 match: _match,
                 child: _buildSection(),
@@ -842,13 +843,6 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         );
       }
     },
-    onReduceMotionChanged: (enabled) {
-      if (store != null) {
-        unawaited(store.setReduceMotion(enabled));
-      } else {
-        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(reduceMotion: enabled));
-      }
-    },
     onHomeAmbientTintChanged: (enabled) {
       if (store != null) {
         unawaited(store.setHomeAmbientTintEnabled(enabled));
@@ -992,8 +986,14 @@ class _ConstantValueListenable<T> implements ValueListenable<T> {
 // Each transition layer owns its scroll position. An outgoing panel must
 // never attach to the incoming wheel controller or answer a later search.
 class _SettingsPage extends StatefulWidget {
-  const _SettingsPage({required this.revision, required this.match, required this.child});
+  const _SettingsPage({
+    required this.controller,
+    required this.revision,
+    required this.match,
+    required this.child,
+  });
 
+  final VelaPlayerController controller;
   final int revision;
   final SettingsMatch? match;
   final Widget child;
@@ -1083,8 +1083,13 @@ class _SettingsPageState extends State<_SettingsPage> {
             if (event.depth == 0) _clear();
             return false;
           },
-          child: VelaSmoothWheelScroll(
-            controller: _scroll,
+          child: ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, child) => VelaSmoothWheelScroll(
+              enabled: !widget.controller.mediaVisible,
+              controller: _scroll,
+              child: child!,
+            ),
             child: PrimaryScrollController(
               controller: _scroll,
               automaticallyInheritForPlatforms: TargetPlatform.values.toSet(),
