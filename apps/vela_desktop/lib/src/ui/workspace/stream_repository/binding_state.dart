@@ -119,17 +119,11 @@ abstract class RepositoryBindingState
     unawaited(_reload());
   }
 
-  final List<void Function()> _legacySessionClosers = <void Function()>[];
-
   @override
   void dispose() {
     backgroundTimer?.cancel();
     backgroundToken?.cancel();
     healthToken?.cancel();
-    for (final close in _legacySessionClosers) {
-      close();
-    }
-    _legacySessionClosers.clear();
     repoSnapshotBinding.cache.dispose();
     repoDisposed = true;
     repoGeneration += 1;
@@ -144,15 +138,7 @@ abstract class RepositoryBindingState
     return (fetcher: session.fetcher, close: session.close);
   }
 
-  StreamRepositoryClient clientFor(StreamRepositoryLocation location) {
-    final injected = widget.repositoryFetcher;
-    if (injected != null) return StreamRepositoryClient(fetcher: injected, capabilities: widget.repositoryCapabilities);
-    final session = _openSession(location.host);
-    _legacySessionClosers.add(session.close);
-    return StreamRepositoryClient(fetcher: session.fetcher, capabilities: widget.repositoryCapabilities);
-  }
-
-  Future<T> _withClient<T>(
+  Future<T> withRepositoryClient<T>(
     StreamRepositoryLocation location,
     Future<T> Function(StreamRepositoryClient client) action, {
     StreamRepositoryClient? sharedClient,
@@ -402,7 +388,7 @@ abstract class RepositoryBindingState
       }
     }
     try {
-      final preview = await _withClient(
+      final preview = await withRepositoryClient(
         location, (c) => c.loadPreview(location, cancellation: cancellation), sharedClient: sharedClient,
       );
       if (repoDisposed || token != repoGeneration) return;
@@ -658,7 +644,7 @@ abstract class RepositoryBindingState
       if (repoCollection.repositoryOrNull(repo.repositoryId) != repo) continue;
       try {
         final location = StreamRepositoryLocation.parse(repo.upstreamId!);
-        final index = await _withClient(location, (c) => c.loadIndex(repo.upstreamId!, cancellation: token));
+        final index = await withRepositoryClient(location, (c) => c.loadIndex(repo.upstreamId!, cancellation: token));
         if (repoDisposed ||
             token.isCancelled ||
             repoBusy ||
@@ -747,7 +733,7 @@ abstract class RepositoryBindingState
       repoLoadingStage = '正在检查订阅…';
     });
     try {
-      final preview = await _withClient(location, (c) => c.loadPreview(location, cancellation: cancel));
+      final preview = await withRepositoryClient(location, (c) => c.loadPreview(location, cancellation: cancel));
       if (repoDisposed || token != repoGeneration) return;
       if (base != repoDocument) {
         finishBusy(error: '配置已改变，请重试。');

@@ -12,6 +12,58 @@ import 'package:vela_desktop/src/danmaku/danmu_request_policy.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
 
 void main() {
+  group('External service host validation', () {
+    for (final url in [
+      'https://example.org',
+      'https://api2.123.example.org:8443/v1',
+      'http://127.0.0.1:8080',
+      'http://localhost:8080',
+      'http://[::1]:8080',
+    ]) {
+      test('accepts $url', () {
+        expect(
+          VelaRuntimeConfig.validateExternalDanmakuServiceUrl(url).isValid,
+          isTrue,
+        );
+      });
+    }
+    for (final url in [
+      for (final host in [
+        '127.1',
+        '127.0.1',
+        '2130706433',
+        '0177.0.0.1',
+        '0x7f.0.0.1',
+        '0x7f000001',
+        '0X7F.00.0x0.1',
+        '8.8.8.8',
+        '[2001:db8::1]',
+        '[::ffff:127.0.0.1]',
+        'api.local',
+        'api.internal.',
+        'api.lan',
+        'api.home.arpa.',
+        'example.org.',
+        'a..org',
+        '-a.org',
+        'a-.org',
+        'a_b.org',
+        '${'a' * 64}.org',
+      ])
+        'https://$host',
+      'http://127.1:8080',
+      'http://example.org:8080',
+      'http://localhost',
+    ]) {
+      test('rejects $url', () {
+        expect(
+          VelaRuntimeConfig.validateExternalDanmakuServiceUrl(url).isValid,
+          isFalse,
+        );
+      });
+    }
+  });
+
   group('Per-source circuit breaker isolation', () {
     test('subset source cooldown does not emit global 600s lockout banner', () {
       final query = DanmuManualQuery()

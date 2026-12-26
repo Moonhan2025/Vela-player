@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-// ignore: deprecated_member_use
-
 import '../../../app/stream_play/management_index.dart';
 import '../../../app/playback_orchestrator/index.dart' show StreamStorageRejected;
 import '../stream_repository_view.dart';
@@ -30,16 +28,8 @@ mixin InstallPreviewActions on RepositoryBindingState {
       final grouped =
           <String, Map<String, List<StreamRepositoryCandidateRef>>>{};
       for (final ref in request.refs) {
-        grouped
-            .putIfAbsent(
-              ref.repositoryId,
-              () => <String, List<StreamRepositoryCandidateRef>>{},
-            )
-            .putIfAbsent(
-              ref.collectionId,
-              () => <StreamRepositoryCandidateRef>[],
-            )
-            .add(ref);
+        final collections = grouped.putIfAbsent(ref.repositoryId, () => {});
+        collections.putIfAbsent(ref.collectionId, () => []).add(ref);
       }
       final groups = <GroupPreview>[];
       var totalBytes = 0;
@@ -49,87 +39,85 @@ mixin InstallPreviewActions on RepositoryBindingState {
           finishBusy(error: '仓库索引尚未加载，请先手动刷新仓库。');
           return;
         }
-        final client = clientFor(session.location);
-        for (final collectionEntry in repoEntry.value.entries) {
-          final selected = collectionEntry.value;
-          final selectedNames = selected.map((ref) => ref.name).toSet();
-          final entries = <StreamRepositoryEntry>[];
-          for (final entry in session.index.entries) {
-            if (session.collectionIds[entry.collection] !=
-                collectionEntry.key) {
-              continue;
+        final completed = await withRepositoryClient(session.location, (client) async {
+          for (final collectionEntry in repoEntry.value.entries) {
+            final selected = collectionEntry.value;
+            final selectedNames = selected.map((ref) => ref.name).toSet();
+            final entries = session.index.entries.where((entry) =>
+                session.collectionIds[entry.collection] == collectionEntry.key &&
+                selectedNames.contains(entry.name)).toList();
+            if (entries.isEmpty) {
+              finishBusy(error: '所选条目与当前索引不匹配，请重新读取仓库。');
+              return false;
             }
-            if (selectedNames.contains(entry.name)) entries.add(entry);
-          }
-          if (entries.isEmpty) {
-            finishBusy(error: '所选条目与当前索引不匹配，请重新读取仓库。');
-            return;
-          }
-          final keys = entries.map((entry) => entry.key).toSet();
-          final batch = await client.downloadRules(
-            session.index,
-            keys: keys,
-            cancellation: cancellation,
-          );
-          if (repoDisposed || token != repoGeneration) return;
-          final resultsByKey = <String, StreamRepositoryRuleResult>{
-            for (final result in batch.results) result.entry.key: result,
-          };
-          totalBytes += batch.totalBytes;
-          final expectedDigests = <String, String>{
-            for (final result in batch.results)
-              if (result.digest != null) result.entry.key: result.digest!,
-          };
-          final confirmed = client.confirmBatch(
-            session.index,
-            batch,
-            expectedDigests: expectedDigests,
-          );
-          final confirmedByKey = <String, StreamRepositoryRuleResult>{
-            for (final result in confirmed.results) result.entry.key: result,
-          };
-          final selectionResults = <String, StreamRepositoryRuleResult>{
-            for (final entry in entries)
-              entry.key: confirmedByKey[entry.key] ?? resultsByKey[entry.key]!,
-          };
-          final ruleJsonByFile = _ruleJsonByFile(
-            selectionResults,
-            selectedNames,
-          );
-          final candidate = withShells(repoCollection, session);
-          final preview = previewSourceUpdates(
-            candidate,
-            repositoryId: session.repositoryId,
-            collectionId: collectionEntry.key,
-            index: session.index,
-            ruleJsonByFile: ruleJsonByFile,
-          );
-          if (!preview.indexReachable ||
-              preview.updatesStopped ||
-              preview.collectionPaused) {
-            finishBusy(
-              error: !preview.indexReachable
-                  ? '仓库来源已失效，已停止更新。'
-                  : preview.updatesStopped
-                  ? '仓库已停用或停止更新，已停止更新。'
-                  : '集合已暂停，已停止更新。',
+            final keys = entries.map((entry) => entry.key).toSet();
+            final batch = await client.downloadRules(
+              session.index,
+              keys: keys,
+              cancellation: cancellation,
             );
-            return;
-          }
-          final qualifiedNames = _qualifiedNamesFor(preview, selectedNames);
-          final fingerprint = _previewFingerprint(preview, qualifiedNames);
-          groups.add(
-            GroupPreview(
-              session: session,
-              collectionId: collectionEntry.key,
-              selectedNames: selectedNames,
-              resultsByKey: selectionResults,
+            if (repoDisposed || token != repoGeneration) return false;
+            final resultsByKey = <String, StreamRepositoryRuleResult>{
+              for (final result in batch.results) result.entry.key: result,
+            };
+            totalBytes += batch.totalBytes;
+            final expectedDigests = <String, String>{
+              for (final result in batch.results)
+                if (result.digest != null) result.entry.key: result.digest!,
+            };
+            final confirmed = client.confirmBatch(
+              session.index,
+              batch,
               expectedDigests: expectedDigests,
-              fingerprint: fingerprint,
-              qualifiedNames: qualifiedNames,
-            ),
-          );
-        }
+            );
+            final confirmedByKey = <String, StreamRepositoryRuleResult>{
+              for (final result in confirmed.results) result.entry.key: result,
+            };
+            final selectionResults = <String, StreamRepositoryRuleResult>{
+              for (final entry in entries)
+                entry.key: confirmedByKey[entry.key] ?? resultsByKey[entry.key]!,
+            };
+            final ruleJsonByFile = _ruleJsonByFile(
+              selectionResults,
+              selectedNames,
+            );
+            final candidate = withShells(repoCollection, session);
+            final preview = previewSourceUpdates(
+              candidate,
+              repositoryId: session.repositoryId,
+              collectionId: collectionEntry.key,
+              index: session.index,
+              ruleJsonByFile: ruleJsonByFile,
+            );
+            if (!preview.indexReachable ||
+                preview.updatesStopped ||
+                preview.collectionPaused) {
+              finishBusy(
+                error: !preview.indexReachable
+                    ? '仓库来源已失效，已停止更新。'
+                    : preview.updatesStopped
+                    ? '仓库已停用或停止更新，已停止更新。'
+                    : '集合已暂停，已停止更新。',
+              );
+              return false;
+            }
+            final qualifiedNames = _qualifiedNamesFor(preview, selectedNames);
+            final fingerprint = _previewFingerprint(preview, qualifiedNames);
+            groups.add(
+              GroupPreview(
+                session: session,
+                collectionId: collectionEntry.key,
+                selectedNames: selectedNames,
+                resultsByKey: selectionResults,
+                expectedDigests: expectedDigests,
+                fingerprint: fingerprint,
+                qualifiedNames: qualifiedNames,
+              ),
+            );
+          }
+          return true;
+        });
+        if (!completed || repoDisposed || token != repoGeneration) return;
       }
       final pending = PendingInstall(
         baseSnapshotId: repoDocument?.snapshotId,
@@ -204,8 +192,9 @@ mixin InstallPreviewActions on RepositoryBindingState {
 
   String _previewFingerprint(
     StreamSourceUpdatePreview preview,
-    Set<String> selectedNames,
-  ) {
+    Set<String> selectedNames, {
+    int? baseRevision,
+  }) {
     final changes = <String>[];
     for (final change in preview.changes) {
       if (!selectedNames.contains(change.key)) continue;
@@ -219,7 +208,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
       );
     }
     changes.sort();
-    return '${preview.indexDigest}|${preview.localRevision}|'
+    return '${preview.indexDigest}|${baseRevision ?? preview.localRevision}|'
         '${preview.indexReachable}|${preview.updatesStopped}|'
         '${preview.collectionPaused}|${changes.join('||')}';
   }
@@ -418,81 +407,82 @@ mixin InstallPreviewActions on RepositoryBindingState {
       repoErrorMessage = null;
     });
     try {
-      final client = clientFor(group.session.location);
-      final result = await client.retryEntry(
-        group.session.index,
-        storedKey,
-        cancellation: cancellation,
-      );
-      if (repoDisposed || token != repoGeneration) return;
-      final updatedResults = Map<String, StreamRepositoryRuleResult>.from(
-        group.resultsByKey,
-      );
-      updatedResults[result.entry.key] = result;
-      final updatedDigests = Map<String, String>.from(group.expectedDigests);
-      if (result.digest != null) {
-        updatedDigests[result.entry.key] = result.digest!;
-      }
-      final batch = StreamRepositoryDownloadBatch(
-        results: updatedResults.values.toList(growable: false),
-      );
-      final confirmed = client.confirmBatch(
-        group.session.index,
-        batch,
-        expectedDigests: updatedDigests,
-      );
-      final confirmedByKey = <String, StreamRepositoryRuleResult>{
-        for (final item in confirmed.results) item.entry.key: item,
-      };
-      for (final item in updatedResults.entries) {
-        final replacement = confirmedByKey[item.key];
-        if (replacement != null) updatedResults[item.key] = replacement;
-      }
-      final ruleJsonByFile = _ruleJsonByFile(
-        updatedResults,
-        group.selectedNames,
-      );
-      final candidate = withShells(repoCollection, group.session);
-      final preview = previewSourceUpdates(
-        candidate,
-        repositoryId: group.session.repositoryId,
-        collectionId: group.collectionId,
-        index: group.session.index,
-        ruleJsonByFile: ruleJsonByFile,
-      );
-      if (!preview.indexReachable ||
-          preview.updatesStopped ||
-          preview.collectionPaused) {
-        finishBusy(error: '仓库或集合状态已失效，已停止更新。');
-        return;
-      }
-      final qualifiedNames = _qualifiedNamesFor(preview, group.selectedNames);
-      group.qualifiedNames = qualifiedNames;
-      group.fingerprint = _previewFingerprint(preview, qualifiedNames);
-      final rebuiltGroups = pending.groups
-          .map(
-            (item) => identical(item, group)
-                ? GroupPreview(
-                    session: group.session,
-                    collectionId: group.collectionId,
-                    selectedNames: group.selectedNames,
-                    resultsByKey: updatedResults,
-                    expectedDigests: updatedDigests,
-                    fingerprint: group.fingerprint,
-                    qualifiedNames: qualifiedNames,
-                  )
-                : item,
-          )
-          .toList(growable: false);
-      final nextPending = PendingInstall(
-        baseSnapshotId: pending.baseSnapshotId,
-        groups: rebuiltGroups,
-        viewPreview: _buildInstallPreviewModel(rebuiltGroups),
-        downloadsBytes: pending.downloadsBytes,
-      );
-      repoPendingInstall = nextPending;
-      repoInstallPreview = nextPending.viewPreview;
-      finishBusy(notice: '失败项已重试并重新预览。');
+      await withRepositoryClient(group.session.location, (client) async {
+        final result = await client.retryEntry(
+          group.session.index,
+          storedKey,
+          cancellation: cancellation,
+        );
+        if (repoDisposed || token != repoGeneration) return;
+        final updatedResults = Map<String, StreamRepositoryRuleResult>.from(
+          group.resultsByKey,
+        );
+        updatedResults[result.entry.key] = result;
+        final updatedDigests = Map<String, String>.from(group.expectedDigests);
+        if (result.digest != null) {
+          updatedDigests[result.entry.key] = result.digest!;
+        }
+        final batch = StreamRepositoryDownloadBatch(
+          results: updatedResults.values.toList(growable: false),
+        );
+        final confirmed = client.confirmBatch(
+          group.session.index,
+          batch,
+          expectedDigests: updatedDigests,
+        );
+        final confirmedByKey = <String, StreamRepositoryRuleResult>{
+          for (final item in confirmed.results) item.entry.key: item,
+        };
+        for (final item in updatedResults.entries) {
+          final replacement = confirmedByKey[item.key];
+          if (replacement != null) updatedResults[item.key] = replacement;
+        }
+        final ruleJsonByFile = _ruleJsonByFile(
+          updatedResults,
+          group.selectedNames,
+        );
+        final candidate = withShells(repoCollection, group.session);
+        final preview = previewSourceUpdates(
+          candidate,
+          repositoryId: group.session.repositoryId,
+          collectionId: group.collectionId,
+          index: group.session.index,
+          ruleJsonByFile: ruleJsonByFile,
+        );
+        if (!preview.indexReachable ||
+            preview.updatesStopped ||
+            preview.collectionPaused) {
+          finishBusy(error: '仓库或集合状态已失效，已停止更新。');
+          return;
+        }
+        final qualifiedNames = _qualifiedNamesFor(preview, group.selectedNames);
+        group.qualifiedNames = qualifiedNames;
+        group.fingerprint = _previewFingerprint(preview, qualifiedNames);
+        final rebuiltGroups = pending.groups
+            .map(
+              (item) => identical(item, group)
+                  ? GroupPreview(
+                      session: group.session,
+                      collectionId: group.collectionId,
+                      selectedNames: group.selectedNames,
+                      resultsByKey: updatedResults,
+                      expectedDigests: updatedDigests,
+                      fingerprint: group.fingerprint,
+                      qualifiedNames: qualifiedNames,
+                    )
+                  : item,
+            )
+            .toList(growable: false);
+        final nextPending = PendingInstall(
+          baseSnapshotId: pending.baseSnapshotId,
+          groups: rebuiltGroups,
+          viewPreview: _buildInstallPreviewModel(rebuiltGroups),
+          downloadsBytes: pending.downloadsBytes,
+        );
+        repoPendingInstall = nextPending;
+        repoInstallPreview = nextPending.viewPreview;
+        finishBusy(notice: '失败项已重试并重新预览。');
+      });
     } on StreamRepositoryException catch (error) {
       if (!repoDisposed && token == repoGeneration) {
         finishBusy(error: error.message);
@@ -579,14 +569,12 @@ mixin InstallPreviewActions on RepositoryBindingState {
         return;
       }
       var evolving = latestCollection;
-      for (final group in pending.groups) {
+      Future<bool> recheck(
+        GroupPreview group, StreamRepositoryClient client, int baseRevision,
+      ) async {
         evolving = withShells(evolving, group.session);
-        final currentRepo = evolving.repositoryOrNull(
-          group.session.repositoryId,
-        );
-        final currentCollection = currentRepo?.collectionOrNull(
-          group.collectionId,
-        );
+        final currentRepo = evolving.repositoryOrNull(group.session.repositoryId);
+        final currentCollection = currentRepo?.collectionOrNull(group.collectionId);
         if (currentRepo == null ||
             !currentRepo.enabled ||
             currentRepo.updatesStopped ||
@@ -594,36 +582,30 @@ mixin InstallPreviewActions on RepositoryBindingState {
             currentCollection == null ||
             currentCollection.paused) {
           rejectPendingInstall('仓库或集合状态已失效，已停止更新。');
-          return;
+          return false;
         }
-        final client = clientFor(group.session.location);
         final latestIndex = await client.loadIndex(
           group.session.location.indexUri.toString(),
           cancellation: cancellation,
         );
-        if (repoDisposed || token != repoGeneration) return;
+        if (repoDisposed || token != repoGeneration) return false;
         if (latestIndex.indexDigest != group.session.index.indexDigest ||
             latestIndex.recomputeIndexDigest() !=
                 group.session.index.indexDigest ||
             latestIndex.origin != group.session.index.origin) {
           rejectPendingInstall('索引正文已变化，请重新读取并预览。');
-          return;
+          return false;
         }
         final qualifiedNames = group.qualifiedNames;
-        if (qualifiedNames.isEmpty) continue;
-        final selectedEntries = <StreamRepositoryEntry>[];
-        for (final entry in latestIndex.entries) {
-          final localCollectionId =
-              group.session.collectionIds[entry.collection];
-          if (localCollectionId != group.collectionId) continue;
-          if (!qualifiedNames.contains(entry.name)) continue;
-          selectedEntries.add(entry);
-        }
+        if (qualifiedNames.isEmpty) return true;
+        final selectedEntries = latestIndex.entries.where((entry) =>
+            group.session.collectionIds[entry.collection] == group.collectionId &&
+            qualifiedNames.contains(entry.name)).toList();
         final foundNames = selectedEntries.map((entry) => entry.name).toSet();
         if (foundNames.length != qualifiedNames.length ||
             !foundNames.containsAll(qualifiedNames)) {
           rejectPendingInstall('选中的合格播放来源索引条目已变化，请重新预览。');
-          return;
+          return false;
         }
         final keys = selectedEntries.map((entry) => entry.key).toSet();
         final freshBatch = await client.downloadRules(
@@ -631,7 +613,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
           keys: keys,
           cancellation: cancellation,
         );
-        if (repoDisposed || token != repoGeneration) return;
+        if (repoDisposed || token != repoGeneration) return false;
         final freshByKey = <String, StreamRepositoryRuleResult>{
           for (final result in freshBatch.results) result.entry.key: result,
         };
@@ -641,20 +623,20 @@ mixin InstallPreviewActions on RepositoryBindingState {
           final fresh = freshByKey[entry.key];
           if (fresh == null) {
             rejectPendingInstall('复核失败：未返回选中的播放来源正文，请重新预览。');
-            return;
+            return false;
           }
           if ((fresh.status != StreamRepositoryRuleStatus.pendingConfirmation &&
                   fresh.status != StreamRepositoryRuleStatus.confirmed) ||
               fresh.digest == null) {
             final detail = fresh.message.isEmpty ? '正文获取或校验失败' : fresh.message;
             rejectPendingInstall('复核失败：${entry.name} · $detail');
-            return;
+            return false;
           }
           final oldDigest = group.expectedDigests[entry.key];
           if (oldDigest != null &&
               oldDigest.toLowerCase() != fresh.digest!.toLowerCase()) {
             rejectPendingInstall('播放来源正文在预览后已变化，请重新预览。');
-            return;
+            return false;
           }
           freshExpectedDigests[entry.key] = fresh.digest!;
           freshConfirmedResults[entry.key] = fresh;
@@ -673,17 +655,14 @@ mixin InstallPreviewActions on RepositoryBindingState {
               result.status != StreamRepositoryRuleStatus.confirmed ||
               result.rule == null) {
             rejectPendingInstall('复核失败：选中播放来源正文未通过确认，请重新预览。');
-            return;
+            return false;
           }
           freshConfirmedResults[entry.key] = result;
         }
-        final ruleJsonByFile = _ruleJsonByFile(
-          freshConfirmedResults,
-          qualifiedNames,
-        );
+        final ruleJsonByFile = _ruleJsonByFile(freshConfirmedResults, qualifiedNames);
         if (ruleJsonByFile.length != qualifiedNames.length) {
           rejectPendingInstall('复核失败：选中播放来源正文不完整，请重新预览。');
-          return;
+          return false;
         }
         final freshPreview = previewSourceUpdates(
           evolving,
@@ -697,15 +676,14 @@ mixin InstallPreviewActions on RepositoryBindingState {
             freshPreview.updatesStopped ||
             freshPreview.collectionPaused) {
           rejectPendingInstall('仓库或集合状态已失效，已停止更新。');
-          return;
+          return false;
         }
         final freshFingerprint = _previewFingerprint(
-          freshPreview,
-          qualifiedNames,
+          freshPreview, qualifiedNames, baseRevision: baseRevision,
         );
         if (freshFingerprint != group.fingerprint) {
           rejectPendingInstall('播放来源正文、权限或本地修订已变化，请重新预览。');
-          return;
+          return false;
         }
         final changesByKey = <String, StreamSourceUpdateChange>{
           for (final change in freshPreview.changes) change.key: change,
@@ -717,13 +695,13 @@ mixin InstallPreviewActions on RepositoryBindingState {
               !change.canApply ||
               !_isApplicableChangeKind(change.kind)) {
             rejectPendingInstall('选中的合格播放来源已变化，请重新预览。');
-            return;
+            return false;
           }
           applyKeys.add(name);
         }
         if (applyKeys.isEmpty) {
           rejectPendingInstall('没有可应用的合格播放来源，请重试失败项或取消。');
-          return;
+          return false;
         }
         final ticket = createSourceUpdateTicket(
           freshPreview,
@@ -740,10 +718,28 @@ mixin InstallPreviewActions on RepositoryBindingState {
         );
         if (!applyResult.applied) {
           rejectPendingInstall(applyResult.message);
-          return;
+          return false;
         }
         evolving = applyResult.snapshot;
         group.session.index = latestIndex;
+        return true;
+      }
+
+      final bySession = <RepositoryRemoteSession, List<GroupPreview>>{};
+      for (final group in pending.groups) {
+        bySession.putIfAbsent(group.session, () => []).add(group);
+      }
+      for (final entry in bySession.entries) {
+        // Earlier groups advance evolving, but all previews share the original base.
+        final baseRevision = withShells(latestCollection, entry.key).revision;
+        final completed = await withRepositoryClient(entry.key.location, (client) async {
+          for (final group in entry.value) {
+            final valid = await recheck(group, client, baseRevision);
+            if (!valid || repoDisposed || token != repoGeneration) return false;
+          }
+          return true;
+        });
+        if (!completed || repoDisposed || token != repoGeneration) return;
       }
       if (repoDisposed || token != repoGeneration) return;
       repoBusy = false;

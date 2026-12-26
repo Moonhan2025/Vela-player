@@ -342,7 +342,13 @@ class VelaRuntimeConfig {
   }
 
   static final RegExp _controlOrSpace = RegExp(r'[\x00-\x20\x7f\\]');
-  static final RegExp _ipv4Literal = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$');
+  static final RegExp _numericHost = RegExp(
+    r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$',
+    caseSensitive: false,
+  );
+  static final RegExp _dnsLabel = RegExp(
+    r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$',
+  );
   static const List<String> _forbiddenHostSuffixes = <String>[
     '.localhost',
     '.local',
@@ -426,7 +432,10 @@ class VelaRuntimeConfig {
       if (isLoopback ||
           !host.contains('.') ||
           host.contains(':') ||
-          _ipv4Literal.hasMatch(host) ||
+          host.length > 253 ||
+          InternetAddress.tryParse(host) != null ||
+          _numericHost.hasMatch(host) ||
+          !host.split('.').every(_dnsLabel.hasMatch) ||
           _forbiddenHostSuffixes.any(host.endsWith)) {
         return (
           isValid: false,
