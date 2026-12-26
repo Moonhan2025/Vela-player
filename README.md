@@ -56,8 +56,8 @@ v1.1.8 聚焦元数据全断网韧性、离线身份 V2 补强、全仓 8 P1 + 3
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.1.7.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-Setup-1.1.7.exe) | 72.32 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.1.7-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.7/Vela-1.1.7-portable.zip) | 105.54 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.1.8.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.8/Vela-Setup-1.1.8.exe) | 72.43 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.1.8-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.1.8/Vela-1.1.8-portable.zip) | 105.68 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -78,11 +78,11 @@ v1.1.8 聚焦元数据全断网韧性、离线身份 V2 补强、全仓 8 P1 + 3
 **SHA256**
 
 ```text
-9b3639cb0df01780cc90a331372546b5b3832327a5f89f771e5384b64237f37d  Vela-Setup-1.1.7.exe  75,829,468 bytes
-99ec9c69d3f2f0d53a2e1b33f8973454aa5d0c8ba143204650c3fd333519bbf9  Vela-1.1.7-portable.zip  110,664,391 bytes
+8fc93c2b11d30cdc505c71e96ec8c9e5d252652e64cfd340fe7561f04337e326  Vela-Setup-1.1.8.exe  75,949,409 bytes
+340316923772eb8760270eabec6a8799219f480878bbcffa076716e158775cdb  Vela-1.1.8-portable.zip  110,810,798 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.1.7.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.1.8.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
