@@ -1,0 +1,540 @@
+import 'dart:async';
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/media/bangumi/index.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
+import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
+import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
+import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
+import 'package:vela_desktop/src/ui/workspace/immersive_scrollbar.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_rule_view.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_library_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_series_drawer.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_sources_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
+
+const _done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+const _light = VelaSurfaceTheme.chromaticLight;
+const _second = BangumiSubjectCandidate(id: 2, name: 'Second', nameCn: '');
+
+VelaVisualTokens _tokens(VelaSurfaceTheme theme) =>
+    VelaVisualTokens.fromPreferences(
+      AppearancePreferences(
+        surfaceTheme: theme,
+        qualityTier: VisualQualityTier.cinema,
+      ),
+    );
+
+Future<void> _desktop(WidgetTester t) async {
+  await t.binding.setSurfaceSize(const Size(1440, 1100));
+  addTearDown(() => t.binding.setSurfaceSize(null));
+}
+
+Widget _host(Widget child, {VelaSurfaceTheme theme = _light}) => MaterialApp(
+  home: VelaAppearanceScope(
+    tokens: _tokens(theme),
+    child: Scaffold(body: child),
+  ),
+);
+
+WorkDetailViewModel _model(int id) => WorkDetailViewModel(
+  workId: 'bangumi:$id',
+  title: 'Work $id',
+  gradientPlaceholder: CoverGradientSpec.fromTitle('Work $id'),
+  relatedGroups: const {
+    '主线': [_second],
+  },
+  subjectDetail: BangumiSubjectDetail(
+    subjectId: id,
+    rating: const BangumiSubjectRating(
+      score: 8,
+      total: 3,
+      counts: {6: 1, 9: 2},
+    ),
+  ),
+  seasons: [
+    WorkSeasonViewData(
+      seasonKey: 's',
+      label: 'Season',
+      chapters: [
+        WorkChapterViewData(
+          chapterKey: 'first',
+          episodeNumber: 1,
+          title: 'Episode',
+          sources: const [
+            WorkPlaySourceViewData(
+              sourceId: 'local',
+              displayName: 'Local',
+              isLocal: true,
+            ),
+          ],
+        ),
+      ],
+    ),
+  ],
+);
+
+Widget _library(
+  ValueChanged<WorkspaceSeriesCardModel> open, {
+  ValueChanged<WorkspaceLibrarySort>? onSort,
+  WorkspaceLibraryViewMode mode = WorkspaceLibraryViewMode.grid,
+}) => WorkspaceLibraryView(
+  items: [
+    for (var i = 0; i < 24; i++)
+      WorkspaceSeriesCardModel(
+        canonicalId: 'series-$i',
+        title: 'Series $i',
+        episodeCount: 3,
+        action: _done,
+        gradientPlaceholder: CoverGradientSpec.fromTitle('Series $i'),
+      ),
+  ],
+  hasNetworkSources: false,
+  activeFilter: WorkspaceSourceFilter.all,
+  onFilterChanged: (_) {},
+  sort: WorkspaceLibrarySort.title,
+  onSortChanged: onSort ?? (_) {},
+  viewMode: mode,
+  onViewModeChanged: (_) {},
+  onPlaySeries: (_) => fail('Completed series must open the drawer'),
+  onOpenDrawer: open,
+);
+
+Finder _key(String value) => find.byKey(ValueKey(value));
+
+void main() {
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('$theme detail keeps four readable tabs and a finite chart', (
+      t,
+    ) async {
+      await _desktop(t);
+      final tokens = _tokens(theme);
+      final model = _model(1);
+      await t.pumpWidget(_host(WorkDetailView(model: model), theme: theme));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<Text>(find.text('Work 1')).style?.color,
+        tokens.textPrimaryColor,
+      );
+      expect(find.byType(VelaSmoothWheelScroll), findsOneWidget);
+      expect(find.byType(VelaStaggeredBarReveal), findsWidgets);
+      expect(t.binding.transientCallbackCount, 0);
+      expect(
+        t
+            .widget<VelaPosterFlightTarget>(find.byType(VelaPosterFlightTarget))
+            .workKey,
+        model.workId,
+      );
+      const labels = ['选集', '角色', '制作人员', '关联系列'];
+      for (final i in [1, 2, 3, 0]) {
+        await t.tap(find.text(labels[i]));
+        await t.pumpAndSettle();
+        final pill = t.widget<WorkspacePill>(find.byType(WorkspacePill));
+        expect(pill.count, 4);
+        expect(pill.index, i);
+        expect(
+          t.widget<Text>(find.text(labels[i])).style?.color,
+          tokens.textPrimaryColor,
+        );
+        if (i == 1) {
+          expect(_key('work-detail-tab-empty-characters'), findsOneWidget);
+        }
+        if (i == 2) expect(_key('work-detail-tab-empty-staff'), findsOneWidget);
+        if (i == 3) expect(find.text('Second'), findsOneWidget);
+      }
+      final card = _key('work-detail-chapter-first');
+      final size = t.getSize(card);
+      expect(size.width / size.height, closeTo(16 / 9, .01));
+      expect(find.byType(VelaTactilePress), findsWidgets);
+      final state = t.state<WorkDetailViewState>(find.byType(WorkDetailView));
+      final pending = state.openSourcePicker(model.allChapters.single);
+      await t.pumpAndSettle();
+      final popover = find.byType(VelaAnchoredSpringPopover);
+      expect(popover, findsOneWidget);
+      expect(
+        VelaAppearanceScope.of(t.element(popover)).textPrimaryColor,
+        tokens.textPrimaryColor,
+      );
+      await t.tap(_key('work-detail-source-cancel'));
+      await t.pumpAndSettle();
+      await pending;
+      expect(popover, findsNothing);
+    });
+
+    testWidgets('$theme scrollbar widens on scroll, then returns to rest', (
+      t,
+    ) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await t.pumpWidget(
+        _host(
+          Theme(
+            data: ThemeData(platform: TargetPlatform.windows),
+            child: ImmersiveScrollbar(
+              controller: controller,
+              child: ListView(
+                controller: controller,
+                children: const [SizedBox(height: 2500)],
+              ),
+            ),
+          ),
+          theme: theme,
+        ),
+      );
+      ScrollbarThemeData style() =>
+          ScrollbarTheme.of(t.element(find.byType(Scrollbar)));
+      double width() => style().thickness!.resolve({})!;
+      final rest = width();
+      expect(
+        style().thumbColor!.resolve({})!.withValues(alpha: 1),
+        _tokens(theme).textPrimaryColor,
+      );
+      expect(
+        style().thickness!.resolve({WidgetState.hovered}),
+        greaterThan(rest),
+      );
+      controller.jumpTo(250);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 160));
+      expect(width(), greaterThan(rest));
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(width(), rest);
+      expect(t.binding.transientCallbackCount, 0);
+    });
+  }
+
+  testWidgets('decoded frame replaces shimmer and finishes fading in 160ms', (
+    t,
+  ) async {
+    await _desktop(t);
+    final file = File('fixture-first-frame.jpg');
+    final provider = ResizeImage(FileImage(file), width: 400);
+    final key = await provider.obtainKey(ImageConfiguration.empty);
+    final decoded = Completer<ImageInfo>();
+    imageCache.putIfAbsent(
+      key,
+      () => OneFrameImageStreamCompleter(decoded.future),
+    );
+    addTearDown(() => imageCache.evict(key));
+    final image = await t.runAsync(() => createTestImage(width: 16, height: 9));
+    final pending = Completer<File?>();
+    await t.pumpWidget(
+      _host(
+        WorkDetailView(
+          model: _model(1),
+          resolveLocalFrame: (_, _, _) => pending.future,
+        ),
+      ),
+    );
+    await t.pump();
+    expect(find.byType(VelaSkeletonShimmer), findsOneWidget);
+    pending.complete(file);
+    await t.pump();
+    await t.pump();
+    expect(find.byType(VelaSkeletonShimmer), findsOneWidget);
+    decoded.complete(ImageInfo(image: image!));
+    await t.pump();
+    await t.pump();
+    expect(find.byType(VelaSkeletonShimmer), findsNothing);
+    final fade = find.descendant(
+      of: _key('work-detail-chapter-first'),
+      matching: find.byType(VelaImageFadeIn),
+    );
+    double opacity() => t
+        .widget<Opacity>(
+          find.descendant(of: fade, matching: find.byType(Opacity)),
+        )
+        .opacity;
+    await t.pump(const Duration(milliseconds: 80));
+    expect(opacity(), inExclusiveRange(0, 1));
+    await t.pump(const Duration(milliseconds: 80));
+    expect(opacity(), 1);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('rule status badges appear immediately with AA contrast', (
+    t,
+  ) async {
+    await _desktop(t);
+    await t.pumpWidget(
+      _host(
+        StreamRuleView(
+          model: StreamRuleManagerViewModel(
+            rules: const [
+              StreamRuleEntryViewData(ruleId: 'a', name: 'A', enabled: true),
+              StreamRuleEntryViewData(
+                ruleId: 'b',
+                name: 'B',
+                compatible: false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(VelaFirstScreenStagger), findsNothing);
+    for (final id in ['a', 'b']) {
+      for (final kind in ['imported', 'compatible', 'enabled', 'recent']) {
+        final tag = _key('stream-rule-$kind-$id');
+        final text = t.widget<Text>(
+          find.descendant(of: tag, matching: find.byType(Text)),
+        );
+        final box = t.widget<DecoratedBox>(
+          find.descendant(of: tag, matching: find.byType(DecoratedBox)),
+        );
+        final bg = (box.decoration as BoxDecoration).color!;
+        final fg = text.style!.color!;
+        expect(bg.a, 1);
+        expect(fg.a, 1);
+        expect(
+          wcagContrastRatio(fg.toARGB32(), bg.toARGB32()),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'related poster lands on the next work and releases flight and tint',
+    (t) async {
+      await _desktop(t);
+      final flight = VelaPosterFlightController();
+      final ambient = ChromaticAmbientController();
+      addTearDown(flight.dispose);
+      addTearDown(ambient.dispose);
+      var model = _model(1);
+      var backs = 0;
+      await t.pumpWidget(
+        _host(
+          ChromaticAmbientScope(
+            controller: ambient,
+            child: VelaPosterFlightScope(
+              controller: flight,
+              child: StatefulBuilder(
+                builder: (_, update) => WorkDetailView(
+                  key: ValueKey(model.workId),
+                  model: model,
+                  onBack: () => backs++,
+                  onOpenRelatedSubject: (subject) =>
+                      update(() => model = _model(subject.id)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final first = ambient.coverSourceId;
+      expect(first, isNotNull);
+      await t.tap(find.text('关联系列'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Second'));
+      await t.pump();
+      expect(flight.hiddenTargetWorkKey, 'bangumi:2');
+      expect(flight.hasActiveOverlay, isTrue);
+      expect(ambient.coverSourceId, isNotNull);
+      expect(ambient.coverSourceId, isNot(first));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      expect(flight.hasActiveOverlay, isFalse);
+      await t.pumpAndSettle();
+      flight.captureSource(
+        workKey: model.workId,
+        sourceContext: t.element(find.text('Work 2')),
+      );
+      await t.pump();
+      expect(flight.hasActiveOverlay, isTrue);
+      final beforeBack = backs;
+      await t.tap(_key('stream-workspace-back-work'));
+      expect(backs, beforeBack + 1);
+      expect(flight.hasActiveOverlay, isFalse);
+      await t.pumpAndSettle();
+      flight.captureSource(
+        workKey: model.workId,
+        sourceContext: t.element(find.text('Work 2')),
+      );
+      await t.pump();
+      expect(flight.isFlying, isTrue);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      expect(flight.hasActiveOverlay, isFalse);
+      expect(ambient.coverSourceId, isNull);
+    },
+  );
+
+  for (final mode in WorkspaceLibraryViewMode.values) {
+    testWidgets(
+      'library $mode flights survive an interrupted drawer reversal',
+      (t) async {
+        await _desktop(t);
+        final flight = VelaPosterFlightController();
+        addTearDown(flight.dispose);
+        WorkspaceDrawerModel? series;
+        late StateSetter rebuild;
+        void open(WorkspaceSeriesCardModel card) => rebuild(() {
+          series = WorkspaceDrawerModel(
+            seriesCanonicalId: card.canonicalId,
+            title: card.title,
+            subtitle: 'Local',
+            primaryActionLabel: 'Replay',
+            primaryAction: _done,
+          );
+        });
+        await t.pumpWidget(
+          _host(
+            VelaPosterFlightScope(
+              controller: flight,
+              child: StatefulBuilder(
+                builder: (_, update) {
+                  rebuild = update;
+                  return Stack(
+                    children: [
+                      _library(open, mode: mode),
+                      WorkspaceSeriesDrawer(
+                        isOpen: series != null,
+                        model: series,
+                        onClose: () => update(() => series = null),
+                        onPrimaryPlay: (_) {},
+                        onPlayEpisode: (_) {},
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.byType(VelaSmoothWheelScroll), findsOneWidget);
+        final stagger = t.widgetList<VelaFirstScreenStagger>(
+          find.byType(VelaFirstScreenStagger),
+        );
+        expect(stagger.length, inInclusiveRange(1, 12));
+        expect(stagger.map((s) => s.index), everyElement(lessThan(12)));
+        final item = mode == WorkspaceLibraryViewMode.grid ? 'poster' : 'row';
+        await t.tap(_key('workspace-library-$item-series-0'));
+        await t.pump();
+        expect(flight.hiddenTargetWorkKey, 'series-0');
+        expect(flight.isFlying, isTrue);
+        await t.pump();
+        final flyingPoster = find.byWidgetPredicate(
+          (w) =>
+              w is Positioned &&
+              w.child is IgnorePointer &&
+              (w.child as IgnorePointer).child is ClipRRect,
+        );
+        final origin = t.getSize(flyingPoster);
+        if (mode == WorkspaceLibraryViewMode.grid) {
+          expect(origin.aspectRatio, closeTo(.72, .001));
+        } else {
+          expect(origin, const Size(42, 58));
+        }
+        final panel = _key('workspace-series-drawer-panel');
+        await t.pump(const Duration(milliseconds: 90));
+        expect(t.getTopLeft(panel).dx, inExclusiveRange(1020, 1440));
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pump();
+        expect(flight.hasActiveOverlay, isFalse);
+        expect(_key('workspace-series-drawer-scrim'), findsOneWidget);
+        await t.pump(const Duration(milliseconds: 55));
+        open(
+          WorkspaceSeriesCardModel(
+            canonicalId: 'next',
+            title: 'Next',
+            episodeCount: 1,
+            action: _done,
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(t.getTopLeft(panel).dx, 1020);
+        expect(find.text('Next'), findsOneWidget);
+        flight.captureSource(
+          workKey: 'next',
+          sourceContext: t.element(find.text('Next')),
+        );
+        await t.pump();
+        expect(flight.hasActiveOverlay, isTrue);
+        open(
+          WorkspaceSeriesCardModel(
+            canonicalId: 'last',
+            title: 'Last',
+            episodeCount: 1,
+            action: _done,
+          ),
+        );
+        await t.pump();
+        expect(flight.hasActiveOverlay, isFalse);
+        expect(find.text('Last'), findsOneWidget);
+        await t.tap(_key('workspace-drawer-close'));
+        await t.pumpAndSettle();
+        expect(panel, findsNothing);
+        expect(t.binding.transientCallbackCount, 0);
+      },
+    );
+  }
+
+  testWidgets('36px library menus and source actions retain callbacks', (
+    t,
+  ) async {
+    await _desktop(t);
+    WorkspaceLibrarySort? sort;
+    await t.pumpWidget(_host(_library((_) {}, onSort: (s) => sort = s)));
+    await t.pumpAndSettle();
+    expect(t.getSize(find.byType(TextField)).height, 36);
+    for (final label in [
+      WorkspaceLibrarySort.title.label,
+      WorkspaceLibraryFilter.all.label,
+    ]) {
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(OutlinedButton),
+      );
+      expect(t.getSize(button).height, 36);
+      final style = t.widget<OutlinedButton>(button).style!;
+      final shape = style.shape!.resolve({})! as RoundedRectangleBorder;
+      expect(shape.borderRadius, VelaVisualTokensFlutterX.controlRadius);
+    }
+    await t.tap(find.text(WorkspaceLibrarySort.title.label));
+    await t.pumpAndSettle();
+    expect(find.byType(VelaAnchoredSpringPopover), findsOneWidget);
+    expect(
+      VelaAppearanceScope.of(t.element(find.byType(VelaAnchoredSpringPopover)))
+          .isLight,
+      isTrue,
+    );
+    await t.tap(find.text(WorkspaceLibrarySort.recentlyAdded.label));
+    await t.pumpAndSettle();
+    expect(sort, WorkspaceLibrarySort.recentlyAdded);
+    var scans = 0;
+    await t.pumpWidget(
+      _host(
+        WorkspaceSourcesView(
+          endpoints: const [],
+          selectedEndpointId: null,
+          onSelectEndpoint: (_) {},
+          onSaveEndpoint: (_) {},
+          onScanAll: () => scans++,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final scan = _key('workspace-sources-scan-all');
+    final add = _key('workspace-sources-add-primary-cta');
+    expect(t.getSize(scan).height, 36);
+    expect(t.getSize(add).height, 36);
+    await t.tap(scan);
+    expect(scans, 1);
+    await t.tap(add);
+    await t.pumpAndSettle();
+    expect(_key('workspace-sources-form-pane'), findsOneWidget);
+  });
+}

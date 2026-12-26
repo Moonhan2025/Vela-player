@@ -8,6 +8,12 @@ import 'package:flutter/material.dart';
 
 import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_spring_motion.dart';
+import '../../control_center/control_center_widgets.dart'
+    show kControlCenterWarning;
+
+import 'package:vela_core/vela_core.dart';
+
 import '../workspace_transition.dart';
 
 class CollectionStatCell extends StatelessWidget {
@@ -22,6 +28,7 @@ class CollectionStatCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -29,8 +36,8 @@ class CollectionStatCell extends StatelessWidget {
           value,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
             fontSize: 13,
             fontWeight: FontWeight.w700,
           ),
@@ -38,20 +45,19 @@ class CollectionStatCell extends StatelessWidget {
         const SizedBox(height: 2),
         Text(
           label,
-          style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 10.5),
         ),
       ],
     );
   }
 }
 
-/// Zero-BackdropFilter soft-focus atmospheric header using a downsampled
-/// [ResizeImage] (`width: 64`, [FilterQuality.medium]) under a multi-stop dark
-/// scrim so Plan B transparency and idle GPU budgets remain untouched.
+/// Soft-focus artwork under a gradient ending on the detail canvas.
 class AtmosphericBackdrop extends StatefulWidget {
   const AtmosphericBackdrop({
     super.key,
     required this.file,
+    required this.onCoverReady,
     required this.url,
     required this.gradientPlaceholder,
     required this.surfaceColor,
@@ -59,6 +65,7 @@ class AtmosphericBackdrop extends StatefulWidget {
   });
 
   final File? file;
+  final ValueChanged<File?> onCoverReady;
   final String? url;
   final CoverGradientSpec? gradientPlaceholder;
   final Color surfaceColor;
@@ -113,7 +120,12 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
   @override
   Widget build(BuildContext context) {
     final file = _resolvedFile;
+    final generation = _generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && generation == _generation) widget.onCoverReady(file);
+    });
     final spec = widget.gradientPlaceholder;
+    final light = VelaAppearanceScope.of(context).isLight;
     return ClipRect(
       child: Stack(
         fit: StackFit.expand,
@@ -153,9 +165,9 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const <double>[0.0, 0.58, 1.0],
+                stops: const <double>[0.0, 0.54, 1.0],
                 colors: <Color>[
-                  widget.surfaceColor.withValues(alpha: 0.36),
+                  widget.surfaceColor.withValues(alpha: light ? .52 : .36),
                   widget.surfaceColor.withValues(alpha: 0.78),
                   widget.surfaceColor,
                 ],
@@ -181,10 +193,14 @@ class RatingHistogram extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final disabled = workspaceMotionDisabled(context);
+    final disabled =
+        workspaceMotionDisabled(context) ||
+        !VelaMotionPolicy.of(context).allowFirstScreenStagger;
     return TweenAnimationBuilder<double>(
       key: ValueKey((workId, disabled)),
-      duration: disabled ? Duration.zero : const Duration(milliseconds: 360),
+      duration: disabled
+          ? Duration.zero
+          : const Duration(milliseconds: VelaMotionTokens.chartRevealMs),
       tween: Tween(begin: disabled ? 1 : 0, end: 1),
       builder: (context, progress, _) => CustomPaint(
         key: const ValueKey<String>('work-detail-rating-histogram'),
@@ -230,8 +246,7 @@ class RatingDistributionPainter extends CustomPainter {
     }
     if (maxCount <= 0) return;
 
-    const labelAreaHeight = 14.0;
-    final chartHeight = math.max(8.0, size.height - labelAreaHeight);
+    final chartHeight = size.height;
 
     for (var i = 1; i <= buckets; i++) {
       final index = i - 1;
@@ -249,33 +264,17 @@ class RatingDistributionPainter extends CustomPainter {
             ? barColor
             : (count > 0
                   ? Color.lerp(
-                      Colors.white.withValues(alpha: 0.24),
+                      barColor.withValues(alpha: 0.24),
                       barColor.withValues(alpha: 0.54),
                       ratio,
                     )!
-                  : Colors.white.withValues(alpha: 0.10));
+                  : barColor.withValues(alpha: 0.10));
       final fillRect = RRect.fromRectAndCorners(
         Rect.fromLTWH(barLeft, chartHeight - barHeight, barWidth, barHeight),
         topLeft: const Radius.circular(4),
         topRight: const Radius.circular(4),
       );
       canvas.drawRRect(fillRect, fillPaint);
-
-      final tp = TextPainter(
-        text: TextSpan(
-          text: '$i',
-          style: TextStyle(
-            color: isPeak ? Colors.white70 : Colors.white38,
-            fontSize: 9.5,
-            fontWeight: isPeak ? FontWeight.w700 : FontWeight.w500,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(
-        canvas,
-        Offset(slotLeft + (slotWidth - tp.width) / 2, chartHeight + 2),
-      );
     }
   }
 
@@ -294,24 +293,21 @@ class WorkTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final status = color == null ? null : tokens.statusColors(color!);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color == null
-            ? const Color(0x14FFFFFF)
-            : color!.withValues(alpha: 0.14),
+        color: status?.bg ?? tokens.cardSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(
-          color: color == null
-              ? const Color(0x26FFFFFF)
-              : color!.withValues(alpha: 0.5),
-        ),
+        border: Border.all(color: status?.border ?? tokens.hairlineBorderColor),
+        boxShadow: tokens.cardDropShadows,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: color ?? Colors.white70,
+            color: status?.fg ?? tokens.textPrimaryColor,
             fontSize: 10,
             fontWeight: FontWeight.w600,
           ),
@@ -319,4 +315,152 @@ class WorkTag extends StatelessWidget {
       ),
     );
   }
+}
+
+String formatCount(int value) {
+  if (value >= 10000) {
+    return '${(value / 10000).toStringAsFixed(1)}万';
+  }
+  return '$value';
+}
+
+Widget buildRatingPanel(
+  VelaVisualTokens tokens,
+  BangumiSubjectRating rating,
+  String workId,
+) {
+  final fullStars = (rating.score / 2.0).floor().clamp(0, 5);
+  final hasHalf = (rating.score / 2.0) - fullStars >= 0.5;
+  final hasCounts = rating.counts.values.any((c) => c > 0);
+
+  return Align(
+    alignment: Alignment.centerLeft,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 468),
+      child: Padding(
+        key: const ValueKey<String>('work-detail-rating-panel'),
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: <Widget>[
+                    Text(
+                      rating.score > 0 ? rating.score.toStringAsFixed(1) : '--',
+                      style: TextStyle(
+                        color: tokens.statusFg(kControlCenterWarning),
+                        fontSize: 28,
+                        fontWeight: FontWeight.w800,
+                        height: 1.0,
+                      ),
+                    ),
+                    if (rating.rank != null) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.statusBg(tokens.accentColor),
+                          borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                          border: Border.all(
+                            color: tokens.statusBorder(tokens.accentColor),
+                          ),
+                        ),
+                        child: Text(
+                          '#${rating.rank}',
+                          style: TextStyle(
+                            color: tokens.focusRingColor,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (var i = 0; i < 5; i++)
+                      Icon(
+                        i < fullStars
+                            ? Icons.star_rounded
+                            : (i == fullStars && hasHalf
+                                  ? Icons.star_half_rounded
+                                  : Icons.star_border_rounded),
+                        size: 14,
+                        color: tokens.statusFg(kControlCenterWarning),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${formatCount(rating.total)} 人评分',
+                  style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
+                ),
+              ],
+            ),
+            if (hasCounts) ...<Widget>[
+              const SizedBox(width: 26),
+              Flexible(
+                child: SizedBox(
+                  width: 256,
+                  height: 58,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: SizedBox.expand(
+                          // One 360ms spring for the plot. The painter staggers
+                          // each bucket within the same time budget.
+                          child: VelaStaggeredBarReveal(
+                            key: ValueKey(workId),
+                            index: 0,
+                            child: RatingHistogram(
+                              workId: workId,
+                              counts: rating.counts,
+                              barColor: tokens.accentColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        height: 14,
+                        child: Row(
+                          children: [
+                            for (var i = 1; i <= 10; i++)
+                              Expanded(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    '$i',
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      color: tokens.textSecondaryColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
 }

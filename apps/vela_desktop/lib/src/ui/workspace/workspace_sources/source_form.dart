@@ -39,8 +39,8 @@ Widget buildFormPane(
             children: <Widget>[
               Text(
                 isEdit ? '编辑片源' : '添加片源',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
@@ -48,16 +48,16 @@ Widget buildFormPane(
               const Spacer(),
               IconButton(
                 tooltip: '关闭',
-                icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                icon: Icon(Icons.close_rounded, color: tokens.textSecondaryColor),
                 onPressed: closeForm,
               ),
             ],
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             '协议类型',
             style: TextStyle(
-              color: Colors.white70,
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
               fontWeight: FontWeight.w600,
             ),
@@ -73,10 +73,12 @@ Widget buildFormPane(
                     'workspace-source-protocol-${protocol.name}',
                   ),
                   label: Text(protocol.displayLabel),
+                  labelStyle: TextStyle(color: tokens.textPrimaryColor),
+                  backgroundColor: tokens.cardSurfaceColor,
                   selected: formProtocol == protocol,
                   chipAnimationStyle: controlCenterChipAnimation(tokens),
                   selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-                  checkmarkColor: tokens.accentColor,
+                  checkmarkColor: tokens.focusRingColor,
                   onSelected: isEdit
                       ? null
                       : (_) => onProtocolChanged(protocol),
@@ -155,8 +157,8 @@ Widget buildFormPane(
             const SizedBox(height: 10),
             Text(
               formError,
-              style: const TextStyle(
-                color: kControlCenterDanger,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterDanger),
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -174,7 +176,7 @@ Widget buildFormPane(
               OutlinedButton(
                 key: const ValueKey<String>('workspace-sources-save-button'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: tokens.accentSoftColor,
+                  foregroundColor: tokens.focusRingColor,
                   side: BorderSide(color: tokens.accentColor),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
@@ -208,8 +210,8 @@ Widget _buildTextField({
     children: <Widget>[
       Text(
         label,
-        style: const TextStyle(
-          color: Colors.white70,
+        style: TextStyle(
+          color: tokens.textSecondaryColor,
           fontSize: VelaTypographyTokens.label,
           fontWeight: FontWeight.w600,
         ),
@@ -222,14 +224,14 @@ Widget _buildTextField({
         enableSuggestions: !obscureText,
         autocorrect: !obscureText,
         cursorColor: tokens.accentColor,
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
           fontSize: VelaTypographyTokens.body,
         ),
         decoration: InputDecoration(
           hintText: hintText,
-          hintStyle: const TextStyle(
-            color: Colors.white38,
+          hintStyle: TextStyle(
+            color: tokens.textMutedColor,
             fontSize: VelaTypographyTokens.label,
           ),
           filled: true,

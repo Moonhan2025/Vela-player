@@ -811,7 +811,7 @@ Future<void> showPackageReviewDialog(
     context: context,
     barrierDismissible: false,
     builder: (dialogContext) => Dialog(
-      backgroundColor: Colors.transparent,
+      backgroundColor: tokens.surfaceColor,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 960, maxHeight: 860),

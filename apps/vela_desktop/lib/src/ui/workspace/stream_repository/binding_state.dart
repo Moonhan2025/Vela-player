@@ -331,8 +331,8 @@ abstract class RepositoryBindingState
       lines.add(
         Text(
           '${location.host} · ${location.directoryUri}\n请求文件：${location.indexUri}\n播放来源文件：同目录 <name>.json',
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.label,
             height: 1.45,
           ),
@@ -350,7 +350,7 @@ abstract class RepositoryBindingState
         ),
         title: Text(
           title ?? '确认网络访问范围',
-          style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700),
+          style: TextStyle(color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700),
         ),
         content: SizedBox(
           width: 420,
@@ -359,10 +359,10 @@ abstract class RepositoryBindingState
               crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 ...lines,
-                const Text(
+                Text(
                   '确认后仅读取上述 HTTPS 文件。若为索引，仅按选择访问同域同目录的规则文件。单站规则仅直导，不会订阅。'
                   '不访问播放来源内站点，不注册系统协议，不提供默认仓库或推荐。',
-                  style: controlCenterSecondaryText,
+                  style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                 ),
               ],
             ),
@@ -923,15 +923,15 @@ abstract class RepositoryBindingState
         : '${result.status.label} · ${result.elapsedMs} 毫秒 ${result.reason}'
               .trimRight();
   }
-
   Widget healthPanel(StreamRuleBindingSnapshot snapshot, {bool showResults = true}) {
+    final tokens = VelaAppearanceScope.of(context);
     final targets = {for (final r in snapshot.rules) if (r.enabled) r.ruleId: r};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。', style: controlCenterSecondaryText),
+        Text('仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。', style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
         if (healthToken != null) ...[
-          Text('正在检查 ${targets.length} 个来源', style: controlCenterSecondaryText),
+          Text('正在检查 ${targets.length} 个来源', style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
           const LinearProgressIndicator(),
         ],
         Wrap(children: [
@@ -945,7 +945,7 @@ abstract class RepositoryBindingState
         if (showResults)
           for (final e in health.entries)
             if (targets.containsKey(e.key))
-              Text('${targets[e.key]!.document.name} · ${healthLabel(e.key)}', style: controlCenterSecondaryText),
+              Text('${targets[e.key]!.document.name} · ${healthLabel(e.key)}', style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
       ],
     );
   }

@@ -492,6 +492,10 @@ class _StreamWorkspaceState extends StreamNavigationState {
                 ChoiceChip(
                   key: ValueKey<String>('stream-sources-tab-${tab.name}'),
                   label: Text(_sourcesTabLabel(tab)),
+                  labelStyle: TextStyle(color: tokens.textPrimaryColor),
+                  backgroundColor: tokens.cardSurfaceColor,
+                  selectedColor: tokens.controlActiveFillColor,
+                  checkmarkColor: tokens.focusRingColor,
                   selected: sourcesTab == tab,
                   chipAnimationStyle: ChipAnimationStyle(
                     selectAnimation: AnimationStyle.noAnimation,
@@ -612,9 +616,10 @@ class _StreamWorkspaceState extends StreamNavigationState {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final warning = Color(VelaAccentPalette.amberGold.primaryArgb);
     return Material(
       color: widget.topSafeInset > 0
-          ? Colors.transparent
+          ? tokens.canvasColor.withValues(alpha: 0)
           : tokens.stageMaskColor,
       child: Stack(
         fit: StackFit.expand,
@@ -702,23 +707,17 @@ class _StreamWorkspaceState extends StreamNavigationState {
                     vertical: 9,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2B2012).withValues(alpha: 0.96),
+                    color: tokens.statusBg(warning),
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                    border: Border.all(color: const Color(0x70FFB74D)),
-                    boxShadow: const <BoxShadow>[
-                      BoxShadow(
-                        color: Color(0x66000000),
-                        blurRadius: 16,
-                        offset: Offset(0, 6),
-                      ),
-                    ],
+                    border: Border.all(color: tokens.statusBorder(warning)),
+                    boxShadow: tokens.cardDropShadows,
                   ),
                   child: Text(
                     notice!,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: tokens.statusFg(warning),
                       fontSize: VelaTypographyTokens.label,
                     ),
                   ),
@@ -776,7 +775,7 @@ class _StreamPaneHeader extends StatelessWidget {
             onPressed: onBack,
             icon: const Icon(Icons.arrow_back_rounded, size: 18),
             label: const Text('返回'),
-            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -784,8 +783,8 @@ class _StreamPaneHeader extends StatelessWidget {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.title,
                 fontWeight: FontWeight.w700,
               ),

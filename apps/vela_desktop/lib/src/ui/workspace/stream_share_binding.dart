@@ -419,7 +419,7 @@ class StreamShareBinding extends StatefulWidget {
       context: context,
       builder: (dialogContext) => Dialog(
         insetPadding: const EdgeInsets.all(24),
-        backgroundColor: Colors.transparent,
+        backgroundColor: VelaAppearanceScope.of(dialogContext).surfaceColor,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1040, maxHeight: 820),
           child: ClipRRect(
@@ -508,11 +508,11 @@ class _StreamShareBindingState extends State<StreamShareBinding> {
     if (_controller.isLoading) {
       return ColoredBox(
         color: tokens.surfaceColor,
-        child: const Center(
+        child: Center(
           child: Text(
             '正在读取来源配置…',
-            key: ValueKey<String>('stream-share-binding-loading'),
-            style: TextStyle(color: Colors.white70),
+            key: const ValueKey<String>('stream-share-binding-loading'),
+            style: TextStyle(color: tokens.textSecondaryColor),
           ),
         ),
       );
@@ -528,8 +528,8 @@ class _StreamShareBindingState extends State<StreamShareBinding> {
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
               child: Text(
                 _controller.errorMessage!,
-                style: const TextStyle(
-                  color: kControlCenterWarning,
+                style: TextStyle(
+                  color: tokens.statusFg(kControlCenterWarning),
                   fontSize: VelaTypographyTokens.caption,
                   height: 1.4,
                 ),
@@ -541,8 +541,8 @@ class _StreamShareBindingState extends State<StreamShareBinding> {
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
               child: Text(
                 _controller.noticeMessage!,
-                style: const TextStyle(
-                  color: Colors.white70,
+                style: TextStyle(
+                  color: tokens.textSecondaryColor,
                   fontSize: VelaTypographyTokens.caption,
                   height: 1.4,
                 ),

@@ -6,7 +6,8 @@ import 'package:flutter/material.dart';
 
 import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart' show decodeStreamRuleSourceId;
-import '../../control_center/control_center_widgets.dart';
+import '../../appearance_tokens_ext.dart';
+import '../workspace_transition.dart';
 
 import '../stream_workspace/playback.dart';
 import 'models.dart';
@@ -56,6 +57,20 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   bool handlingImport = false;
   String? localNotice;
   WorkDetailSectionTab sectionTab = WorkDetailSectionTab.episodes;
+  Widget buildSectionIndicator() {
+    final tokens = VelaAppearanceScope.of(context);
+    return WorkspacePill(
+      index: sectionTab.index,
+      count: WorkDetailSectionTab.values.length,
+      vertical: false,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      decoration: tokens.glassRimDecoration(VelaVisualTokensFlutterX.controlRadius).copyWith(
+        color: tokens.cardSurfaceColor,
+        border: Border.all(color: tokens.focusRingColor.withValues(alpha: .48)),
+      ),
+    );
+  }
+
   bool episodeGridView = true;
   bool synopsisExpanded = false;
   Timer? _phaseTimer;
@@ -476,15 +491,16 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     return false;
   }
 
-  Future<void> openSourcePicker(WorkChapterViewData chapter) async {
+  Future<void> openSourcePicker(WorkChapterViewData chapter, {Offset? anchor}) async {
     _selectChapter(chapter);
     final current = resolveSelection(chapter);
     final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
     final generation = widget.model.generation;
     final attempt = workspace?.playAttempt;
-    final result = await showControlCenterDialog<SourcePickerResult>(
+    final result = await showSourcePicker(
       context: context,
       builder: (_) => SourcePickerDialog(
+        anchor: anchor,
         loadRoads: workspace == null ? null : chapterRoads,
         chapter: chapter,
         sources: _sourcesForMode(chapter),
@@ -619,26 +635,6 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       }
       _emitIntent();
     });
-  }
-
-  String chapterLeadingLabel(WorkChapterViewData chapter) {
-    switch (chapter.kind) {
-      case WorkChapterKind.recap:
-        return '总';
-      case WorkChapterKind.special:
-        return '特';
-      case WorkChapterKind.main:
-        if (widget.model.isSingleMovie) return '';
-    }
-    final number = chapter.episodeNumber;
-    return number == null ? '--' : number.toString().padLeft(2, '0');
-  }
-
-  String formatCount(int value) {
-    if (value >= 10000) {
-      return '${(value / 10000).toStringAsFixed(1)}万';
-    }
-    return '$value';
   }
 
   Widget phaseText(

@@ -4,6 +4,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
+import '../workspace_library_view.dart' show WorkspaceOptionMenu;
 import '../workspace_models.dart';
 import 'source_status.dart';
 
@@ -24,14 +25,14 @@ Widget buildLeftList(
       border: Border.all(color: tokens.hairlineBorderColor),
     ),
     child: endpointCount == 0
-        ? const Center(
+        ? Center(
             child: Padding(
-              padding: EdgeInsets.all(20),
+              padding: const EdgeInsets.all(20),
               child: Text(
                 '尚未配置片源\n点击右上角「添加片源」开始',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: Colors.white54,
+                  color: tokens.textMutedColor,
                   fontSize: VelaTypographyTokens.body,
                   height: 1.5,
                 ),
@@ -45,8 +46,8 @@ Widget buildLeftList(
                 children: <Widget>[
                   Text(
                     '片源 $endpointCount',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.title,
                       fontWeight: FontWeight.w700,
                     ),
@@ -121,14 +122,15 @@ class _GroupHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Row(
       children: <Widget>[
-        Icon(icon, size: 14, color: Colors.white54),
+        Icon(icon, size: 14, color: tokens.textMutedColor),
         const SizedBox(width: 6),
         Text(
           title,
-          style: const TextStyle(
-            color: Colors.white60,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.label,
             fontWeight: FontWeight.w600,
           ),
@@ -136,8 +138,8 @@ class _GroupHeader extends StatelessWidget {
         const SizedBox(width: 6),
         Text(
           '$count',
-          style: const TextStyle(
-            color: Colors.white38,
+          style: TextStyle(
+            color: tokens.textMutedColor,
             fontSize: VelaTypographyTokens.caption,
           ),
         ),
@@ -191,7 +193,7 @@ class _SourceListTile extends StatelessWidget {
               Icon(
                 protocolIcon(item.effectiveProtocol),
                 size: 18,
-                color: selected ? tokens.accentSoftColor : Colors.white70,
+                color: selected ? tokens.focusRingColor : tokens.textSecondaryColor,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -202,8 +204,8 @@ class _SourceListTile extends StatelessWidget {
                       ep.displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.body,
                         fontWeight: FontWeight.w600,
                       ),
@@ -213,32 +215,24 @@ class _SourceListTile extends StatelessWidget {
                       '${item.effectiveProtocol.shortLabel} · ${availabilityLabel(item)} · ${item.seriesCount} 部',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white54,
+                      style: TextStyle(
+                        color: tokens.textMutedColor,
                         fontSize: VelaTypographyTokens.caption,
                       ),
                     ),
                   ],
                 ),
               ),
-              ControlCenterActionMenu<String>(
-                tooltip: '片源操作',
-                onSelected: (action) {
+              WorkspaceOptionMenu<String>(
+                label: '片源操作',
+                onChanged: (action) {
                   if (action == 'edit') onEdit();
                   if (action == 'remove') onRemove();
                 },
-                itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                  PopupMenuItem(value: 'edit', child: Text('编辑')),
-                  PopupMenuItem(value: 'remove', child: Text('移除')),
+                items: const [
+                  ControlCenterOption('edit', '编辑'),
+                  ControlCenterOption('remove', '移除'),
                 ],
-                child: const Padding(
-                  padding: EdgeInsets.all(6),
-                  child: Icon(
-                    Icons.more_horiz_rounded,
-                    size: 16,
-                    color: Colors.white54,
-                  ),
-                ),
               ),
             ],
           ),

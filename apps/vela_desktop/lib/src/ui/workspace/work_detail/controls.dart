@@ -11,6 +11,34 @@ import 'models.dart';
 import 'selection.dart';
 
 abstract class WorkControlsState extends WorkSelectionState {
+  Widget buildSourceButton(
+    VelaVisualTokens tokens,
+    WorkChapterViewData chapter, {
+    required bool grid,
+  }) {
+    final size = grid ? 26.0 : 32.0;
+    return Builder(
+      builder: (trigger) => IconButton(
+        key: ValueKey('work-detail-chapter-more-${chapter.chapterKey}'),
+        tooltip: '选择来源与线路',
+        iconSize: grid ? 16 : 18,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints(minWidth: size, minHeight: size),
+        onPressed: () {
+          final box = trigger.findRenderObject() as RenderBox;
+          openSourcePicker(
+            chapter,
+            anchor: box.localToGlobal(box.size.center(Offset.zero)),
+          );
+        },
+        icon: Icon(
+          Icons.more_horiz_rounded,
+          color: grid ? tokens.playbackForeground : tokens.iconSecondaryColor,
+        ),
+      ),
+    );
+  }
+
   Widget buildMiddleControlBar(
     VelaVisualTokens tokens,
     WorkDetailViewModel model,
@@ -26,14 +54,24 @@ abstract class WorkControlsState extends WorkSelectionState {
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              for (final tab in WorkDetailSectionTab.values) ...<Widget>[
-                _buildSectionTabButton(tokens, tab),
-                const SizedBox(width: 4),
+          Container(
+            constraints: const BoxConstraints(maxWidth: 368),
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: tokens.controlFillColor,
+              borderRadius: VelaVisualTokensFlutterX.cardRadius,
+            ),
+            child: Stack(
+              children: [
+                Positioned.fill(child: buildSectionIndicator()),
+                Row(
+                  children: [
+                    for (final tab in WorkDetailSectionTab.values)
+                      Expanded(child: _buildSectionTabButton(tokens, tab)),
+                  ],
+                ),
               ],
-            ],
+            ),
           ),
           if (sectionTab == WorkDetailSectionTab.episodes)
             Wrap(
@@ -46,13 +84,17 @@ abstract class WorkControlsState extends WorkSelectionState {
                     key: ValueKey<String>('work-detail-mode-${mode.name}'),
                     label: Text(
                       mode.label,
-                      style: const TextStyle(fontSize: 12),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.textPrimaryColor,
+                      ),
                     ),
                     selected: model.sourceMode == mode,
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     chipAnimationStyle: controlCenterChipAnimation(tokens),
-                    selectedColor: tokens.accentColor.withValues(alpha: 0.24),
+                    backgroundColor: tokens.cardSurfaceColor,
+                    selectedColor: tokens.controlActiveFillColor,
                     checkmarkColor: tokens.accentColor,
                     onSelected: widget.onSourceModeChanged == null
                         ? null
@@ -78,8 +120,8 @@ abstract class WorkControlsState extends WorkSelectionState {
                         ),
                         padding: EdgeInsets.zero,
                         color: episodeGridView
-                            ? tokens.accentSoftColor
-                            : Colors.white54,
+                            ? tokens.focusRingColor
+                            : tokens.textMutedColor,
                         onPressed: () {
                           if (!episodeGridView) {
                             setState(() => episodeGridView = true);
@@ -97,8 +139,8 @@ abstract class WorkControlsState extends WorkSelectionState {
                         ),
                         padding: EdgeInsets.zero,
                         color: !episodeGridView
-                            ? tokens.accentSoftColor
-                            : Colors.white54,
+                            ? tokens.focusRingColor
+                            : tokens.textMutedColor,
                         onPressed: () {
                           if (episodeGridView) {
                             setState(() => episodeGridView = false);
@@ -126,26 +168,20 @@ abstract class WorkControlsState extends WorkSelectionState {
       onTap: () {
         if (sectionTab == tab) return;
         setState(() => sectionTab = tab);
-        if (tab == WorkDetailSectionTab.relations) widget.onShowRelations?.call();
+        if (tab == WorkDetailSectionTab.relations) {
+          widget.onShowRelations?.call();
+        }
       },
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: active
-              ? tokens.accentColor.withValues(alpha: 0.16)
-              : Colors.transparent,
-          borderRadius: VelaVisualTokensFlutterX.controlRadius,
-          border: Border.all(
-            color: active
-                ? tokens.accentColor.withValues(alpha: 0.48)
-                : Colors.transparent,
-          ),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
         child: Text(
           tab.label,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            color: active ? Colors.white : Colors.white60,
+            color: active ? tokens.textPrimaryColor : tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
             fontWeight: active ? FontWeight.w700 : FontWeight.w500,
           ),
@@ -177,10 +213,17 @@ abstract class WorkControlsState extends WorkSelectionState {
           Icon(
             Icons.auto_awesome_outlined,
             size: 18,
-            color: Colors.white.withValues(alpha: 0.45),
+            color: tokens.iconSecondaryColor,
           ),
           const SizedBox(width: 10),
-          Expanded(child: Text(message, style: controlCenterSecondaryText)),
+          Expanded(
+            child: Text(
+              message,
+              style: controlCenterSecondaryText.copyWith(
+                color: tokens.textSecondaryColor,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -191,7 +234,7 @@ abstract class WorkControlsState extends WorkSelectionState {
     WorkChallengeViewData challenge,
   ) {
     return ColoredBox(
-      color: Colors.black.withValues(alpha: 0.58),
+      color: tokens.scrimColor.withValues(alpha: 0.58),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),
@@ -207,10 +250,10 @@ abstract class WorkControlsState extends WorkSelectionState {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                const Text(
+                Text(
                   '需要手动验证',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.display,
                     fontWeight: FontWeight.w700,
                   ),
@@ -218,16 +261,18 @@ abstract class WorkControlsState extends WorkSelectionState {
                 const SizedBox(height: 10),
                 Text(
                   challenge.message,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '请点击下方按钮打开独立验证窗口，完成验证后将自动继续播放。',
-                  style: controlCenterSecondaryText,
+                  style: controlCenterSecondaryText.copyWith(
+                    color: tokens.textSecondaryColor,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Row(
@@ -268,8 +313,8 @@ abstract class WorkControlsState extends WorkSelectionState {
               Expanded(
                 child: Text(
                   model.loadingStageLabel ?? '正在加载…',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
@@ -289,7 +334,7 @@ abstract class WorkControlsState extends WorkSelectionState {
             child: LinearProgressIndicator(
               value: model.loadingProgress,
               minHeight: 4,
-              backgroundColor: Colors.white12,
+              backgroundColor: tokens.controlFillColor,
               valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
             ),
           ),
@@ -299,7 +344,9 @@ abstract class WorkControlsState extends WorkSelectionState {
   }
 
   Widget buildFailureCard(VelaVisualTokens tokens, WorkDetailViewModel model) {
-    final temporary = model.allChapters.any((c) => c.chapterKey.startsWith('provisional:'));
+    final temporary = model.allChapters.any(
+      (c) => c.chapterKey.startsWith('provisional:'),
+    );
     final color = temporary ? tokens.accentColor : kControlCenterDanger;
     return Container(
       key: const ValueKey<String>('work-detail-failure'),
@@ -311,13 +358,19 @@ abstract class WorkControlsState extends WorkSelectionState {
       ),
       child: Row(
         children: <Widget>[
-          Icon(temporary ? Icons.info_outline_rounded : Icons.error_outline_rounded, size: 16, color: color),
+          Icon(
+            temporary
+                ? Icons.info_outline_rounded
+                : Icons.error_outline_rounded,
+            size: 16,
+            color: color,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               model.failureMessage!,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -373,8 +426,12 @@ abstract class WorkControlsState extends WorkSelectionState {
               : <Color>[tokens.insetSurfaceColor, tokens.surfaceColor],
         ),
       ),
-      child: const Center(
-        child: Icon(Icons.movie_outlined, color: Colors.white24, size: 28),
+      child: Center(
+        child: Icon(
+          Icons.movie_outlined,
+          color: tokens.textDisabledColor,
+          size: 28,
+        ),
       ),
     );
   }

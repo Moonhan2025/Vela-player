@@ -8,6 +8,8 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../episode_groups.dart';
+import '../motion/vela_matched_poster_flight.dart';
+import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
@@ -69,94 +71,58 @@ class WorkspaceSeriesDrawer extends StatefulWidget {
 
 class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 200),
-    reverseDuration: const Duration(milliseconds: 160),
-  );
-  late final CurvedAnimation _curved = CurvedAnimation(
-    parent: _controller,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
-  );
-  final FocusScopeNode _focusScopeNode = FocusScopeNode(
-    debugLabel: 'workspace-series-drawer-focus',
-  );
+  late final _controller = AnimationController(vsync: this);
+  final _focusScopeNode = FocusScopeNode(debugLabel: 'workspace-series-drawer-focus');
+  VelaPosterFlightController? _flight;
   WorkspaceDrawerModel? _retainedModel;
   bool _initialized = false;
 
   bool get isAnimating => _controller.isAnimating;
-  bool get isVisibleOrClosing =>
-      widget.isOpen || _controller.status != AnimationStatus.dismissed;
-
-  @override
-  void initState() {
-    super.initState();
-    _retainedModel = widget.model;
-    _controller.addStatusListener(_onAnimationStatusChanged);
-  }
-
-  void _onAnimationStatusChanged(AnimationStatus status) {
-    if (status == AnimationStatus.dismissed && mounted) {
-      setState(() {
-        if (!widget.isOpen) _retainedModel = widget.model;
-      });
-    }
-  }
+  bool get isVisibleOrClosing => widget.isOpen || isAnimating || _controller.value > 0;
+  bool get _disabled =>
+      VelaMotionPolicy.of(context).reduced || !TickerMode.valuesOf(context).enabled;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final tokens = VelaAppearanceScope.of(context);
-    final enter = tokens.effectiveDuration(const Duration(milliseconds: 200));
-    final exit = tokens.effectiveDuration(const Duration(milliseconds: 160));
-    _controller.duration = enter;
-    _controller.reverseDuration = exit;
-
-    if (!_initialized) {
+    _flight = VelaPosterFlightScope.maybeOf(context);
+    if (!_initialized || _disabled) {
       _initialized = true;
-      if (widget.isOpen && widget.model != null) {
-        _controller.value = 1.0;
-      } else {
-        _controller.value = 0.0;
-      }
+      _retainedModel = widget.model;
+      _controller.value = widget.isOpen && widget.model != null ? 1 : 0;
     }
   }
 
   @override
   void didUpdateWidget(covariant WorkspaceSeriesDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.model != null) {
-      _retainedModel = widget.model;
+    final next = widget.model;
+    if (oldWidget.isOpen && (!widget.isOpen || (oldWidget.model != null &&
+        oldWidget.model!.seriesCanonicalId != next?.seriesCanonicalId))) {
+      _flight?.cancelActiveFlight();
     }
-    final tokens = VelaAppearanceScope.of(context);
-    final enter = tokens.effectiveDuration(const Duration(milliseconds: 200));
-    final exit = tokens.effectiveDuration(const Duration(milliseconds: 160));
-    _controller.duration = enter;
-    _controller.reverseDuration = exit;
+    if (next != null) _retainedModel = next;
+    final open = widget.isOpen && next != null;
+    if (open == (oldWidget.isOpen && oldWidget.model != null)) return;
+    // Reversing the spring cancels its previous completion callback.
+    animateWithVelaSpring(
+      _controller,
+      target: open ? 1 : 0,
+      spec: VelaMotionTokens.smooth,
+      motionDisabled: _disabled,
+    ).then<void>((_) {
+      if (mounted && !widget.isOpen) setState(() => _retainedModel = widget.model);
+    });
+  }
 
-    if (widget.isOpen != oldWidget.isOpen) {
-      if (widget.isOpen && _retainedModel != null) {
-        if (enter == Duration.zero) {
-          _controller.value = 1.0;
-        } else {
-          _controller.forward();
-        }
-      } else {
-        if (exit == Duration.zero) {
-          _controller.value = 0.0;
-          _retainedModel = widget.model;
-        } else {
-          _controller.reverse();
-        }
-      }
-    }
+  void _close() {
+    _flight?.cancelActiveFlight();
+    widget.onClose();
   }
 
   @override
   void dispose() {
-    _controller.removeStatusListener(_onAnimationStatusChanged);
-    _curved.dispose();
+    _flight?.cancelActiveFlight();
     _controller.dispose();
     _focusScopeNode.dispose();
     super.dispose();
@@ -167,7 +133,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         widget.isOpen &&
         event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
-      widget.onClose();
+      _close();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -176,7 +142,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   void _handleScrimTap() {
     // Only invoke onClose while open; during closing animation absorb clicks.
     if (widget.isOpen) {
-      widget.onClose();
+      _close();
     }
   }
 
@@ -243,8 +209,10 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                     onTap: _handleScrimTap,
                     onSecondaryTapUp: (_) {},
                     child: FadeTransition(
-                      opacity: _curved,
-                      child: const ColoredBox(color: Color(0x78000000)),
+                      opacity: _controller,
+                      child: ColoredBox(
+                        color: tokens.scrimColor.withValues(alpha: tokens.isLight ? .16 : .34),
+                      ),
                     ),
                   ),
                 ),
@@ -252,7 +220,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
               Align(
                 alignment: Alignment.centerRight,
                 child: SlideTransition(
-                  position: _curved.drive(
+                  position: _controller.drive(
                     Tween<Offset>(
                       begin: const Offset(1.0, 0.0),
                       end: Offset.zero,
@@ -290,7 +258,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: <Widget>[
-                                  _buildHeader(context, tokens, model),
+                                  _buildHeader(context, tokens, model, drawerWidth),
                                   const SizedBox(height: 16),
                                   _buildEpisodesSection(tokens, model, indices),
                                   const SizedBox(height: 16),
@@ -317,7 +285,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   void _openDetail(WorkspaceDrawerModel series) {
     final open = WorkspaceSeriesDrawer.detailActions[series];
     if (open != null) {
-      widget.onClose();
+      _close();
       open();
       return;
     }
@@ -375,7 +343,10 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     BuildContext context,
     VelaVisualTokens tokens,
     WorkspaceDrawerModel model,
+    double drawerWidth,
   ) {
+    // Measure the landing rect at rest while the image moves with the drawer.
+    final slide = Offset(drawerWidth * (1 - _controller.value), 0);
     final canPlay =
         model.primaryAction.kind != SeriesPlaybackActionKind.unavailable;
     final selectedKey =
@@ -390,12 +361,18 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            ClipRRect(
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              child: SizedBox(
-                width: 82,
-                height: 114,
-                child: _buildPoster(model, tokens),
+            Transform.translate(
+              offset: -slide,
+              child: VelaPosterFlightTarget(
+                workKey: model.seriesCanonicalId,
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                child: Transform.translate(
+                  offset: slide,
+                  child: ClipRRect(
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    child: SizedBox(width: 82, height: 114, child: _buildPoster(model, tokens)),
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 14),
@@ -411,8 +388,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                           model.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: tokens.textPrimaryColor,
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
                             height: 1.3,
@@ -424,9 +401,9 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                         key: const ValueKey<String>('workspace-drawer-close'),
                         icon: Icons.close_rounded,
                         iconSize: 18,
-                        color: Colors.white70,
+                        color: tokens.textSecondaryColor,
                         tooltip: '关闭抽屉 (Esc)',
-                        onTap: widget.onClose,
+                        onTap: _close,
                       ),
                     ],
                   ),
@@ -435,8 +412,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                     model.subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white60,
+                    style: TextStyle(
+                      color: tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.label,
                     ),
                   ),
@@ -475,8 +452,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           style: FilledButton.styleFrom(
             backgroundColor: tokens.accentColor,
             foregroundColor: tokens.onAccentColor,
-            disabledBackgroundColor: Colors.white12,
-            disabledForegroundColor: Colors.white38,
+            disabledBackgroundColor: tokens.controlFillColor,
+            disabledForegroundColor: tokens.textDisabledColor,
             minimumSize: const Size.fromHeight(40),
             shape: const RoundedRectangleBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -518,8 +495,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
             : <Color>[tokens.insetSurfaceColor, tokens.surfaceColor],
       ),
     ),
-    child: const Center(
-      child: Icon(Icons.movie_outlined, color: Colors.white24, size: 22),
+    child: Center(
+      child: Icon(Icons.movie_outlined, color: tokens.textDisabledColor, size: 22),
     ),
   );
 
@@ -528,9 +505,9 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     WorkspaceDrawerModel model,
   ) {
     final matchColor = switch (model.matchStatus) {
-      WorkspaceMatchStatus.matched => const Color(0xFF4ADE80),
+      WorkspaceMatchStatus.matched => Color(VelaAccentPalette.emeraldMint.primaryArgb),
       WorkspaceMatchStatus.manual => tokens.accentColor,
-      WorkspaceMatchStatus.unmatched => const Color(0xFFFFB74D),
+      WorkspaceMatchStatus.unmatched => Color(VelaAccentPalette.amberGold.primaryArgb),
     };
 
     return ControlCenterCard(
@@ -541,16 +518,16 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Icon(
+              Icon(
                 Icons.auto_fix_high_outlined,
                 size: 16,
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '剧集匹配',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.body,
                   fontWeight: FontWeight.w600,
                 ),
@@ -560,15 +537,15 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                 width: 7,
                 height: 7,
                 decoration: BoxDecoration(
-                  color: matchColor,
+                  color: tokens.statusFg(matchColor),
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 6),
               Text(
                 model.bangumiLabel,
-                style: const TextStyle(
-                  color: Colors.white70,
+                style: TextStyle(
+                  color: tokens.textSecondaryColor,
                   fontSize: VelaTypographyTokens.caption,
                 ),
               ),
@@ -605,16 +582,16 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           ),
           Row(
             children: <Widget>[
-              const Icon(
+              Icon(
                 Icons.subtitles_outlined,
                 size: 16,
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '弹幕聚合',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.body,
                   fontWeight: FontWeight.w600,
                 ),
@@ -623,7 +600,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
               if (widget.onRefreshDanmaku != null)
                 TextButton(
                   style: TextButton.styleFrom(
-                    foregroundColor: tokens.accentSoftColor,
+                    foregroundColor: tokens.statusFg(tokens.accentColor),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
                       vertical: 4,
@@ -642,8 +619,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           const SizedBox(height: 6),
           Text(
             model.danmakuSummary,
-            style: const TextStyle(
-              color: Colors.white60,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
               height: 1.4,
             ),
@@ -691,18 +668,18 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const Text(
+          Text(
             '单番偏好',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.title,
               fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '仅作用于本作品，不会改动全局默认设置。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
           const SizedBox(height: 12),
           _PreferenceDropdownRow<String?>(
@@ -753,11 +730,11 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           const SizedBox(height: 12),
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
                   '弹幕时间偏移',
                   style: TextStyle(
-                    color: Colors.white70,
+                    color: tokens.textSecondaryColor,
                     fontSize: VelaTypographyTokens.body,
                   ),
                 ),
@@ -767,8 +744,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                 key: const ValueKey<String>('workspace-drawer-danmaku-offset-text'),
                 style: TextStyle(
                   color: pref.danmakuOffsetMs == null
-                      ? Colors.white60
-                      : tokens.accentSoftColor,
+                      ? tokens.textSecondaryColor
+                      : tokens.statusFg(tokens.accentColor),
                   fontSize: VelaTypographyTokens.caption,
                   fontWeight: FontWeight.w600,
                 ),
@@ -843,8 +820,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           children: <Widget>[
             Text(
               '剧集 ${indices.length}',
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.title,
                 fontWeight: FontWeight.w700,
               ),
@@ -853,7 +830,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
             if (widget.onPlayFromFirst != null && model.episodes.isNotEmpty)
               TextButton(
                 style: TextButton.styleFrom(
-                  foregroundColor: Colors.white70,
+                  foregroundColor: tokens.textSecondaryColor,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
@@ -900,14 +877,15 @@ class _PreferenceDropdownRow<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Row(
       children: <Widget>[
         SizedBox(
           width: 96,
           child: Text(
             label,
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
             ),
           ),
@@ -943,10 +921,10 @@ class _DrawerSecondaryChipButton extends StatelessWidget {
     final tokens = VelaAppearanceScope.of(context);
     return OutlinedButton(
       style: OutlinedButton.styleFrom(
-        foregroundColor: selected ? tokens.accentSoftColor : Colors.white70,
+        foregroundColor: selected ? tokens.statusFg(tokens.accentColor) : tokens.textSecondaryColor,
         backgroundColor: selected
             ? tokens.accentColor.withValues(alpha: 0.14)
-            : Colors.transparent,
+            : tokens.surfaceColor.withValues(alpha: 0),
         side: BorderSide(
           color: selected ? tokens.accentColor : tokens.hairlineBorderColor,
         ),
@@ -1005,7 +983,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: ep.isCurrent ? Colors.white : Colors.white.withValues(alpha: 0.9),
+        color: tokens.textPrimaryColor,
         fontSize: VelaTypographyTokens.body,
         fontWeight: ep.isCurrent ? FontWeight.w700 : FontWeight.w500,
       ),
@@ -1030,7 +1008,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
           decoration: BoxDecoration(
             color: ep.isCurrent
                 ? tokens.accentColor.withValues(alpha: 0.14)
-                : (_hovered ? const Color(0x14FFFFFF) : tokens.insetSurfaceColor),
+                : (_hovered ? tokens.controlHoverFillColor : tokens.insetSurfaceColor),
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: ep.isCurrent
@@ -1050,8 +1028,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                       numStr,
                       style: TextStyle(
                         color: ep.isCurrent
-                            ? tokens.accentSoftColor
-                            : Colors.white54,
+                            ? tokens.statusFg(tokens.accentColor)
+                            : tokens.textSecondaryColor,
                         fontSize: VelaTypographyTokens.label,
                         fontWeight: FontWeight.w700,
                       ),
@@ -1065,7 +1043,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                       padding: const EdgeInsets.only(right: 6),
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: const Color(0x14FFFFFF),
+                          color: tokens.controlHoverFillColor,
                           borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                         ),
                         child: Padding(
@@ -1075,8 +1053,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                           ),
                           child: Text(
                             src.protocol.shortLabel,
-                            style: const TextStyle(
-                              color: Colors.white60,
+                            style: TextStyle(
+                              color: tokens.textSecondaryColor,
                               fontSize: 10,
                             ),
                           ),
@@ -1095,8 +1073,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                   if (ep.durationLabel != null)
                     Text(
                       ep.durationLabel!,
-                      style: const TextStyle(
-                        color: Colors.white54,
+                      style: TextStyle(
+                        color: tokens.textSecondaryColor,
                         fontSize: VelaTypographyTokens.caption,
                       ),
                     ),
@@ -1116,8 +1094,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                         child: Text(
                           '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}',
                           maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70, fontSize: VelaTypographyTokens.caption,
+                          style: TextStyle(
+                            color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.caption,
                           ),
                         ),
                       ),
@@ -1130,7 +1108,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                   child: LinearProgressIndicator(
                     value: progress,
                     minHeight: 2.5,
-                    backgroundColor: Colors.white12,
+                    backgroundColor: tokens.controlFillColor,
                     valueColor: AlwaysStoppedAnimation<Color>(
                       tokens.accentColor,
                     ),

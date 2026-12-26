@@ -214,18 +214,18 @@ class _StreamRuleViewState extends State<StreamRuleView> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '删除播放来源规则',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.display,
             fontWeight: FontWeight.w700,
           ),
         ),
         content: Text(
           '确定删除规则「${rule.name}」吗？已有观看进度与作品资料不会受到影响。',
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
             height: 1.5,
           ),
@@ -238,8 +238,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
           OutlinedButton(
             key: const ValueKey<String>('stream-rule-confirm-delete'),
             style: OutlinedButton.styleFrom(
-              foregroundColor: kControlCenterDanger,
-              side: const BorderSide(color: kControlCenterDanger),
+              foregroundColor: tokens.statusFg(kControlCenterDanger),
+              side: BorderSide(color: tokens.statusBorder(kControlCenterDanger)),
               shape: const RoundedRectangleBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
@@ -345,6 +345,15 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     );
   }
 
+  BoxDecoration _card(VelaVisualTokens tokens) => BoxDecoration(
+    color: tokens.cardSurfaceColor,
+    borderRadius: VelaVisualTokensFlutterX.cardRadius,
+    border: Border.all(color: tokens.hairlineBorderColor),
+  );
+
+  TextStyle _secondary(VelaVisualTokens tokens) =>
+      controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
+
   Widget _buildHeader(VelaVisualTokens tokens, StreamRuleManagerViewModel model) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -358,22 +367,22 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               color: tokens.accentColor,
             ),
             const SizedBox(width: 8),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
                     '播放来源管理',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.display,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  SizedBox(height: 4),
+                  const SizedBox(height: 4),
                   Text(
                     '管理自行导入的播放来源规则。',
-                    style: controlCenterSecondaryText,
+                    style: _secondary(tokens),
                   ),
                 ],
               ),
@@ -383,29 +392,25 @@ class _StreamRuleViewState extends State<StreamRuleView> {
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-          decoration: BoxDecoration(
-            color: tokens.surfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
-          ),
+          decoration: _card(tokens),
           child: Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
                       '自动选择播放来源',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.body,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    SizedBox(height: 3),
+                    const SizedBox(height: 3),
                     Text(
                       '播放时优先使用排序靠前且兼容、已启用的来源。',
-                      style: controlCenterSecondaryText,
+                      style: _secondary(tokens),
                     ),
                   ],
                 ),
@@ -417,7 +422,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                 onChanged: widget.onAutoSelectSourceChanged,
                 activeThumbColor: tokens.accentColor,
                 activeTrackColor: tokens.accentColor.withValues(alpha: 0.28),
-                inactiveThumbColor: Colors.white70,
+                inactiveThumbColor: tokens.textSecondaryColor,
                 inactiveTrackColor: tokens.insetSurfaceColor,
               ),
             ],
@@ -440,8 +445,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               Expanded(
                 child: Text(
                   model.loadingStageLabel ?? '正在处理规则…',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
@@ -461,7 +466,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             child: LinearProgressIndicator(
               value: model.loadingProgress,
               minHeight: 4,
-              backgroundColor: Colors.white12,
+              backgroundColor: tokens.controlHoverFillColor,
               valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
             ),
           ),
@@ -474,29 +479,28 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     VelaVisualTokens tokens,
     StreamRuleManagerViewModel model,
   ) {
+    final danger = tokens.statusColors(kControlCenterDanger);
     return Container(
       key: const ValueKey<String>('stream-rule-error'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: kControlCenterDanger.withValues(alpha: 0.10),
+        color: danger.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(
-          color: kControlCenterDanger.withValues(alpha: 0.38),
-        ),
+        border: Border.all(color: danger.border),
       ),
       child: Row(
         children: <Widget>[
-          const Icon(
+          Icon(
             Icons.error_outline_rounded,
             size: 16,
-            color: kControlCenterDanger,
+            color: danger.fg,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               model.errorMessage!,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: danger.fg,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -516,11 +520,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     return Container(
       key: const ValueKey<String>('stream-rule-empty-guide'),
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: tokens.surfaceColor,
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
+      decoration: _card(tokens),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -530,24 +530,24 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             color: tokens.accentColor,
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
                   '还没有播放来源规则',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.title,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                SizedBox(height: 6),
+                const SizedBox(height: 6),
                 Text(
                   '选择本地 JSON 文件，或粘贴规则内容后批量预览并导入。\n'
                   '本页不内置任何站点规则或示例内容。',
                   style: TextStyle(
-                    color: Colors.white60,
+                    color: tokens.textSecondaryColor,
                     fontSize: VelaTypographyTokens.label,
                     height: 1.5,
                   ),
@@ -569,9 +569,9 @@ class _StreamRuleViewState extends State<StreamRuleView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           const ControlCenterSectionTitle(title: '导入规则'),
-          const Text(
+          Text(
             '支持选择一个或多个 JSON 文件，或直接粘贴规则内容；导入前会先批量预览。',
-            style: controlCenterSecondaryText,
+            style: _secondary(tokens),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -611,8 +611,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             Text(
               _inputError!,
               key: const ValueKey<String>('stream-rule-input-error'),
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterWarning),
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -668,18 +668,18 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                           ),
                           label:
                               '${disposition.label} ${preview.countOf(disposition)}',
-                          color: _dispositionColor(disposition),
+                          color: _dispositionColor(tokens, disposition),
                         ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     '冲突项确认后会更新现有规则，并保留回滚入口。',
-                    style: controlCenterSecondaryText,
+                    style: _secondary(tokens),
                   ),
                   const SizedBox(height: 10),
                   if (preview.entries.isEmpty)
-                    const Text('未解析到规则条目', style: controlCenterSecondaryText),
+                    Text('未解析到规则条目', style: _secondary(tokens)),
                 ],
               ),
             ),
@@ -700,9 +700,9 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                 children: [
                   const SizedBox(height: 6),
                   if (!preview.hasActionableEntries) ...<Widget>[
-                    const Text(
+                    Text(
                       '没有可导入的新增或冲突更新条目。',
-                      style: controlCenterSecondaryText,
+                      style: _secondary(tokens),
                     ),
                     const SizedBox(height: 8),
                   ],
@@ -774,7 +774,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
         children: <Widget>[
           _StatusTag(
             label: entry.disposition.label,
-            color: _dispositionColor(entry.disposition),
+            color: _dispositionColor(tokens, entry.disposition),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -785,8 +785,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                   title == null || title.isEmpty ? '未命名规则' : title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
@@ -797,18 +797,18 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                     meta.join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white54,
+                    style: TextStyle(
+                      color: tokens.textMutedColor,
                       fontSize: VelaTypographyTokens.caption,
                     ),
                   ),
                 ],
                 if (!entry.compatible) ...<Widget>[
                   const SizedBox(height: 2),
-                  const Text(
+                  Text(
                     '不兼容',
                     style: TextStyle(
-                      color: kControlCenterWarning,
+                      color: tokens.statusFg(kControlCenterWarning),
                       fontSize: VelaTypographyTokens.caption,
                     ),
                   ),
@@ -817,8 +817,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                   const SizedBox(height: 2),
                   Text(
                     message,
-                    style: const TextStyle(
-                      color: Colors.white60,
+                    style: TextStyle(
+                      color: tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.caption,
                       height: 1.4,
                     ),
@@ -842,11 +842,11 @@ class _StreamRuleViewState extends State<StreamRuleView> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            const Expanded(
+            Expanded(
               child: Text(
                 '已保存规则',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -854,8 +854,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             ),
             Text(
               '${model.rules.length} 条',
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -865,14 +865,10 @@ class _StreamRuleViewState extends State<StreamRuleView> {
         if (model.rules.isEmpty)
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: tokens.surfaceColor,
-              borderRadius: VelaVisualTokensFlutterX.cardRadius,
-              border: Border.all(color: tokens.hairlineBorderColor),
-            ),
-            child: const Text(
+            decoration: _card(tokens),
+            child: Text(
               '导入并确认后，规则会显示在这里。',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           ),
       ],
@@ -892,11 +888,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     return Container(
       key: ValueKey<String>('stream-rule-row-${rule.ruleId}'),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tokens.surfaceColor,
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
+      decoration: _card(tokens),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -910,8 +902,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                       rule.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.title,
                         fontWeight: FontWeight.w700,
                       ),
@@ -921,8 +913,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                       const SizedBox(height: 2),
                       Text(
                         rule.versionLabel!.trim(),
-                        style: const TextStyle(
-                          color: Colors.white54,
+                        style: TextStyle(
+                          color: tokens.textMutedColor,
                           fontSize: VelaTypographyTokens.caption,
                         ),
                       ),
@@ -938,7 +930,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                     : (value) => widget.onToggleRule!(rule.ruleId, value),
                 activeThumbColor: tokens.accentColor,
                 activeTrackColor: tokens.accentColor.withValues(alpha: 0.28),
-                inactiveThumbColor: Colors.white70,
+                inactiveThumbColor: tokens.textSecondaryColor,
                 inactiveTrackColor: tokens.insetSurfaceColor,
               ),
             ],
@@ -953,27 +945,27 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                   'stream-rule-imported-${rule.ruleId}',
                 ),
                 label: rule.imported ? '已导入' : '未导入',
-                color: rule.imported ? const Color(0xFF4ADE80) : Colors.white54,
+                color: rule.imported ? _success : tokens.textMutedColor,
               ),
               _StatusTag(
                 key: ValueKey<String>(
                   'stream-rule-compatible-${rule.ruleId}',
                 ),
                 label: rule.compatible ? '兼容' : '不兼容',
-                color: rule.compatible ? const Color(0xFF4ADE80) : kControlCenterWarning,
+                color: rule.compatible ? _success : kControlCenterWarning,
               ),
               _StatusTag(
                 key: ValueKey<String>(
                   'stream-rule-enabled-${rule.ruleId}',
                 ),
                 label: rule.enabled ? '已启用' : '已停用',
-                color: rule.enabled ? tokens.accentSoftColor : Colors.white54,
+                color: rule.enabled ? tokens.accentSoftColor : tokens.textMutedColor,
               ),
               _StatusTag(
                 key: ValueKey<String>('stream-rule-recent-${rule.ruleId}'),
                 label: recentLabel,
                 color: rule.lastPlayedAt == null
-                    ? Colors.white54
+                    ? tokens.textMutedColor
                     : tokens.accentSoftColor,
               ),
             ],
@@ -1017,9 +1009,9 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               OutlinedButton(
                 key: ValueKey<String>('stream-rule-delete-${rule.ruleId}'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: kControlCenterDanger,
+                  foregroundColor: tokens.statusFg(kControlCenterDanger),
                   side: BorderSide(
-                    color: kControlCenterDanger.withValues(alpha: 0.45),
+                    color: tokens.statusBorder(kControlCenterDanger),
                   ),
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1040,13 +1032,16 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     );
   }
 
-  Color _dispositionColor(StreamRuleImportDisposition disposition) =>
-      switch (disposition) {
-        StreamRuleImportDisposition.added => const Color(0xFF4ADE80),
-        StreamRuleImportDisposition.duplicate => Colors.white54,
+  static final _success = Color(VelaAccentPalette.emeraldMint.primaryArgb);
+
+  Color _dispositionColor(VelaVisualTokens tokens, StreamRuleImportDisposition value) =>
+      switch (value) {
+        StreamRuleImportDisposition.added => _success,
+        StreamRuleImportDisposition.duplicate => tokens.textMutedColor,
         StreamRuleImportDisposition.conflict => kControlCenterWarning,
         StreamRuleImportDisposition.invalid => kControlCenterDanger,
-        StreamRuleImportDisposition.unsupported => const Color(0xFFFF8A65),
+        StreamRuleImportDisposition.unsupported =>
+          Color(VelaAccentPalette.coralOrange.primaryArgb),
       };
 
   String _formatDateTime(DateTime value) {
@@ -1060,7 +1055,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
 
   ButtonStyle _secondaryOutlinedStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor: tokens.textPrimaryColor,
         side: BorderSide(color: tokens.hairlineBorderColor),
         minimumSize: const Size(0, 32),
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1072,7 +1067,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
 
   ButtonStyle _accentOutlinedStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
-        foregroundColor: tokens.accentSoftColor,
+        foregroundColor: tokens.focusRingColor,
         side: BorderSide(color: tokens.accentColor),
         minimumSize: const Size(0, 34),
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1227,8 +1222,8 @@ class _StreamRuleDiagnosticDialogState
       ),
       title: Text(
         '测试诊断 · ${widget.rule.name}',
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
           fontSize: VelaTypographyTokens.display,
           fontWeight: FontWeight.w700,
         ),
@@ -1310,8 +1305,8 @@ class _StreamRuleDiagnosticDialogState
               const SizedBox(height: 8),
               Text(
                 _error!,
-                style: const TextStyle(
-                  color: kControlCenterDanger,
+                style: TextStyle(
+                  color: tokens.statusFg(kControlCenterDanger),
                   fontSize: VelaTypographyTokens.body,
                 ),
               ),
@@ -1341,8 +1336,8 @@ class _StreamRuleDiagnosticDialogState
                           children: <Widget>[
                             Text(
                               '$i. ${_steps[i]?.title ?? _stepTitles[i - 1]}',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: tokens.textPrimaryColor,
                                 fontWeight: FontWeight.w700,
                                 fontSize: VelaTypographyTokens.body,
                               ),
@@ -1351,8 +1346,8 @@ class _StreamRuleDiagnosticDialogState
                             SelectableText(
                               _steps[i]?.detail ??
                                   (_running ? '执行中…' : '等待执行'),
-                              style: const TextStyle(
-                                color: Colors.white70,
+                              style: TextStyle(
+                                color: tokens.textSecondaryColor,
                                 fontSize: VelaTypographyTokens.caption,
                                 height: 1.4,
                               ),
@@ -1386,18 +1381,19 @@ class _StatusTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = VelaAppearanceScope.of(context).statusColors(color);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: palette.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: color,
+            color: palette.fg,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
           ),

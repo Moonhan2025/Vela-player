@@ -57,10 +57,10 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
           border: Border.all(color: tokens.hairlineBorderColor),
         ),
-        child: const Text(
+        child: Text(
           '索引说明：按仓库冻结索引原序展示，不按热度排序；索引不代表可播放。'
           '播放来源文件位于同目录 <name>.json。',
-          style: controlCenterSecondaryText,
+          style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
         ),
       ),
     );
@@ -105,8 +105,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
         Text(
           '已选 ${repoSelected.length} 项',
           key: const ValueKey<String>('repository-selected-count'),
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.label,
             fontWeight: FontWeight.w600,
           ),
@@ -176,9 +176,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 key: ValueKey<String>('repository-select-$key'),
                 value: selected,
                 activeColor: tokens.accentColor,
-                onChanged: source.eligible
-                    ? (_) => toggleSelection(source)
-                    : null,
+                checkColor: tokens.onAccentColor,
+                onChanged: source.eligible ? (_) => toggleSelection(source) : null,
               ),
               Expanded(
                 child: Column(
@@ -191,8 +190,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                       children: <Widget>[
                         Text(
                           source.name,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: tokens.textPrimaryColor,
                             fontSize: VelaTypographyTokens.title,
                             fontWeight: FontWeight.w700,
                           ),
@@ -204,11 +203,11 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                               ? '已安装 ${source.installedVersion}'
                               : '未安装',
                           color: source.installed
-                              ? const Color(0xFF4ADE80)
-                              : Colors.white54,
+                              ? Color(VelaAccentPalette.emeraldMint.primaryArgb)
+                              : tokens.textMutedColor,
                         ),
                         if (source.updateAvailable)
-                          tag(tokens, '可更新', color: tokens.accentSoftColor),
+                          tag(tokens, '可更新', color: tokens.focusRingColor),
                       ],
                     ),
                     const SizedBox(height: 3),
@@ -216,8 +215,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                       '仓库：${source.repositoryName}'
                       '${source.collectionName.isEmpty ? '' : ' · 集合：${source.collectionName}'}'
                       ' · 索引更新：${source.entry.lastUpdate ?? ''}',
-                      style: const TextStyle(
-                        color: Colors.white60,
+                      style: TextStyle(
+                        color: tokens.textSecondaryColor,
                         fontSize: VelaTypographyTokens.caption,
                       ),
                     ),
@@ -225,8 +224,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                     Text(
                       '原生播放器声明：${source.entry.useNativePlayer ? '是' : '否'} · '
                       '反爬声明：${source.entry.antiCrawlerEnabled ? '是' : '否'}',
-                      style: const TextStyle(
-                        color: Colors.white54,
+                      style: TextStyle(
+                        color: tokens.textMutedColor,
                         fontSize: VelaTypographyTokens.caption,
                       ),
                     ),
@@ -247,8 +246,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
             key: ValueKey<String>('repository-rule-file-$key'),
             child: Text(
               '播放来源文件：${source.entry.name}.json',
-              style: const TextStyle(
-                color: Colors.white60,
+              style: TextStyle(
+                color: tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -257,8 +256,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
             const SizedBox(height: 4),
             Text(
               eligibilityReason,
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterWarning),
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -300,7 +299,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           value: source.compatible ? '兼容' : '不兼容',
           width: 120,
           color: source.compatible
-              ? const Color(0xFF4ADE80)
+              ? Color(VelaAccentPalette.emeraldMint.primaryArgb)
               : kControlCenterWarning,
         ),
         _infoCell(
@@ -310,7 +309,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           value: source.authorizationText,
           width: 120,
           color: source.authorized
-              ? const Color(0xFF4ADE80)
+              ? Color(VelaAccentPalette.emeraldMint.primaryArgb)
               : kControlCenterWarning,
         ),
         _infoCell(
@@ -320,8 +319,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           value: recentText,
           width: 160,
           color: source.lastPlayedAt == null
-              ? Colors.white54
-              : tokens.accentSoftColor,
+              ? tokens.textMutedColor
+              : tokens.focusRingColor,
         ),
       ],
     );
@@ -350,8 +349,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           children: <Widget>[
             Text(
               label,
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -361,7 +360,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: color ?? Colors.white,
+                color: color == null ? tokens.textPrimaryColor : tokens.statusFg(color),
                 fontSize: VelaTypographyTokens.label,
                 fontWeight: FontWeight.w600,
               ),
@@ -397,10 +396,10 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            const Text(
+            Text(
               '集合批量',
               style: TextStyle(
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.label,
                 fontWeight: FontWeight.w600,
               ),
@@ -483,8 +482,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                   children: <Widget>[
                     Text(
                       collection.name,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.body,
                         fontWeight: FontWeight.w700,
                       ),
@@ -495,7 +494,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                       collection.paused ? '已暂停' : '启用中',
                       color: collection.paused
                           ? kControlCenterWarning
-                          : const Color(0xFF4ADE80),
+                          : Color(VelaAccentPalette.emeraldMint.primaryArgb),
                     ),
                     tag(tokens, '${collection.itemCount} 项'),
                   ],
@@ -560,8 +559,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
             children: <Widget>[
               Text(
                 item.name,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -631,10 +630,10 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 item.paused ? '已暂停' : '启用中',
                 color: item.paused
                     ? kControlCenterWarning
-                    : const Color(0xFF4ADE80),
+                    : Color(VelaAccentPalette.emeraldMint.primaryArgb),
               ),
               if (item.preferred)
-                tag(tokens, '已覆盖', color: tokens.accentSoftColor),
+                tag(tokens, '已覆盖', color: tokens.focusRingColor),
               if (item.readOnly) tag(tokens, '直导播放来源'),
               if (manage && total > 0) tag(tokens, '集合排序 ${index + 1}/$total'),
             ],

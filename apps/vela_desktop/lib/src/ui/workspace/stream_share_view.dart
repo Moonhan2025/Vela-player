@@ -395,7 +395,7 @@ Future<void> showStreamShareDialog(
     context: context,
     builder: (dialogContext) => Dialog(
       insetPadding: const EdgeInsets.all(24),
-      backgroundColor: Colors.transparent,
+      backgroundColor: VelaAppearanceScope.of(dialogContext).surfaceColor,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1040, maxHeight: 820),
         child: ClipRRect(
@@ -735,11 +735,11 @@ class _StreamShareViewState extends State<StreamShareView> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                const Expanded(
+                Expanded(
                   child: Text(
                     '分享来源',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.display,
                       fontWeight: FontWeight.w700,
                     ),
@@ -773,15 +773,21 @@ class _StreamShareViewState extends State<StreamShareView> {
     );
   }
 
+  TextStyle _secondary(VelaVisualTokens tokens) =>
+      controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
+
   Widget _tabButton(
     VelaVisualTokens tokens, {
     required Key key,
     required String label,
     required bool selected,
     required VoidCallback onTap,
+    bool compact = false,
   }) {
     final child = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: compact
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Text(label),
     );
     final style = ButtonStyle(
@@ -789,7 +795,7 @@ class _StreamShareViewState extends State<StreamShareView> {
         selected ? tokens.accentColor : tokens.insetSurfaceColor,
       ),
       foregroundColor: WidgetStatePropertyAll<Color>(
-        selected ? tokens.onAccentColor : Colors.white70,
+        selected ? tokens.onAccentColor : tokens.textSecondaryColor,
       ),
       shape: const WidgetStatePropertyAll<OutlinedBorder>(
         RoundedRectangleBorder(
@@ -809,25 +815,27 @@ class _StreamShareViewState extends State<StreamShareView> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            const Text(
+            Text(
               '分享范围',
               style: TextStyle(
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
             const SizedBox(width: 8),
-            _scopeButton(
+            _tabButton(
               tokens,
               key: const ValueKey<String>('stream-share-scope-full'),
+              compact: true,
               label: '整套',
               selected: _shareAll,
               onTap: () => setState(() => _shareAll = true),
             ),
             const SizedBox(width: 8),
-            _scopeButton(
+            _tabButton(
               tokens,
               key: const ValueKey<String>('stream-share-scope-selected'),
+              compact: true,
               label: '选定',
               selected: !_shareAll,
               onTap: () => setState(() => _shareAll = false),
@@ -848,10 +856,10 @@ class _StreamShareViewState extends State<StreamShareView> {
               child: const Text('清空'),
             ),
             const Spacer(),
-            const Text(
+            Text(
               '携带启停状态',
               style: TextStyle(
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -879,8 +887,8 @@ class _StreamShareViewState extends State<StreamShareView> {
             children: <Widget>[
               Text(
                 '分享预览 · ${_exportStatusLabel(exportResult.status)}',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -889,17 +897,17 @@ class _StreamShareViewState extends State<StreamShareView> {
                 const SizedBox(height: 6),
                 Text(
                   '问题：${_issueLabels(exportResult.issues)}',
-                  style: const TextStyle(
-                    color: kControlCenterWarning,
+                  style: TextStyle(
+                    color: tokens.statusFg(kControlCenterWarning),
                     fontSize: VelaTypographyTokens.caption,
                   ),
                 ),
               ],
               const SizedBox(height: 8),
               if (exportResult.items.isEmpty)
-                const Text(
+                Text(
                   '暂无可分享条目',
-                  style: controlCenterSecondaryText,
+                  style: _secondary(tokens),
                 )
               else
                 for (var i = 0; i < exportResult.items.length; i++)
@@ -908,8 +916,8 @@ class _StreamShareViewState extends State<StreamShareView> {
               Text(
                 _exportExcludedSummary(exportResult),
                 key: const ValueKey<String>('stream-share-export-excluded'),
-                style: const TextStyle(
-                  color: Colors.white70,
+                style: TextStyle(
+                  color: tokens.textSecondaryColor,
                   fontSize: VelaTypographyTokens.caption,
                   height: 1.5,
                 ),
@@ -953,8 +961,8 @@ class _StreamShareViewState extends State<StreamShareView> {
                 Text(
                   _sendStatus!,
                   key: const ValueKey<String>('stream-share-send-status'),
-                  style: const TextStyle(
-                    color: kControlCenterWarning,
+                  style: TextStyle(
+                    color: tokens.statusFg(kControlCenterWarning),
                     fontSize: VelaTypographyTokens.caption,
                   ),
                 ),
@@ -966,31 +974,26 @@ class _StreamShareViewState extends State<StreamShareView> {
     );
   }
 
-  Widget _scopeButton(
-    VelaVisualTokens tokens, {
-    required Key key,
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final style = ButtonStyle(
-      backgroundColor: WidgetStatePropertyAll<Color>(
-        selected ? tokens.accentColor : tokens.insetSurfaceColor,
+  Widget _kindTag(VelaVisualTokens tokens, StreamSourceShareItemKind kind) {
+    final reference = kind == StreamSourceShareItemKind.reference;
+    final palette = tokens.statusColors(
+      reference ? tokens.brandCoolColor : tokens.brandVioletColor,
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: palette.bg,
+        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+        border: Border.all(color: palette.border),
       ),
-      foregroundColor: WidgetStatePropertyAll<Color>(
-        selected ? tokens.onAccentColor : Colors.white70,
-      ),
-      shape: const WidgetStatePropertyAll<OutlinedBorder>(
-        RoundedRectangleBorder(
-          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      child: Text(
+        reference ? '公共引用' : '规则内容',
+        style: TextStyle(
+          color: palette.fg,
+          fontSize: VelaTypographyTokens.caption,
+          fontWeight: FontWeight.w600,
         ),
       ),
-    );
-    return TextButton(
-      key: key,
-      style: style,
-      onPressed: onTap,
-      child: Text(label),
     );
   }
 
@@ -1025,7 +1028,7 @@ class _StreamShareViewState extends State<StreamShareView> {
             width: 28,
             child: Text(
               '#${index + 1}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           ),
           Expanded(
@@ -1037,8 +1040,8 @@ class _StreamShareViewState extends State<StreamShareView> {
                   key: ValueKey<String>(
                     'stream-share-installed-name-$index',
                   ),
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1047,7 +1050,7 @@ class _StreamShareViewState extends State<StreamShareView> {
                   'v${entry.version} · ${entry.enabled ? '启用' : '停用'}'
                   ' · ${entry.author} · ${entry.lastUpdate}'
                   '${entry.blocked ? ' · 已阻止' : ''}',
-                  style: controlCenterSecondaryText,
+                  style: _secondary(tokens),
                 ),
               ],
             ),
@@ -1078,50 +1081,42 @@ class _StreamShareViewState extends State<StreamShareView> {
             children: <Widget>[
               Text(
                 '#${index + 1}',
-                style: controlCenterSecondaryText,
+                style: _secondary(tokens),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   item.name,
                   key: ValueKey<String>('stream-share-export-name-$index'),
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              Text(
-                item.kind == StreamSourceShareItemKind.reference
-                    ? '公共引用'
-                    : '规则内容',
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: VelaTypographyTokens.caption,
-                ),
-              ),
+              _kindTag(tokens, item.kind),
             ],
           ),
           const SizedBox(height: 4),
           if (item.kind == StreamSourceShareItemKind.reference)
             Text(
               '公共引用：${item.reference ?? ''} · 作者：${item.author}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             )
           else
             Text(
               '许可署名：${item.licenseName ?? '未声明'}'
               ' · 作者：${item.author}'
               '${item.licenseNotice == null || item.licenseNotice!.isEmpty ? '' : ' · ${item.licenseNotice}'}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           if (item.enabled != null) ...<Widget>[
             const SizedBox(height: 2),
             Text(
               item.enabled! ? '启停状态：启用' : '启停状态：停用',
               key: ValueKey<String>('stream-share-export-enabled-$index'),
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           ],
         ],
@@ -1159,10 +1154,10 @@ class _StreamShareViewState extends State<StreamShareView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const Text(
+        Text(
           '粘贴分享文本或选择分享文件预览。仅预览，不会自动联网或启用；'
           'kazumi:// 与 vela:// 链接仅打开预览。',
-          style: controlCenterSecondaryText,
+          style: _secondary(tokens),
         ),
         const SizedBox(height: 8),
         TextField(
@@ -1170,10 +1165,11 @@ class _StreamShareViewState extends State<StreamShareView> {
           controller: _receiveController,
           maxLines: 4,
           minLines: 3,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
+          style: TextStyle(color: tokens.textPrimaryColor),
+          decoration: InputDecoration(
             hintText: '粘贴 vela://、kazumi:// 或 JSON 分享文本',
-            border: OutlineInputBorder(),
+            hintStyle: TextStyle(color: tokens.textMutedColor),
+            border: const OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
@@ -1206,8 +1202,8 @@ class _StreamShareViewState extends State<StreamShareView> {
           Text(
             _receiveError!,
             key: const ValueKey<String>('stream-share-receive-error'),
-            style: const TextStyle(
-              color: kControlCenterWarning,
+            style: TextStyle(
+              color: tokens.statusFg(kControlCenterWarning),
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
@@ -1216,7 +1212,7 @@ class _StreamShareViewState extends State<StreamShareView> {
           const SizedBox(height: 8),
           Text(
             _receiveNotice!,
-            style: controlCenterSecondaryText,
+            style: _secondary(tokens),
           ),
         ],
         if (_receivePreview != null) ...<Widget>[
@@ -1248,17 +1244,17 @@ class _StreamShareViewState extends State<StreamShareView> {
         children: <Widget>[
           Text(
             '接收预览 · ${_inputKindLabel(preview.inputKind)}',
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.title,
               fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '仅预览，不会自动联网或启用。',
             style: TextStyle(
-              color: kControlCenterWarning,
+              color: tokens.statusFg(kControlCenterWarning),
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
@@ -1266,17 +1262,17 @@ class _StreamShareViewState extends State<StreamShareView> {
             const SizedBox(height: 6),
             Text(
               '问题：${_issueLabels(preview.issues)}',
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterWarning),
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
           ],
           const SizedBox(height: 8),
           if (preview.items.isEmpty)
-            const Text(
+            Text(
               '没有可接收的预览条目',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             )
           else
             for (var i = 0; i < preview.items.length; i++)
@@ -1285,8 +1281,8 @@ class _StreamShareViewState extends State<StreamShareView> {
           Text(
             _receiveExcludedSummary(preview),
             key: const ValueKey<String>('stream-share-receive-excluded'),
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
               height: 1.5,
             ),
@@ -1302,12 +1298,12 @@ class _StreamShareViewState extends State<StreamShareView> {
                   _reauthorizationChecked = value ?? false;
                 }),
               ),
-              const Expanded(
+              Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.only(top: 12),
                   child: Text(
                     '我已核对内容并明确重新授权接收（不信任分享载荷自报授权，不自动联网或启用）',
-                    style: controlCenterSecondaryText,
+                    style: _secondary(tokens),
                   ),
                 ),
               ),
@@ -1334,8 +1330,8 @@ class _StreamShareViewState extends State<StreamShareView> {
             Text(
               _receiveStatus!,
               key: const ValueKey<String>('stream-share-receive-status'),
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterWarning),
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -1366,46 +1362,38 @@ class _StreamShareViewState extends State<StreamShareView> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Text('#${index + 1}', style: controlCenterSecondaryText),
+              Text('#${index + 1}', style: _secondary(tokens)),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   item.name,
                   key: ValueKey<String>('stream-share-receive-name-$index'),
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              Text(
-                item.kind == StreamSourceShareItemKind.reference
-                    ? '公共引用'
-                    : '规则内容',
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: VelaTypographyTokens.caption,
-                ),
-              ),
+              _kindTag(tokens, item.kind),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             'v${item.version} · 作者：${item.author}'
             '${item.enabled == null ? '' : (item.enabled! ? ' · 启停状态：启用' : ' · 启停状态：停用')}',
-            style: controlCenterSecondaryText,
+            style: _secondary(tokens),
           ),
           if (item.kind == StreamSourceShareItemKind.reference &&
               item.reference != null)
             Text(
               '公共引用：${item.reference}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           if (item.kind == StreamSourceShareItemKind.content) ...<Widget>[
             Text(
               _sourcePermissionSummary(item.content),
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           ],
           if (item.licenseName != null)
@@ -1413,7 +1401,7 @@ class _StreamShareViewState extends State<StreamShareView> {
               '许可署名：${item.licenseName}'
               '${item.licenseNotice == null || item.licenseNotice!.isEmpty ? '' : ' · ${item.licenseNotice}'}'
               ' · 作者：${item.author}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           const SizedBox(height: 4),
           Text(
@@ -1421,8 +1409,8 @@ class _StreamShareViewState extends State<StreamShareView> {
             key: ValueKey<String>('stream-share-receive-warnings-$index'),
             style: TextStyle(
               color: item.warnings.isEmpty
-                  ? Colors.white70
-                  : kControlCenterWarning,
+                  ? tokens.textSecondaryColor
+                  : tokens.statusFg(kControlCenterWarning),
               fontSize: VelaTypographyTokens.caption,
               height: 1.4,
             ),

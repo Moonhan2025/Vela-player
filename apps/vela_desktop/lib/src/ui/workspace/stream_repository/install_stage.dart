@@ -27,19 +27,19 @@ mixin RepositoryInstallStage on RepositoryViewState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '预览 · 逐项复核并确认',
-                    key: ValueKey<String>('repository-preview-stage-title'),
+                    key: const ValueKey<String>('repository-preview-stage-title'),
                     style: TextStyle(
-                      color: Colors.white,
+                      color: tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.title,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 2),
-                  const Text(
+                  Text(
                     '失败数包含正文下载、格式和编译失败。确认只保存合格项，不自动播放。',
-                    style: controlCenterSecondaryText,
+                    style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                   ),
                 ],
               ),
@@ -109,11 +109,11 @@ mixin RepositoryInstallStage on RepositoryViewState {
                   ),
                   color: requiresAck
                       ? kControlCenterWarning
-                      : const Color(0xFF4ADE80),
+                      : Color(VelaAccentPalette.emeraldMint.primaryArgb),
                 ),
-                const Text(
+                Text(
                   '确认即本次唯一安装授权；不访问规则内站点，不自动播放；取消不写入。',
-                  style: controlCenterSecondaryText,
+                  style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                 ),
               ],
             ),
@@ -124,7 +124,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
                         '失败、冲突、排除、重复与下架项不会应用，可逐项查看或重试。'
                   : '当前没有可应用的合格播放来源；请重试失败项或取消，不会写入任何配置。',
               key: const ValueKey<String>('repository-preview-apply-summary'),
-              style: controlCenterSecondaryText,
+              style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
             ),
             if (requiresAck) ...<Widget>[
               const SizedBox(height: 6),
@@ -174,21 +174,21 @@ mixin RepositoryInstallStage on RepositoryViewState {
           '合格 ${preview.qualifiedCount}',
           key: const ValueKey<String>('repository-preview-count-qualified'),
           color: preview.qualifiedCount > 0
-              ? tokens.accentSoftColor
+              ? tokens.focusRingColor
               : kControlCenterWarning,
         ),
         tag(
           tokens,
           '成功 ${preview.successCount}',
           key: const ValueKey<String>('repository-preview-count-success'),
-          color: const Color(0xFF4ADE80),
+          color: Color(VelaAccentPalette.emeraldMint.primaryArgb),
         ),
         for (final kind in StreamRepositoryPreviewKind.values)
           tag(
             tokens,
             '${kind.label} ${preview.summaryCount(kind)}',
             key: ValueKey<String>('repository-preview-count-${kind.name}'),
-            color: kindColor(kind),
+            color: kindColor(tokens, kind),
           ),
       ],
     );
@@ -213,7 +213,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          tag(tokens, entry.kind.label, color: kindColor(entry.kind)),
+          tag(tokens, entry.kind.label, color: kindColor(tokens, entry.kind)),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -226,8 +226,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
                   children: <Widget>[
                     Text(
                       entry.name,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.body,
                         fontWeight: FontWeight.w600,
                       ),
@@ -236,8 +236,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
                         entry.version!.trim().isNotEmpty)
                       Text(
                         'v${entry.version}',
-                        style: const TextStyle(
-                          color: Colors.white54,
+                        style: TextStyle(
+                          color: tokens.textMutedColor,
                           fontSize: VelaTypographyTokens.caption,
                         ),
                       ),
@@ -248,8 +248,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
                       entry.qualified ? '本次应用' : '不应用',
                       key: ValueKey<String>('$prefix-apply-state-$index'),
                       color: entry.qualified
-                          ? tokens.accentSoftColor
-                          : Colors.white54,
+                          ? tokens.focusRingColor
+                          : tokens.textMutedColor,
                     ),
                   ],
                 ),
@@ -258,8 +258,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
                   const SizedBox(height: 2),
                   Text(
                     entry.message!.trim(),
-                    style: const TextStyle(
-                      color: Colors.white60,
+                    style: TextStyle(
+                      color: tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.caption,
                       height: 1.4,
                     ),
@@ -306,14 +306,14 @@ mixin RepositoryInstallStage on RepositoryViewState {
             children: <Widget>[
               Text(
                 result.title,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 4),
-              Text(result.message, style: controlCenterSecondaryText),
+              Text(result.message, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
               const SizedBox(height: 10),
               Container(
                 key: const ValueKey<String>('repository-result-summary'),
@@ -321,9 +321,9 @@ mixin RepositoryInstallStage on RepositoryViewState {
               ),
               if (result.canContinue) ...<Widget>[
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   '播放来源已保存；仅在你明确点击后继续原请求，不会自动播放。',
-                  style: controlCenterSecondaryText,
+                  style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                 ),
                 const SizedBox(height: 8),
                 Align(
@@ -373,49 +373,49 @@ mixin RepositoryInstallStage on RepositoryViewState {
           tokens,
           '成功 ${result.successCount}',
           key: const ValueKey<String>('repository-result-count-success'),
-          color: const Color(0xFF4ADE80),
+          color: Color(VelaAccentPalette.emeraldMint.primaryArgb),
         ),
         tag(
           tokens,
           '新增 ${result.added}',
           key: const ValueKey<String>('repository-result-count-added'),
-          color: kindColor(StreamRepositoryPreviewKind.added),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.added),
         ),
         tag(
           tokens,
           '变化 ${result.updated}',
           key: const ValueKey<String>('repository-result-count-updated'),
-          color: kindColor(StreamRepositoryPreviewKind.updated),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.updated),
         ),
         tag(
           tokens,
           '下架 ${result.removed}',
           key: const ValueKey<String>('repository-result-count-removed'),
-          color: kindColor(StreamRepositoryPreviewKind.removed),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.removed),
         ),
         tag(
           tokens,
           '重复 ${result.duplicate}',
           key: const ValueKey<String>('repository-result-count-duplicate'),
-          color: kindColor(StreamRepositoryPreviewKind.duplicate),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.duplicate),
         ),
         tag(
           tokens,
           '冲突 ${result.conflict}',
           key: const ValueKey<String>('repository-result-count-conflict'),
-          color: kindColor(StreamRepositoryPreviewKind.conflict),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.conflict),
         ),
         tag(
           tokens,
           '失败 ${result.failed}',
           key: const ValueKey<String>('repository-result-count-failed'),
-          color: kindColor(StreamRepositoryPreviewKind.failed),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.failed),
         ),
         tag(
           tokens,
           '排除 ${result.excluded}',
           key: const ValueKey<String>('repository-result-count-excluded'),
-          color: kindColor(StreamRepositoryPreviewKind.excluded),
+          color: kindColor(tokens, StreamRepositoryPreviewKind.excluded),
         ),
       ],
     );
@@ -425,6 +425,7 @@ mixin RepositoryInstallStage on RepositoryViewState {
     VelaVisualTokens tokens,
     StreamRepositoryPreview preview,
   ) {
+    final status = tokens.statusColors(kControlCenterWarning);
     final names = preview.permissionExpansions
         .map((entry) => entry.name)
         .join('、');
@@ -432,19 +433,19 @@ mixin RepositoryInstallStage on RepositoryViewState {
       key: const ValueKey<String>('repository-permission-expansion'),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: kControlCenterWarning.withValues(alpha: 0.10),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
         border: Border.all(
-          color: kControlCenterWarning.withValues(alpha: 0.38),
+          color: status.border,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const Text(
+          Text(
             '权限扩大明示',
             style: TextStyle(
-              color: kControlCenterWarning,
+              color: status.fg,
               fontSize: VelaTypographyTokens.label,
               fontWeight: FontWeight.w700,
             ),
@@ -452,8 +453,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
           const SizedBox(height: 4),
           Text(
             '以下来源将在更新后扩大权限：$names。请确认后手动继续。',
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
               height: 1.4,
             ),
@@ -465,16 +466,17 @@ mixin RepositoryInstallStage on RepositoryViewState {
                 key: const ValueKey<String>('repository-permission-ack'),
                 value: repoPermissionAcknowledged,
                 activeColor: tokens.accentColor,
+                checkColor: tokens.onAccentColor,
                 onChanged: (_) => setState(
                   () =>
                       repoPermissionAcknowledged = !repoPermissionAcknowledged,
                 ),
               ),
-              const Expanded(
+              Expanded(
                 child: Text(
                   '我已知晓并同意权限扩大',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.label,
                   ),
                 ),

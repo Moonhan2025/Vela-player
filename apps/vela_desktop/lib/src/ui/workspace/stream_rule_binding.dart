@@ -1135,7 +1135,7 @@ class StreamRuleBindingView extends StatefulWidget {
       context: context,
       builder: (dialogContext) => Dialog(
         insetPadding: const EdgeInsets.all(24),
-        backgroundColor: Colors.transparent,
+        backgroundColor: VelaAppearanceScope.of(dialogContext).surfaceColor,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1040, maxHeight: 780),
           child: ClipRRect(
@@ -1239,10 +1239,10 @@ class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
             side: BorderSide(color: tokens.hairlineBorderColor),
           ),
-          title: const Text(
+          title: Text(
             '确认更新冲突规则',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.display,
               fontWeight: FontWeight.w700,
             ),
@@ -1250,8 +1250,8 @@ class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
           content: Text(
             '检测到 ${_controller.pendingConflictCount} 条冲突更新。'
             '确认后将用新版本覆盖现有规则，旧版本会保留并可逐条回滚。',
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               height: 1.5,
             ),
@@ -1265,7 +1265,7 @@ class _StreamRuleBindingViewState extends State<StreamRuleBindingView> {
             OutlinedButton(
               key: const ValueKey<String>('stream-rule-confirm-conflict-update'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: tokens.accentSoftColor,
+                foregroundColor: tokens.focusRingColor,
                 side: BorderSide(color: tokens.accentColor),
                 shape: const RoundedRectangleBorder(
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,

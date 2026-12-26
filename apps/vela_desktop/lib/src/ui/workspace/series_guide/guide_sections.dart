@@ -28,10 +28,10 @@ Widget _buildGuideToolbar(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
+              Text(
                 '系列指南',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
@@ -39,7 +39,7 @@ Widget _buildGuideToolbar(
               const SizedBox(height: 4),
               Text(
                 '仅从你明确选择的本机 Vela-Series JSON 文件加载；文档自述来源不等同官方审核。',
-                style: controlCenterSecondaryText,
+                style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
               ),
             ],
           ),
@@ -48,7 +48,7 @@ Widget _buildGuideToolbar(
         OutlinedButton.icon(
           key: const ValueKey<String>('series-guide-binding-pick-file'),
           style: OutlinedButton.styleFrom(
-            foregroundColor: tokens.accentSoftColor,
+            foregroundColor: tokens.focusRingColor,
             side: BorderSide(color: tokens.accentColor),
             minimumSize: const Size(0, 34),
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -68,7 +68,7 @@ Widget _buildGuideToolbar(
               'series-guide-binding-undo-manual',
             ),
             style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.white70,
+              foregroundColor: tokens.textSecondaryColor,
               side: BorderSide(color: tokens.hairlineBorderColor),
               minimumSize: const Size(0, 34),
               padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -109,10 +109,10 @@ Widget _buildPreviewCard(
       children: <Widget>[
         Icon(Icons.fact_check_outlined, size: 18, color: tokens.accentColor),
         const SizedBox(width: 8),
-        const Text(
+        Text(
           '导入前预览',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w700,
           ),
@@ -122,8 +122,8 @@ Widget _buildPreviewCard(
     const SizedBox(height: 8),
     Text(
       '文件：${preview.fileName}',
-      style: const TextStyle(
-        color: Colors.white70,
+      style: TextStyle(
+        color: tokens.textSecondaryColor,
         fontSize: VelaTypographyTokens.label,
       ),
     ),
@@ -133,16 +133,16 @@ Widget _buildPreviewCard(
         margin: const EdgeInsets.only(top: 8),
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: kControlCenterDanger.withValues(alpha: 0.10),
+          color: tokens.statusBg(tokens.dangerColor),
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
           border: Border.all(
-            color: kControlCenterDanger.withValues(alpha: 0.40),
+            color: tokens.statusBorder(tokens.dangerColor),
           ),
         ),
         child: Text(
           preview.readResult.message,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.label,
           ),
         ),
@@ -153,37 +153,37 @@ Widget _buildPreviewCard(
         '文档版本 v${document.version} · 文档自述来源：'
         '${reviewSource == null || reviewSource.isEmpty ? '未声明' : reviewSource}'
         '（非官方审核）',
-        style: controlCenterSecondaryText,
+        style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
       ),
       if (reviewedAt != null)
         Text(
           '文档自述时间：${_formatDateTime(reviewedAt.toUtc())}',
-          style: controlCenterSecondaryText,
+          style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
         ),
       const SizedBox(height: 4),
       Text(
         '关联本地确认：${preview.confirmedWorkCount}/${preview.guideWorkCount} 部作品 · '
         '${preview.confirmedSegmentCount}/${preview.guideSegmentCount} 个分段',
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
           fontSize: VelaTypographyTokens.label,
           fontWeight: FontWeight.w600,
         ),
       ),
       if (preview.unknownRelations.isNotEmpty) ...<Widget>[
         const SizedBox(height: 4),
-        const Text(
+        Text(
           '存在未确认关系，确认导入后将退回作品列表。',
-          key: ValueKey<String>('series-guide-preview-unknown-relations'),
+          key: const ValueKey<String>('series-guide-preview-unknown-relations'),
           style: TextStyle(
-            color: kControlCenterWarning,
+            color: tokens.statusFg(kControlCenterWarning),
             fontSize: VelaTypographyTokens.caption,
           ),
         ),
       ],
       if (preview.degradedToWorksList) ...<Widget>[
         const SizedBox(height: 4),
-        Text(preview.message, style: controlCenterSecondaryText),
+        Text(preview.message, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
       ],
       const SizedBox(height: 8),
       for (final work in preview.works) ...<Widget>[
@@ -257,8 +257,8 @@ Widget _buildPreviewWorkRow(
           previewWork.work.title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.body,
             fontWeight: FontWeight.w600,
           ),
@@ -269,17 +269,17 @@ Widget _buildPreviewWorkRow(
               ? '已关联本地：${previewWork.confirmedTitle ?? previewWork.confirmedLocalId}'
                     '（${previewWork.confirmedEpisodeCount}/${previewWork.guideEpisodeCount} 集）'
               : '未关联本地已确认条目',
-          style: const TextStyle(
-            color: Colors.white60,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.caption,
           ),
         ),
         if (previewWork.hasUnknownRelation) ...<Widget>[
           const SizedBox(height: 2),
-          const Text(
+          Text(
             '关系未确认',
             style: TextStyle(
-              color: kControlCenterWarning,
+              color: tokens.statusFg(kControlCenterWarning),
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
@@ -300,9 +300,9 @@ Widget buildEmptyState(VelaVisualTokens tokens) {
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
         border: Border.all(color: tokens.hairlineBorderColor),
       ),
-      child: const Text(
+      child: Text(
         '请选择本机 Vela-Series JSON 文件加载系列指南；加载前会先显示导入预览。',
-        style: controlCenterSecondaryText,
+        style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
       ),
     ),
   );
@@ -350,16 +350,16 @@ Widget buildGuideSections(
                 vertical: 9,
               ),
               decoration: BoxDecoration(
-                color: kControlCenterWarning.withValues(alpha: 0.10),
+                color: tokens.statusBg(kControlCenterWarning),
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 border: Border.all(
-                  color: kControlCenterWarning.withValues(alpha: 0.42),
+                  color: tokens.statusBorder(kControlCenterWarning),
                 ),
               ),
               child: Text(
                 notice,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),

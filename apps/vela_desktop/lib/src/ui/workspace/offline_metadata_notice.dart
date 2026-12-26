@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart' show StreamCoverCache;
+import '../appearance_tokens_ext.dart';
 import 'workspace_models.dart';
 import 'work_detail/models.dart';
 
@@ -179,7 +180,10 @@ class OfflineMetadataNotice extends StatelessWidget {
               text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: TextStyle(
+                color: VelaAppearanceScope.of(context).textSecondaryColor,
+                fontSize: 13,
+              ),
             ),
           ),
         ),

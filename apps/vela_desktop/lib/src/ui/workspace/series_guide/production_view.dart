@@ -103,11 +103,11 @@ class _SeriesGuideProductionViewState extends State<SeriesGuideProductionView> {
     if (!_ready) {
       return ColoredBox(
         color: tokens.stageMaskColor,
-        child: const Center(
+        child: Center(
           child: Text(
             '正在读取本机系列数据…',
-            key: ValueKey<String>('series-guide-production-loading'),
-            style: controlCenterSecondaryText,
+            key: const ValueKey<String>('series-guide-production-loading'),
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
         ),
       );
@@ -143,8 +143,8 @@ class _SeriesGuideProductionViewState extends State<SeriesGuideProductionView> {
           padding: const EdgeInsets.fromLTRB(28, 12, 28, 0),
           child: Text(
             _loadError!,
-            style: const TextStyle(
-              color: kControlCenterWarning,
+            style: TextStyle(
+              color: tokens.statusFg(kControlCenterWarning),
               fontSize: VelaTypographyTokens.label,
             ),
           ),

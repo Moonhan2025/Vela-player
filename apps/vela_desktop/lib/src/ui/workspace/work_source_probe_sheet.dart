@@ -286,7 +286,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   }
 
   bool _saveFailed = false;
-  Widget _routeBar() {
+  Widget _routeBar(VelaVisualTokens tokens) {
     final direct = _route.streamRuleProxyMode == StreamRuleProxyMode.direct;
     final global = switch (_route.proxyMode) {
       VelaProxyMode.system => '系统代理',
@@ -304,7 +304,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
           Expanded(
             child: Text(
               '${_saveFailed ? '保存失败 · ' : ''}在线规则网络路线 · $label${override ? ' · 部分规则独立设置' : ''}',
-              style: controlCenterSecondaryText,
+              style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -533,7 +533,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
         : '$totalSources 个来源 · $totalItems 个结果';
 
     return Dialog(
-      backgroundColor: Colors.transparent,
+      backgroundColor: tokens.surfaceColor.withValues(alpha: 0),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -547,13 +547,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             color: tokens.overlaySurfaceColor,
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
             border: tokens.overlayBorder,
-            boxShadow: const <BoxShadow>[
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 28,
-                offset: Offset(0, 12),
-              ),
-            ],
+            boxShadow: tokens.elevatedDropShadows,
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(
@@ -561,20 +555,20 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _buildHeader(tokens, subtitle, isProbing),
-              _routeBar(),
+              _routeBar(tokens),
               _buildSearchBar(tokens),
               if (isProbing)
                 LinearProgressIndicator(
                   minHeight: 2,
                   value: totalSources == 0 ? null : doneSources / totalSources,
                   color: tokens.accentColor,
-                  backgroundColor: Colors.white10,
+                  backgroundColor: tokens.controlFillColor,
                 )
               else
                 Divider(height: 1, color: tokens.hairlineBorderColor),
               Flexible(
                 child: sorted.isEmpty
-                    ? _buildEmptyState()
+                    ? _buildEmptyState(tokens)
                     : ListView.separated(
                         key: const ValueKey<String>('work-source-probe-list'),
                         shrinkWrap: true,
@@ -607,24 +601,24 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                 textInputAction: TextInputAction.search,
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _submitManualSearch(),
-                style: const TextStyle(color: Colors.white, fontSize: 13),
+                style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: '输入关键词重新检索源站…',
-                  hintStyle: const TextStyle(
-                    color: Colors.white38,
+                  hintStyle: TextStyle(
+                    color: tokens.textMutedColor,
                     fontSize: 12.5,
                   ),
                   filled: true,
-                  fillColor: Colors.white.withValues(alpha: 0.05),
+                  fillColor: tokens.controlFillColor,
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 8,
                   ),
-                  prefixIcon: const Icon(
+                  prefixIcon: Icon(
                     Icons.search_rounded,
                     size: 16,
-                    color: Colors.white54,
+                    color: tokens.textSecondaryColor,
                   ),
                   prefixIconConstraints: const BoxConstraints(
                     minWidth: 32,
@@ -646,10 +640,10 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                             _searchController.clear();
                             _submitManualSearch();
                           },
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.close_rounded,
                             size: 15,
-                            color: Colors.white54,
+                            color: tokens.textSecondaryColor,
                           ),
                         ),
                   enabledBorder: OutlineInputBorder(
@@ -705,10 +699,10 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Text(
+                Text(
                   '播放来源',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: tokens.textPrimaryColor,
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
                   ),
@@ -735,7 +729,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: controlCenterSecondaryText,
+                        style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                       ),
                     ),
                   ],
@@ -747,14 +741,14 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             key: const ValueKey<String>('work-source-probe-refresh'),
             tooltip: '重新检索',
             icon: const Icon(Icons.refresh_rounded, size: 19),
-            color: Colors.white70,
+            color: tokens.textSecondaryColor,
             onPressed: _startProbeAll,
           ),
           IconButton(
             key: const ValueKey<String>('work-source-probe-close'),
             tooltip: '关闭',
             icon: const Icon(Icons.close_rounded, size: 19),
-            color: Colors.white70,
+            color: tokens.textSecondaryColor,
             onPressed: () {
               _cancelAllInFlight();
               Navigator.of(context).pop();
@@ -765,13 +759,13 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     );
   }
 
-  Widget _buildEmptyState() {
-    return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+  Widget _buildEmptyState(VelaVisualTokens tokens) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
       child: Text(
         '尚未启用任何在线播放来源规则，请先在播放来源设置中导入并启用规则。',
         textAlign: TextAlign.center,
-        style: controlCenterSecondaryText,
+        style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
       ),
     );
   }
@@ -787,6 +781,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final showNoise = _showUnrelated.contains(update.ruleId);
     final isExpanded = hasItems && _expandedRuleIds.contains(update.ruleId);
     final isPreferred = _preferredRuleId == update.ruleId;
+    final badge = tokens.statusColors(tokens.accentColor);
 
     return Container(
       key: ValueKey<String>('work-source-probe-row-${update.ruleId}'),
@@ -818,8 +813,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                             update.ruleName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -833,14 +828,14 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                               vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
-                              color: tokens.accentColor.withValues(alpha: 0.18),
+                              color: badge.bg,
                               borderRadius:
                                   VelaVisualTokensFlutterX.badgeRadius,
                             ),
                             child: Text(
                               '偏好',
                               style: TextStyle(
-                                color: tokens.accentColor,
+                                color: badge.fg,
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -858,17 +853,17 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
                     size: 18,
-                    color: hasItems ? Colors.white70 : Colors.white24,
+                    color: hasItems ? tokens.textSecondaryColor : tokens.textMutedColor,
                   ),
                   PopupMenuButton<_SourceRowMenuAction>(
                     key: ValueKey<String>(
                       'work-source-probe-menu-${update.ruleId}',
                     ),
                     tooltip: '更多操作',
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.more_horiz_rounded,
                       size: 18,
-                      color: Colors.white60,
+                      color: tokens.textSecondaryColor,
                     ),
                     color: tokens.surfaceColor,
                     onSelected: (action) {
@@ -889,18 +884,18 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                       }
                     },
                     itemBuilder: (_) => <PopupMenuEntry<_SourceRowMenuAction>>[
-                      const PopupMenuItem<_SourceRowMenuAction>(
+                      PopupMenuItem<_SourceRowMenuAction>(
                         value: _SourceRowMenuAction.setPreferred,
                         child: Text(
                           '设为本作品偏好来源',
-                          style: TextStyle(color: Colors.white, fontSize: 13),
+                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
                         ),
                       ),
-                      const PopupMenuItem<_SourceRowMenuAction>(
+                      PopupMenuItem<_SourceRowMenuAction>(
                         value: _SourceRowMenuAction.retryRule,
                         child: Text(
                           '重新检索该源',
-                          style: TextStyle(color: Colors.white, fontSize: 13),
+                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
                         ),
                       ),
                     ],
@@ -956,7 +951,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
               ? '仅无关结果（${update.items.length}）'
               : '${_relatedCount(update)} 个结果',
           style: TextStyle(
-            color: tokens.accentColor,
+            color: tokens.statusFg(tokens.accentColor),
             fontSize: 12,
             fontWeight: FontWeight.w600,
           ),
@@ -970,20 +965,20 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
               height: 11,
               child: CircularProgressIndicator(
                 strokeWidth: 1.6,
-                color: Colors.white54,
+                color: tokens.textSecondaryColor,
               ),
             ),
             const SizedBox(width: 5),
-            const Text(
+            Text(
               '检索中…',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
+              style: TextStyle(color: tokens.textSecondaryColor, fontSize: 12),
             ),
           ],
         );
       case StreamSourceProbeStatus.empty:
-        return const Text(
+        return Text(
           '无结果',
-          style: TextStyle(color: Colors.white38, fontSize: 12),
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 12),
         );
       case StreamSourceProbeStatus.failed:
         final reason = update.failureReason?.trim();
@@ -996,7 +991,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: kControlCenterWarning, fontSize: 12),
+            style: TextStyle(color: tokens.statusFg(kControlCenterWarning), fontSize: 12),
           ),
         );
     }
@@ -1037,8 +1032,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                         item.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: tokens.textPrimaryColor,
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
                         ),
@@ -1046,8 +1041,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                       if (reason != null)
                         Text(
                           '$reason · 点击手动选择',
-                          style: const TextStyle(
-                            color: kControlCenterWarning,
+                          style: TextStyle(
+                            color: tokens.statusFg(kControlCenterWarning),
                             fontSize: 11.5,
                           ),
                         ),
