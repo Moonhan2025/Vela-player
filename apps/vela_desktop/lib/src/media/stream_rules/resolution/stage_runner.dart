@@ -8,6 +8,7 @@ import '../direct_extract.dart';
 import 'error_mapper.dart';
 import 'media_extractor.dart';
 import 'models.dart';
+import 'tls_fallback.dart';
 import 'webview_bridge.dart';
 
 final class StreamRuleResolver {
@@ -23,7 +24,7 @@ final class StreamRuleResolver {
     this._webViewSniffer,
     this._webViewTimeout = const Duration(seconds: 90),
     this._onWebViewChallengeRequired,
-  }) : _approvedHosts = _normalizeApprovedHosts(approvedHosts),
+  }) : _approvedHosts = normalizeApprovedHosts(approvedHosts),
        _requestTimeout = requestTimeout,
        _leaseTtl = leaseTtl,
        _maxPageBytes = maxPageBytes,
@@ -78,39 +79,17 @@ final class StreamRuleResolver {
 
   final bool detailProbe;
 
-  static Set<String> _normalizeApprovedHosts(Iterable<String> hosts) {
-    final normalized = <String>{};
-    for (final raw in hosts) {
-      final host = raw.trim().toLowerCase();
-      if (host.isEmpty ||
-          host.length > 253 ||
-          host.contains('/') ||
-          host.contains('\\') ||
-          host.contains('@') ||
-          host.contains(' ') ||
-          host.endsWith('.')) {
-        throw ArgumentError.value(raw, 'approvedHosts');
-      }
-      if (!host.contains(':')) {
-        final labels = host.split('.');
-        final labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
-        if (labels.any((label) => !labelPattern.hasMatch(label))) {
-          throw ArgumentError.value(raw, 'approvedHosts');
-        }
-      }
-      normalized.add(host);
-    }
-    return Set<String>.unmodifiable(normalized);
-  }
-
   Future<StreamRuleResolutionResult> resolve({
     required CompiledStreamRule rule,
     required String keyword,
     required StreamRuleWorkMatchIndex workMatchIndex,
     required StreamRuleChapterSelection chapterSelection,
     StreamRequestCancellation? cancellation,
+    StreamTlsFallbackState? tls,
+    Set<Uri>? failedPages,
     Set<String> excludedMediaUrls = const {},
     bool forceWebViewSniff = false,
+    bool tryStaticFirst = false,
     StreamResolutionMode mode = StreamResolutionMode.automatic,
     StreamResolutionTrace? onPhase,
     StreamRuleSearchItem? preloadedWorkItem,
@@ -131,7 +110,12 @@ final class StreamRuleResolver {
     }
     final internalCancel = StreamRequestCancellation();
     final detach = cancellation?.addListener(internalCancel.cancel);
+    final policy = Zone.current[StreamAddressPolicy] as StreamAddressPolicy?;
+    final state = tls ?? StreamTlsFallbackState(rule, policy?.ruleRoute);
     return _ResolutionRun(
+      tls: state,
+      tryStaticFirst: tryStaticFirst,
+      failedPages: failedPages,
       resolver: this,
       rule: rule,
       keyword: keyword,
@@ -144,7 +128,10 @@ final class StreamRuleResolver {
       onPhase: onPhase,
       preloadedWorkItem: preloadedWorkItem,
       preloadedChapterRoads: preloadedChapterRoads,
-    ).execute().whenComplete(() => detach?.call());
+    ).execute().whenComplete(() {
+      detach?.call();
+      if (tls == null) state.clear();
+    });
   }
 }
 
@@ -168,8 +155,8 @@ StreamRuleTransportResponse _ruleParserResponse(
 }
 
 final class _FetchOutcome {
-  const _FetchOutcome._({this.response, this.failure, this.captured = false});
-  final bool captured;
+  const _FetchOutcome._({this.response, this.failure, this.captured = false, this.tlsRetry = false});
+  final bool captured, tlsRetry;
 
   final StreamRuleTransportResponse? response;
   final StreamRuleResolutionResult? failure;
@@ -180,6 +167,9 @@ final class _FetchOutcome {
 final class _ResolutionRun {
   _ResolutionRun({
     required this.resolver,
+    required this.tls,
+    required this.tryStaticFirst,
+    required this.failedPages,
     required this.rule,
     required this.keyword,
     required this.workMatchIndex,
@@ -193,6 +183,16 @@ final class _ResolutionRun {
   });
 
   final StreamRuleResolver resolver;
+  final StreamTlsFallbackState tls;
+  final bool tryStaticFirst;
+  final Set<Uri>? failedPages;
+  final _elapsed = Stopwatch()..start();
+  Duration get _remaining {
+    final limit = resolver._webViewTimeout;
+    if (resolver._webViewSniffer is BudgetedWebViewSniffer) return limit;
+    final left = resolver._requestTimeout - _elapsed.elapsed;
+    return left < limit ? left : limit;
+  }
   final CompiledStreamRule rule;
   final String keyword;
   final StreamRuleWorkMatchIndex workMatchIndex;
@@ -218,7 +218,7 @@ final class _ResolutionRun {
   final StreamRuleSearchItem? preloadedWorkItem;
   final List<StreamRuleChapterRoad>? preloadedChapterRoads;
 
-  bool get _cancelled => cancel.isCancelled;
+  bool get _cancelled => cancel.isCancelled || !tls.current || !identical(tls.rule, rule);
 
   bool get _canUseWebView =>
       mode != StreamResolutionMode.staticOnly &&
@@ -233,6 +233,7 @@ final class _ResolutionRun {
       resolutionFailure(status);
 
   Future<StreamRuleResolutionResult> execute() async {
+    if (_cancelled) return _cancelledFailure();
     final adapter = resolver._adapter;
     var invalidResponse = false;
 
@@ -314,6 +315,7 @@ final class _ResolutionRun {
         return _emptyDirectory(invalidResponse,StreamRuleResolutionStatus.noWorkMatch);
       }
 
+      if (searchOutcome.tlsRetry) tls.confirmBrowser(searchRequest.uri);
       int? matchedIndex;
       try {
         matchedIndex = workMatchIndex.selectWork(
@@ -414,6 +416,7 @@ final class _ResolutionRun {
       if (roads.isEmpty) {
         return _emptyDirectory(invalidResponse,StreamRuleResolutionStatus.noChapters);
       }
+      if (chapterOutcome.tlsRetry) tls.confirmBrowser(chapterRequest.uri);
     }
     final selectedRoad = roads.where((r) => r.index == chapterSelection.roadIndex).firstOrNull;
     if (chapterSelection.roadIndex < 0 ||
@@ -483,15 +486,22 @@ final class _ResolutionRun {
     // never be replayed as an unrestricted GET.
     final invalid = _validateOutbound(pageRequest);
     if (invalid != null) return invalid;
+    if (!rule.preferHttpApi && failedPages?.contains(pageRequest.uri) == true) {
+      return _failure(StreamRuleResolutionStatus.browserFailure);
+    }
     StreamRuleTransportResponse? pageResponse;
     MediaCandidate? media;
+    var capturedApi = false;
     _bridge.expandedHeaders = pageRequest.headers;
     var mediaHeaders = _bridge.mediaGrantHeaders();
 
     Future<StreamRuleResolutionResult?> staticPage() async {
       var step = playStage;
       while (true) {
-        final outcome = await _fetch(pageRequest);
+        final outcome = rule.preferHttpApi
+            ? await _fetchStage(pageRequest, responseFormat: StreamRuleResponseFormat.api, apiStep: step)
+            : await _fetch(pageRequest);
+        capturedApi = outcome.tlsRetry;
         if (!outcome.ok) return outcome.failure!;
         pageResponse = outcome.response!;
         final httpError = checkHttpStatus(pageResponse!.statusCode);
@@ -527,6 +537,7 @@ final class _ResolutionRun {
               baseUri: base,
             ).toString();
           }
+          if (capturedApi) tls.confirmBrowser(pageRequest.uri);
           variables.addAll(values);
           pageRequest = adapter.buildStageRequest(rule, next, variables);
           _bridge.expandedHeaders = pageRequest.headers;
@@ -553,6 +564,7 @@ final class _ResolutionRun {
           return _failure(StreamRuleResolutionStatus.parseFailed);
         }
         if (lines.isNotEmpty) {
+          if (capturedApi) tls.confirmBrowser(pageRequest.uri);
           final baseUri = mediaValidator.mediaBaseUri(
             pageBody,
             pageRequest.uri,
@@ -659,19 +671,25 @@ final class _ResolutionRun {
     }
 
     final replayable =
-        !rule.preferHttpApi && _canUseWebView && pageRequest.method == 'GET';
+        !rule.preferHttpApi && _canUseWebView && StreamTlsFallbackState.readOnly(pageRequest);
     if (mode == StreamResolutionMode.browserRecovery && !replayable) {
       return _failure(StreamRuleResolutionStatus.noMedia);
     }
     // A validated browser-only GET needs no speculative player-shell fetch.
     // POST, HTTP APIs, static prefetch and callers without a browser stay HTTP.
-    final directBrowser = replayable && rule.requiresWebview;
+    final known = replayable && tls.prefersBrowser(pageRequest.uri);
+    final denied = known ? tls.rejection(pageRequest, available: true) : null;
+    final prefer = known && denied == null;
+    var tlsSniff = prefer;
+    final directBrowser = replayable && (rule.requiresWebview && !tryStaticFirst || prefer);
     if (!rule.preferHttpApi && pageRequest.method == 'GET' &&
         RegExp(r'\.(mp4|m3u8)$', caseSensitive: false).hasMatch(pageRequest.uri.path)) {
       final hint = directMediaHint(pageRequest.uri, excludedMediaUrls: excludedMediaUrls);
       if (hint == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
       media = mediaValidator.validateMediaUri(hint.toString(), baseUri: hint, declaredType: null).candidate;
       if (media == null) return _failure(StreamRuleResolutionStatus.unsafeMedia);
+    } else if (denied != null && (directBrowser || mode == StreamResolutionMode.browserRecovery)) {
+      return _tlsRejected(pageRequest, denied);
     } else if (resolver.detailProbe && !rule.preferHttpApi &&
         (pageRequest.method != 'GET' || declarativeLines ||
             RegExp(r'\.(?:m4v|webm|mkv|mov|flv|ts|m4s|mpd)$', caseSensitive: false).hasMatch(pageRequest.uri.path))) {
@@ -694,6 +712,12 @@ final class _ResolutionRun {
            failure.httpStatusCode == 403)) {
         return failure;
       }
+      if (failure?.fetchStatus == StreamFetchStatus.tlsError && !rule.preferHttpApi &&
+          mode != StreamResolutionMode.staticOnly) {
+        final code = tls.rejection(pageRequest, available: _canUseWebView);
+        if (code != null) return _tlsRejected(pageRequest, code);
+        tlsSniff = true;
+      }
       if (failure != null && (!replayable || !_mayObserve(failure))) {
         return failure;
       }
@@ -703,9 +727,17 @@ final class _ResolutionRun {
       return _failure(StreamRuleResolutionStatus.noMedia);
     }
     if (media == null) {
+      if (denied != null) return _tlsRejected(pageRequest, denied);
+      if (tlsSniff) {
+        if (_remaining <= Duration.zero) return _failure(StreamRuleResolutionStatus.timeout);
+        (prefer ? StreamBrowserEvent.reuseTls : StreamBrowserEvent.retryTls).report(pageRequest.stage);
+      }
+      final page = _pageUriForSniff(pageResponse, pageRequest);
+      if (failedPages?.contains(page) == true) return _failure(StreamRuleResolutionStatus.browserFailure);
       final sniffed = await _bridge.sniffWebView(
-        _pageUriForSniff(pageResponse, pageRequest),
+        page, timeout: tlsSniff ? _remaining : null,
       );
+      if (_cancelled) return _cancelledFailure();
       final failure = sniffed.failure;
       onPhase?.call(
         StreamResolutionPhase.browser,
@@ -714,10 +746,23 @@ final class _ResolutionRun {
         failure?.fetchStatus,
         failure?.diagnosticCode,
       );
-      if (failure != null) return failure;
+      if (failure != null) {
+        final code = failure.diagnosticCode?.split(':').first;
+        if (failure.status == StreamRuleResolutionStatus.browserFailure &&
+            (code == 'webview_iframe_failed' || code == 'navigation_failed' ||
+                code?.startsWith('navigation_failed(') == true)) {
+          failedPages?.addAll([pageRequest.uri, page]);
+        }
+        if (!tlsSniff || failure.fetchStatus != null) return failure;
+        return resolutionFailure(failure.status, fetchStatus: StreamFetchStatus.tlsError,
+            diagnosticCode: failure.diagnosticCode);
+      }
+      if (_cancelled) return _cancelledFailure();
+      if (tlsSniff) tls.confirmBrowser(pageRequest.uri);
       media = sniffed.candidate;
       if (sniffed.headers != null) mediaHeaders = sniffed.headers!;
     }
+    if (_cancelled) return _cancelledFailure();
     final candidate = media;
     if (candidate == null) return _failure(StreamRuleResolutionStatus.noMedia);
     final now = resolver._clock();
@@ -750,56 +795,80 @@ final class _ResolutionRun {
               diagnosticCode: 'unexpected_api_response')
           : _failure(empty);
 
+  StreamRuleResolutionResult _tlsRejected(StreamRuleTransportRequest request, String code) {
+    StreamTlsFallbackState.reportRejection(request.stage, code);
+    return resolutionFailure(StreamRuleResolutionStatus.transportFailure,
+        fetchStatus: StreamFetchStatus.tlsError, diagnosticCode: code);
+  }
+
   Future<_FetchOutcome> _fetchStage(
     StreamRuleTransportRequest request, {
     required StreamRuleResponseFormat responseFormat,
+    CompiledStreamRuleStage? apiStep,
   }) async {
-    final initial = await _fetch(request);
-    if (!_canUseWebView || !_stageBlocked(initial, request)) return initial;
-    return _captureStagePage(request, responseFormat: responseFormat);
+    final invalid = _validateOutbound(request);
+    if (invalid != null) return _FetchOutcome._(failure: invalid);
+    if (_cancelled) return _FetchOutcome._(failure: _cancelledFailure());
+    String? rejection() => tls.rejection(request, available: _canUseWebView, apiStep: apiStep);
+    final reuse = _canUseWebView && tls.prefersBrowser(request.uri) && rejection() == null;
+    if (!reuse) {
+      final initial = await _fetch(request);
+      if (_cancelled) return _FetchOutcome._(failure: _cancelledFailure());
+      if (mode == StreamResolutionMode.staticOnly) return initial;
+      if (initial.failure?.fetchStatus != StreamFetchStatus.tlsError) {
+        if (apiStep != null || !_canUseWebView || !_stageBlocked(initial, request)) return initial;
+        return _captureStagePage(request, responseFormat: responseFormat);
+      }
+      final code = rejection();
+      if (code != null) return _FetchOutcome._(failure: _tlsRejected(request, code));
+    }
+    (reuse ? StreamBrowserEvent.reuseTls : StreamBrowserEvent.retryTls).report(request.stage);
+    return _captureStagePage(request, responseFormat: responseFormat, tlsRetry: true);
   }
 
   Future<_FetchOutcome> _captureStagePage(
     StreamRuleTransportRequest request, {
     required StreamRuleResponseFormat responseFormat,
+    bool tlsRetry = false,
   }) async {
+    if (_cancelled || !StreamTlsFallbackState.readOnly(request)) {
+      return _FetchOutcome._(failure: _cancelledFailure());
+    }
+    final timeout = tlsRetry ? _remaining : resolver._webViewTimeout;
+    if (timeout <= Duration.zero) return _FetchOutcome._(failure: _failure(StreamRuleResolutionStatus.timeout));
     final capture = await captureStreamRulePage(
       sniffer: resolver._webViewSniffer,
       url: request.uri,
-      approvedHosts: resolver._approvedHosts,
+      approvedHosts: tlsRetry ? {request.uri.host} : resolver._approvedHosts,
       preferText: responseFormat == StreamRuleResponseFormat.api,
       headers: request.headers,
-      timeout: resolver._webViewTimeout,
+      tlsRetry: tlsRetry,
+      timeout: timeout,
       cancel: cancel,
       sessionId: nextPageCaptureSessionId(rule),
       onChallengeRequired: resolver._onWebViewChallengeRequired,
     );
-    if (capture.ok) return _FetchOutcome._(response: capture.response!, captured: true);
+    if (_cancelled) return _FetchOutcome._(failure: _cancelledFailure());
+    if (tlsRetry) {
+      (capture.ok ? StreamBrowserEvent.verified : StreamBrowserEvent.failure(capture.status)).report(request.stage);
+    }
+    if (capture.ok) return _FetchOutcome._(response: capture.response!, captured: true, tlsRetry: tlsRetry);
     return _FetchOutcome._(
       failure: resolutionFailure(
         capture.status ?? StreamRuleResolutionStatus.transportFailure,
-        fetchStatus: capture.fetchStatus,
+        fetchStatus: capture.fetchStatus ?? (tlsRetry ? StreamFetchStatus.tlsError : null),
         diagnosticCode: capture.diagnosticCode,
       ),
     );
   }
 
-  static bool _isWebViewFallbackHttpStatus(int statusCode) =>
-      statusCode == 403 ||
-      statusCode == 429 ||
-      statusCode == 503 ||
-      statusCode == 520 ||
-      statusCode == 521 ||
-      statusCode == 522 ||
-      statusCode == 525;
-
   bool _mayObserve(StreamRuleResolutionResult failure) =>
       switch (failure.status) {
         StreamRuleResolutionStatus.noMedia ||
         StreamRuleResolutionStatus.challengeDetected => true,
-        StreamRuleResolutionStatus.parseFailed ||
-        StreamRuleResolutionStatus.timeout => rule.requiresWebview,
-        StreamRuleResolutionStatus.httpError => _isWebViewFallbackHttpStatus(
+        StreamRuleResolutionStatus.parseFailed => rule.requiresWebview,
+        StreamRuleResolutionStatus.timeout => false,
+        StreamRuleResolutionStatus.httpError => fallbackHttpStatus(
           failure.httpStatusCode ?? 0,
         ),
         StreamRuleResolutionStatus.transportFailure =>
@@ -816,7 +885,7 @@ final class _ResolutionRun {
     if (request.method.toUpperCase() != 'GET') return false;
     if (outcome.ok) {
       final response = outcome.response!;
-      if (_isWebViewFallbackHttpStatus(response.statusCode)) {
+      if (fallbackHttpStatus(response.statusCode)) {
         return true;
       }
       return streamRuleLooksLikeChallenge(response.headers, response.bodyText,
@@ -859,108 +928,20 @@ final class _ResolutionRun {
     };
   }
 
-  StreamRuleResolutionResult? _validateOutbound(
-    StreamRuleTransportRequest request,
-  ) {
-    if (request.method != 'GET' && request.method != 'POST') {
-      return resolutionFailure(
-        StreamRuleResolutionStatus.transportFailure,
-        fetchStatus: StreamFetchStatus.invalidRequest,
-      );
-    }
-    final uri = request.uri;
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') {
-      return resolutionFailure(
-        StreamRuleResolutionStatus.transportFailure,
-        fetchStatus: StreamFetchStatus.schemeNotAllowed,
-      );
-    }
-    if (!StreamRuleUrlGuard.isSafeUri(uri) ||
-        uri.hasFragment ||
-        uri.userInfo.isNotEmpty) {
-      return resolutionFailure(
-        StreamRuleResolutionStatus.transportFailure,
-        fetchStatus: StreamFetchStatus.invalidRequest,
-      );
-    }
-    final host = uri.host.toLowerCase();
-    final hosts = request.stage == StreamRuleStageKind.play && scheme == 'https'
-        ? _apiHosts : resolver._approvedHosts;
-    if (host.endsWith('.') || !hosts.contains(host)) {
-      return resolutionFailure(
-        StreamRuleResolutionStatus.transportFailure,
-        fetchStatus: StreamFetchStatus.hostNotAllowed,
-      );
-    }
-    for (final entry in request.headers.entries) {
-      try {
-        StreamRuleSafety.validateHeader(entry.key, entry.value);
-      } on StreamRuleFormatException {
-        return resolutionFailure(
-          StreamRuleResolutionStatus.transportFailure,
-          fetchStatus: StreamFetchStatus.blockedHeader,
-        );
-      }
-    }
-    return null;
+  StreamRuleResolutionResult? _validateOutbound(StreamRuleTransportRequest request) {
+    final invalid = validateRuleOutbound(request, resolver._approvedHosts, _apiHosts);
+    return invalid == null ? null :
+        resolutionFailure(StreamRuleResolutionStatus.transportFailure, fetchStatus: invalid);
   }
 
-  Future<_FetchOutcome> _fetch(StreamRuleTransportRequest request) {
-    if (_cancelled) {
-      return Future<_FetchOutcome>.value(
-        _FetchOutcome._(failure: _cancelledFailure()),
-      );
-    }
-    final validation = _validateOutbound(request);
-    if (validation != null) {
-      return Future<_FetchOutcome>.value(_FetchOutcome._(failure: validation));
-    }
-    final local = StreamRequestCancellation();
-    final completer = Completer<_FetchOutcome>();
-    late final Timer timer;
-    timer = Timer(resolver._requestTimeout, () {
-      if (completer.isCompleted) return;
-      completer.complete(
-        _FetchOutcome._(
-          failure: resolutionFailure(
-            StreamRuleResolutionStatus.timeout,
-            fetchStatus: StreamFetchStatus.timeout,
-          ),
-        ),
-      );
-      local.cancel();
-    });
-    unawaited(
-      cancel.whenCancelled.then((_) {
-        if (completer.isCompleted) return;
-        local.cancel();
-        timer.cancel();
-        completer.complete(_FetchOutcome._(failure: _cancelledFailure()));
-      }),
-    );
-    Future<StreamRuleHttpResult>.sync(
-      () => resolver._transport.send(request, cancellation: local),
-    ).then(
-      (StreamRuleHttpResult result) {
-        if (completer.isCompleted) return;
-        timer.cancel();
-        completer.complete(_mapHttpResult(result, request.uri));
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (completer.isCompleted) return;
-        timer.cancel();
-        completer.complete(
-          _FetchOutcome._(
-            failure: resolutionFailure(
-              StreamRuleResolutionStatus.transportFailure,
-              fetchStatus: StreamFetchStatus.protocolError,
-            ),
-          ),
-        );
-      },
-    );
-    return completer.future;
+  Future<_FetchOutcome> _fetch(StreamRuleTransportRequest request) async {
+    if (_cancelled) return _FetchOutcome._(failure: _cancelledFailure());
+    final limit = resolver._requestTimeout;
+    final bounded = rule.preferHttpApi && _canUseWebView && resolver._webViewSniffer is! BudgetedWebViewSniffer;
+    final timeout = bounded ? limit - _elapsed.elapsed : limit;
+    if (timeout <= Duration.zero) return _FetchOutcome._(failure: _failure(StreamRuleResolutionStatus.timeout));
+    final result = await fetchRuleHttp(resolver._transport, request, cancel, timeout);
+    return _mapHttpResult(result, request.uri);
   }
 
   _FetchOutcome _mapHttpResult(StreamRuleHttpResult result, Uri requested) {

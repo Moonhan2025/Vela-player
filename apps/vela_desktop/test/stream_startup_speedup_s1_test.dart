@@ -991,7 +991,9 @@ void main() {
     'probe falls back to WebView capturePage on GET 429/networkError but skips fallback on POST or timeout',
     () async {
       final getRule = fixtureCompile(fixtureRulePayload(name: 'Get Fallback Rule'));
-      final sniffer = _HttpPageSniffer((_) => fixtureSearchBody('Target Work 第二季', '/r1/work/1'));
+      final sniffer = _HttpPageSniffer((request) => request.url.path == '/r1/search'
+          ? fixtureSearchBody('Target Work 第二季', '/r1/work/1')
+          : fixtureChapterBody());
 
       final client429 = FakeRuleHttpClient((request) async {
         if (request.uri.path == '/r1/search') {
@@ -1039,7 +1041,8 @@ void main() {
         ),
       );
       expect(resNetErr.outcome, StreamOpenOutcome.opened);
-      expect(sniffer.pageRequests, hasLength(2));
+      expect(clientNetErr.requests.map((r) => r.uri.path), ['/r1/search']);
+      expect(sniffer.pageRequests.map((r) => r.url.path), ['/r1/search', '/r1/search', '/r1/work/1']);
 
       final postRule = fixtureCompile(
         fixtureRulePayload(name: 'Post No Fallback Rule', extra: const <String, Object?>{'usePost': true}),
@@ -1060,7 +1063,7 @@ void main() {
         ),
       );
       expect(resPost.outcome, StreamOpenOutcome.failed);
-      expect(sniffer.pageRequests, hasLength(2));
+      expect(sniffer.pageRequests, hasLength(3));
     },
   );
 }

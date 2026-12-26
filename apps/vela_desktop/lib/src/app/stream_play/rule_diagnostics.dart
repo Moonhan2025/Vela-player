@@ -7,6 +7,9 @@ import 'package:vela_core/vela_core.dart';
 import '../stream_directory_discovery.dart';
 import '../stream_open_budget.dart';
 import '../stream_play_request.dart';
+import 'probe_coordinator.dart' show safeResolutionCode;
+import 'site_policy.dart' show resolutionFailureHint;
+import '../../media/stream_rules/resolution/tls_fallback.dart';
 import '../../media/stream_source_health_store.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_episode_match.dart';
@@ -18,11 +21,17 @@ import '../../media/webview_media_sniffer.dart';
 /// decorator so diagnostics use the same two-slot pool and native drain.
 final class StreamRuleDiagnosticSession {
   final _browser = MethodChannelWebViewSniffer();
+  final _lifecycle = StreamOpenLifecycle();
+  bool _disposed = false;
 
   Future<void> run(CompiledStreamRule rule, StreamRuleDiagnosticInput input,
       StreamRuleDiagnosticProgress onProgress) => runZoned(
     () => runStreamRuleDiagnostic(
-      rule: rule, input: input, onProgress: onProgress, webViewSniffer: _browser,
+      rule: rule, input: input, webViewSniffer: _browser,
+      onProgress: (step) {
+        if (!_disposed) onProgress(step);
+      },
+      lifecycle: _lifecycle,
     ),
     zoneValues: {
       MethodChannelWebViewSniffer: _browser,
@@ -30,7 +39,11 @@ final class StreamRuleDiagnosticSession {
     },
   );
 
-  Future<void> dispose() => _browser.dispose();
+  Future<void> dispose() {
+    _disposed = true;
+    _lifecycle.dispose();
+    return _browser.dispose();
+  }
 }
 
 @immutable
@@ -72,7 +85,6 @@ final class _CountingSniffer extends StreamWebViewSniffer {
   final StreamWebViewSniffer _inner;
   int captureCalls = 0;
   int sniffCalls = 0;
-  Map<String, Object> metrics = const {};
 
   @override
   Stream<WebViewChallengeEvent> get challengeRequired =>
@@ -87,9 +99,7 @@ final class _CountingSniffer extends StreamWebViewSniffer {
   @override
   Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
     sniffCalls += 1;
-    final result = await _inner.sniff(request);
-    metrics = result.diagnostics;
-    return result;
+    return _inner.sniff(request);
   }
 
   @override
@@ -140,6 +150,7 @@ Future<void> runStreamRuleDiagnostic({
   StreamWebViewSniffer? webViewSniffer,
   StreamRuleHttpClient? httpClient,
   StreamPlayLeaseFactory? leaseFactory,
+  StreamOpenLifecycle? lifecycle,
 }) async {
   final work = StreamEpisodeQuery(
     aliases: [input.title.trim()],
@@ -159,8 +170,26 @@ Future<void> runStreamRuleDiagnostic({
   );
   final search = <String>[], chapters = <String>[], phases = <String>[];
   var stage = StreamRuleStageKind.search;
-  List<String> notes() =>
-      stage == StreamRuleStageKind.search ? search : chapters;
+  List<String> notes() => switch (stage) {
+    StreamRuleStageKind.search => search,
+    StreamRuleStageKind.play => phases,
+    _ => chapters,
+  };
+  void observeBrowser(StreamRuleStageKind kind, StreamBrowserEvent event) {
+    stage = kind;
+    if (event == StreamBrowserEvent.capture) return;
+    notes().add(switch (event) {
+      StreamBrowserEvent.retryTls => 'HTTP tlsError，使用浏览器安全重试',
+      StreamBrowserEvent.reuseTls => '沿用本次浏览器安全连接',
+      StreamBrowserEvent.unavailable => 'HTTP tlsError，浏览器不可用',
+      StreamBrowserEvent.unsupported => 'HTTP tlsError，浏览器无法等价携带请求头',
+      StreamBrowserEvent.rejected => 'HTTP tlsError，请求不允许自动重放',
+      StreamBrowserEvent.verified => '浏览器抓页成功',
+      StreamBrowserEvent.timeout => '浏览器抓页超时',
+      StreamBrowserEvent.cancelled => '浏览器抓页已取消',
+      _ => '浏览器抓页失败',
+    });
+  }
   // Parser statistics are diagnostic only. Only the production probe selects
   // the work, season, episode and road.
   void statistics(StreamRuleTransportResponse response) {
@@ -196,7 +225,7 @@ Future<void> runStreamRuleDiagnostic({
       ? null
       : _CountingSniffer(webViewSniffer, (page) {
           notes().add(
-            'WebView HTTP ${page.statusCode}，htmlLength=${page.htmlLength ?? 0}，truncated=${page.truncated}',
+            page.ok ? 'WebView HTTP ${page.statusCode}' : 'WebView ${safeResolutionCode(page.errorCode)}',
           );
           if (page.ok) {
             statistics(
@@ -234,11 +263,20 @@ Future<void> runStreamRuleDiagnostic({
   }
 
   String? reason;
+  int? winner;
+  var road = 0;
   StreamPlayOpenHandoff? lease;
   try {
-    final result = await openStreamPlayRequest(
+    final result = await runZoned(() => openStreamPlayRequest(
       StreamPlayRequest(
-        lifecycle: StreamOpenLifecycle(),
+        lifecycle: lifecycle ?? StreamOpenLifecycle(),
+        budgetConfig: const StreamOpenBudgetConfig(
+          roadPolicy: StreamRoadBudgetPolicy.diagnostic,
+          resolveTimeout: StreamOpenBudgetConfig.diagnosticResolveLimit,
+          totalTimeout: StreamOpenBudgetConfig.diagnosticTotalLimit,
+        ),
+        onRoadStart: (index) => road = index + 1,
+        onWinner: (match) => winner = match.chapterSelection.roadIndex + 1,
         rules: [rule],
         work: work,
         episode: episode,
@@ -254,12 +292,14 @@ Future<void> runStreamRuleDiagnostic({
         onResolutionPhase: (phase, status, http, fetch, code) {
           phases.add(
             [
+              '线路 $road',
               phase.name,
               status.name,
               if (http != null) 'HTTP $http',
               if (fetch != null) 'fetch=${fetch.name}',
-              if (code != null && RegExp(r'^[a-z_0-9:]{1,64}$').hasMatch(code))
-                'code=$code',
+              if (code != null) 'code=${safeResolutionCode(code)}',
+              if (code != null && status == StreamRuleResolutionStatus.browserFailure)
+                resolutionFailureHint(status, diagnosticCode: safeResolutionCode(code)),
             ].join(' '),
           );
         },
@@ -269,26 +309,26 @@ Future<void> runStreamRuleDiagnostic({
           return true;
         },
       ),
-    );
-    final raw = result.failureHint ?? reason ?? '未匹配';
-    final depth = RegExp(r':iframe:([0-9]+)$').firstMatch(raw)?[1];
-    final failure = depth == null ? raw : '播放器位于第$depth层页面';
+    ), zoneValues: {StreamBrowserEvent: observeBrowser});
+    final code = safeResolutionCode(reason);
+    final failure = switch (result.outcome) {
+      StreamOpenOutcome.cancelled => '诊断已取消',
+      StreamOpenOutcome.superseded => '诊断已被替换',
+      _ => result.failureHint ?? code ?? '未匹配',
+    };
+    if (result.outcome == StreamOpenOutcome.superseded) return;
     if (!matched) directory(null, failure);
     if (browser != null) {
       phases.add('WebView 抓页 ${browser.captureCalls}，嗅探 ${browser.sniffCalls}');
-      phases.addAll(browser.metrics.entries.map((e) => '${e.key}=${e.value}'));
     }
+    if (winner != null) phases.add('线路 $winner · 解析成功');
     emit(4, '嗅探/解析', matched ? phases.join('\n') : '跳过，未匹配章节');
-    final sourceLabel = StreamSourceHealthStore.sanitizeLabel(
-      rule.document.name,
-      fallback: rule.document.id,
-    );
     emit(
       5,
       '租约校验',
-      lease != null
-          ? '来源：$sourceLabel · 租约已建立，未验证播放器输出'
-          : '来源：$sourceLabel · 未建立租约，$failure',
+      lease != null && result.opened && winner != null
+          ? '最终线路 $winner · 租约已建立，未验证播放器输出'
+          : '未建立租约，$failure',
     );
   } finally {
     await lease?.release();

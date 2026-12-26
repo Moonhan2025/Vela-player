@@ -25,6 +25,7 @@ Future<StreamRuleResolutionResult> resolveStreamSelection(
   bool detailProbe = false,
   Set<String> excluded = const {},
   StreamResolutionTrace? onPhase,
+  Set<Uri>? failedPages,
 }) {
   final request = probe.request;
   final StreamWebViewSniffer? browser = probe.sniffer;
@@ -42,6 +43,8 @@ Future<StreamRuleResolutionResult> resolveStreamSelection(
     onWebViewChallengeRequired: request.onWebViewChallengeRequired,
   ).resolve(
     rule: match.rule,
+    tls: source.tls,
+    failedPages: failedPages,
     keyword: match.keyword,
     workMatchIndex: StreamRuleCallbackWorkMatchIndex((_) => match.workIndex),
     chapterSelection: selection,

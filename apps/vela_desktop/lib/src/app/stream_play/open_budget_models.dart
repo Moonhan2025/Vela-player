@@ -31,11 +31,14 @@ enum StreamOpenShardFailure {
   unexpected,
 }
 
+enum StreamRoadBudgetPolicy { balanced, diagnostic }
+
 enum StreamOpenFeedbackPhase { querying, resolving, opening }
 
 @immutable
 final class StreamOpenBudgetConfig {
   const StreamOpenBudgetConfig({
+    this.roadPolicy = StreamRoadBudgetPolicy.balanced,
     this.maxConcurrentProbes = 6,
     this.maxProbes,
     this.maxConcurrentResolves = 2,
@@ -54,6 +57,10 @@ final class StreamOpenBudgetConfig {
        assert(maxOpenAttempts > 0 && maxOpenAttempts <= 3),
        assert(maxAuthRefreshes >= 0 && maxAuthRefreshes <= 1);
 
+  static const diagnosticRoadActiveBudget = Duration(seconds: 5);
+  static const diagnosticResolveLimit = Duration(seconds: 10);
+  static const diagnosticTotalLimit = Duration(seconds: 30);
+  final StreamRoadBudgetPolicy roadPolicy;
   final int maxConcurrentProbes;
   final int? maxProbes;
   final int maxConcurrentResolves, maxDirectoryRequests;
@@ -74,6 +81,9 @@ final class StreamOpenBudgetConfig {
   }) {
     if (remaining <= Duration.zero) return Duration.zero;
     if (manual || remainingRoads <= 1) return remaining;
+    if (roadPolicy == StreamRoadBudgetPolicy.diagnostic) {
+      return remaining < diagnosticRoadActiveBudget ? remaining : diagnosticRoadActiveBudget;
+    }
     const floor = Duration(seconds: 2);
     final share = remaining ~/ remainingRoads;
     final slice = share < floor ? floor : share;
@@ -91,6 +101,7 @@ final class StreamOpenBudgetConfig {
     const normal = StreamOpenBudgetConfig();
     Duration cap(Duration value, Duration limit) => value > limit ? limit : value;
     return StreamOpenBudgetConfig(
+      roadPolicy: roadPolicy,
       maxConcurrentProbes: maxConcurrentProbes,
       maxProbes: maxProbes,
       maxConcurrentResolves: maxConcurrentResolves,

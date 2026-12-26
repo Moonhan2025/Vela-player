@@ -7,6 +7,7 @@ import '../templates.dart';
 import 'error_mapper.dart';
 import 'media_extractor.dart';
 import 'models.dart';
+import 'tls_fallback.dart';
 
 /// Optional hooks for a foreground source race. Standalone resolvers keep
 /// their own timeout and interactive behavior.
@@ -14,19 +15,6 @@ abstract interface class WebViewChallengePolicy implements BudgetedWebViewSniffe
   bool get allowInteractiveChallenge;
   bool beginVerification(String sessionId);
   void recordCaptureFailure(StreamRulePageCaptureResult failure);
-}
-
-// The classifier gains statusCode in W2B. Keep this worktree buildable with
-// the two-argument contract while forwarding status on the integrated branch.
-bool _captureChallenge(
-  bool Function(Map<String, String>, String) classify,
-  String body,
-  int status,
-) {
-  if (classify is bool Function(Map<String, String>, String, {int? statusCode})) {
-    return classify(const {}, body, statusCode: status);
-  }
-  return classify(const {}, body);
 }
 
 String _withDepth(String code, int? depth) =>
@@ -90,7 +78,7 @@ final class ResolutionWebViewBridge {
     fetchStatus: StreamFetchStatus.cancelled,
   );
 
-  Future<WebViewSniffOutcome> sniffWebView(Uri pageUri) async {
+  Future<WebViewSniffOutcome> sniffWebView(Uri pageUri, {Duration? timeout}) async {
     if (_cancelled) {
       return WebViewSniffOutcome.failure(_cancelledFailure());
     }
@@ -104,7 +92,7 @@ final class ResolutionWebViewBridge {
       adBlocker: rule.adBlocker,
       excludedUrls: excludedMediaUrls,
       headers: mediaGrantHeaders(),
-      timeoutMs: webViewTimeout.inMilliseconds,
+      timeoutMs: (timeout ?? webViewTimeout).inMilliseconds,
       interactiveChallengeAllowed: sniffer is! WebViewChallengePolicy || sniffer.allowInteractiveChallenge,
     );
     final completer = Completer<WebViewSniffOutcome>();
@@ -161,7 +149,7 @@ final class ResolutionWebViewBridge {
       );
     }, onError: (Object _) {});
     if (sniffer is! BudgetedWebViewSniffer && sniffer is! MethodChannelWebViewSniffer) {
-      timeoutTimer = Timer(webViewTimeout, () {
+      timeoutTimer = Timer(timeout ?? webViewTimeout, () {
         if (completer.isCompleted) return;
         cancelRemote();
         completeWith(
@@ -446,6 +434,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
   required Duration timeout,
   required StreamRequestCancellation cancel,
   required String sessionId,
+  bool tlsRetry = false,
   WebViewChallengeCallback? onChallengeRequired,
 }) async {
   if (cancel.isCancelled) {
@@ -607,7 +596,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
           );
           return;
         }
-        if (_captureChallenge(streamRuleLooksLikeChallenge, body, result.statusCode)) {
+        if (streamRuleLooksLikeChallenge(const {}, body, statusCode: result.statusCode)) {
           cancelRemote();
           completeWith(
             StreamRulePageCaptureResult.failure(
@@ -615,6 +604,16 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
               diagnosticCode: _withDepth('challenge_detected', result.iframeDepth ?? verificationDepth),
             ),
           );
+          return;
+        }
+        final invalid = tlsRetry ? StreamTlsFallbackState.invalidPage(result, url, preferText: preferText) : null;
+        if (invalid != null) {
+          cancelRemote();
+          completeWith(StreamRulePageCaptureResult.failure(
+            invalid == StreamFetchStatus.httpError
+                ? StreamRuleResolutionStatus.httpError : StreamRuleResolutionStatus.transportFailure,
+            fetchStatus: invalid, diagnosticCode: 'invalid_tls_page',
+          ));
           return;
         }
         Uri? finalUri;

@@ -10,6 +10,7 @@ import '../../quality/network_settings.dart';
 import '../../media/remote/auth/stream_transport.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../../media/stream_rule_resolution.dart';
+import '../../media/stream_rules/resolution/tls_fallback.dart';
 import '../../media/stream_rules/resolution/webview_bridge.dart' show WebViewChallengePolicy;
 import '../../media/stream_source_health_store.dart';
 import '../../media/webview_media_sniffer.dart';
@@ -100,8 +101,8 @@ final class StreamProbeCoordinator {
           leaseMs: b.issue.elapsedMilliseconds,
           totalMs: end,
           succeeded: success,
-          sniffCode: _safeCode(b.sniffCode),
-          failureCode: _safeCode(error),
+          sniffCode: safeResolutionCode(b.sniffCode),
+          failureCode: safeResolutionCode(error),
         ),
       );
     } catch (_) {}
@@ -136,7 +137,8 @@ final _codes = <String>{
   'webview_page_failed',
   'webview_empty_page',
   'webview_no_media',
-  'browser_unavailable',
+  'browser_unavailable', 'browser_headers_unsupported', 'tls_replay_denied', 'invalid_tls_page',
+  'certificate_error',
   kWebViewRuntimeMissingErrorCode,
 };
 
@@ -146,7 +148,7 @@ final _navigationCode = RegExp(
 );
 final _playlistCode = RegExp(r'^hls:http:[1-5][0-9]{2}$');
 
-String? _safeCode(String? code) {
+String? safeResolutionCode(String? code) {
   if (code == null) return null;
   final suffix = _depthSuffix.firstMatch(code);
   final base = suffix == null ? code : code.substring(0, suffix.start);
@@ -271,7 +273,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
     // Directory discovery reduces these to HTTP/cancelled before returning.
     final control = source.resolution ?? source.directory;
     if (control == null || control.cancelled) return;
-    source.sniffCode = _safeCode(failure.diagnosticCode);
+    source.sniffCode = safeResolutionCode(failure.diagnosticCode);
     if (failure.status == StreamRuleResolutionStatus.challengeDetected ||
         failure.diagnosticCode?.split(':').first == 'challenge_window_closed') {
       control.accessFailure = StreamOpenShardFailure.challengeRequired;
@@ -304,7 +306,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
         source.queueTime.stop();
         if (timing && !source.cancel.isCancelled) source.sniff.start();
       }
-      if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
+      if (source.cancel.isCancelled || stopped.isCompleted || budget.cancelled || !source.tls.current) return timeout;
       final remaining = budget.browserBudget(
         owner.request.webViewTimeout,
         competing: owner.order.any((other) => other != source && !other.cancel.isCancelled && other.watch.isRunning),
@@ -334,7 +336,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer implements WebViewCha
         if (verifying || budget.cancelled) return false;
         verifying = true;
         timer?.cancel();
-        if (!allowInteractiveChallenge) {
+        if (!allowInteractiveChallenge || !source.claimVerification(owner.request.budgetConfig)) {
           expire();
           return false;
         }
@@ -490,6 +492,7 @@ Future<StreamEpisodeProbeOutcome> discoverCatalog(
   void Function(bool)? onHit,
   void Function(StreamProbeSource)? onSource,
   bool refresh = true,
+  StreamTlsFallbackState? tls,
 }) async {
   final input = probe.request;
   late final StreamProbeSource directory;
@@ -533,8 +536,8 @@ Future<StreamEpisodeProbeOutcome> discoverCatalog(
       transport: input.transport,
       resolveProxyForTesting: input.resolveProxyForTesting,
     ),
-    rule,
-  );
+    rule, tls: tls,
+  )..captureControl = control;
   try {
     onSource?.call(directory);
     final result = await probe.runProbe(directory, cancel);
@@ -558,7 +561,7 @@ Future<StreamEpisodeProbeOutcome> discoverCatalog(
         control: control,
         onHit: onHit,
         onSource: onSource,
-        refresh: false,
+        refresh: false, tls: tls,
       );
     }
     onHit?.call(result.match != null && client.hit);

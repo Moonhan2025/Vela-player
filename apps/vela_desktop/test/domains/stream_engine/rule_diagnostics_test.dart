@@ -71,7 +71,50 @@ class _BlockedSearch extends Client {
   }
 }
 
+class _TlsPages extends _RecordingSniffer {
+  @override
+  Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
+    if (request.url.path == '/search') return super.capturePage(request);
+    pages.add(request);
+    return WebViewPageResult.page(
+      finalUrl: request.url, text: '', statusCode: 202,
+      html: '<div><a href="/play/1">第1集</a></div>',
+    );
+  }
+}
+
+class _TlsClient extends Client {
+  @override
+  Future<StreamRuleHttpResult> send(StreamRuleTransportRequest request,
+      {required StreamRequestCancellation cancellation}) async {
+    requests.add(request.uri);
+    return const StreamRuleHttpResult.failure(StreamFetchStatus.tlsError);
+  }
+}
+
 void main() {
+  test('TLS page trace preserves stage and omits untrusted data', () async {
+    final client = _TlsClient();
+    final web = _TlsPages();
+    final steps = <StreamRuleDiagnosticStep>[];
+    final source = rule('trace');
+    await runStreamRuleDiagnostic(
+      rule: source,
+      input: const StreamRuleDiagnosticInput(title: 'Example', season: 1, episode: 1),
+      onProgress: steps.add, webViewSniffer: web, httpClient: client,
+      leaseFactory: Scenario().request([source]).leaseFactory,
+    );
+    expect(client.requests.single.path, '/search');
+    expect(steps.first.detail, contains('tlsError'));
+    expect(steps.first.detail, contains('203'));
+    expect(steps.first.detail, isNot(contains('202')));
+    expect(steps[2].detail, contains('202'));
+    expect(steps[2].detail, contains('沿用'));
+    expect(steps[3].detail, contains('沿用'));
+    expect(steps.last.detail, contains('租约已建立'));
+    expect(steps.map((s) => s.detail).join(), isNot(contains('example.test')));
+  });
+
   for (final episode in [1, 9]) {
     test(
       'diagnostic preserves HTTP history, reuses exact chapter or stops for episode $episode',
