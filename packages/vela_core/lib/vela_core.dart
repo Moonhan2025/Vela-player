@@ -68,3 +68,18 @@ export 'src/startup/single_instance_startup.dart';
 export 'src/startup/startup_env_fast_pass.dart';
 export 'src/update/sha256_sums_parser.dart';
 export 'src/update/update_progress.dart';
+export 'src/media/offline/identity_data.dart' show Feature;
+export 'src/media/offline/title_evidence.dart' show TitleEvidence;
+export 'src/media/offline/offline_index.dart'
+    show OfflineSubject, EpisodePosition, SeasonTable, OfflineIndex;
+export 'src/media/offline/offline_identity.dart'
+    show ResolutionStatus, OfflineIdentityResolution, OfflineIdentity;
+export 'src/media/resilience/metadata_chain.dart'
+    show MetadataSourceTier, MetadataFailure, MetadataPatch, MetadataRead,
+         Alarm, Attempt, MetadataResult, MetadataChain;
+export 'src/media/resilience/offline_session.dart'
+    show ConnectionPhase, PosterMode, WatchSnapshot, ChapterAction, OfflineSession;
+export 'src/media/identity/model.dart' show Kind, Verdict, Chapter, Subject, Query;
+export 'src/media/identity/regular_chapters.dart' show projectRegularChapters;
+export 'src/media/identity/engine.dart' show IdentityEngine, Resolution;
+export 'src/media/identity/resolution/session_bindings.dart' show SessionBindings;
