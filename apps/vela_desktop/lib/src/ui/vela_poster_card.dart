@@ -6,9 +6,9 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'motion/vela_spring_motion.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/stream_cover_image.dart';
-import 'workspace/workspace_transition.dart';
 
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// anime library poster wall.
@@ -19,6 +19,7 @@ class VelaPosterCard extends StatefulWidget {
     required this.onTap,
     this.subtitle,
     this.homeShelf = false,
+    this.workKey,
     this.posterFile,
     this.remoteCoverUrl,
     this.fallbackThumbnailFile,
@@ -30,13 +31,14 @@ class VelaPosterCard extends StatefulWidget {
     this.badgeText,
     this.topRightBadge,
     this.persistentBadgeText,
-    this.posterAspectRatio = 0.72,
+    this.posterAspectRatio = 2 / 3,
     this.enableCoverTransition = true,
     this.onSecondaryTapUp,
   });
 
   /// Home clips just the artwork and leaves captions on the stage.
   final bool homeShelf;
+  final String? workKey;
   final String title;
   final VoidCallback onTap;
   final String? subtitle;
@@ -60,7 +62,7 @@ class VelaPosterCard extends StatefulWidget {
 }
 
 class _VelaPosterCardState extends State<VelaPosterCard> {
-  static const BorderRadius _cardRadius = VelaVisualTokensFlutterX.cardRadius;
+  static const _cardRadius = VelaVisualTokensFlutterX.posterRadius;
 
   final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
@@ -79,8 +81,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
   void didUpdateWidget(covariant VelaPosterCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.posterFile?.path != widget.posterFile?.path ||
-        oldWidget.fallbackThumbnailFile?.path !=
-            widget.fallbackThumbnailFile?.path) {
+        oldWidget.fallbackThumbnailFile?.path != widget.fallbackThumbnailFile?.path) {
       _syncImageProviders();
     }
   }
@@ -101,11 +102,26 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     }
   }
 
+  void _capturePoster() {
+    final posterContext = _coverKey.currentContext;
+    final key = widget.workKey;
+    if (posterContext == null || key == null || !widget.enableCoverTransition) return;
+    StreamCoverImage.captureSource(
+      posterContext,
+      workKey: key,
+      url: widget.remoteCoverUrl,
+      imageProvider: _posterProvider,
+      fallback: _fallbackProvider,
+      borderRadius: _cardRadius,
+    );
+  }
+
   void _handleTap() {
+    _capturePoster();
     widget.onTap();
   }
 
-  Widget _buildPosterVisual() {
+  Widget _buildPosterVisual(VelaVisualTokens tokens) {
     final gradientSpec = widget.gradientPlaceholder;
     final Widget placeholder = gradientSpec != null
         ? DecoratedBox(
@@ -140,8 +156,8 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                       gradientSpec.title,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.playbackForeground,
                         fontSize: VelaTypographyTokens.title,
                         fontWeight: FontWeight.w700,
                         height: 1.25,
@@ -152,12 +168,10 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               ),
             ),
           )
-        : const ColoredBox(
-            key: ValueKey<String>('recent-cover-placeholder'),
-            color: Color(0xFF1B1D23),
-            child: Center(
-              child: Icon(Icons.movie_outlined, color: Colors.white24),
-            ),
+        : ColoredBox(
+            key: const ValueKey<String>('recent-cover-placeholder'),
+            color: tokens.insetSurfaceColor,
+            child: Center(child: Icon(Icons.movie_outlined, color: tokens.iconMutedColor)),
           );
     final fallbackProvider = _fallbackProvider;
     final Widget fallback = fallbackProvider == null
@@ -166,25 +180,27 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             fit: StackFit.expand,
             children: <Widget>[
               Image(
+                key: ValueKey(fallbackProvider),
                 image: fallbackProvider,
                 fit: BoxFit.cover,
                 alignment: Alignment.center,
                 gaplessPlayback: true,
+                frameBuilder: StreamCoverImage.frameBuilder,
                 errorBuilder: (_, _, _) => placeholder,
               ),
-              const IgnorePointer(
+              IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
-                        Color(0x38000000),
-                        Color(0x00000000),
-                        Color(0x00000000),
-                        Color(0x7014161D),
+                        tokens.curtainColor.withValues(alpha: .22),
+                        tokens.curtainColor.withValues(alpha: 0),
+                        tokens.curtainColor.withValues(alpha: 0),
+                        tokens.curtainColor.withValues(alpha: .44),
                       ],
-                      stops: <double>[0.0, 0.22, 0.62, 1.0],
+                      stops: const <double>[0.0, 0.22, 0.62, 1.0],
                     ),
                   ),
                 ),
@@ -195,10 +211,12 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final posterProvider = _posterProvider;
     if (posterProvider != null) {
       return Image(
+        key: ValueKey(posterProvider),
         image: posterProvider,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
         gaplessPlayback: true,
+        frameBuilder: StreamCoverImage.frameBuilder,
         errorBuilder: (_, _, _) => fallback,
       );
     }
@@ -206,6 +224,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     if (remoteUrl != null && remoteUrl.isNotEmpty) {
       return StreamCoverImage(
         url: remoteUrl,
+        showRim: false,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
         gaplessPlayback: true,
@@ -216,12 +235,12 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     return fallback;
   }
 
-  Widget _buildCoverBadge(String label) => IgnorePointer(
+  Widget _buildCoverBadge(VelaVisualTokens tokens, String label) => IgnorePointer(
     child: DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xBD0D0F14),
+        color: tokens.curtainColor.withValues(alpha: .8),
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: const Color(0x28FFFFFF)),
+        border: Border.all(color: tokens.playbackForeground.withValues(alpha: .16)),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -229,8 +248,8 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: tokens.playbackForeground,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
             height: 1.1,
@@ -249,14 +268,12 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final topRightBadge = widget.topRightBadge;
 
     final home = widget.homeShelf;
-    final motionDisabled = workspaceMotionDisabled(context);
     final artwork = Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        _buildPosterVisual(),
-        if (widget.persistentBadgeText case final badge?
-            when badge.trim().isNotEmpty)
-          Positioned(left: 8, top: 8, child: _buildCoverBadge(badge.trim())),
+        _buildPosterVisual(tokens),
+        if (widget.persistentBadgeText case final badge? when badge.trim().isNotEmpty)
+          Positioned(left: 8, top: 8, child: _buildCoverBadge(tokens, badge.trim())),
         if (home && _showActions) ...[
           Positioned(
             left: 8,
@@ -266,21 +283,20 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               spacing: 6,
               runSpacing: 4,
               children: [
-                if (badgeText != null && badgeText.isNotEmpty)
-                  _buildCoverBadge(badgeText),
+                if (badgeText != null && badgeText.isNotEmpty) _buildCoverBadge(tokens, badgeText),
                 if (topRightBadge != null && topRightBadge.isNotEmpty)
-                  _buildCoverBadge(topRightBadge),
+                  _buildCoverBadge(tokens, topRightBadge),
               ],
             ),
           ),
         ],
         if (!home && badgeText != null && badgeText.isNotEmpty)
-          Positioned(top: 8, left: 8, child: _buildCoverBadge(badgeText)),
+          Positioned(top: 8, left: 8, child: _buildCoverBadge(tokens, badgeText)),
         if (!home &&
             topRightBadge != null &&
             topRightBadge.isNotEmpty &&
             !(_showActions && widget.onDelete != null))
-          Positioned(top: 8, right: 8, child: _buildCoverBadge(topRightBadge)),
+          Positioned(top: 8, right: 8, child: _buildCoverBadge(tokens, topRightBadge)),
         if (home && progress != null)
           Positioned(
             left: 0,
@@ -289,7 +305,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             child: LinearProgressIndicator(
               value: progress.clamp(0.0, 1.0),
               minHeight: 4,
-              backgroundColor: Colors.white24,
+              backgroundColor: tokens.playbackForeground.withValues(alpha: .24),
               valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
             ),
           ),
@@ -306,17 +322,13 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                 onTap: widget.onDelete,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0x9E0D0F14),
+                    color: tokens.curtainColor.withValues(alpha: .72),
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                    border: Border.all(color: const Color(0x2EFFFFFF)),
+                    border: Border.all(color: tokens.playbackForeground.withValues(alpha: .18)),
                   ),
-                  child: const Padding(
-                    padding: EdgeInsets.all(5),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: Colors.white70,
-                    ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(Icons.close_rounded, size: 14, color: tokens.playbackForeground),
                   ),
                 ),
               ),
@@ -337,16 +349,16 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                   onTap: widget.onMorePressed,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: const Color(0xC20D0F14),
+                      color: tokens.curtainColor.withValues(alpha: .76),
                       borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                      border: Border.all(color: const Color(0x38FFFFFF)),
+                      border: Border.all(color: tokens.playbackForeground.withValues(alpha: .22)),
                     ),
-                    child: const Padding(
-                      padding: EdgeInsets.all(5),
+                    child: Padding(
+                      padding: const EdgeInsets.all(5),
                       child: Icon(
                         Icons.more_horiz_rounded,
                         size: 16,
-                        color: Colors.white,
+                        color: tokens.playbackForeground,
                       ),
                     ),
                   ),
@@ -358,9 +370,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     );
 
     final caption = Padding(
-      padding: home
-          ? const EdgeInsets.only(top: 10)
-          : const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      padding: home ? const EdgeInsets.only(top: 10) : const EdgeInsets.fromLTRB(10, 8, 10, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -370,7 +380,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: home ? VelaTypographyTokens.title : 13,
               fontWeight: FontWeight.w600,
             ),
@@ -382,7 +392,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: home ? Colors.white70 : Colors.white54,
+                color: home ? tokens.textSecondaryColor : tokens.textMutedColor,
                 fontSize: home ? VelaTypographyTokens.label : 11.5,
               ),
             ),
@@ -394,7 +404,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               child: LinearProgressIndicator(
                 value: progress.clamp(0.0, 1.0),
                 minHeight: 3,
-                backgroundColor: Colors.white12,
+                backgroundColor: tokens.controlHoverFillColor,
                 valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
               ),
             ),
@@ -403,46 +413,25 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
       ),
     );
 
-    Widget frame(Widget child) => AnimatedContainer(
-      duration: motionDisabled
-          ? Duration.zero
-          : const Duration(milliseconds: 140),
-      curve: Curves.easeOutCubic,
-      transform: Matrix4.translationValues(
-        0,
-        _hovered && !motionDisabled ? -2 : 0,
-        0,
-      ),
-      decoration: BoxDecoration(
-        color: home
-            ? null
-            : _hovered
-            ? const Color(0xFF1B1F2A)
-            : tokens.surfaceColor,
-        borderRadius: _cardRadius,
-      ),
-      foregroundDecoration: BoxDecoration(
-        borderRadius: _cardRadius,
-        border: Border.all(
-          color: _hovered
-              ? tokens.accentColor.withAlpha(0x88)
-              : home
-              ? Colors.transparent
-              : tokens.hairlineBorderColor,
-        ),
-      ),
-      child: ClipRRect(borderRadius: _cardRadius, child: child),
-    );
-
+    final rim = tokens.glassRimDecoration(_cardRadius);
     final cover = AspectRatio(
       key: _coverKey,
-      aspectRatio: home ? 3 / 4 : widget.posterAspectRatio,
-      child: home ? frame(artwork) : artwork,
+      aspectRatio: widget.posterAspectRatio,
+      child: Container(
+        decoration: BoxDecoration(borderRadius: _cardRadius, boxShadow: rim.boxShadow),
+        foregroundDecoration: BoxDecoration(borderRadius: _cardRadius, border: rim.border),
+        child: ClipRRect(borderRadius: _cardRadius, child: artwork),
+      ),
     );
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: [cover, caption],
+      children: [
+        // Older grid delegates may provide less height than a 2:3 poster.
+        // Keep the caption legible and let the image shrink proportionally.
+        Flexible(child: Align(heightFactor: 1, child: cover)),
+        caption,
+      ],
     );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -453,10 +442,25 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
         onFocusChange: (focused) => setState(() => _focused = focused),
         child: GestureDetector(
           excludeFromSemantics: true,
-          behavior: home ? HitTestBehavior.opaque : null,
+          behavior: HitTestBehavior.opaque,
           onTap: _handleTap,
-          onSecondaryTapUp: widget.onSecondaryTapUp,
-          child: home ? content : frame(content),
+          onSecondaryTapUp: widget.onSecondaryTapUp == null
+              ? null
+              : (details) {
+                  _capturePoster();
+                  widget.onSecondaryTapUp!(details);
+                },
+          child: VelaTactilePress(
+            child: home
+                ? content
+                : DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: _hovered ? tokens.elevatedSurfaceColor : tokens.cardSurfaceColor,
+                      borderRadius: _cardRadius,
+                    ),
+                    child: content,
+                  ),
+          ),
         ),
       ),
     );

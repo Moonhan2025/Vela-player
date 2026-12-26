@@ -11,9 +11,12 @@ import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'bangumi_rebind_dialog.dart';
+import 'chromatic_mist_background.dart';
 import 'home_matrix_background.dart';
+import 'motion/vela_spring_motion.dart';
 import 'vela_brand_mark.dart';
 import 'vela_poster_card.dart';
+import 'workspace/workspace_home_view.dart' show HomeFeed, workspaceHomeLibraryColumns;
 
 const String kEmptyStageHomeSubtitle = '拖放本地番剧、字幕或弹幕开始播放';
 
@@ -39,23 +42,17 @@ class HomePosterGridLayout {
   final bool centered;
 
   double get posterHeight => cardWidth / posterAspectRatio;
-  double get gridWidth => columns <= 0
-      ? 0.0
-      : columns * cardWidth + gap * math.max(0, columns - 1);
+  double get gridWidth => columns <= 0 ? 0.0 : columns * cardWidth + gap * math.max(0, columns - 1);
 }
 
-/// Computes the home poster grid layout under both width and viewport-height
-/// constraints. Default (`!isExpanded`) 4x1 sizing stays identical to v0.10.4;
-/// expanded grids (`isExpanded`) keep 4x1 for `<= 4` items, promote `5` items to
-/// a single 5x1 row, and lay out `6..10` items in a 5x2 grid that scales down
-/// smoothly so the Hero card and both poster rows remain completely visible
-/// without clipping.
+/// Constrain expanded rows by both height and width to keep the hero visible.
 HomePosterGridLayout computeHomePosterGridLayout({
   required double viewportWidth,
   required double viewportHeight,
   required bool isExpanded,
   required int itemCount,
   double posterAspectRatio = 0.72,
+  int maxColumns = 5,
   double gap = 14.0,
   double horizontalPadding = 72.0,
   double verticalPadding = 64.0,
@@ -69,10 +66,7 @@ HomePosterGridLayout computeHomePosterGridLayout({
   );
   if (itemCount <= 0) {
     final columns = ((availableWidth + gap) ~/ (176 + gap)).clamp(1, 4);
-    final widthCardWidth = math.max(
-      0.0,
-      (availableWidth - gap * (columns - 1)) / columns,
-    );
+    final widthCardWidth = math.max(0.0, (availableWidth - gap * (columns - 1)) / columns);
     return HomePosterGridLayout(
       contentMaxWidth: contentMaxWidth,
       columns: columns,
@@ -86,10 +80,7 @@ HomePosterGridLayout computeHomePosterGridLayout({
 
   if (!isExpanded || itemCount <= 4) {
     final columns = ((availableWidth + gap) ~/ (176 + gap)).clamp(1, 4);
-    final widthCardWidth = math.max(
-      0.0,
-      (availableWidth - gap * (columns - 1)) / columns,
-    );
+    final widthCardWidth = math.max(0.0, (availableWidth - gap * (columns - 1)) / columns);
     final rows = (itemCount / columns).ceil();
     return HomePosterGridLayout(
       contentMaxWidth: contentMaxWidth,
@@ -103,19 +94,15 @@ HomePosterGridLayout computeHomePosterGridLayout({
   }
 
   const minExpandedCardWidth = 96.0;
-  final columns = availableWidth >= 5 * minExpandedCardWidth + 4 * gap
-      ? 5
-      : ((availableWidth + gap) ~/ (minExpandedCardWidth + gap)).clamp(1, 5);
+  final columns = ((availableWidth + gap) ~/ (minExpandedCardWidth + gap))
+      .clamp(1, math.min(itemCount, maxColumns))
+      .toInt();
   final rows = (itemCount / columns).ceil();
-  final widthCardWidth = math.max(
-    0.0,
-    (availableWidth - gap * (columns - 1)) / columns,
-  );
+  final widthCardWidth = math.max(0.0, (availableWidth - gap * (columns - 1)) / columns);
 
   var cardWidth = widthCardWidth;
   if (rows > 1) {
-    final availableGridHeight =
-        viewportHeight - verticalPadding - heroAndHeaderHeight;
+    final availableGridHeight = viewportHeight - verticalPadding - heroAndHeaderHeight;
     final maxRowHeight = (availableGridHeight - gap * (rows - 1)) / rows;
     final maxPosterHeight = maxRowHeight - cardFooterHeight;
     final heightCardWidth = maxPosterHeight * posterAspectRatio;
@@ -135,7 +122,7 @@ HomePosterGridLayout computeHomePosterGridLayout({
   );
 }
 
-/// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
+/// An opaque canvas behind the mist preserves the ADR-001 stage guard.
 class EmptyStageHome extends StatelessWidget {
   const EmptyStageHome({
     super.key,
@@ -163,20 +150,19 @@ class EmptyStageHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final inheritedScope =
-        context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
-    final tokens = inheritedScope?.tokens ??
-        VelaVisualTokens.fromPreferences(
+    final inheritedScope = context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+    final tokens =
+        inheritedScope?.tokens ??
+        resolveLiveVelaVisualTokens(
+          context,
           appearancePreferences,
           runtimePreferences: controller.runtimePreferencesListenable.value,
         );
-    final oled = tokens.oledPureBlack || appearancePreferences.oledPureBlack;
-    final tint = appearancePreferences.effectiveHomeAmbientTint
-        ? ambientTintArgb
-        : null;
+    final oled = tokens.oledPureBlack;
+    final tint = appearancePreferences.effectiveHomeAmbientTint ? ambientTintArgb : null;
 
-    final hover = fileDragHoverListenable ??
-        homeFileDragHover(controller.playerBackend.surfaceHost);
+    final hover =
+        fileDragHoverListenable ?? homeFileDragHover(controller.playerBackend.surfaceHost);
 
     Widget buildHeroCard(bool isDragging) => _HeroDropCard(
       controller: controller,
@@ -201,38 +187,40 @@ class EmptyStageHome extends StatelessWidget {
           viewportHeight: viewport.maxHeight,
           isExpanded: isExpanded,
           itemCount: visibleCount,
+          posterAspectRatio: 2 / 3,
+          maxColumns: workspaceHomeLibraryColumns(viewport.maxWidth),
         );
         return Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: gridLayout.contentMaxWidth),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (hover == null)
-                    buildHeroCard(false)
-                  else
-                    ValueListenableBuilder<FileDragHoverState>(
-                      valueListenable: hover,
-                      builder: (context, state, _) =>
-                          buildHeroCard(state.isDragging),
+          child: HomeFeed(
+            immersive: false,
+            builder: (scroll) => SingleChildScrollView(
+              controller: scroll,
+              padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: gridLayout.contentMaxWidth),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (hover == null)
+                      buildHeroCard(false)
+                    else
+                      ValueListenableBuilder<FileDragHoverState>(
+                        valueListenable: hover,
+                        builder: (context, state, _) => buildHeroCard(state.isDragging),
+                      ),
+                    const SizedBox(height: 20),
+                    _RecentWatchSection(
+                      entries: recent,
+                      entryLimit: entryLimit,
+                      gridLayout: gridLayout,
+                      thumbnails: thumbnails,
+                      onOpen: (e) => unawaited(controller.openRecentEntry(e)),
+                      onRemove: (e) => unawaited(controller.removeRecentEntry(e.locator)),
+                      onContextMenu: (e, pos) => unawaited(_showPosterContextMenu(context, e, pos)),
                     ),
-                  const SizedBox(height: 20),
-                  _RecentWatchSection(
-                    entries: recent,
-                    entryLimit: entryLimit,
-                    gridLayout: gridLayout,
-                    thumbnails: thumbnails,
-                    onOpen: (e) => unawaited(controller.openRecentEntry(e)),
-                    onRemove: (e) =>
-                        unawaited(controller.removeRecentEntry(e.locator)),
-                    onContextMenu: (e, pos) => unawaited(
-                      _showPosterContextMenu(context, e, pos),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -242,12 +230,12 @@ class EmptyStageHome extends StatelessWidget {
 
     final mask = ColoredBox(
       key: const ValueKey<String>('empty-stage-mask'),
-      color: oled ? const Color(0xFF000000) : tokens.stageMaskColor,
+      color: tokens.canvasColor,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          // Subtle ambient glow strictly layered over the opaque #0D0D0D base.
-          if (!oled)
+          ChromaticMistBackground(tokens: tokens, mediaVisible: false),
+          if (!oled && !tokens.isLight)
             if (tint != null)
               ValueListenableBuilder<int?>(
                 valueListenable: tint,
@@ -255,20 +243,34 @@ class EmptyStageHome extends StatelessWidget {
               )
             else
               _buildGlow(null),
-          if (!oled &&
-              backgroundTexture == HomeBackgroundTexture.precisionGrid)
-            HomeMatrixBackground(
-              ambientTintArgb: tint,
-              child: foreground,
-            )
+          if (!oled && backgroundTexture == HomeBackgroundTexture.precisionGrid)
+            HomeMatrixBackground(ambientTintArgb: tint, child: foreground)
           else
             foreground,
         ],
       ),
     );
-    return inheritedScope == null
-        ? VelaAppearanceScope(tokens: tokens, child: mask)
-        : mask;
+    return inheritedScope == null ? VelaAppearanceScope(tokens: tokens, child: mask) : mask;
+  }
+
+  Widget _buildGlow(int? argb) {
+    final palette = AmbientTintColor.resolveHomeGlowPalette(ambientTintArgb: argb);
+    Widget glow(Alignment center, double radius, Color color) => DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: center,
+          radius: radius,
+          colors: [color, color.withValues(alpha: 0)],
+        ),
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        glow(const Alignment(-.7, -.75), 1.1, Color(palette.primaryGlowArgb)),
+        glow(const Alignment(.75, .7), 1.15, Color(palette.secondaryGlowArgb)),
+      ],
+    );
   }
 
   Future<void> _showPosterContextMenu(
@@ -287,7 +289,7 @@ class EmptyStageHome extends StatelessWidget {
         Offset.zero & overlaySize,
       ),
       color: tokens.surfaceColor,
-      surfaceTintColor: Colors.transparent,
+      surfaceTintColor: tokens.canvasColor.withValues(alpha: 0),
       elevation: 12,
       shape: RoundedRectangleBorder(
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -295,27 +297,27 @@ class EmptyStageHome extends StatelessWidget {
       ),
       popUpAnimationStyle: tokens.reduceMotion
           ? AnimationStyle.noAnimation
-          : const AnimationStyle(
-              duration: Duration(milliseconds: 140),
-              curve: Curves.easeOutCubic,
-            ),
+          : const AnimationStyle(duration: Duration(milliseconds: 140), curve: Curves.easeOutCubic),
       items: <PopupMenuEntry<_PosterCardAction>>[
         _buildMenuItem(
+          tokens,
           value: _PosterCardAction.rebindBangumi,
           icon: Icons.auto_fix_high_rounded,
           label: '修正 Bangumi 匹配',
           accent: tokens.accentColor,
         ),
         _buildMenuItem(
+          tokens,
           value: _PosterCardAction.openFolder,
           icon: Icons.folder_open_rounded,
           label: '打开文件所在目录',
         ),
         _buildMenuItem(
+          tokens,
           value: _PosterCardAction.removeRecent,
           icon: Icons.delete_outline_rounded,
           label: '移出最近观看',
-          iconColor: const Color(0xFFFF8A93),
+          iconColor: tokens.statusFg(tokens.dangerColor),
         ),
       ],
     );
@@ -324,11 +326,8 @@ class EmptyStageHome extends StatelessWidget {
       case _PosterCardAction.rebindBangumi:
         await showDialog<bool>(
           context: context,
-          barrierColor: Colors.transparent,
-          builder: (_) => BangumiRebindDialog(
-            controller: controller,
-            entry: entry,
-          ),
+          barrierColor: tokens.canvasColor.withValues(alpha: 0),
+          builder: (_) => BangumiRebindDialog(controller: controller, entry: entry),
         );
       case _PosterCardAction.openFolder:
         await controller.openContainingFolder(entry.locator);
@@ -337,7 +336,8 @@ class EmptyStageHome extends StatelessWidget {
     }
   }
 
-  static PopupMenuItem<_PosterCardAction> _buildMenuItem({
+  static PopupMenuItem<_PosterCardAction> _buildMenuItem(
+    VelaVisualTokens tokens, {
     required _PosterCardAction value,
     required IconData icon,
     required String label,
@@ -351,57 +351,18 @@ class EmptyStageHome extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(
-            icon,
-            size: 16,
-            color: iconColor ?? accent ?? Colors.white70,
-          ),
+          Icon(icon, size: 16, color: iconColor ?? accent ?? tokens.iconSecondaryColor),
           const SizedBox(width: 9),
           Text(
             label,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: 12.5,
               fontWeight: FontWeight.w500,
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildGlow(int? argb) {
-    final palette = AmbientTintColor.resolveHomeGlowPalette(
-      ambientTintArgb: argb,
-    );
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(-0.7, -0.75),
-              radius: 1.1,
-              colors: <Color>[
-                Color(palette.primaryGlowArgb),
-                const Color(0x000D0D0D),
-              ],
-            ),
-          ),
-        ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(0.75, 0.7),
-              radius: 1.15,
-              colors: <Color>[
-                Color(palette.secondaryGlowArgb),
-                const Color(0x000D0D0D),
-              ],
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -423,22 +384,16 @@ class _HeroDropCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
+    final error = tokens.statusColors(tokens.dangerColor);
     return Container(
       padding: const EdgeInsets.all(26),
       decoration: BoxDecoration(
-        color: const Color(0xFF14161D),
+        color: tokens.cardSurfaceColor,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isDragging ? accent : const Color(0x1EFFFFFF),
-        ),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(
-            color: Color(0x55000000),
-            blurRadius: 28,
-            offset: Offset(0, 14),
-          ),
-        ],
+        border: Border.all(color: isDragging ? accent : tokens.hairlineBorderColor),
+        boxShadow: tokens.elevatedDropShadows,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -454,10 +409,10 @@ class _HeroDropCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Text(
+                    Text(
                       'Vela',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.display,
                         fontWeight: FontWeight.w700,
                       ),
@@ -467,7 +422,7 @@ class _HeroDropCard extends StatelessWidget {
                       Text(
                         isDragging ? '松开立即播放' : kEmptyStageHomeSubtitle,
                         style: TextStyle(
-                          color: isDragging ? accent : Colors.white60,
+                          color: isDragging ? tokens.focusRingColor : tokens.textSecondaryColor,
                           fontSize: VelaTypographyTokens.body,
                         ),
                       ),
@@ -487,22 +442,15 @@ class _HeroDropCard extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   boxShadow: isDragging
-                      ? <BoxShadow>[
-                          BoxShadow(color: accent.withAlpha(0x66), blurRadius: 8),
-                        ]
+                      ? <BoxShadow>[BoxShadow(color: accent.withAlpha(0x66), blurRadius: 8)]
                       : null,
                 ),
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: accent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 14,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    foregroundColor: tokens.onAccentColor,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                   onPressed: controller.busy
                       ? null
@@ -518,24 +466,16 @@ class _HeroDropCard extends StatelessWidget {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('empty-open-control-center'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white70,
-                    side: const BorderSide(color: Color(0x33FFFFFF)),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    foregroundColor: tokens.textSecondaryColor,
+                    side: BorderSide(color: tokens.hairlineBorderColor),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                   onPressed: onOpenControlCenter,
                   icon: const Icon(Icons.tune_rounded, size: 18),
                   label: const Text(
                     '控制中心',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                   ),
                 ),
             ],
@@ -545,14 +485,11 @@ class _HeroDropCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0x33FF5252),
+                color: error.bg,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0x66FF5252)),
+                border: Border.all(color: error.border),
               ),
-              child: Text(
-                controller.initError!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-              ),
+              child: Text(controller.initError!, style: TextStyle(color: error.fg, fontSize: 12)),
             ),
           ],
         ],
@@ -561,11 +498,7 @@ class _HeroDropCard extends StatelessWidget {
   }
 }
 
-enum _PosterCardAction {
-  rebindBangumi,
-  openFolder,
-  removeRecent,
-}
+enum _PosterCardAction { rebindBangumi, openFolder, removeRecent }
 
 class _RecentWatchSection extends StatelessWidget {
   const _RecentWatchSection({
@@ -584,8 +517,7 @@ class _RecentWatchSection extends StatelessWidget {
   final Map<String, File> thumbnails;
   final ValueChanged<RecentWatchEntry> onOpen;
   final ValueChanged<RecentWatchEntry> onRemove;
-  final void Function(RecentWatchEntry entry, Offset globalPosition)
-      onContextMenu;
+  final void Function(RecentWatchEntry entry, Offset globalPosition) onContextMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -594,19 +526,16 @@ class _RecentWatchSection extends StatelessWidget {
       children: <Widget>[
         Icon(Icons.history_rounded, size: 16, color: tokens.accentColor),
         const SizedBox(width: 8),
-        const Text(
+        Text(
           '最近观看',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: 14,
             fontWeight: FontWeight.w600,
           ),
         ),
         const SizedBox(width: 8),
-        Text(
-          '${entries.length}',
-          style: const TextStyle(color: Colors.white38, fontSize: 12),
-        ),
+        Text('${entries.length}', style: TextStyle(color: tokens.textMutedColor, fontSize: 12)),
       ],
     );
 
@@ -620,14 +549,11 @@ class _RecentWatchSection extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.all(22),
             decoration: BoxDecoration(
-              color: const Color(0xFF111318),
+              color: tokens.cardSurfaceColor,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0x14FFFFFF)),
+              border: Border.all(color: tokens.hairlineBorderColor),
             ),
-            child: const Text(
-              '暂无观看记录',
-              style: TextStyle(color: Colors.white38, fontSize: 12.5),
-            ),
+            child: Text('暂无观看记录', style: TextStyle(color: tokens.textMutedColor, fontSize: 12.5)),
           ),
         ],
       );
@@ -637,25 +563,30 @@ class _RecentWatchSection extends StatelessWidget {
       spacing: gridLayout.gap,
       runSpacing: gridLayout.gap,
       children: <Widget>[
-        for (final entry in entries.take(entryLimit))
+        for (final (index, entry) in entries.take(entryLimit).indexed)
           SizedBox(
             key: ValueKey(entry.locator),
             width: gridLayout.cardWidth,
-            child: VelaPosterCard(
-              title: entry.homeTitle,
-              subtitle: _formatSubtitle(entry),
-              posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'] ??
-                  (entry.bangumiSubjectId == null && entry.bangumiCoverUrl == null &&
-                          entry.rejectedBangumiSubjectId == null
-                      ? thumbnails['hint_${entry.thumbnailSourceKey}']
-                      : null),
-              fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
-              progress: entry.progress,
-              posterAspectRatio: gridLayout.posterAspectRatio,
-              onTap: () => onOpen(entry),
-              onDelete: () => onRemove(entry),
-              onSecondaryTapUp: (details) =>
-                  onContextMenu(entry, details.globalPosition),
+            child: VelaFirstScreenStagger(
+              index: index,
+              itemKey: entry.locator,
+              child: VelaPosterCard(
+                title: entry.homeTitle,
+                subtitle: _formatSubtitle(entry),
+                posterFile:
+                    thumbnails['bgm_${entry.bangumiCoverKey}'] ??
+                    (entry.bangumiSubjectId == null &&
+                            entry.bangumiCoverUrl == null &&
+                            entry.rejectedBangumiSubjectId == null
+                        ? thumbnails['hint_${entry.thumbnailSourceKey}']
+                        : null),
+                fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
+                progress: entry.progress,
+                posterAspectRatio: gridLayout.posterAspectRatio,
+                onTap: () => onOpen(entry),
+                onDelete: () => onRemove(entry),
+                onSecondaryTapUp: (details) => onContextMenu(entry, details.globalPosition),
+              ),
             ),
           ),
       ],
@@ -663,19 +594,12 @@ class _RecentWatchSection extends StatelessWidget {
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        header,
-        const SizedBox(height: 10),
-        posterWrap,
-      ],
+      children: <Widget>[header, const SizedBox(height: 10), posterWrap],
     );
 
     if (gridLayout.centered) {
       return Center(
-        child: SizedBox(
-          width: gridLayout.gridWidth + 0.5,
-          child: content,
-        ),
+        child: SizedBox(width: gridLayout.gridWidth + 0.5, child: content),
       );
     }
     return content;

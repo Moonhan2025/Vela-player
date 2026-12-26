@@ -3,11 +3,11 @@ import 'dart:async';
 import 'package:vela_core/vela_core.dart';
 
 enum StreamDiscoverySection {
-  currentSeason('当季'),
-  calendar('时间表'),
-  popular('热门'),
-  favorites('追番/收藏'),
-  search('在线搜索');
+  currentSeason('季度新番'),
+  calendar('放送日历'),
+  popular('热门排行'),
+  favorites('我的追番'),
+  search('番剧索引');
 
   const StreamDiscoverySection(this.label);
   final String label;
@@ -66,7 +66,8 @@ class StreamDiscoveryPageResult {
   final bool offline;
   final List<StreamDiscoveryCalendarDay> calendarDays;
   final String? message;
-  final Future<List<BangumiSubjectCandidate>> Function(Future<void> abort)? loadSeries;
+  final Future<List<BangumiSubjectCandidate>> Function(Future<void> abort)?
+  loadSeries;
 }
 
 typedef StreamDiscoveryPageLoader = Future<StreamDiscoveryPageResult> Function(

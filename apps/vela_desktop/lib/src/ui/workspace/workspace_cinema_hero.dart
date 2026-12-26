@@ -8,18 +8,13 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
+import '../chromatic_mist_background.dart';
 import '../vela_micro_widgets.dart';
 import 'stream_cover_image.dart';
 import 'workspace_models.dart';
 import 'workspace_transition.dart';
 
-/// Cinema Focus Hero banner:
-/// - Displays title (`fontSizeHeroDisplay = 24`), brief status, primary CTA
-///   (`accentColor` + `onAccentColor`), and secondary drawer button.
-/// - Strictly forbids any technical parameter row (no subtitle/danmaku/upscale
-///   parameters).
-/// - Bottom-right 4-item switcher strip ONLY switches the focused Hero item and
-///   NEVER starts playback.
+/// The switcher changes focus only. Playback always requires an explicit CTA.
 class WorkspaceCinemaHero extends StatefulWidget {
   const WorkspaceCinemaHero({
     super.key,
@@ -29,6 +24,7 @@ class WorkspaceCinemaHero extends StatefulWidget {
     required this.onPlay,
     required this.onOpenDrawer,
     this.backdropBuilder,
+    this.ambientTintEnabled = true,
     this.height = 356,
   });
 
@@ -39,6 +35,7 @@ class WorkspaceCinemaHero extends StatefulWidget {
   final ValueChanged<WorkspaceHeroItem> onOpenDrawer;
   final HeroBackdropBuilder? backdropBuilder;
   final double height;
+  final bool ambientTintEnabled;
 
   @override
   State<WorkspaceCinemaHero> createState() => _WorkspaceCinemaHeroState();
@@ -78,208 +75,135 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
     final token = ++_token;
     _pending = null;
     final file = next?.landscapeBackdropFile ?? next?.highResPosterFile;
-    if (next == null || file == null || _displayed == null ||
-        _key(_displayed!) == _key(next)) {
+    if (next == null || file == null || _displayed == null || _key(_displayed!) == _key(next)) {
       _displayed = next;
       _index = widget.selectedIndex;
       return;
     }
     _pending = _key(next);
     // Keep the previous artwork mounted until the incoming image is decoded.
-    unawaited(precacheImage(FileImage(file), context, onError: (_, _) {}).then((_) {
-      if (!mounted || token != _token) return;
-      setState(() {
-        _pending = null;
-        _displayed = _activeItem;
-        _index = widget.selectedIndex;
-      });
-    }));
+    unawaited(
+      precacheImage(FileImage(file), context, onError: (_, _) {}).then((_) {
+        if (!mounted || token != _token) return;
+        setState(() {
+          _pending = null;
+          _displayed = _activeItem;
+          _index = widget.selectedIndex;
+        });
+      }),
+    );
   }
 
+  ChromaticAmbientController? _ambient;
+  BuildContext? _scope;
+  String? _sourceId;
+
+  void _release() {
+    final id = _sourceId, controller = _ambient, scope = _scope;
+    if (id == null || controller == null) return;
+    _sourceId = null;
+    // Avoid notifying the background while the outgoing tree is being removed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (scope?.mounted == true) controller.clearCoverSource(id);
+    });
+  }
+
+  void _syncAmbient() {
+    final active = _activeItem;
+    final controller = ChromaticAmbientScope.maybeOf(context);
+    final enabled =
+        widget.ambientTintEnabled &&
+        TickerMode.valuesOf(context).enabled &&
+        !VelaAppearanceScope.of(context).oledPureBlack;
+    if (!enabled || controller != _ambient || active == null) _release();
+    _ambient = controller;
+    _scope = context.getElementForInheritedWidgetOfExactType<ChromaticAmbientScope>();
+    if (active == null || !enabled || controller == null) return;
+    final file =
+        active.posterOrThumbFile ??
+        StreamCoverCache.instance.peek(active.remoteCoverUrl) ??
+        active.landscapeBackdropFile;
+    final id = active.seriesCanonicalId;
+    final source = file == null ? id : '$id:${file.path.hashCode}';
+    final fallback = active.gradientPlaceholder?.accentColorArgb;
+    _sourceId = source;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || controller != _ambient || source != _sourceId) return;
+      controller.setCoverSource(
+        sourceId: source,
+        imageProvider: file == null ? null : FileImage(file),
+        fallbackColor: fallback == null ? null : Color(fallback),
+      );
+    });
+  }
+
+  @override
+  void deactivate() {
+    // Queue cleanup before a replacement hero can publish the same work.
+    _release();
+    super.deactivate();
+  }
 
   @override
   Widget build(BuildContext context) {
+    _syncAmbient();
     final active = _activeItem;
     if (active == null) return const SizedBox.shrink();
-
     final tokens = VelaAppearanceScope.of(context);
-    final buttonLabel = Theme.of(context).textTheme.labelLarge;
-    final switcherItems = widget.items.take(4).toList(growable: false);
-    final selectedClamped = widget.selectedIndex.clamp(0, widget.items.length - 1);
-
-    return ClipRRect(
-      borderRadius: VelaVisualTokensFlutterX.cardRadius,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: tokens.surfaceColor,
-          borderRadius: VelaVisualTokensFlutterX.cardRadius,
-          border: Border.all(color: tokens.hairlineBorderColor),
-        ),
+    final items = widget.items.take(4).toList(growable: false);
+    final index = widget.selectedIndex.clamp(0, widget.items.length - 1);
+    final art = _displayed ?? active;
+    const radius = VelaVisualTokensFlutterX.cardRadius;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.curtainColor,
+        borderRadius: radius,
+        boxShadow: tokens.cardDropShadows,
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
         child: SizedBox(
           height: widget.height,
           width: double.infinity,
           child: Stack(
             fit: StackFit.expand,
-            children: <Widget>[
-              Positioned.fill(child: WorkspaceTransition(
-                identity: _key(_displayed ?? active), index: _index, distance: 60,
-                durationMs: 380, child: _HeroArtwork(_displayed ?? active, widget.backdropBuilder),
-              )),
+            children: [
+              // WorkspaceTransition uses the shared VelaMotionTokens.smooth spring.
+              WorkspaceTransition(
+                identity: _key(art),
+                index: _index,
+                distance: 60,
+                durationMs: 380,
+                child: _HeroArtwork(art, widget.backdropBuilder, _syncAmbient),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(32, 28, 28, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: <Widget>[
-                        Expanded(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 520),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-
-                                WorkspaceTransition(
-                                  identity: active.seriesCanonicalId, index: selectedClamped,
-                                  expand: false, distance: 16, incomingKey: const ValueKey('hero-title-in'),
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () => widget.onOpenDrawer(active),
-                                      child: Text(
-                                        active.title,
-                                        key: const ValueKey<String>(
-                                          'workspace-hero-title',
-                                        ),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize:
-                                              VelaTypographyTokens.heroDisplay,
-                                          fontWeight: FontWeight.w700,
-                                          height: 1.2,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(child: _caption(active, tokens, index)),
+                    if (items.length > 1) ...[
+                      const SizedBox(width: 24),
+                      Flexible(
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.end,
+                            children: [
+                              for (var i = 0; i < items.length; i++)
+                                _HeroSwitcherChip(
+                                  key: ValueKey('workspace-hero-switcher-$i'),
+                                  item: items[i],
+                                  selected: i == index,
+                                  onTap: () => widget.onSelectIndex(i),
                                 ),
-                                if (active.statusText.trim().isNotEmpty) ...<Widget>[
-                                  const SizedBox(height: 8),
-                                  WorkspaceTransition(
-                                    identity: active.seriesCanonicalId, index: selectedClamped,
-                                    expand: false, distance: 12, durationMs: 220, delayMs: 40,
-                                    child: Text(
-                                      active.statusText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: VelaTypographyTokens.body,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                const SizedBox(height: 18),
-                                Wrap(
-                                  spacing: 12,
-                                  runSpacing: 8,
-                                  children: <Widget>[
-                                    FilledButton.icon(
-                                      key: const ValueKey<String>(
-                                        'workspace-hero-primary-cta',
-                                      ),
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: tokens.accentColor,
-                                        foregroundColor: tokens.onAccentColor,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 18,
-                                          vertical: 12,
-                                        ),
-                                        shape: const RoundedRectangleBorder(
-                                          borderRadius:
-                                              VelaVisualTokensFlutterX
-                                                  .controlRadius,
-                                        ),
-                                        textStyle: buttonLabel?.copyWith(
-                                          fontSize: VelaTypographyTokens.body,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                      onPressed: () => widget.onPlay(active),
-                                      icon: const Icon(
-                                        Icons.play_arrow_rounded,
-                                        size: 18,
-                                      ),
-                                      label: Text(active.primaryButtonLabel),
-                                    ),
-                                    OutlinedButton(
-                                      key: const ValueKey<String>(
-                                        'workspace-hero-drawer-button',
-                                      ),
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: Colors.white,
-                                          backgroundColor:
-                                              const Color(0x400F1117),
-                                          side: BorderSide(
-                                            color: tokens.hairlineBorderColor,
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 16,
-                                            vertical: 12,
-                                          ),
-                                          shape: const RoundedRectangleBorder(
-                                            borderRadius:
-                                                VelaVisualTokensFlutterX
-                                                    .controlRadius,
-                                          ),
-                                          textStyle: buttonLabel?.copyWith(
-                                            fontSize: VelaTypographyTokens.body,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        onPressed: () =>
-                                            widget.onOpenDrawer(active),
-                                        child: const Text('选集'),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
+                            ],
                           ),
                         ),
-                        if (switcherItems.length > 1) ...<Widget>[
-                          const SizedBox(width: 24),
-                          Flexible(
-                            fit: FlexFit.loose,
-                            child: Align(
-                              alignment: Alignment.bottomRight,
-                              child: Wrap(
-                                spacing: 10,
-                                runSpacing: 8,
-                                alignment: WrapAlignment.end,
-                                children: <Widget>[
-                                  for (var i = 0; i < switcherItems.length; i++)
-                                    _HeroSwitcherChip(
-                                      key: ValueKey<String>(
-                                        'workspace-hero-switcher-$i',
-                                      ),
-                                      item: switcherItems[i],
-                                      selected: i == selectedClamped,
-                                      accentColor: tokens.accentColor,
-                                      onTap: () => widget.onSelectIndex(i),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -289,10 +213,104 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
       ),
     );
   }
+
+  Widget _caption(WorkspaceHeroItem item, VelaVisualTokens tokens, int index) {
+    const shape = RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius);
+    final label = Theme.of(context).textTheme.labelLarge
+        ?.copyWith(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700);
+    final ink = tokens.playbackForeground;
+    void open() => widget.onOpenDrawer(item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        WorkspaceTransition(
+          identity: item.seriesCanonicalId,
+          index: index,
+          expand: false,
+          distance: 16,
+          incomingKey: const ValueKey('hero-title-in'),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: open,
+              child: Text(
+                item.title,
+                key: const ValueKey('workspace-hero-title'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: ink,
+                  fontSize: VelaTypographyTokens.heroDisplay,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (item.statusText.trim().isNotEmpty) ...[
+          const SizedBox(height: 8),
+          WorkspaceTransition(
+            identity: item.seriesCanonicalId,
+            index: index,
+            expand: false,
+            distance: 12,
+            durationMs: 220,
+            delayMs: 40,
+            child: Text(
+              item.statusText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: ink.withValues(alpha: .86),
+                fontSize: VelaTypographyTokens.body,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              key: const ValueKey('workspace-hero-primary-cta'),
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.accentColor,
+                foregroundColor: tokens.onAccentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                shape: shape,
+                textStyle: label,
+              ),
+              onPressed: () => widget.onPlay(item),
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: Text(item.primaryButtonLabel),
+            ),
+            OutlinedButton(
+              key: const ValueKey('workspace-hero-drawer-button'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: ink,
+                backgroundColor: tokens.scrimColor,
+                side: BorderSide(color: ink.withValues(alpha: .26)),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                shape: shape,
+                textStyle: label?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              onPressed: open,
+              child: const Text('选集'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }
 
 class _HeroArtwork extends StatefulWidget {
-  const _HeroArtwork(this.item, this.backdropBuilder);
+  const _HeroArtwork(this.item, this.backdropBuilder, this.onResolved);
+  final VoidCallback onResolved;
   final WorkspaceHeroItem item;
   final HeroBackdropBuilder? backdropBuilder;
 
@@ -352,11 +370,7 @@ class _HeroArtworkState extends State<_HeroArtwork> {
     unawaited(_loadStretchedBackdrop(file, key, token));
   }
 
-  Future<void> _loadStretchedBackdrop(
-    File file,
-    String key,
-    int token,
-  ) async {
+  Future<void> _loadStretchedBackdrop(File file, String key, int token) async {
     final built = await _builder.buildFromFile(file);
     if (!mounted || token != _requestToken || built == null) return;
     ui.Image? image;
@@ -377,25 +391,7 @@ class _HeroArtworkState extends State<_HeroArtwork> {
   }
 
   Widget _buildBackdropVisual(WorkspaceHeroItem active, VelaVisualTokens tokens) {
-    final spec = active.gradientPlaceholder;
-    final fallbackGradient = DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: spec != null
-              ? <Color>[
-                  Color(spec.startColorArgb),
-                  Color(spec.endColorArgb),
-                ]
-              : <Color>[
-                  tokens.accentColor.withValues(alpha: 0.18),
-                  tokens.surfaceColor,
-                ],
-        ),
-      ),
-    );
-
+    final fallbackGradient = _heroGradient(active.gradientPlaceholder, tokens);
     final official = active.officialLandscapeBackdropFile;
     final poster = active.highResPosterFile;
     final frame = active.qualifiedVideoFrameFile;
@@ -430,37 +426,31 @@ class _HeroArtworkState extends State<_HeroArtwork> {
                 filterQuality: FilterQuality.medium,
               ),
             ),
-          if (poster != null)
+          if (poster != null || hasRemoteCover)
             FractionallySizedBox(
               alignment: Alignment.centerRight,
               widthFactor: 0.54,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Image.file(
-                  poster,
-                  key: const ValueKey('workspace-hero-poster'),
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.high,
-                  alignment: const Alignment(0, -0.25),
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => fallbackGradient,
-                ),
-              ),
-            )
-          else if (hasRemoteCover)
-            FractionallySizedBox(
-              alignment: Alignment.centerRight,
-              widthFactor: 0.54,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: StreamCoverImage(
-                  key: const ValueKey('workspace-hero-remote-cover'),
-                  url: remoteUrl,
-                  fit: BoxFit.contain,
-                  alignment: const Alignment(0, -0.25),
-                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  placeholder: fallbackGradient,
-                ),
+                child: poster != null
+                    ? Image.file(
+                        poster,
+                        key: const ValueKey('workspace-hero-poster'),
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.high,
+                        alignment: const Alignment(0, -0.25),
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => fallbackGradient,
+                      )
+                    : StreamCoverImage(
+                        key: const ValueKey('workspace-hero-remote-cover'),
+                        url: remoteUrl,
+                        showRim: false,
+                        onResolved: (_) => widget.onResolved(),
+                        fit: BoxFit.contain,
+                        alignment: const Alignment(0, -0.25),
+                        placeholder: fallbackGradient,
+                      ),
               ),
             ),
         ],
@@ -477,10 +467,10 @@ class _HeroArtworkState extends State<_HeroArtwork> {
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
               colors: <Color>[
-                tokens.stageMaskColor,
-                tokens.stageMaskColor.withValues(alpha: 0.86),
-                tokens.stageMaskColor.withValues(alpha: 0.28),
-                Colors.transparent,
+                tokens.curtainColor,
+                tokens.curtainColor.withValues(alpha: 0.86),
+                tokens.curtainColor.withValues(alpha: 0.28),
+                tokens.curtainColor.withValues(alpha: 0),
               ],
               stops: const <double>[0.0, 0.34, 0.68, 1.0],
             ),
@@ -492,9 +482,9 @@ class _HeroArtworkState extends State<_HeroArtwork> {
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
               colors: <Color>[
-                tokens.stageMaskColor,
-                tokens.stageMaskColor.withValues(alpha: 0.55),
-                Colors.transparent,
+                tokens.curtainColor,
+                tokens.curtainColor.withValues(alpha: 0.55),
+                tokens.curtainColor.withValues(alpha: 0),
               ],
               stops: const <double>[0.0, 0.32, 0.82],
             ),
@@ -505,7 +495,8 @@ class _HeroArtworkState extends State<_HeroArtwork> {
   }
 
   @override
-  Widget build(BuildContext context) => _buildBackdropVisual(widget.item, VelaAppearanceScope.of(context));
+  Widget build(BuildContext context) =>
+      _buildBackdropVisual(widget.item, VelaAppearanceScope.of(context));
 }
 
 class _HeroSwitcherChip extends StatefulWidget {
@@ -513,13 +504,11 @@ class _HeroSwitcherChip extends StatefulWidget {
     super.key,
     required this.item,
     required this.selected,
-    required this.accentColor,
     required this.onTap,
   });
 
   final WorkspaceHeroItem item;
   final bool selected;
-  final Color accentColor;
   final VoidCallback onTap;
 
   @override
@@ -535,36 +524,36 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
         widget.item.switcherThumbFile ??
         widget.item.landscapeBackdropFile ??
         widget.item.posterOrThumbFile;
-    final spec = widget.item.gradientPlaceholder;
-
-    final reduced = VelaAppearanceScope.of(context).reduceMotion ||
-        MediaQuery.disableAnimationsOf(context);
+    final tokens = VelaAppearanceScope.of(context);
+    final fallback = _heroGradient(widget.item.gradientPlaceholder, tokens);
+    final reduced = workspaceMotionDisabled(context);
     final hoverTime = Duration(milliseconds: reduced ? 0 : 140);
     return VelaFocusableButton(
       onActivate: widget.onTap,
-      label: widget.item.title, selected: widget.selected,
+      label: widget.item.title,
+      selected: widget.selected,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: AnimatedScale(
           scale: _hovered && !reduced ? 1.035 : 1,
-          duration: hoverTime, curve: Curves.easeOutCubic,
+          duration: hoverTime,
+          curve: Curves.easeOutCubic,
           child: GestureDetector(
             excludeFromSemantics: true,
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
             child: AnimatedContainer(
-              width: 96, height: 54,
+              width: 96,
+              height: 54,
               duration: Duration(milliseconds: reduced ? 0 : 220),
               decoration: BoxDecoration(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 border: Border.all(
                   color: widget.selected
-                      ? widget.accentColor
-                      : (_hovered
-                            ? Colors.white54
-                            : const Color(0x36FFFFFF)),
+                      ? tokens.accentColor
+                      : tokens.playbackForeground.withValues(alpha: _hovered ? .54 : .21),
                   width: widget.selected ? 2 : 1,
                 ),
               ),
@@ -577,10 +566,11 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
                       Image.file(
                         thumb,
                         fit: widget.item.highResPosterFile?.path == thumb.path
-                            ? BoxFit.contain : BoxFit.cover,
+                            ? BoxFit.contain
+                            : BoxFit.cover,
                         filterQuality: FilterQuality.high,
                         gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => _fallbackTile(spec),
+                        errorBuilder: (_, _, _) => fallback,
                       )
                     else if (widget.item.remoteCoverUrl != null &&
                         widget.item.remoteCoverUrl!.trim().isNotEmpty)
@@ -589,15 +579,15 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
                         fit: BoxFit.cover,
                         alignment: Alignment.topCenter,
                         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                        placeholder: _fallbackTile(spec),
+                        placeholder: fallback,
                       )
                     else
-                      _fallbackTile(spec),
+                      fallback,
                     AnimatedOpacity(
-                      duration: hoverTime, opacity: widget.selected || _hovered ? 0 : 1,
-                      child: const ColoredBox(color: Color(0x45000000)),
+                      duration: hoverTime,
+                      opacity: widget.selected || _hovered ? 0 : 1,
+                      child: ColoredBox(color: tokens.curtainColor.withValues(alpha: .27)),
                     ),
-
                   ],
                 ),
               ),
@@ -607,16 +597,16 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
       ),
     );
   }
-
-  Widget _fallbackTile(CoverGradientSpec? spec) => DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: spec != null
-            ? <Color>[Color(spec.startColorArgb), Color(spec.endColorArgb)]
-            : const <Color>[Color(0xFF1F2433), Color(0xFF12141C)],
-      ),
-    ),
-  );
 }
+
+Widget _heroGradient(CoverGradientSpec? spec, VelaVisualTokens tokens) => DecoratedBox(
+  decoration: BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: spec != null
+          ? <Color>[Color(spec.startColorArgb), Color(spec.endColorArgb)]
+          : <Color>[tokens.accentColor.withValues(alpha: .18), tokens.curtainColor],
+    ),
+  ),
+);

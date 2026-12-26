@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
+import 'chromatic_mist_background.dart';
 import 'empty_stage_home.dart';
 import 'shell/workspace_shell_coordinator.dart';
 import 'workspace/package_review_binding.dart';
@@ -56,20 +57,19 @@ class HomeLandingSlot extends StatelessWidget {
       final directory = await ws.pickLocalDirectory();
       if (directory == null || directory.trim().isEmpty) return;
       final name = p.basename(directory);
-      await ws.saveEndpointDraft(WorkspaceSourceDraft(
-        protocol: MediaSourceProtocol.localDirectory,
-        displayName: name.isEmpty ? '本地目录' : name,
-        location: directory,
-      ));
+      await ws.saveEndpointDraft(
+        WorkspaceSourceDraft(
+          protocol: MediaSourceProtocol.localDirectory,
+          displayName: name.isEmpty ? '本地目录' : name,
+          location: directory,
+        ),
+      );
     } catch (_) {
       controller.pushToast('添加本地目录失败，请在片源页重试');
     }
   }
 
-  Future<void> _openPackageReview(
-    BuildContext context,
-    WorkspaceSeriesCardModel card,
-  ) async {
+  Future<void> _openPackageReview(BuildContext context, WorkspaceSeriesCardModel card) async {
     try {
       final repository = await WorkspacePackageReview.open(controller.workspaceLibrary);
       if (repository == null) {
@@ -94,22 +94,15 @@ class HomeLandingSlot extends StatelessWidget {
         final endpointsById = <String, MediaSourceEndpoint>{
           for (final endpoint in endpoints) endpoint.endpointId: endpoint,
         };
-        final seriesIds = <String>{
-          card.canonicalId,
-          rootId,
-          workId,
-        };
+        final seriesIds = <String>{card.canonicalId, rootId, workId};
         SourceItemRef? picked;
         MediaSourceEndpoint? pickedEndpoint;
         for (final source in sources) {
           final rawSeries = source.seriesCanonicalId;
-          final resolvesToRoot = rawSeries != null &&
-              engine.resolveSeries(rawSeries) == rootId;
+          final resolvesToRoot = rawSeries != null && engine.resolveSeries(rawSeries) == rootId;
           if (!seriesIds.contains(rawSeries) && !resolvesToRoot) continue;
           final locator = source.locator?.trim();
-          if (source.kind != MediaSourceKind.localFile ||
-              locator == null ||
-              locator.isEmpty) {
+          if (source.kind != MediaSourceKind.localFile || locator == null || locator.isEmpty) {
             continue;
           }
           final endpoint = endpointsById[source.endpointId];
@@ -132,9 +125,7 @@ class HomeLandingSlot extends StatelessWidget {
         controller.pushToast('未找到该番剧的本地媒体目录');
         return;
       }
-      final binding = PackageReviewBinding.workspace(
-        controller.workspaceLibrary,
-      );
+      final binding = PackageReviewBinding.workspace(controller.workspaceLibrary);
       final preview = await binding.loadPreview(selection);
       if (!context.mounted) return;
       await showPackageReviewDialog(
@@ -167,13 +158,14 @@ class HomeLandingSlot extends StatelessWidget {
                 controller.recentWatch.isNotEmpty) {
               return _buildLegacyEmptyHome(prefs);
             }
-            final inheritedScope =
-                context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
-            final tokens = inheritedScope?.tokens ??
-                VelaVisualTokens.fromPreferences(
+            final inheritedScope = context
+                .dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+            final tokens =
+                inheritedScope?.tokens ??
+                resolveLiveVelaVisualTokens(
+                  context,
                   prefs,
-                  runtimePreferences:
-                      controller.runtimePreferencesListenable.value,
+                  runtimePreferences: controller.runtimePreferencesListenable.value,
                 );
             final isSidebar = prefs.navLayout == WorkspaceNavLayout.sidebar;
             final topInset = isSidebar
@@ -181,8 +173,11 @@ class HomeLandingSlot extends StatelessWidget {
                 : (prefs.minimalHideTopBar ? 0.0 : WorkspaceTopBar.barHeight);
             // A saved source may still be awaiting its first scan. Show the
             // library's empty view until there are cards for the home feed.
-            final awaitingCards = !ws.isCatalogEmpty && ws.libraryItems.isEmpty &&
-                ws.continueItems.isEmpty && ws.heroItems.isEmpty;
+            final awaitingCards =
+                !ws.isCatalogEmpty &&
+                ws.libraryItems.isEmpty &&
+                ws.continueItems.isEmpty &&
+                ws.heroItems.isEmpty;
             final content = switch (ws.activeTab) {
               WorkspaceTab.home when !awaitingCards => WorkspaceHomeView(
                 immersive: isSidebar,
@@ -251,14 +246,12 @@ class HomeLandingSlot extends StatelessWidget {
                   }
                   unawaited(ws.openSeriesDrawer(item.seriesCanonicalId));
                 },
-                onRetryUnavailable: (item) =>
-                    unawaited(ws.retryUnavailableSeries(item)),
+                onRetryUnavailable: (item) => unawaited(ws.retryUnavailableSeries(item)),
                 onHistory: () => unawaited(ws.showHistory(context)),
                 onViewAllLibrary: () => ws.selectTab(WorkspaceTab.library),
                 onImportTap: onImportTap,
                 onOpenSourcesTap: () => ws.selectTab(WorkspaceTab.sources),
-                heroBackdropBuilder:
-                    controller.workspaceLibrary.heroBackdropBuilder,
+                heroBackdropBuilder: controller.workspaceLibrary.heroBackdropBuilder,
               ),
               WorkspaceTab.discovery => const SizedBox.shrink(
                 key: ValueKey<String>('workspace-discovery-slot-placeholder'),
@@ -288,11 +281,9 @@ class HomeLandingSlot extends StatelessWidget {
                   }
                   unawaited(ws.openSeriesDrawer(item.canonicalId));
                 },
-                onRetryUnavailable: (item) =>
-                    unawaited(ws.retryUnavailableSeries(item)),
+                onRetryUnavailable: (item) => unawaited(ws.retryUnavailableSeries(item)),
                 onImportTap: onImportTap,
-                onPackageReview: (item) =>
-                    unawaited(_openPackageReview(context, item)),
+                onPackageReview: (item) => unawaited(_openPackageReview(context, item)),
               ),
               WorkspaceTab.sources => _UnifiedSourcesPane(
                 segment: ws.activeSourcesSegment,
@@ -302,22 +293,19 @@ class HomeLandingSlot extends StatelessWidget {
                   endpoints: ws.endpointModels,
                   selectedEndpointId: ws.selectedEndpointId,
                   onSelectEndpoint: ws.selectEndpoint,
-                  onSaveEndpoint: (draft) =>
-                      unawaited(ws.saveEndpointDraft(draft)),
+                  onSaveEndpoint: (draft) => unawaited(ws.saveEndpointDraft(draft)),
                   onRemoveEndpoint: (id) => unawaited(ws.removeEndpoint(id)),
                   onToggleEndpointEnabled: (id, enabled) =>
                       unawaited(ws.toggleEndpointEnabled(id, enabled)),
-                  onTestConnection: (id) =>
-                      unawaited(ws.testEndpointConnection(id)),
+                  onTestConnection: (id) => unawaited(ws.testEndpointConnection(id)),
                   onScanEndpoint: (id) => unawaited(ws.scanEndpoint(id)),
                   onCancelScan: (id) => unawaited(ws.cancelEndpointScan(id)),
                   onScanAll: ws.endpointModels.isEmpty
                       ? null
                       : () => unawaited(ws.scanAllEndpoints()),
                   onPickLocalDirectory: ws.pickLocalDirectory,
-                  onPlayPreviewSeries: (item) => unawaited(
-                    ws.playSeries(item.canonicalId, isMovie: item.isMovie),
-                  ),
+                  onPlayPreviewSeries: (item) =>
+                      unawaited(ws.playSeries(item.canonicalId, isMovie: item.isMovie)),
                   onOpenPreviewDrawer: (item) {
                     final subject = item.discoverySubject;
                     if (subject != null) {
@@ -329,47 +317,35 @@ class HomeLandingSlot extends StatelessWidget {
                   onViewLibraryForEndpoint: ws.viewLibraryForEndpoint,
                   onOpenOnlineSources: onlineSourcesBuilder == null
                       ? null
-                      : () => ws.selectSourcesSegment(
-                          WorkspaceSourcesSegment.online,
-                        ),
+                      : () => ws.selectSourcesSegment(WorkspaceSourcesSegment.online),
                 ),
               ),
             };
             final isImmersiveHome =
-                isSidebar &&
-                ws.activeTab == WorkspaceTab.home &&
-                !awaitingCards;
+                isSidebar && ws.activeTab == WorkspaceTab.home && !awaitingCards;
             final stageBody = Padding(
               padding: EdgeInsets.only(top: isImmersiveHome ? 0.0 : topInset),
-              child: _TabStage(
-                key: ObjectKey(ws),
-                tab: ws.activeTab,
-                content: content,
-              ),
+              child: _TabStage(key: ObjectKey(ws), tab: ws.activeTab, content: content),
             );
             final masked = ColoredBox(
               key: const ValueKey<String>('workspace-stage-mask'),
-              color: isSidebar
-                  ? (tokens.oledPureBlack
-                        ? Colors.black
-                        : const Color(0xFF0A0B0E))
-                  : tokens.stageMaskColor,
-              child: isSidebar
-                  ? Padding(
-                      padding: const EdgeInsets.only(
-                        left: WorkspaceSidebar.barWidth,
-                      ),
-                      child: ColoredBox(
-                        key: const ValueKey<String>(
-                          'workspace-sidebar-inset-stage',
-                        ),
-                        color: tokens.oledPureBlack
-                            ? Colors.black
-                            : const Color(0xFF0F1117),
+              color: tokens.canvasColor,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ChromaticMistBackground(tokens: tokens, mediaVisible: false),
+                  if (isSidebar)
+                    Padding(
+                      padding: const EdgeInsets.only(left: WorkspaceSidebar.barWidth),
+                      child: KeyedSubtree(
+                        key: const ValueKey('workspace-sidebar-inset-stage'),
                         child: stageBody,
                       ),
                     )
-                  : stageBody,
+                  else
+                    stageBody,
+                ],
+              ),
             );
             return inheritedScope == null
                 ? VelaAppearanceScope(tokens: tokens, child: masked)
@@ -437,8 +413,7 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final hasOnline = widget.onlineBuilder != null;
-    final activeSegment =
-        hasOnline ? widget.segment : WorkspaceSourcesSegment.local;
+    final activeSegment = hasOnline ? widget.segment : WorkspaceSourcesSegment.local;
     if (activeSegment == WorkspaceSourcesSegment.local) _localBuilt = true;
     if (activeSegment == WorkspaceSourcesSegment.online) {
       _onlineBuilt = true;
@@ -452,10 +427,8 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
             key: const ValueKey<String>('workspace-sources-segment-bar'),
             padding: const EdgeInsets.fromLTRB(28, 12, 28, 10),
             decoration: BoxDecoration(
-              color: tokens.stageMaskColor,
-              border: Border(
-                bottom: BorderSide(color: tokens.hairlineBorderColor),
-              ),
+              color: tokens.sidebarSurfaceColor,
+              border: Border(bottom: BorderSide(color: tokens.hairlineBorderColor)),
             ),
             child: Row(
               children: <Widget>[
@@ -499,11 +472,7 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
 }
 
 class SourcesSegmentStrip extends StatelessWidget {
-  const SourcesSegmentStrip({
-    super.key,
-    required this.segment,
-    required this.onSelectSegment,
-  });
+  const SourcesSegmentStrip({super.key, required this.segment, required this.onSelectSegment});
   final WorkspaceSourcesSegment segment;
   final ValueChanged<WorkspaceSourcesSegment> onSelectSegment;
 
@@ -536,14 +505,12 @@ class SourcesSegmentStrip extends StatelessWidget {
 }
 
 class _SegmentBackground extends SingleChildRenderObjectWidget {
-  const _SegmentBackground(this.position, this.color, Widget child)
-    : super(child: child);
+  const _SegmentBackground(this.position, this.color, Widget child) : super(child: child);
   final double position;
   final Color color;
 
   @override
-  RenderProxyBox createRenderObject(BuildContext context) =>
-      _SegmentPaint(position, color);
+  RenderProxyBox createRenderObject(BuildContext context) => _SegmentPaint(position, color);
 
   @override
   void updateRenderObject(BuildContext context, _SegmentPaint renderObject) {
@@ -565,11 +532,7 @@ class _SegmentPaint extends RenderProxyBox {
     final row = child! as RenderFlex;
     Rect bounds(RenderBox item) =>
         (offset + (item.parentData! as FlexParentData).offset) & item.size;
-    final rect = Rect.lerp(
-      bounds(row.firstChild!),
-      bounds(row.lastChild!),
-      position,
-    )!;
+    final rect = Rect.lerp(bounds(row.firstChild!), bounds(row.lastChild!), position)!;
     context.canvas.drawRRect(
       VelaVisualTokensFlutterX.badgeRadius.toRRect(rect),
       Paint()..color = color,
@@ -604,7 +567,7 @@ class _SegmentPillButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? tokens.onAccentColor : Colors.white70,
+              color: selected ? tokens.onAccentColor : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
@@ -628,10 +591,7 @@ class _TabStageState extends State<_TabStage> {
   @override
   Widget build(BuildContext context) {
     final active = widget.tab == WorkspaceTab.sources;
-    final page = KeyedSubtree(
-      key: PageStorageKey(widget.tab),
-      child: widget.content,
-    );
+    final page = KeyedSubtree(key: PageStorageKey(widget.tab), child: widget.content);
     if (active) sources = page;
     return WorkspaceTransition(
       identity: widget.tab,
@@ -640,11 +600,7 @@ class _TabStageState extends State<_TabStage> {
         fit: StackFit.expand,
         children: [
           if (sources != null)
-            _Retained(
-              key: const ValueKey('sources'),
-              active: active,
-              child: sources!,
-            ),
+            _Retained(key: const ValueKey('sources'), active: active, child: sources!),
           if (!active) page,
         ],
       ),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../vela_poster_card.dart';
+import 'stream_cover_image.dart';
 import 'workspace_models.dart';
 
 /// Adapts playback state to the shared portrait shelf.
@@ -25,6 +26,9 @@ class WorkspaceContinueCard extends StatelessWidget {
     final action = model.action;
     final card = VelaPosterCard(
       homeShelf: true,
+      workKey: model.discoverySubject == null
+          ? model.seriesCanonicalId
+          : StreamCoverImage.workKeyFor(model.discoverySubject!),
       title: model.title,
       subtitle: action.label,
       posterFile: model.posterFile,

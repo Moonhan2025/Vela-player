@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_smooth_wheel_scroll.dart';
+import '../../motion/vela_spring_motion.dart';
 import '../../vela_loading_indicator.dart';
 
 import 'cards.dart';
@@ -10,6 +12,61 @@ import 'models.dart';
 import 'requests.dart';
 
 abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
+  final _controllers = <StreamDiscoverySection, ScrollController>{};
+
+  @override
+  void dispose() {
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Widget buildScrollPage(
+    StreamDiscoverySection section,
+    double horizontalPad,
+    List<Widget> children,
+  ) {
+    final controller = _controllers.putIfAbsent(section, ScrollController.new);
+    return VelaSmoothWheelScroll(
+      controller: controller,
+      child: SingleChildScrollView(
+        controller: controller,
+        key: ValueKey('stream-discovery-scroll-${section.name}'),
+        padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
+    );
+  }
+
+  Widget buildFooter(
+    StreamDiscoverySection section,
+    SectionState state,
+    VelaVisualTokens tokens,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: Center(
+      child: state.hasMore
+          ? OutlinedButton.icon(
+              key: ValueKey('stream-discovery-more-${section.name}'),
+              style: compactButtonStyle(tokens),
+              onPressed: () => loadMore(section),
+              icon: const Icon(Icons.expand_more_rounded, size: 17),
+              label: const Text('加载更多'),
+            )
+          : Text(
+              '已加载全部',
+              style: TextStyle(
+                color: tokens.textMutedColor,
+                fontSize: VelaTypographyTokens.label,
+              ),
+            ),
+    ),
+  );
+
   Widget buildToolbar(
     StreamDiscoverySection section,
     SectionState state,
@@ -23,8 +80,8 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
       children: <Widget>[
         Text(
           title ?? sectionTitle(section),
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w700,
           ),
@@ -50,7 +107,7 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
 
   ButtonStyle compactButtonStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor: tokens.textPrimaryColor,
         side: BorderSide(color: tokens.hairlineBorderColor),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         minimumSize: Size.zero,
@@ -63,6 +120,27 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
           fontWeight: FontWeight.w600,
         ),
       );
+
+  Iterable<Widget> buildMessages(
+    StreamDiscoverySection section,
+    SectionState state,
+    VelaVisualTokens tokens,
+  ) {
+    return <Widget>[
+      if (state.stale || state.offline)
+        buildStaleBanner(section, state, tokens),
+      if (state.partial)
+        buildInfoBanner(
+          key: ValueKey('stream-discovery-partial-${section.name}'),
+          tokens: tokens,
+          icon: Icons.incomplete_circle_outlined,
+          text: '结果不完整，可重试或继续加载',
+        ),
+      if (state.notice != null) buildNoticeBanner(section, state, tokens),
+    ].map(
+      (child) => Padding(padding: const EdgeInsets.only(top: 10), child: child),
+    );
+  }
 
   Widget buildStaleBanner(
     StreamDiscoverySection section,
@@ -85,7 +163,6 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
       icon: state.offline
           ? Icons.wifi_off_rounded
           : Icons.history_toggle_off_rounded,
-      color: const Color(0xFFFFCA58),
       text: text,
     );
   }
@@ -94,32 +171,41 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     required Key key,
     required VelaVisualTokens tokens,
     required IconData icon,
-    required Color color,
     required String text,
+    Widget? action,
+    bool error = false,
   }) {
+    final status = tokens.statusColors(
+      error
+          ? tokens.dangerColor
+          : Color(VelaAccentPalette.amberGold.primaryArgb),
+    );
     return Container(
       key: key,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.38)),
+        border: Border.all(color: status.border),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: action == null
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: <Widget>[
-          Icon(icon, size: 16, color: color),
+          Icon(icon, size: 16, color: status.fg),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: status.fg,
                 fontSize: VelaTypographyTokens.label,
                 height: 1.4,
               ),
             ),
           ),
+          if (action != null) ...[const SizedBox(width: 8), action],
         ],
       ),
     );
@@ -131,43 +217,19 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     VelaVisualTokens tokens,
   ) {
     final cancelled = state.errorIsCancelled;
-    final color = cancelled ? const Color(0xFFFFCA58) : const Color(0xFFFF6B6B);
-    return Container(
-      key: ValueKey<String>('stream-discovery-error-${section.name}'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.38)),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(
-            cancelled
-                ? Icons.info_outline_rounded
-                : Icons.error_outline_rounded,
-            size: 16,
-            color: color,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              state.notice ?? '',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: VelaTypographyTokens.label,
-                height: 1.4,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            key: ValueKey<String>('stream-discovery-retry-${section.name}'),
-            style: compactButtonStyle(tokens),
-            onPressed: state.busy ? null : () => retry(section),
-            child: const Text('重试'),
-          ),
-        ],
+    return buildInfoBanner(
+      key: ValueKey('stream-discovery-error-${section.name}'),
+      tokens: tokens,
+      icon: cancelled
+          ? Icons.info_outline_rounded
+          : Icons.error_outline_rounded,
+      error: !cancelled,
+      text: state.notice ?? '',
+      action: OutlinedButton(
+        key: ValueKey('stream-discovery-retry-${section.name}'),
+        style: compactButtonStyle(tokens),
+        onPressed: state.busy ? null : () => retry(section),
+        child: const Text('重试'),
       ),
     );
   }
@@ -181,13 +243,17 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
       padding: const EdgeInsets.symmetric(vertical: 44),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        children: const <Widget>[
-          VelaLoadingIndicator(size: 28),
-          SizedBox(height: 12),
+        children: <Widget>[
+          const SizedBox(
+            width: 96,
+            height: 8,
+            child: VelaSkeletonShimmer(active: true, mediaVisible: false),
+          ),
+          const SizedBox(height: 12),
           Text(
             '加载中…',
             style: TextStyle(
-              color: Colors.white54,
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
             ),
           ),
@@ -196,14 +262,18 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     );
   }
 
-  Widget buildInlineLoading() => Row(
-    children: const <Widget>[
-      SizedBox(width: 16, height: 16, child: VelaLoadingIndicator(size: 16)),
-      SizedBox(width: 8),
+  Widget buildInlineLoading(VelaVisualTokens tokens) => Row(
+    children: <Widget>[
+      const SizedBox(
+        width: 16,
+        height: 16,
+        child: VelaLoadingIndicator(size: 16),
+      ),
+      const SizedBox(width: 8),
       Text(
         '正在更新…',
         style: TextStyle(
-          color: Colors.white54,
+          color: tokens.textSecondaryColor,
           fontSize: VelaTypographyTokens.label,
         ),
       ),
@@ -227,13 +297,13 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(emptyIcon(section), size: 34, color: Colors.white24),
+          Icon(emptyIcon(section), size: 34, color: tokens.iconMutedColor),
           const SizedBox(height: 10),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white54,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               height: 1.4,
             ),
@@ -243,18 +313,22 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     );
   }
 
-  Widget buildSearchPrompt() => Padding(
+  Widget buildSearchPrompt(VelaVisualTokens tokens) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 12),
     child: Column(
       mainAxisSize: MainAxisSize.min,
-      children: const <Widget>[
-        Icon(Icons.travel_explore_rounded, size: 34, color: Colors.white24),
-        SizedBox(height: 10),
+      children: <Widget>[
+        Icon(
+          Icons.travel_explore_rounded,
+          size: 34,
+          color: tokens.iconMutedColor,
+        ),
+        const SizedBox(height: 10),
         Text(
           '输入关键词开始在线搜索',
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: Colors.white54,
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
           ),
         ),
