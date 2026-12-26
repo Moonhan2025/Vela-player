@@ -215,10 +215,10 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '移除片源',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.display,
             fontWeight: FontWeight.w700,
           ),
@@ -226,8 +226,8 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
         content: Text(
           '确定移除片源「${model.endpoint.displayName}」吗？\n\n'
           '移除片源不会删除原始文件，并保留已有的历史观看与进度记录。',
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
             height: 1.5,
           ),
@@ -240,8 +240,8 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
           OutlinedButton(
             key: const ValueKey<String>('workspace-sources-confirm-remove'),
             style: OutlinedButton.styleFrom(
-              foregroundColor: kControlCenterDanger,
-              side: const BorderSide(color: kControlCenterDanger),
+              foregroundColor: tokens.statusFg(tokens.dangerColor),
+              side: BorderSide(color: tokens.statusBorder(tokens.dangerColor)),
               shape: const RoundedRectangleBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
@@ -286,10 +286,10 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                     children: <Widget>[
                       Icon(Icons.dns_outlined, size: 20, color: tokens.accentColor),
                       const SizedBox(width: 8),
-                      const Text(
+                      Text(
                         '片源管理',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: tokens.textPrimaryColor,
                           fontSize: VelaTypographyTokens.display,
                           fontWeight: FontWeight.w700,
                         ),
@@ -300,8 +300,8 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                           '已连接 ${widget.endpoints.length} 个片源 · 共索引 $totalSeries 部番剧',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white54,
+                          style: TextStyle(
+                            color: tokens.textMutedColor,
                             fontSize: VelaTypographyTokens.label,
                           ),
                         ),
@@ -314,11 +314,14 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                   OutlinedButton.icon(
                     key: const ValueKey<String>('workspace-sources-scan-all'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
+                      fixedSize: const Size.fromHeight(36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: const Size(0, 36),
+                      foregroundColor: tokens.textPrimaryColor,
                       side: BorderSide(color: tokens.hairlineBorderColor),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
-                        vertical: 10,
+                        vertical: 0,
                       ),
                       shape: const RoundedRectangleBorder(
                         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -334,11 +337,14 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                 FilledButton.icon(
                   key: const ValueKey<String>('workspace-sources-add-primary-cta'),
                   style: FilledButton.styleFrom(
+                    fixedSize: const Size.fromHeight(36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(0, 36),
                     backgroundColor: tokens.accentColor,
                     foregroundColor: tokens.onAccentColor,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
-                      vertical: 10,
+                      vertical: 0,
                     ),
                     shape: const RoundedRectangleBorder(
                       borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -385,10 +391,10 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          const Text(
+                          Text(
                             '在线播放来源 / 规则仓库',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: tokens.textPrimaryColor,
                               fontSize: VelaTypographyTokens.title,
                               fontWeight: FontWeight.w700,
                             ),
@@ -397,7 +403,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                           Text(
                             '支持导入兼容规则或 HTTPS 仓库',
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.72),
+                              color: tokens.textSecondaryColor,
                               fontSize: VelaTypographyTokens.label,
                             ),
                           ),
@@ -410,11 +416,13 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                         'workspace-sources-online-rules-open',
                       ),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
+                        foregroundColor: tokens.textPrimaryColor,
                         side: BorderSide(
                           color: tokens.accentColor.withValues(alpha: 0.75),
                         ),
                         minimumSize: const Size(0, 36),
+                        fixedSize: const Size.fromHeight(36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 8,

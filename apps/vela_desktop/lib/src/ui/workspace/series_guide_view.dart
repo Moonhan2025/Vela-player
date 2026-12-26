@@ -274,6 +274,15 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     );
   }
 
+  BoxDecoration _card(VelaVisualTokens tokens) => BoxDecoration(
+    color: tokens.cardSurfaceColor,
+    borderRadius: VelaVisualTokensFlutterX.cardRadius,
+    border: Border.all(color: tokens.hairlineBorderColor),
+  );
+
+  TextStyle _secondary(VelaVisualTokens tokens) =>
+      controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
+
   Widget _buildHeader(
     VelaVisualTokens tokens,
     SeriesGuideDocument document,
@@ -305,17 +314,17 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
+              Text(
                 '系列指南',
-                key: ValueKey<String>('series-guide-title'),
+                key: const ValueKey<String>('series-guide-title'),
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 4),
-              Text(audit.join(' · '), style: controlCenterSecondaryText),
+              Text(audit.join(' · '), style: _secondary(tokens)),
             ],
           ),
         ),
@@ -351,18 +360,14 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     final ordered = subSeriesIds.toList()..sort();
     return Container(
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: tokens.surfaceColor,
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
+      decoration: _card(tokens),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Text(
+          Text(
             '子系列收藏',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: FontWeight.w600,
             ),
@@ -412,11 +417,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     return Container(
       key: const ValueKey<String>('series-guide-complex-routes'),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tokens.surfaceColor,
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
+      decoration: _card(tokens),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -428,8 +429,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                 nav.kind == SeriesGuideNavigationKind.routeReview
                     ? '首次观看路线'
                     : '复杂路线',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -437,9 +438,9 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '请选择观看路线或公开顺序；公开顺序按作品公开排列。',
-            style: controlCenterSecondaryText,
+            style: _secondary(tokens),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -500,15 +501,15 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               Icon(
                 Icons.my_location_rounded,
                 size: 16,
-                color: tokens.accentSoftColor,
+                color: tokens.focusRingColor,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   '当前集：${currentWork?.title ?? returnTarget.workId} · '
                   '${_segmentLabel(currentSegment)}',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.label,
                     fontWeight: FontWeight.w600,
                   ),
@@ -532,29 +533,28 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     switch (nav.kind) {
       case SeriesGuideNavigationKind.routeReview:
         children.add(
-          const Text(
+          Text(
             '请先选择观看路线，然后查看下一集。',
-            style: controlCenterSecondaryText,
+            style: _secondary(tokens),
           ),
         );
       case SeriesGuideNavigationKind.blocked:
+        final danger = tokens.statusColors(kControlCenterDanger);
         children.add(
           Container(
             key: const ValueKey<String>('series-guide-blocked'),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: kControlCenterDanger.withValues(alpha: 0.10),
+              color: danger.bg,
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              border: Border.all(
-                color: kControlCenterDanger.withValues(alpha: 0.38),
-              ),
+              border: Border.all(color: danger.border),
             ),
             child: Text(
               nav.issues.isEmpty
                   ? '当前路线无法导航，请检查例外文档。'
                   : nav.issues.map((issue) => issue.message).join('\n'),
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: danger.fg,
                 fontSize: VelaTypographyTokens.label,
                 height: 1.4,
               ),
@@ -571,10 +571,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
               border: Border.all(color: tokens.hairlineBorderColor),
             ),
-            child: const Text(
+            child: Text(
               '已完成当前路线的可看剧集。',
               style: TextStyle(
-                color: Colors.white70,
+                color: tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.body,
               ),
             ),
@@ -609,11 +609,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     return Container(
       key: const ValueKey<String>('series-guide-next-card'),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tokens.surfaceColor,
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
+      decoration: _card(tokens),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -621,10 +617,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             children: <Widget>[
               Icon(Icons.skip_next_rounded, size: 18, color: tokens.accentColor),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '下一集',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -638,10 +634,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                 ),
               if (target.movieAlternate) ...<Widget>[
                 const SizedBox(width: 6),
-                const _Tag(
-                  key: ValueKey<String>('series-guide-movie-alternate-tag'),
+                _Tag(
+                  key: const ValueKey<String>('series-guide-movie-alternate-tag'),
                   label: '剧场版',
-                  color: Color(0xFF4ADE80),
+                  color: Color(VelaAccentPalette.emeraldMint.primaryArgb),
                 ),
               ],
             ],
@@ -649,8 +645,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
           const SizedBox(height: 8),
           Text(
             '${work?.title ?? target.workId} · ${_segmentLabel(segment)}',
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: FontWeight.w600,
             ),
@@ -659,7 +655,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             const SizedBox(height: 4),
             Text(
               '${chapter.title} · ${_formatDuration(chapter.start)}',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           ],
           const SizedBox(height: 10),
@@ -696,10 +692,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               key: const ValueKey<String>('series-guide-cross-work-confirm-panel'),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: kControlCenterWarning.withValues(alpha: 0.10),
+                color: tokens.statusBg(kControlCenterWarning),
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 border: Border.all(
-                  color: kControlCenterWarning.withValues(alpha: 0.42),
+                  color: tokens.statusBorder(kControlCenterWarning),
                 ),
               ),
               child: Column(
@@ -709,8 +705,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                     target.crossWork
                         ? '跨作品跳转确认'
                         : '剧场版跳转确认',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: tokens.statusFg(kControlCenterWarning),
                       fontSize: VelaTypographyTokens.body,
                       fontWeight: FontWeight.w700,
                     ),
@@ -718,7 +714,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                   const SizedBox(height: 4),
                   Text(
                     '即将跳转到《${work?.title ?? target.workId}》，请确认后再继续。',
-                    style: controlCenterSecondaryText,
+                    style: _secondary(tokens),
                   ),
                   const SizedBox(height: 8),
                   Row(
@@ -778,8 +774,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             Expanded(
               child: Text(
                 isComplex ? '系列作品' : '普通作品',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -787,8 +783,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             ),
             Text(
               '${works.length} 部',
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -798,14 +794,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
         if (works.isEmpty)
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: tokens.surfaceColor,
-              borderRadius: VelaVisualTokensFlutterX.cardRadius,
-              border: Border.all(color: tokens.hairlineBorderColor),
-            ),
-            child: const Text(
+            decoration: _card(tokens),
+            child: Text(
               '当前范围暂无可展示的作品。',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           )
         else
@@ -846,7 +838,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
       key: ValueKey<String>('series-guide-work-${work.id}'),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: tokens.surfaceColor,
+        color: tokens.cardSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
         border: Border.all(
           color: isCurrentWork
@@ -870,8 +862,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                             work.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: VelaTypographyTokens.title,
                               fontWeight: FontWeight.w700,
                             ),
@@ -890,8 +882,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                       const SizedBox(height: 2),
                       Text(
                         '子系列 ${work.subSeriesId}',
-                        style: const TextStyle(
-                          color: Colors.white54,
+                        style: TextStyle(
+                          color: tokens.textMutedColor,
                           fontSize: VelaTypographyTokens.caption,
                         ),
                       ),
@@ -932,7 +924,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               OutlinedButton(
                 key: ValueKey<String>('series-guide-open-work-${work.id}'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
+                  foregroundColor: tokens.textPrimaryColor,
                   side: BorderSide(color: tokens.hairlineBorderColor),
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1018,7 +1010,9 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: playable ? Colors.white : Colors.white70,
+                      color: playable
+                          ? tokens.textPrimaryColor
+                          : tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.body,
                       fontWeight:
                           current ? FontWeight.w700 : FontWeight.w500,
@@ -1043,7 +1037,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                             'series-guide-optional-${segment.id}',
                           ),
                           label: '可选',
-                          color: Colors.white70,
+                          color: tokens.textSecondaryColor,
                         ),
                       if (owned)
                         _Tag(
@@ -1051,7 +1045,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                             'series-guide-owned-${segment.id}',
                           ),
                           label: '已拥有',
-                          color: const Color(0xFF4ADE80),
+                          color: Color(VelaAccentPalette.emeraldMint.primaryArgb),
                         ),
                       if (watched)
                         _Tag(
@@ -1075,7 +1069,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                             'series-guide-skipped-${segment.id}',
                           ),
                           label: '已跳过',
-                          color: Colors.white54,
+                          color: tokens.textMutedColor,
                         ),
                     ],
                   ),
@@ -1110,7 +1104,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               Icon(
                 Icons.play_circle_outline_rounded,
                 size: 18,
-                color: tokens.accentSoftColor,
+                color: tokens.focusRingColor,
               ),
           ],
         ),
@@ -1138,26 +1132,26 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '系列指南',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.display,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(message, style: controlCenterSecondaryText),
+                  Text(message, style: _secondary(tokens)),
                 ],
               ),
             ),
           ],
         ),
         const SizedBox(height: 14),
-        const Text(
+        Text(
           '作品列表',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w700,
           ),
@@ -1166,14 +1160,10 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
         if (widget.fallbackWorks.isEmpty)
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: tokens.surfaceColor,
-              borderRadius: VelaVisualTokensFlutterX.cardRadius,
-              border: Border.all(color: tokens.hairlineBorderColor),
-            ),
-            child: const Text(
+            decoration: _card(tokens),
+            child: Text(
               '暂无可展示的作品。',
-              style: controlCenterSecondaryText,
+              style: _secondary(tokens),
             ),
           )
         else
@@ -1197,11 +1187,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
           : () => widget.onOpenWork!(work.id),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: tokens.surfaceColor,
-          borderRadius: VelaVisualTokensFlutterX.cardRadius,
-          border: Border.all(color: tokens.hairlineBorderColor),
-        ),
+        decoration: _card(tokens),
         child: Row(
           children: <Widget>[
             Expanded(
@@ -1209,8 +1195,8 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                 work.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.body,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1220,7 +1206,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             Text(
               '回作品页',
               style: TextStyle(
-                color: tokens.accentSoftColor,
+                color: tokens.focusRingColor,
                 fontSize: VelaTypographyTokens.label,
                 fontWeight: FontWeight.w600,
               ),
@@ -1358,15 +1344,14 @@ class _ActionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final palette = tokens.statusColors(tokens.accentColor);
     final iconData = icon;
     return OutlinedButton.icon(
       style: OutlinedButton.styleFrom(
-        foregroundColor: selected ? tokens.accentSoftColor : Colors.white70,
-        backgroundColor: selected
-            ? tokens.accentColor.withValues(alpha: 0.14)
-            : Colors.transparent,
+        foregroundColor: selected ? palette.fg : tokens.textSecondaryColor,
+        backgroundColor: selected ? palette.bg : null,
         side: BorderSide(
-          color: selected ? tokens.accentColor : tokens.hairlineBorderColor,
+          color: selected ? palette.border : tokens.hairlineBorderColor,
         ),
         minimumSize: const Size(0, 32),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -1394,18 +1379,19 @@ class _Tag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = VelaAppearanceScope.of(context).statusColors(color);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: palette.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: color,
+            color: palette.fg,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
           ),

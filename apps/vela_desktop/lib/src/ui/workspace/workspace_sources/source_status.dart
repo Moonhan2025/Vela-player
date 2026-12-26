@@ -8,7 +8,7 @@ import '../workspace_models.dart';
 
 ButtonStyle secondaryOutlinedStyle(VelaVisualTokens tokens) =>
     OutlinedButton.styleFrom(
-      foregroundColor: Colors.white,
+      foregroundColor: tokens.textPrimaryColor,
       side: BorderSide(color: tokens.hairlineBorderColor),
       shape: const RoundedRectangleBorder(
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -46,18 +46,19 @@ class ProtocolTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0x14FFFFFF),
+        color: tokens.controlFillColor,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: const Color(0x26FFFFFF)),
+        border: Border.all(color: tokens.hairlineBorderColor),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
         child: Text(
           label,
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
           ),
@@ -82,16 +83,17 @@ class AvailabilityPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     final availability = item.endpoint.enabled
         ? item.availability
         : SourceItemAvailability.disabled;
     final color = switch (availability) {
-      SourceItemAvailability.available => const Color(0xFF4ADE80),
+      SourceItemAvailability.available => Color(VelaAccentPalette.emeraldMint.primaryArgb),
       SourceItemAvailability.authenticationRequired ||
       SourceItemAvailability.offline ||
       SourceItemAvailability.missing => kControlCenterWarning,
       SourceItemAvailability.disabled ||
-      SourceItemAvailability.unknown => Colors.white38,
+      SourceItemAvailability.unknown => tokens.textMutedColor,
     };
 
     return Row(
@@ -100,13 +102,13 @@ class AvailabilityPill extends StatelessWidget {
         Container(
           width: 7,
           height: 7,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          decoration: BoxDecoration(color: tokens.statusFg(color), shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
         Text(
           availabilityLabel(item),
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.caption,
           ),
         ),
@@ -127,7 +129,9 @@ class ConnectionReportBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = report.ok ? const Color(0xFF4ADE80) : kControlCenterWarning;
+    final status = tokens.statusColors(
+      report.ok ? Color(VelaAccentPalette.emeraldMint.primaryArgb) : kControlCenterWarning,
+    );
     final parts = <String>[
       report.safeMessage,
       if (report.serverName != null) report.serverName!,
@@ -138,23 +142,23 @@ class ConnectionReportBanner extends StatelessWidget {
       key: const ValueKey<String>('workspace-sources-connection-report'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        border: Border.all(color: status.border),
       ),
       child: Row(
         children: <Widget>[
           Icon(
             report.ok ? Icons.check_circle_outline_rounded : Icons.error_outline,
             size: 16,
-            color: color,
+            color: status.fg,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               parts.join(' · '),
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -193,9 +197,9 @@ class StatCard extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(icon, size: 15, color: Colors.white54),
+              Icon(icon, size: 15, color: tokens.textMutedColor),
               const SizedBox(width: 6),
-              Text(label, style: controlCenterSecondaryText),
+              Text(label, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
             ],
           ),
           const SizedBox(height: 8),
@@ -203,8 +207,8 @@ class StatCard extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: FontWeight.w700,
             ),

@@ -353,10 +353,10 @@ mixin DirectImportActions on RepositoryBindingState {
               borderRadius: VelaVisualTokensFlutterX.dialogRadius,
               side: BorderSide(color: tokens.hairlineBorderColor),
             ),
-            title: const Text(
+            title: Text(
               '直导播放来源确认',
               style: TextStyle(
-                color: Colors.white,
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.display,
                 fontWeight: FontWeight.w700,
               ),
@@ -373,8 +373,8 @@ mixin DirectImportActions on RepositoryBindingState {
                       '重复 ${pending.duplicateCount} · 无效 ${pending.invalidCount} · '
                       '不支持 ${pending.unsupportedCount}。\n'
                       '仅导入当前内容，不添加订阅。请核对差异与权限扩大，取消不会写入播放来源。',
-                      style: const TextStyle(
-                        color: Colors.white70,
+                      style: TextStyle(
+                        color: tokens.textSecondaryColor,
                         fontSize: VelaTypographyTokens.body,
                         height: 1.5,
                       ),
@@ -403,8 +403,8 @@ mixin DirectImportActions on RepositoryBindingState {
                                   Text(
                                     '${entry.name} · ${entry.dispositionLabel}'
                                     '${entry.versionLabel.isEmpty ? '' : ' · v${entry.versionLabel}'}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
+                                    style: TextStyle(
+                                      color: tokens.textPrimaryColor,
                                       fontSize: VelaTypographyTokens.label,
                                       fontWeight: FontWeight.w700,
                                     ),
@@ -412,13 +412,13 @@ mixin DirectImportActions on RepositoryBindingState {
                                   if (entry.message.isNotEmpty)
                                     Text(
                                       entry.message,
-                                      style: controlCenterSecondaryText,
+                                      style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                                     ),
                                   for (final difference in entry.differences)
                                     Text(
                                       '差异：$difference',
-                                      style: const TextStyle(
-                                        color: Colors.white70,
+                                      style: TextStyle(
+                                        color: tokens.textSecondaryColor,
                                         fontSize: VelaTypographyTokens.caption,
                                         height: 1.4,
                                       ),
@@ -427,8 +427,8 @@ mixin DirectImportActions on RepositoryBindingState {
                                       in entry.permissionExpansions)
                                     Text(
                                       '权限扩大：$expansion',
-                                      style: const TextStyle(
-                                        color: kControlCenterWarning,
+                                      style: TextStyle(
+                                        color: tokens.statusFg(kControlCenterWarning),
                                         fontSize: VelaTypographyTokens.caption,
                                         height: 1.4,
                                       ),
@@ -436,7 +436,7 @@ mixin DirectImportActions on RepositoryBindingState {
                                   if (entry.declaredPermissions.isNotEmpty)
                                     Text(
                                       '权限声明：${entry.declaredPermissions.join('、')}',
-                                      style: controlCenterSecondaryText,
+                                      style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                                     ),
                                 ],
                               ),
@@ -454,15 +454,16 @@ mixin DirectImportActions on RepositoryBindingState {
                             ),
                             value: acknowledged,
                             activeColor: tokens.accentColor,
+                            checkColor: tokens.onAccentColor,
                             onChanged: (value) => setDialogState(
                               () => acknowledged = value ?? false,
                             ),
                           ),
-                          const Expanded(
+                          Expanded(
                             child: Text(
                               '我已了解冲突差异与权限扩大，确认覆盖并保留旧版本',
                               style: TextStyle(
-                                color: Colors.white,
+                                color: tokens.textPrimaryColor,
                                 fontSize: VelaTypographyTokens.label,
                               ),
                             ),

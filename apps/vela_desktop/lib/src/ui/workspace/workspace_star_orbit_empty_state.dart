@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
@@ -34,7 +35,7 @@ class WorkspaceStarOrbitEmptyState extends StatefulWidget {
 }
 
 class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
-  (Size, Color, Color)? _signature;
+  (Size, VelaVisualTokens)? _signature;
   ui.Picture? _picture;
 
   @override
@@ -43,20 +44,23 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
     super.dispose();
   }
 
-  ui.Picture _orbit(Size size, Color accent, Color mask) {
-    final signature = (size, accent, mask);
+  ui.Picture _orbit(Size size, VelaVisualTokens tokens) {
+    final signature = (size, tokens);
     if (_signature == signature) return _picture!;
     _picture?.dispose();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    canvas.drawColor(mask, BlendMode.src);
+    canvas.drawColor(tokens.canvasColor, BlendMode.src);
     final w = size.width;
     final h = size.height;
-    final color = Color.lerp(accent, const Color(0xffef729c), 0.65)!;
+    final pink = Color(VelaAccentPalette.sakuraPink.primaryArgb);
+    final light = tokens.isLight;
+    final color = Color.lerp(light ? tokens.textMutedColor : tokens.accentColor, pink, .65)!;
+    final haze = light ? tokens.textMutedColor : color;
     final crest = Offset(w * 0.61, h * 0.105);
     final halo = Rect.fromCenter(center: crest, width: w * 0.7, height: h * 0.55);
     canvas.drawRect(halo, Paint()..shader = RadialGradient(
-      colors: [color.withValues(alpha: 0.19), color.withValues(alpha: 0)],
+      colors: [haze.withValues(alpha: light ? .07 : .19), haze.withValues(alpha: 0)],
     ).createShader(halo));
     final arc = Path()
       ..moveTo(w * 0.08, h * 0.72)
@@ -64,11 +68,11 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
     for (final blur in [16.0, 4.0, 0.0]) {
       final brush = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = blur == 0 ? 1.4 : blur
+        ..strokeWidth = blur == 0 ? (light ? 1 : 1.4) : blur
         ..shader = LinearGradient(
           colors: [
             color.withValues(alpha: 0),
-            color.withValues(alpha: blur == 0 ? 0.8 : 0.28),
+            blur == 0 ? color.withValues(alpha: light ? .45 : .8) : haze.withValues(alpha: light ? .08 : .28),
             color.withValues(alpha: 0),
           ],
           stops: const [0.22, 0.69, 0.93],
@@ -98,7 +102,7 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
       final cardWidth = width >= 678 ? (width - 40) / 3 : math.min(width, 320.0);
       Widget card(IconData icon, String title, String caption, VoidCallback? tap,
           {bool primary = false}) {
-        final tint = primary ? accent : Colors.white;
+        final tint = primary ? tokens.focusRingColor : tokens.iconPrimaryColor;
         return SizedBox(
           width: cardWidth,
           child: Material(
@@ -118,11 +122,11 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
                   children: [
                     Icon(icon, size: 36, color: tint),
                     const SizedBox(height: 16),
-                    Text(title, style: const TextStyle(
-                      color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600,
+                    Text(title, style: TextStyle(
+                      color: tokens.textPrimaryColor, fontSize: 18, fontWeight: FontWeight.w600,
                     )),
                     const SizedBox(height: 8),
-                    Text(caption, style: const TextStyle(color: Colors.white60)),
+                    Text(caption, style: TextStyle(color: tokens.textSecondaryColor)),
                   ],
                 ),
               ),
@@ -134,7 +138,7 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
       return Stack(children: [
         Positioned.fill(child: RepaintBoundary(
           child: CustomPaint(painter: _OrbitPainter(
-            _orbit(Size(bounds.maxWidth, height), accent, tokens.stageMaskColor),
+            _orbit(Size(bounds.maxWidth, height), tokens),
           )),
         )),
         SingleChildScrollView(
@@ -148,22 +152,22 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
                   child: VelaBrandMark(key: widget.brandMarkKey, size: 48),
                 ),
                 const SizedBox(width: 14),
-                const Text('Vela', style: TextStyle(
-                  color: Colors.white, fontSize: 36, fontWeight: FontWeight.w600,
+                Text('Vela', style: TextStyle(
+                  color: tokens.textPrimaryColor, fontSize: 36, fontWeight: FontWeight.w600,
                 )),
               ]),
               const SizedBox(height: 22),
               SizedBox(width: width, child: Text(
                 '拖入本地视频，即刻开始播放',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold,
+                style: TextStyle(color: tokens.textPrimaryColor, fontWeight: FontWeight.bold,
                     fontSize: (width / 17).clamp(20, 36).toDouble()),
               )),
               const SizedBox(height: 10),
-              SizedBox(width: width, child: const Text(
+              SizedBox(width: width, child: Text(
                 '拖放视频、字幕或弹幕均可开始 · 支持本地目录 / WebDAV / Emby / Jellyfin',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white60, fontSize: 16),
+                style: TextStyle(color: tokens.textSecondaryColor, fontSize: 16),
               )),
               SizedBox(height: (height * 0.09).clamp(24, 72).toDouble()),
               SizedBox(width: width, child: Wrap(
@@ -180,13 +184,13 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
               SizedBox(height: (height * 0.11).clamp(28, 88).toDouble()),
               TextButton(
                 onPressed: widget.onOpenCommandPalette,
-                style: TextButton.styleFrom(foregroundColor: Colors.white70,
-                    disabledForegroundColor: Colors.white60),
+                style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor,
+                    disabledForegroundColor: tokens.textDisabledColor),
                 child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
                   alignment: WrapAlignment.center, children: [
                     const Text('也可直接按'),
                     Container(
-                      decoration: BoxDecoration(border: Border.all(color: Colors.white24),
+                      decoration: BoxDecoration(border: Border.all(color: tokens.hairlineBorderColor),
                           borderRadius: BorderRadius.circular(8)),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       child: const Text('Ctrl+K'),

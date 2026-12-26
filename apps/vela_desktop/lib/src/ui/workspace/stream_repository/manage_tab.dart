@@ -25,9 +25,9 @@ mixin RepositoryManageTab on RepositoryViewState {
             borderRadius: VelaVisualTokensFlutterX.cardRadius,
             border: Border.all(color: tokens.hairlineBorderColor),
           ),
-          child: const Text(
+          child: Text(
             '尚未配置来源仓库，可输入 HTTPS 仓库地址，或通过文件/粘贴直导播放来源。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
         ),
       );
@@ -55,8 +55,8 @@ mixin RepositoryManageTab on RepositoryViewState {
     final statusColor = switch (repository.status) {
       StreamRepositoryStatus.networkFailure => kControlCenterDanger,
       StreamRepositoryStatus.refreshing => kControlCenterWarning,
-      StreamRepositoryStatus.ready => const Color(0xFF4ADE80),
-      StreamRepositoryStatus.idle => Colors.white54,
+      StreamRepositoryStatus.ready => Color(VelaAccentPalette.emeraldMint.primaryArgb),
+      StreamRepositoryStatus.idle => tokens.textMutedColor,
     };
     final message = repository.statusMessage?.trim();
     return Container(
@@ -77,8 +77,8 @@ mixin RepositoryManageTab on RepositoryViewState {
             children: <Widget>[
               Text(
                 repository.displayName,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.title,
                   fontWeight: FontWeight.w700,
                 ),
@@ -92,16 +92,16 @@ mixin RepositoryManageTab on RepositoryViewState {
           Text(
             '仓库标识：${repository.repositoryId}'
             '${repository.locationLabel.trim().isEmpty ? '' : ' · ${repository.locationLabel.trim()}'}',
-            style: const TextStyle(
-              color: Colors.white60,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
           const SizedBox(height: 2),
-          const Text(
+          Text(
             '播放来源文件：<name>.json',
             style: TextStyle(
-              color: Colors.white54,
+              color: tokens.textMutedColor,
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
@@ -112,8 +112,8 @@ mixin RepositoryManageTab on RepositoryViewState {
               style: TextStyle(
                 color:
                     repository.status == StreamRepositoryStatus.networkFailure
-                    ? kControlCenterDanger
-                    : Colors.white60,
+                    ? tokens.statusFg(tokens.dangerColor)
+                    : tokens.textSecondaryColor,
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -174,7 +174,7 @@ mixin RepositoryManageTab on RepositoryViewState {
                   'repository-remove-${repository.repositoryId}',
                 ),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: kControlCenterDanger,
+                  foregroundColor: tokens.statusFg(tokens.dangerColor),
                   side: BorderSide(
                     color: kControlCenterDanger.withValues(alpha: 0.45),
                   ),
@@ -210,24 +210,24 @@ mixin RepositoryManageTab on RepositoryViewState {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           const ControlCenterSectionTitle(title: '添加来源仓库 / 直导播放来源'),
-          const Text(
+          Text(
             '输入 HTTPS 仓库目录、索引或单站 .json；仅在明确确认访问范围后才会发起网络请求。'
             '也可选择播放来源文件或显式粘贴直导。不会自动读取剪贴板。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
           const SizedBox(height: 10),
           TextField(
             key: const ValueKey<String>('repository-https-field'),
             controller: repoHttpsController,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.body,
             ),
             cursorColor: tokens.accentColor,
             decoration: InputDecoration(
               hintText: 'HTTPS 目录或 .json 文件地址',
-              hintStyle: const TextStyle(
-                color: Colors.white38,
+              hintStyle: TextStyle(
+                color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.label,
               ),
               filled: true,
@@ -252,8 +252,8 @@ mixin RepositoryManageTab on RepositoryViewState {
             Text(
               repoHttpsError!,
               key: const ValueKey<String>('repository-https-error'),
-              style: const TextStyle(
-                color: kControlCenterWarning,
+              style: TextStyle(
+                color: tokens.statusFg(kControlCenterWarning),
                 fontSize: VelaTypographyTokens.caption,
               ),
             ),
@@ -316,32 +316,32 @@ mixin RepositoryManageTab on RepositoryViewState {
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
         border: Border.all(color: tokens.hairlineBorderColor),
       ),
-      child: const Column(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
             '仓库帮助',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.label,
               fontWeight: FontWeight.w700,
             ),
           ),
-          SizedBox(height: 6),
+          const SizedBox(height: 6),
           Text(
             '订阅后会自动检查更新。仅想查看内容时，请选择“确认范围并读取”。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
-          SizedBox(height: 4),
+          const SizedBox(height: 4),
           Text(
             '播放来源文件位于同目录：<name>.json；索引保持原序，不按热度排序，索引不代表可播放。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
-          SizedBox(height: 4),
+          const SizedBox(height: 4),
           Text(
             '不提供默认仓库或推荐。只有主动测活时才会请求站点首页。'
             '请仅使用自行确认合法的仓库与播放来源。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
         ],
       ),
@@ -361,9 +361,9 @@ mixin RepositoryManageTab on RepositoryViewState {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           const ControlCenterSectionTitle(title: '分享与接收'),
-          const Text(
+          Text(
             '使用统一分享与接收面板；仅在显式点击复制、导出或确认接收时执行，不自动读取或写入剪贴板。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
           const SizedBox(height: 10),
           Wrap(

@@ -871,10 +871,10 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '修改映射目标',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w700,
           ),
@@ -884,12 +884,12 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           initialValue: value,
           autofocus: true,
           onChanged: (next) => value = next,
-          style: const TextStyle(color: Colors.white),
+          style: TextStyle(color: tokens.textPrimaryColor),
           decoration: InputDecoration(
             labelText: '目标章节键或集号',
             hintText: '例如 ep3 或 3',
-            labelStyle: const TextStyle(color: Colors.white60),
-            hintStyle: const TextStyle(color: Colors.white38),
+            labelStyle: TextStyle(color: tokens.textSecondaryColor),
+            hintStyle: TextStyle(color: tokens.textMutedColor),
             enabledBorder: OutlineInputBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
               borderSide: BorderSide(color: tokens.hairlineBorderColor),
@@ -941,10 +941,10 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '确认整包映射变更',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.title,
             fontWeight: FontWeight.w700,
           ),
@@ -953,8 +953,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           '将改变 ${output.changeCount} 项，保留 ${output.preservedCount} 项，'
           '排除 ${output.excludedCount} 项，缺号 ${output.missingCount} 项。\n'
           '手动绑定项保持锁定且不会被覆盖，范围文件不会被拆分。确认应用到整包？',
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
             height: 1.5,
           ),
@@ -1070,14 +1070,19 @@ class _PackageReviewViewState extends State<PackageReviewView> {
             _buildSummary(tokens, output),
             if (output.missingEpisodeNumbers.isNotEmpty) ...<Widget>[
               const SizedBox(height: 10),
-              _buildMissingList(tokens, output),
+              _buildBanner(
+                key: const ValueKey<String>('package-review-missing-list'),
+                tokens: tokens,
+                color: _missing,
+                text: '缺号集数：${output.missingEpisodeNumbers.map((n) => '第 $n 集').join('、')}',
+              ),
             ],
             if (_errorMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               _buildBanner(
                 key: const ValueKey<String>('package-review-error'),
                 tokens: tokens,
-                color: const Color(0xFFFF6B6B),
+                color: tokens.dangerColor,
                 text: _errorMessage!,
               ),
             ],
@@ -1086,7 +1091,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
               _buildBanner(
                 key: const ValueKey<String>('package-review-success'),
                 tokens: tokens,
-                color: const Color(0xFF4ADE80),
+                color: _change,
                 text: _successMessage!,
               ),
             ],
@@ -1114,10 +1119,10 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
+              Text(
                 '整包映射预览',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1125,8 +1130,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
               const SizedBox(height: 4),
               Text(
                 '${widget.input.workTitle} · 修订 ${widget.input.revision}',
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: tokens.textMutedColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),
@@ -1159,78 +1164,57 @@ class _PackageReviewViewState extends State<PackageReviewView> {
             key: const ValueKey<String>('package-review-count-missing'),
             label: '缺号 ${output.missingCount}',
             color: output.missingCount > 0
-                ? const Color(0xFFFFCA58)
-                : Colors.white54,
+                ? _missing
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-extra'),
             label: '额外 ${output.extraCount}',
             color: output.extraCount > 0
-                ? const Color(0xFFFF8A65)
-                : Colors.white54,
+                ? _extra
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-ambiguous'),
             label: '歧义 ${output.ambiguousCount}',
             color: output.ambiguousCount > 0
                 ? tokens.accentSoftColor
-                : Colors.white54,
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-range'),
             label: '范围 ${output.rangeCount}',
             color: output.rangeCount > 0
-                ? const Color(0xFF60A5FA)
-                : Colors.white54,
+                ? tokens.brandCoolColor
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-special'),
             label: '特典 ${output.specialCount}',
             color: output.specialCount > 0
-                ? const Color(0xFFC084FC)
-                : Colors.white54,
+                ? tokens.brandVioletColor
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-change'),
             label: '将改变 ${output.changeCount}',
             color: output.changeCount > 0
-                ? const Color(0xFF4ADE80)
-                : Colors.white54,
+                ? _change
+                : tokens.textMutedColor,
           ),
           _SummaryTag(
             key: const ValueKey<String>('package-review-count-keep'),
             label: '保留 ${output.preservedCount}',
-            color: Colors.white70,
+            color: tokens.textSecondaryColor,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildMissingList(
-    VelaVisualTokens tokens,
-    PackageReviewOutput output,
-  ) {
-    return Container(
-      key: const ValueKey<String>('package-review-missing-list'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFCA58).withValues(alpha: 0.10),
-        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(
-          color: const Color(0xFFFFCA58).withValues(alpha: 0.32),
-        ),
-      ),
-      child: Text(
-        '缺号集数：${output.missingEpisodeNumbers.map((n) => '第 $n 集').join('、')}',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: VelaTypographyTokens.label,
-          height: 1.4,
-        ),
-      ),
-    );
-  }
+  static final _missing = Color(VelaAccentPalette.amberGold.primaryArgb);
+  static final _extra = Color(VelaAccentPalette.coralOrange.primaryArgb);
+  static final _change = Color(VelaAccentPalette.emeraldMint.primaryArgb);
 
   Widget _buildBanner({
     required Key key,
@@ -1238,18 +1222,19 @@ class _PackageReviewViewState extends State<PackageReviewView> {
     required Color color,
     required String text,
   }) {
+    final palette = tokens.statusColors(color);
     return Container(
       key: key,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: palette.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.38)),
+        border: Border.all(color: palette.border),
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: palette.fg,
           fontSize: VelaTypographyTokens.label,
           height: 1.4,
         ),
@@ -1316,8 +1301,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
                       displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: tokens.textPrimaryColor,
                         fontSize: VelaTypographyTokens.body,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1326,8 +1311,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
                       const SizedBox(height: 2),
                       Text(
                         details.join(' · '),
-                        style: const TextStyle(
-                          color: Colors.white54,
+                        style: TextStyle(
+                          color: tokens.textMutedColor,
                           fontSize: VelaTypographyTokens.caption,
                         ),
                       ),
@@ -1357,8 +1342,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
             item.target == null
                 ? '目标：未映射'
                 : '目标：${item.target!.label}',
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
             ),
           ),
@@ -1367,8 +1352,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
               padding: const EdgeInsets.only(top: 2),
               child: Text(
                 '保留原映射：${item.existingTarget!.label}',
-                style: const TextStyle(
-                  color: Colors.white54,
+                style: TextStyle(
+                  color: tokens.textMutedColor,
                   fontSize: VelaTypographyTokens.caption,
                 ),
               ),
@@ -1378,8 +1363,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
             item.reasonLabel,
             style: TextStyle(
               color: item.manualProtected
-                  ? const Color(0xFFFFCA58)
-                  : Colors.white60,
+                  ? tokens.statusFg(_missing)
+                  : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
               height: 1.35,
             ),
@@ -1404,13 +1389,13 @@ class _PackageReviewViewState extends State<PackageReviewView> {
                     activeThumbColor: tokens.accentColor,
                     activeTrackColor:
                         tokens.accentColor.withValues(alpha: 0.28),
-                    inactiveThumbColor: Colors.white70,
+                    inactiveThumbColor: tokens.textSecondaryColor,
                     inactiveTrackColor: tokens.insetSurfaceColor,
                   ),
-                  const Text(
+                  Text(
                     '排除',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.caption,
                     ),
                   ),
@@ -1421,7 +1406,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
                   'package-review-modify-${item.sourceId}',
                 ),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
+                  foregroundColor: tokens.textPrimaryColor,
                   side: BorderSide(color: tokens.hairlineBorderColor),
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1449,13 +1434,13 @@ class _PackageReviewViewState extends State<PackageReviewView> {
                     activeThumbColor: tokens.accentColor,
                     activeTrackColor:
                         tokens.accentColor.withValues(alpha: 0.28),
-                    inactiveThumbColor: Colors.white70,
+                    inactiveThumbColor: tokens.textSecondaryColor,
                     inactiveTrackColor: tokens.insetSurfaceColor,
                   ),
-                  const Text(
+                  Text(
                     '锁定',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: tokens.textSecondaryColor,
                       fontSize: VelaTypographyTokens.caption,
                     ),
                   ),
@@ -1489,7 +1474,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           OutlinedButton(
             key: const ValueKey<String>('package-review-revert'),
             style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.white,
+              foregroundColor: tokens.textPrimaryColor,
               side: BorderSide(color: tokens.hairlineBorderColor),
               shape: const RoundedRectangleBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -1522,10 +1507,10 @@ class _PackageReviewViewState extends State<PackageReviewView> {
   ) =>
       switch (category) {
         PackageReviewItemCategory.main => tokens.accentSoftColor,
-        PackageReviewItemCategory.special => const Color(0xFFC084FC),
-        PackageReviewItemCategory.range => const Color(0xFF60A5FA),
-        PackageReviewItemCategory.extra => const Color(0xFFFF8A65),
-        PackageReviewItemCategory.ambiguous => const Color(0xFFFFCA58),
+        PackageReviewItemCategory.special => tokens.brandVioletColor,
+        PackageReviewItemCategory.range => tokens.brandCoolColor,
+        PackageReviewItemCategory.extra => _extra,
+        PackageReviewItemCategory.ambiguous => _missing,
       };
 
   Color _decisionColor(
@@ -1533,10 +1518,10 @@ class _PackageReviewViewState extends State<PackageReviewView> {
     VelaVisualTokens tokens,
   ) =>
       switch (decision) {
-        PackageReviewDecision.change => const Color(0xFF4ADE80),
-        PackageReviewDecision.keep => Colors.white70,
-        PackageReviewDecision.exclude => Colors.white54,
-        PackageReviewDecision.locked => const Color(0xFFFFCA58),
+        PackageReviewDecision.change => _change,
+        PackageReviewDecision.keep => tokens.textSecondaryColor,
+        PackageReviewDecision.exclude => tokens.textMutedColor,
+        PackageReviewDecision.locked => _missing,
       };
 
   String _specialTypeLabel(LocalSpecialType type) => switch (type) {
@@ -1561,18 +1546,19 @@ class _SummaryTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = VelaAppearanceScope.of(context).statusColors(color);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: palette.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: color,
+            color: palette.fg,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
           ),

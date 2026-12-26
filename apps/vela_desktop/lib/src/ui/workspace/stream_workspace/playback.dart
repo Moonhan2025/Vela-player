@@ -8,12 +8,12 @@ import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart' hide StreamPlayChapter;
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
+import '../../appearance_tokens_ext.dart';
 import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
 import '../work_detail_view.dart';
 import '../work_source_probe_sheet.dart';
-
 import 'session.dart';
 
 List<String> subtitleSequelQueries(BangumiSeriesGraph graph, String platform,
@@ -806,7 +806,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
     await showDialog<void>(
       context: context,
-      barrierColor: const Color(0x88000000),
+      barrierColor: VelaAppearanceScope.of(context).scrimColor,
       builder: (_) => WorkSourceProbeSheet(
         workTitle: model.title,
         scopeChanges: scopeChanges,

@@ -22,18 +22,18 @@ Widget buildEmptyDetailPane(VelaVisualTokens tokens) {
         children: <Widget>[
           Icon(Icons.storage_outlined, size: 36, color: tokens.accentColor),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             '连接本地目录、WebDAV、Emby 或 Jellyfin',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.title,
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             '所有登录凭据仅保留在系统加密保险箱中，不会写入媒体列表或日志。',
-            style: controlCenterSecondaryText,
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
         ],
       ),
@@ -100,8 +100,8 @@ Widget buildDetailPane(
                             ep.displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: tokens.textPrimaryColor,
                               fontSize: VelaTypographyTokens.display,
                               fontWeight: FontWeight.w700,
                             ),
@@ -124,15 +124,15 @@ Widget buildDetailPane(
                             selected.directPlaySupported
                                 ? 'Direct Play 直连'
                                 : '直连受限',
-                            style: const TextStyle(
-                              color: Colors.white60,
+                            style: TextStyle(
+                              color: tokens.textSecondaryColor,
                               fontSize: VelaTypographyTokens.caption,
                             ),
                           ),
                         Text(
                           formatPublicLocation(ep),
-                          style: const TextStyle(
-                            color: Colors.white54,
+                          style: TextStyle(
+                            color: tokens.textMutedColor,
                             fontSize: VelaTypographyTokens.caption,
                           ),
                         ),
@@ -196,8 +196,8 @@ Widget buildDetailPane(
               OutlinedButton.icon(
                 key: const ValueKey<String>('workspace-sources-remove'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: kControlCenterDanger,
-                  side: const BorderSide(color: Color(0x55FF5252)),
+                  foregroundColor: tokens.statusFg(tokens.dangerColor),
+                  side: BorderSide(color: tokens.statusBorder(tokens.dangerColor)),
                   shape: const RoundedRectangleBorder(
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
                   ),
@@ -225,8 +225,8 @@ Widget buildDetailPane(
                       Expanded(
                         child: Text(
                           scan.statusLabel,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: tokens.textPrimaryColor,
                             fontSize: VelaTypographyTokens.label,
                             fontWeight: FontWeight.w600,
                           ),
@@ -235,7 +235,7 @@ Widget buildDetailPane(
                       if (scan.totalCount != null)
                         Text(
                           '${scan.processedCount} / ${scan.totalCount}',
-                          style: controlCenterSecondaryText,
+                          style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
                         ),
                     ],
                   ),
@@ -245,7 +245,7 @@ Widget buildDetailPane(
                     child: LinearProgressIndicator(
                       value: scan.fraction,
                       minHeight: 4,
-                      backgroundColor: Colors.white12,
+                      backgroundColor: tokens.controlHoverFillColor,
                       valueColor: AlwaysStoppedAnimation<Color>(
                         tokens.accentColor,
                       ),
@@ -317,8 +317,8 @@ Widget buildDetailPane(
               children: <Widget>[
                 Text(
                   '片库预览  共 ${selected.seriesCount} 部',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.title,
                     fontWeight: FontWeight.w700,
                   ),
@@ -327,7 +327,7 @@ Widget buildDetailPane(
                 if (onViewLibraryForEndpoint != null)
                   TextButton(
                     style: TextButton.styleFrom(
-                      foregroundColor: tokens.accentSoftColor,
+                      foregroundColor: tokens.focusRingColor,
                     ),
                     onPressed: () =>
                         onViewLibraryForEndpoint(ep.endpointId),

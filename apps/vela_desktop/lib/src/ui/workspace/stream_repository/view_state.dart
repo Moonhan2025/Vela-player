@@ -150,10 +150,10 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
           side: BorderSide(color: tokens.hairlineBorderColor),
         ),
-        title: const Text(
+        title: Text(
           '移除来源仓库',
           style: TextStyle(
-            color: Colors.white,
+            color: tokens.textPrimaryColor,
             fontSize: VelaTypographyTokens.display,
             fontWeight: FontWeight.w700,
           ),
@@ -161,8 +161,8 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
         content: Text(
           '请选择如何处理仓库「${repository.displayName}」：'
           '可保留已安装来源、仅停用仓库，或同时移除仓库与已安装来源。',
-          style: const TextStyle(
-            color: Colors.white70,
+          style: TextStyle(
+            color: tokens.textSecondaryColor,
             fontSize: VelaTypographyTokens.body,
             height: 1.5,
           ),
@@ -190,8 +190,8 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
           OutlinedButton(
             key: const ValueKey<String>('repository-remove-all'),
             style: OutlinedButton.styleFrom(
-              foregroundColor: kControlCenterDanger,
-              side: const BorderSide(color: kControlCenterDanger),
+              foregroundColor: tokens.statusFg(tokens.dangerColor),
+              side: BorderSide(color: tokens.statusBorder(tokens.dangerColor)),
             ),
             onPressed: () =>
                 Navigator.of(dialogContext)
@@ -227,25 +227,25 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
         border: Border.all(color: tokens.hairlineBorderColor),
       ),
-      child: Text(text, style: controlCenterSecondaryText),
+      child: Text(text, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
     );
   }
 
   Widget tag(VelaVisualTokens tokens, String label, {Key? key, Color? color}) {
-    final effective = color ?? Colors.white70;
+    final status = tokens.statusColors(color ?? tokens.textMutedColor);
     return DecoratedBox(
       key: key,
       decoration: BoxDecoration(
-        color: effective.withValues(alpha: 0.14),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: effective.withValues(alpha: 0.45)),
+        border: Border.all(color: status.border),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: effective,
+            color: status.fg,
             fontSize: VelaTypographyTokens.caption,
             fontWeight: FontWeight.w600,
           ),
@@ -254,19 +254,19 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
     );
   }
 
-  Color kindColor(StreamRepositoryPreviewKind kind) => switch (kind) {
-    StreamRepositoryPreviewKind.added => const Color(0xFF4ADE80),
-    StreamRepositoryPreviewKind.updated => const Color(0xFF60A5FA),
+  Color kindColor(VelaVisualTokens tokens, StreamRepositoryPreviewKind kind) => switch (kind) {
+    StreamRepositoryPreviewKind.added => Color(VelaAccentPalette.emeraldMint.primaryArgb),
+    StreamRepositoryPreviewKind.updated => tokens.brandCoolColor,
     StreamRepositoryPreviewKind.removed => kControlCenterWarning,
-    StreamRepositoryPreviewKind.duplicate => Colors.white54,
+    StreamRepositoryPreviewKind.duplicate => tokens.textMutedColor,
     StreamRepositoryPreviewKind.conflict => kControlCenterWarning,
     StreamRepositoryPreviewKind.failed => kControlCenterDanger,
-    StreamRepositoryPreviewKind.excluded => Colors.white54,
+    StreamRepositoryPreviewKind.excluded => tokens.textMutedColor,
   };
 
   ButtonStyle secondaryStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor: tokens.textPrimaryColor,
         side: BorderSide(color: tokens.hairlineBorderColor),
         minimumSize: const Size(0, 32),
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -278,7 +278,7 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
 
   ButtonStyle accentOutlinedStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
-        foregroundColor: tokens.accentSoftColor,
+        foregroundColor: tokens.focusRingColor,
         side: BorderSide(color: tokens.accentColor),
         minimumSize: const Size(0, 34),
         padding: const EdgeInsets.symmetric(horizontal: 12),

@@ -3,9 +3,26 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
 
 import 'models.dart';
+
+Future<SourcePickerResult?> showSourcePicker({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) {
+  final tokens = VelaAppearanceScope.of(context);
+  return showDialog<SourcePickerResult>(
+    context: context,
+    barrierColor: tokens.scrimColor,
+    animationStyle: AnimationStyle.noAnimation,
+    builder: (context) => VelaAppearanceScope(
+      tokens: tokens,
+      child: Builder(builder: builder),
+    ),
+  );
+}
 
 class SourcePickerResult {
   const SourcePickerResult({
@@ -26,6 +43,7 @@ class SourcePickerDialog extends StatefulWidget {
     super.key,
     required this.chapter,
     required this.sources,
+    this.anchor,
     this.loadRoads,
     this.initialSourceId,
     this.initialRouteId,
@@ -34,6 +52,7 @@ class SourcePickerDialog extends StatefulWidget {
 
   final Future<List<WorkPlayRouteViewData>> Function(String, String)? loadRoads;
   final WorkChapterViewData chapter;
+  final Offset? anchor;
   final List<WorkPlaySourceViewData> sources;
   final String? initialSourceId;
   final String? initialRouteId;
@@ -126,199 +145,270 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return AlertDialog(
+    final size = MediaQuery.sizeOf(context);
+    final displacement =
+        (widget.anchor ?? size.bottomCenter(Offset.zero)) -
+        size.center(Offset.zero);
+    return Dialog(
       key: const ValueKey<String>('work-detail-source-dialog'),
-      backgroundColor: tokens.surfaceColor,
-      shape: RoundedRectangleBorder(
-        borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-        side: BorderSide(color: tokens.hairlineBorderColor),
-      ),
-      title: const Text(
-        '选择来源与线路',
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: VelaTypographyTokens.display,
-          fontWeight: FontWeight.w700,
+      backgroundColor: tokens.canvasColor.withValues(alpha: 0),
+      elevation: 0,
+      child: VelaAnchoredSpringPopover(
+        alignment: Alignment(
+          (displacement.dx / 230).clamp(-1.0, 1.0),
+          (displacement.dy / 280).clamp(-1.0, 1.0),
         ),
-      ),
-      content: SizedBox(
-        width: 420,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 460),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  '章节：${widget.chapter.displayTitle}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: VelaTypographyTokens.label,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                if (widget.sources.isEmpty)
-                  const Text(
-                    '当前没有符合来源策略的可用来源',
-                    style: controlCenterSecondaryText,
-                  )
-                else ...<Widget>[
-                  const Text(
-                    '来源',
+        child: Material(
+          type: MaterialType.transparency,
+          child: SizedBox(
+            width: 460,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '选择来源与线路',
                     style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: VelaTypographyTokens.label,
-                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimaryColor,
+                      fontSize: VelaTypographyTokens.display,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  for (final source in widget.sources) ...<Widget>[
-                    _buildSourceTile(tokens, source),
-                    const SizedBox(height: 6),
-                  ],
-                  const SizedBox(height: 6),
-                  const Text(
-                    '线路',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: VelaTypographyTokens.label,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  if (_selectedSource?.isLocal == false &&
-                      widget.loadRoads != null &&
-                      (_loaded[_sourceId]?.isEmpty ?? true))
-                    TextButton(
-                      onPressed: _pending.contains(_sourceId)
-                          ? null
-                          : () => _expand(_sourceId!),
-                      child: Text(
-                        _pending.contains(_sourceId)
-                            ? '正在查找线路…'
-                            : _loaded.containsKey(_sourceId)
-                            ? '暂无线路，重试'
-                            : '展开线路',
-                      ),
-                    ),
-                  if (_selectedSource == null)
-                    const Text('请选择可用来源', style: controlCenterSecondaryText)
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        for (final route in _routes)
-                          ChoiceChip(
-                            key: ValueKey<String>(
-                              'work-detail-route-option-${route.routeId}',
-                            ),
-                            label: Text(route.displayLabel),
-                            selected: _routeId == route.routeId,
-                            chipAnimationStyle: controlCenterChipAnimation(
-                              tokens,
-                            ),
-                            selectedColor: tokens.accentColor.withValues(
-                              alpha: 0.24,
-                            ),
-                            checkmarkColor: tokens.accentColor,
-                            onSelected: route.available
-                                ? (_) =>
-                                      setState(() => _routeId = route.routeId)
-                                : null,
-                          ),
-                      ],
-                    ),
                   const SizedBox(height: 12),
-                  const Text(
-                    '应用范围',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: VelaTypographyTokens.label,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      ChoiceChip(
-                        key: const ValueKey<String>(
-                          'work-detail-scope-thisTime',
-                        ),
-                        label: Text(WorkSourcePickScope.thisTime.label),
-                        selected: _scope == WorkSourcePickScope.thisTime,
-                        chipAnimationStyle: controlCenterChipAnimation(tokens),
-                        selectedColor: tokens.accentColor.withValues(
-                          alpha: 0.24,
-                        ),
-                        checkmarkColor: tokens.accentColor,
-                        onSelected: (_) => setState(
-                          () => _scope = WorkSourcePickScope.thisTime,
+                  Flexible(
+                    child: SizedBox(
+                      width: 420,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 460),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                '章节：${widget.chapter.displayTitle}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textSecondaryColor,
+                                  fontSize: VelaTypographyTokens.label,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              if (widget.sources.isEmpty)
+                                Text(
+                                  '当前没有符合来源策略的可用来源',
+                                  style: controlCenterSecondaryText.copyWith(
+                                    color: tokens.textSecondaryColor,
+                                  ),
+                                )
+                              else ...<Widget>[
+                                Text(
+                                  '来源',
+                                  style: TextStyle(
+                                    color: tokens.textSecondaryColor,
+                                    fontSize: VelaTypographyTokens.label,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                for (final source
+                                    in widget.sources) ...<Widget>[
+                                  _buildSourceTile(tokens, source),
+                                  const SizedBox(height: 6),
+                                ],
+                                const SizedBox(height: 6),
+                                Text(
+                                  '线路',
+                                  style: TextStyle(
+                                    color: tokens.textSecondaryColor,
+                                    fontSize: VelaTypographyTokens.label,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                if (_selectedSource?.isLocal == false &&
+                                    widget.loadRoads != null &&
+                                    (_loaded[_sourceId]?.isEmpty ?? true))
+                                  TextButton(
+                                    onPressed: _pending.contains(_sourceId)
+                                        ? null
+                                        : () => _expand(_sourceId!),
+                                    child: Text(
+                                      _pending.contains(_sourceId)
+                                          ? '正在查找线路…'
+                                          : _loaded.containsKey(_sourceId)
+                                          ? '暂无线路，重试'
+                                          : '展开线路',
+                                    ),
+                                  ),
+                                if (_selectedSource == null)
+                                  Text(
+                                    '请选择可用来源',
+                                    style: controlCenterSecondaryText.copyWith(
+                                      color: tokens.textSecondaryColor,
+                                    ),
+                                  )
+                                else
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: <Widget>[
+                                      for (final route in _routes)
+                                        ChoiceChip(
+                                          key: ValueKey<String>(
+                                            'work-detail-route-option-${route.routeId}',
+                                          ),
+                                          label: Text(route.displayLabel),
+                                          selected: _routeId == route.routeId,
+                                          chipAnimationStyle:
+                                              controlCenterChipAnimation(
+                                                tokens,
+                                              ),
+                                          labelStyle: TextStyle(
+                                            color: tokens.textPrimaryColor,
+                                          ),
+                                          backgroundColor:
+                                              tokens.cardSurfaceColor,
+                                          selectedColor:
+                                              tokens.controlActiveFillColor,
+                                          checkmarkColor: tokens.accentColor,
+                                          onSelected: route.available
+                                              ? (_) => setState(
+                                                  () =>
+                                                      _routeId = route.routeId,
+                                                )
+                                              : null,
+                                        ),
+                                    ],
+                                  ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  '应用范围',
+                                  style: TextStyle(
+                                    color: tokens.textSecondaryColor,
+                                    fontSize: VelaTypographyTokens.label,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: <Widget>[
+                                    ChoiceChip(
+                                      key: const ValueKey<String>(
+                                        'work-detail-scope-thisTime',
+                                      ),
+                                      label: Text(
+                                        WorkSourcePickScope.thisTime.label,
+                                      ),
+                                      selected:
+                                          _scope ==
+                                          WorkSourcePickScope.thisTime,
+                                      chipAnimationStyle:
+                                          controlCenterChipAnimation(tokens),
+                                      labelStyle: TextStyle(
+                                        color: tokens.textPrimaryColor,
+                                      ),
+                                      backgroundColor: tokens.cardSurfaceColor,
+                                      selectedColor:
+                                          tokens.controlActiveFillColor,
+                                      checkmarkColor: tokens.accentColor,
+                                      onSelected: (_) => setState(
+                                        () => _scope =
+                                            WorkSourcePickScope.thisTime,
+                                      ),
+                                    ),
+                                    ChoiceChip(
+                                      key: const ValueKey<String>(
+                                        'work-detail-scope-workPreference',
+                                      ),
+                                      label: Text(
+                                        WorkSourcePickScope
+                                            .workPreference
+                                            .label,
+                                      ),
+                                      selected:
+                                          _scope ==
+                                          WorkSourcePickScope.workPreference,
+                                      chipAnimationStyle:
+                                          controlCenterChipAnimation(tokens),
+                                      labelStyle: TextStyle(
+                                        color: tokens.textPrimaryColor,
+                                      ),
+                                      backgroundColor: tokens.cardSurfaceColor,
+                                      selectedColor:
+                                          tokens.controlActiveFillColor,
+                                      checkmarkColor: tokens.accentColor,
+                                      onSelected: (_) => setState(
+                                        () => _scope =
+                                            WorkSourcePickScope.workPreference,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
-                      ChoiceChip(
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    spacing: 8,
+                    children: <Widget>[
+                      if (widget.sources.isEmpty)
+                        TextButton(
+                          key: const ValueKey<String>(
+                            'work-detail-dialog-add-source',
+                          ),
+                          onPressed: () => Navigator.of(context)
+                              .pop(const SourcePickerResult(addSource: true)),
+                          child: const Text('添加播放来源'),
+                        ),
+                      TextButton(
                         key: const ValueKey<String>(
-                          'work-detail-scope-workPreference',
+                          'work-detail-source-cancel',
                         ),
-                        label: Text(WorkSourcePickScope.workPreference.label),
-                        selected: _scope == WorkSourcePickScope.workPreference,
-                        chipAnimationStyle: controlCenterChipAnimation(tokens),
-                        selectedColor: tokens.accentColor.withValues(
-                          alpha: 0.24,
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        key: const ValueKey<String>(
+                          'work-detail-source-confirm',
                         ),
-                        checkmarkColor: tokens.accentColor,
-                        onSelected: (_) => setState(
-                          () => _scope = WorkSourcePickScope.workPreference,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accentColor,
+                          foregroundColor: tokens.onAccentColor,
+                          shape: const RoundedRectangleBorder(
+                            borderRadius:
+                                VelaVisualTokensFlutterX.controlRadius,
+                          ),
                         ),
+                        onPressed: _canConfirm
+                            ? () => Navigator.of(context).pop(
+                                SourcePickerResult(
+                                  sourceId: _sourceId,
+                                  routeId: _routeId,
+                                  scope: _scope,
+                                ),
+                              )
+                            : null,
+                        child: const Text('应用来源'),
                       ),
                     ],
                   ),
                 ],
-              ],
+              ),
             ),
           ),
         ),
       ),
-      actions: <Widget>[
-        if (widget.sources.isEmpty)
-          TextButton(
-            key: const ValueKey<String>('work-detail-dialog-add-source'),
-            onPressed: () =>
-                Navigator.of(context)
-                    .pop(const SourcePickerResult(addSource: true)),
-            child: const Text('添加播放来源'),
-          ),
-        TextButton(
-          key: const ValueKey<String>('work-detail-source-cancel'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey<String>('work-detail-source-confirm'),
-          style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.onAccentColor,
-            shape: const RoundedRectangleBorder(
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            ),
-          ),
-          onPressed: _canConfirm
-              ? () => Navigator.of(context).pop(
-                  SourcePickerResult(
-                    sourceId: _sourceId,
-                    routeId: _routeId,
-                    scope: _scope,
-                  ),
-                )
-              : null,
-          child: const Text('应用来源'),
-        ),
-      ],
     );
   }
 
@@ -356,7 +446,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_unchecked_rounded,
               size: 16,
-              color: selected ? tokens.accentColor : Colors.white54,
+              color: selected ? tokens.accentColor : tokens.textMutedColor,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -368,7 +458,9 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: usable ? Colors.white : Colors.white38,
+                      color: usable
+                          ? tokens.textPrimaryColor
+                          : tokens.textDisabledColor,
                       fontSize: VelaTypographyTokens.body,
                       fontWeight: FontWeight.w600,
                     ),
@@ -379,7 +471,9 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: usable ? Colors.white60 : Colors.white38,
+                      color: usable
+                          ? tokens.textSecondaryColor
+                          : tokens.textDisabledColor,
                       fontSize: VelaTypographyTokens.caption,
                     ),
                   ),

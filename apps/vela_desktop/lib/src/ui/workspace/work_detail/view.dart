@@ -3,6 +3,7 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../immersive_scrollbar.dart';
@@ -16,6 +17,8 @@ import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';
 import '../stream_workspace/session.dart' show StreamPane;
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_matched_poster_flight.dart';
+import '../../motion/vela_smooth_wheel_scroll.dart';
 
 import '../workspace_transition.dart';
 import 'chapters.dart';
@@ -86,6 +89,21 @@ class WorkDetailView extends StatefulWidget {
 }
 
 class WorkDetailViewState extends WorkChaptersState {
+  VelaPosterFlightController? _flight;
+  bool _escape(KeyEvent event) {
+    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape &&
+        _flight?.hiddenTargetWorkKey == widget.model.workId) {
+      _flight?.cancelActiveFlight();
+    }
+    return false; // The shell owns back navigation.
+  }
+
+  @override
+  void backFromDetail() {
+    _flight?.cancelActiveFlight();
+    widget.onBack?.call();
+  }
+
   final _preheat = StreamCatalogPreheat();
   StreamRequestCancellation? _warmToken;
   VoidCallback? _cancelWarm;
@@ -99,6 +117,7 @@ class WorkDetailViewState extends WorkChaptersState {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_escape);
     _network.listenable.addListener(_stopWarm);
   }
   void Function(WorkDetailViewModel, bool)? _publishDetail;
@@ -361,6 +380,9 @@ class WorkDetailViewState extends WorkChaptersState {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_escape);
+    if (_flight?.hiddenTargetWorkKey == widget.model.workId) _flight?.cancelActiveFlight();
+    releaseCoverSource();
     _refreshTimer?.cancel();
     if (_published case final previous?) {
       final publish = _publishDetail;
@@ -378,6 +400,7 @@ class WorkDetailViewState extends WorkChaptersState {
     final model = widget.model;
     final visible = TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
+    _flight = VelaPosterFlightScope.maybeOf(context);
     _syncDetail(visible);
     syncFrameViewport(visible);
     _syncCatalog(visible);
@@ -388,73 +411,76 @@ class WorkDetailViewState extends WorkChaptersState {
 
     return Material(
       key: viewportKey,
-      color: tokens.surfaceColor,
+      color: tokens.canvasColor,
       child: Stack(
         children: <Widget>[
           ImmersiveScrollbar(
             controller: scrollController,
-            child: CustomScrollView(
-            key: const ValueKey<String>('work-detail-scroll'),
-            controller: scrollController,
-            slivers: [
-              SliverToBoxAdapter(
-                child: buildAtmosphericHeroSection(tokens, model),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
-                sliver: SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      OfflineMetadataNotice(
-                        workId: model.workId,
-                        unmatched: model.title.trim().isEmpty,
-                        onSearch: widget.onOpenSourceProbeSheet,
+            child: VelaSmoothWheelScroll(
+              controller: scrollController,
+              child: CustomScrollView(
+                key: const ValueKey<String>('work-detail-scroll'),
+                controller: scrollController,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: buildAtmosphericHeroSection(tokens, model),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          OfflineMetadataNotice(
+                            workId: model.workId,
+                            unmatched: model.title.trim().isEmpty,
+                            onSearch: widget.onOpenSourceProbeSheet,
+                          ),
+                          if (model.isLoading) ...[
+                            buildLoadingCard(tokens, model),
+                            const SizedBox(height: 14),
+                          ],
+                          if (model.failureMessage != null) ...[
+                            buildFailureCard(tokens, model),
+                            const SizedBox(height: 14),
+                          ],
+                          buildMiddleControlBar(tokens, model),
+                          const SizedBox(height: 14),
+                          if (sectionTab == WorkDetailSectionTab.episodes) ...[
+                            if (model.seasons.isNotEmpty) ...[
+                              buildSeasonSection(tokens, model, selectedSeason),
+                              const SizedBox(height: 14),
+                            ],
+                            if (chapters.length > chapterPageSize) ...[
+                              buildChapterRanges(tokens, chapters.length),
+                              const SizedBox(height: 14),
+                            ],
+                          ] else if (sectionTab == WorkDetailSectionTab.relations)
+                            relatedCards(tokens, model, widget.onOpenRelatedSubject)
+                          else
+                            buildSecondaryTabPlaceholder(tokens, sectionTab),
+                        ],
                       ),
-                      if (model.isLoading) ...[
-                        buildLoadingCard(tokens, model),
-                        const SizedBox(height: 14),
-                      ],
-                      if (model.failureMessage != null) ...[
-                        buildFailureCard(tokens, model),
-                        const SizedBox(height: 14),
-                      ],
-                      buildMiddleControlBar(tokens, model),
-                      const SizedBox(height: 14),
-                      if (sectionTab == WorkDetailSectionTab.episodes) ...[
-                        if (model.seasons.isNotEmpty) ...[
-                          buildSeasonSection(tokens, model, selectedSeason),
-                          const SizedBox(height: 14),
-                        ],
-                        if (chapters.length > chapterPageSize) ...[
-                          buildChapterRanges(tokens, chapters.length),
-                          const SizedBox(height: 14),
-                        ],
-                      ] else if (sectionTab == WorkDetailSectionTab.relations)
-                        relatedCards(tokens, model, widget.onOpenRelatedSubject)
-                      else
-                        buildSecondaryTabPlaceholder(tokens, sectionTab),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-              if (sectionTab == WorkDetailSectionTab.episodes)
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  sliver: buildChaptersSection(
-                    tokens,
-                    chapters,
-                    selectedChapter,
-                    activePhase,
+                  if (sectionTab == WorkDetailSectionTab.episodes)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      sliver: buildChaptersSection(
+                        tokens,
+                        chapters,
+                        selectedChapter,
+                        activePhase,
+                      ),
+                    ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(28, 20, 28, 48),
+                    sliver: SliverToBoxAdapter(
+                      child: buildFooterToolsStrip(tokens, model, selectedChapter),
+                    ),
                   ),
-                ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(28, 20, 28, 48),
-                sliver: SliverToBoxAdapter(
-                  child: buildFooterToolsStrip(tokens, model, selectedChapter),
-                ),
+                ],
               ),
-            ],
             ),
           ),
           Positioned(
@@ -516,7 +542,7 @@ class WorkDetailViewState extends WorkChaptersState {
         ? '第 ${phase.episodeNumber} 集 · '
         : '';
     return Material(
-      color: Colors.transparent,
+      type: MaterialType.transparency,
       child: Container(
         key: const ValueKey<String>('work-detail-floating-play-phase'),
         padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
@@ -524,13 +550,7 @@ class WorkDetailViewState extends WorkChaptersState {
           color: tokens.insetSurfaceColor.withValues(alpha: 0.96),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: tokens.accentColor.withValues(alpha: 0.55)),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(
-              color: Color(0x88000000),
-              blurRadius: 20,
-              offset: Offset(0, 8),
-            ),
-          ],
+          boxShadow: tokens.elevatedDropShadows,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -550,8 +570,8 @@ class WorkDetailViewState extends WorkChaptersState {
             phaseText(
               phase,
               prefix: epPrefix,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.label,
                 fontWeight: FontWeight.w600,
               ),
@@ -564,18 +584,12 @@ class WorkDetailViewState extends WorkChaptersState {
                 ),
                 onPressed: widget.onCancelPlayPhase,
                 style: TextButton.styleFrom(
-                  foregroundColor: tokens.accentSoftColor,
+                  foregroundColor: tokens.focusRingColor,
                   minimumSize: const Size(0, 28),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                child: const Text(
-                  '取消',
-                  style: TextStyle(
-                    fontSize: VelaTypographyTokens.caption,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+                child: const Text('取消'),
               ),
             ],
           ],

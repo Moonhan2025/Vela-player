@@ -112,7 +112,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
           VelaProxyMode.direct => '片源默认直连',
           VelaProxyMode.system => '片源默认跟随系统网络设置',
           VelaProxyMode.custom => '片源默认使用自定义代理',
-        }, style: controlCenterSecondaryText),
+        }, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
       ),
     const SizedBox(height: 12),
     if (widget.onTabChanged == null) _buildTabs(tokens),
@@ -209,21 +209,21 @@ class _StreamRepositoryViewState extends RepositoryViewState
       ),
       child: Row(
         children: <Widget>[
-          const SizedBox(
+          SizedBox(
             width: 16,
             height: 16,
             child: Icon(
               Icons.hourglass_top_rounded,
               size: 16,
-              color: Colors.white70,
+              color: tokens.textSecondaryColor,
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               model.loadingStageLabel ?? '正在处理来源仓库…',
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
@@ -244,28 +244,28 @@ class _StreamRepositoryViewState extends RepositoryViewState
     String message, {
     required bool error,
   }) {
-    final color = error ? kControlCenterDanger : const Color(0xFF4ADE80);
+    final status = tokens.statusColors(error ? tokens.dangerColor : Color(VelaAccentPalette.emeraldMint.primaryArgb));
     return Container(
       key: const ValueKey<String>('repository-feedback'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.36)),
+        border: Border.all(color: status.border),
       ),
       child: Row(
         children: <Widget>[
           Icon(
             error ? Icons.error_outline_rounded : Icons.info_outline_rounded,
             size: 16,
-            color: color,
+            color: status.fg,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
                 fontSize: VelaTypographyTokens.label,
                 height: 1.4,
               ),
@@ -282,14 +282,14 @@ class _StreamRepositoryViewState extends RepositoryViewState
       children: <Widget>[
         Icon(Icons.inventory_2_outlined, size: 20, color: tokens.accentColor),
         const SizedBox(width: 8),
-        const Expanded(
+        Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
                 '播放来源仓库',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: tokens.textPrimaryColor,
                   fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
@@ -297,7 +297,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
               SizedBox(height: 4),
               Text(
                 '发现来源、已安装与管理仓库；不提供默认仓库或推荐，不发起外站请求。',
-                style: controlCenterSecondaryText,
+                style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
               ),
             ],
           ),
@@ -318,7 +318,9 @@ class _StreamRepositoryViewState extends RepositoryViewState
             selected: repoTab == tab,
             chipAnimationStyle: controlCenterChipAnimation(tokens),
             selectedColor: tokens.accentColor.withValues(alpha: 0.24),
-            checkmarkColor: tokens.accentColor,
+            checkmarkColor: tokens.focusRingColor,
+            labelStyle: TextStyle(color: tokens.textPrimaryColor),
+            backgroundColor: tokens.cardSurfaceColor,
             onSelected: (_) => selectRepositoryTab(tab),
           ),
       ],
@@ -415,27 +417,27 @@ class _StreamRepositoryViewState extends RepositoryViewState
     List<Widget> actions = const <Widget>[],
     bool warning = false,
   }) {
-    final color = warning ? kControlCenterWarning : tokens.accentColor;
+    final status = tokens.statusColors(warning ? kControlCenterWarning : tokens.accentColor);
     return Container(
       key: key,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: status.bg,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: color.withValues(alpha: 0.36)),
+        border: Border.all(color: status.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(icon, size: 18, color: color),
+              Icon(icon, size: 18, color: status.fg),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.title,
                     fontWeight: FontWeight.w700,
                   ),
@@ -446,8 +448,8 @@ class _StreamRepositoryViewState extends RepositoryViewState
           const SizedBox(height: 6),
           Text(
             body,
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
               height: 1.45,
             ),

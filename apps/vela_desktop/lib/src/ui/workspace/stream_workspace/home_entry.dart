@@ -49,23 +49,17 @@ final class StreamHomeEntry extends StatelessWidget {
         color: tokens.surfaceColor.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: tokens.accentColor.withValues(alpha: 0.34)),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(
-            color: Color(0x66000000),
-            blurRadius: 14,
-            offset: Offset(0, 4),
-          ),
-        ],
+        boxShadow: tokens.cardDropShadows,
       ),
       child: Wrap(
         spacing: 8,
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          const Text(
+          Text(
             '在线发现与播放来源按需配置，不预置任何仓库。',
             style: TextStyle(
-              color: Colors.white70,
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
             ),
           ),
@@ -76,7 +70,7 @@ final class StreamHomeEntry extends StatelessWidget {
               tooltip: '关闭提示',
               onPressed: onDismissHint,
               icon: const Icon(Icons.close_rounded, size: 16),
-              color: Colors.white60,
+              color: tokens.textSecondaryColor,
               visualDensity: VisualDensity.compact,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               padding: EdgeInsets.zero,
@@ -98,9 +92,9 @@ final class StreamHomeEntry extends StatelessWidget {
     icon: Icon(icon, size: 16),
     label: Text(label),
     style: OutlinedButton.styleFrom(
-      foregroundColor: Colors.white,
+      foregroundColor: tokens.textPrimaryColor,
       backgroundColor: tokens.insetSurfaceColor.withValues(alpha: 0.92),
-      side: BorderSide(color: Colors.white.withValues(alpha: 0.26)),
+      side: BorderSide(color: tokens.hairlineBorderColor),
       minimumSize: const Size(0, 36),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       textStyle: const TextStyle(
