@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-26
+
+### Kazumi-Plus 规则兼容跃升
+
+- 扩展 XPath 属性谓词支持 `*=`（包含）、`~=`（空白分词包含）、`^=`（前缀）与 `$=`（后缀），修复通配符 `*=` 词法歧义并将分词匹配改为受 `SelectorBudget` 约束的惰性扫描，大幅提升外部规则仓库兼容通过率
+- 修复请求模板 `-@episodeNumber` / `-@roadNumber` 连字符前导变量未替换导致选集 404 的问题，同时保留邮箱字面量边界防误伤与多步动态提取变量校验
+- 扩展声明式播放阶段编译器：支持 `chapterMode: api` + `format: delimited` 分隔章节直出播放页与安全护栏；支持 `chapterApiConfig` 同时互补声明 `episodePage` 与 `play` 并按统一规则合并；全路径（扁平与阶段式规则）继续严格拒绝 `secret_field` 与 `protobuf`/`protobufHttp`
+
+### 安全分级请求头单一真相源与保存诊断
+
+- 消灭播放投影、UI 快照与存储层的重复请求头白名单副本，统一收口至 `StreamRuleSafety` 单一真相源（覆盖编译、展开、存储与投影全链路）：安全分级放行非凭据自定义业务头（如 `X-Bangumi-App` 等非敏 `X-*` 头）与同站安全 `Referer`，继续 100% 拦截 `Cookie`、`Authorization`、`Proxy-Authorization`、`apikey`、`x-api-key`、`Keep-Alive`、`Host` 及 hop-by-hop 头，并修复程序自动生成 `multipart/form-data` 随机边界被误拦截与存储层 `X-Webview-*` 大小写误判
+- 修复规则保存失败时统一谎报“播放来源配置可能已变化”的问题，按真实拒绝原因精准透出中文诊断文案（仅真实并发冲突提示刷新重试）
+
+### 多线路诊断预算、`tlsError` 安全降级与基建收敛
+
+- 修复多线路规则诊断把总超时按线路数均分致单线仅剩 3.3 秒误报超时的问题，为诊断模式提供每条线路独立保底 5 秒预算与 iframe 死链早退，并将本轮失败页去重改为按有效请求身份（含实际 Referer / UA 摘要）隔离，不再误杀同 URL 不同请求头的备用线路
+- 严守零证书放水红线：当 Dart HTTP 遇到缺失中间证书等 `tlsError` 时绝不跳过 TLS 校验，自动安全降级至 WebView2（系统 Schannel 完整信任链 + AIA），在 Dart 层强制校验抓页同源 HTTPS 最终地址后方建立同会话三阶段通道偏好
+- 将架构门禁基准推进至 `v1.1.6`（恢复 `vela_qa_mcp` 171/171 全绿，本版零触碰任何冻结路径），并清偿两项 `v1.1.6` 遗留精修：仓库预览与确认统一经 `withRepositoryClient` 及时关闭下载会话，外置弹幕 HTTPS 地址拒绝 `127.1` 等非标准数字回环 IPv4
+
 ## [1.1.6] - 2026-12-26
 
 ### 零闪屏播放与缓冲韧性
