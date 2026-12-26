@@ -76,6 +76,7 @@ class ChromaticAmbientController extends ChangeNotifier {
   ImageStream? _stream;
   ImageStreamListener? _listener;
   Timer? _deadline;
+  Timer? _sampleDelay;
   int _generation = 0;
   int _mounts = 0;
 
@@ -136,6 +137,8 @@ class ChromaticAmbientController extends ChangeNotifier {
 
   void _cancel() {
     ++_generation;
+    _sampleDelay?.cancel();
+    _sampleDelay = null;
     _deadline?.cancel();
     _deadline = null;
     _detach();
@@ -154,6 +157,14 @@ class ChromaticAmbientController extends ChangeNotifier {
     if (provider == null) return;
     final epoch = _generation;
     _deadline = Timer(const Duration(seconds: 6), _cancel);
+    // Delay resolution too, so a cancelled request never owns an ImageInfo.
+    _sampleDelay = Timer(const Duration(milliseconds: 240), () {
+      _sampleDelay = null;
+      if (epoch == _generation) _resolveCover(provider, id, epoch);
+    });
+  }
+
+  void _resolveCover(ImageProvider provider, String id, int epoch) {
     final stream = _stream = ResizeImage(
       provider,
       width: 48,

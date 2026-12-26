@@ -618,7 +618,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     final tokens = VelaAppearanceScope.of(context);
     final warning = Color(VelaAccentPalette.amberGold.primaryArgb);
     return Material(
-      color: widget.topSafeInset > 0
+      color: widget.embedded
           ? tokens.canvasColor.withValues(alpha: 0)
           : tokens.stageMaskColor,
       child: tokens.workspaceActions(Stack(

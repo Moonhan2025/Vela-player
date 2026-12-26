@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show RenderTransform;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -24,14 +25,30 @@ class VelaPosterFlightScope
       maybeOf(context)!;
 }
 
-Rect? _globalRect(BuildContext context) {
+Rect? _globalRect(BuildContext context, {bool landing = false}) {
   if (!context.mounted) return null;
   final box = context.findRenderObject();
   if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) {
     return null;
   }
+  // The detail page is still scaled down on the first frame. Measure the
+  // poster at rest, preserving scroll offsets and the outer window transform.
+  Matrix4? resting;
+  if (landing) {
+    context.visitAncestorElements((element) {
+      if (element.widget.key != VelaPosterFlightTarget.entranceScaleKey) {
+        return true;
+      }
+      final scale = element.findRenderObject();
+      if (scale is RenderTransform && scale.child != null) {
+        resting = scale.getTransformTo(null)
+          ..multiply(box.getTransformTo(scale.child));
+      }
+      return false;
+    });
+  }
   final rect = MatrixUtils.transformRect(
-    box.getTransformTo(null),
+    resting ?? box.getTransformTo(null),
     Offset.zero & box.size,
   );
   return rect.isFinite && !rect.isEmpty ? rect : null;
@@ -45,7 +62,6 @@ class VelaPosterFlightController extends ChangeNotifier
   AnimationController? _progress;
   String? _key;
   late Rect _source;
-  late BorderRadius _radius;
   ImageProvider? _image;
   late Color _color;
   bool _disposed = false;
@@ -60,6 +76,7 @@ class VelaPosterFlightController extends ChangeNotifier
     required String workKey,
     required BuildContext sourceContext,
     ImageProvider? imageProvider,
+    // Kept for existing callers. The flight uses the target's static clip.
     BorderRadius borderRadius = VelaVisualTokensFlutterX.posterRadius,
     Color? placeholderColor,
   }) {
@@ -81,7 +98,6 @@ class VelaPosterFlightController extends ChangeNotifier
     _source = rect;
     _key = workKey;
     _image = imageProvider;
-    _radius = borderRadius;
     _color =
         placeholderColor ??
         VelaAppearanceScope.of(sourceContext).cardSurfaceColor;
@@ -97,7 +113,7 @@ class VelaPosterFlightController extends ChangeNotifier
     }
     final context = target.context;
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    final destination = _globalRect(context);
+    final destination = _globalRect(context, landing: true);
     final host = overlay?.context.findRenderObject();
     if (overlay == null ||
         destination == null ||
@@ -113,44 +129,68 @@ class VelaPosterFlightController extends ChangeNotifier
     );
     final from = local(_source);
     final to = local(destination);
-    final radius = _radius;
     final endRadius = target.widget.borderRadius;
     final provider = _image;
+    final startX = from.width / to.width, startY = from.height / to.height;
+    _deadline?.cancel();
+    _deadline = Timer(const Duration(milliseconds: 650), cancelActiveFlight);
     final progress = _progress = AnimationController(vsync: overlay);
     final entry = _overlay = OverlayEntry(
-      builder: (_) => AnimatedBuilder(
-        animation: progress,
-        child: ColoredBox(
-          color: _color,
-          child: provider == null
-              ? null
-              : Image(
-                  image: provider,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => const SizedBox.expand(),
+      builder: (_) => Positioned(
+        left: 0,
+        top: 0,
+        width: to.width,
+        height: to.height,
+        child: IgnorePointer(
+          child: AnimatedBuilder(
+            animation: progress,
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: endRadius,
+                child: ColoredBox(
+                  color: _color,
+                  child: provider == null
+                      ? null
+                      : Image(
+                          image: provider,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          errorBuilder: (_, _, _) => const SizedBox.expand(),
+                        ),
                 ),
-        ),
-        builder: (_, child) => Positioned.fromRect(
-          rect: Rect.lerp(from, to, progress.value)!,
-          child: IgnorePointer(
-            child: ClipRRect(
-              borderRadius: BorderRadius.lerp(
-                radius,
-                endRadius,
-                progress.value,
-              )!,
-              child: child,
+              ),
             ),
+            builder: (_, child) {
+              final t = progress.value;
+              final dx = from.left + (to.left - from.left) * t;
+              final dy = from.top + (to.top - from.top) * t;
+              final sx = startX + (1 - startX) * t;
+              final sy = startY + (1 - startY) * t;
+              return Transform(
+                alignment: Alignment.topLeft,
+                transform: Matrix4.translationValues(dx, dy, 0)
+                  ..scaleByDouble(sx, sy, 1, 1),
+                child: child,
+              );
+            },
           ),
         ),
       ),
     );
     overlay.insert(entry);
+    // Keep the 400 ms landing budget with the tighter handoff tolerance.
+    const spring = VelaMotionTokens.smooth;
+    const rate = 480 / 400;
     animateWithVelaSpring(
       progress,
       target: 1,
-      spec: VelaMotionTokens.smooth,
-      tolerance: const Tolerance(distance: .02, velocity: .3),
+      spec: VelaSpringSpec(
+        spring.mass,
+        spring.stiffness * rate * rate,
+        spring.damping * rate,
+      ),
+      tolerance: const Tolerance(distance: .005, velocity: .08),
     ).then<void>((_) {
       if (_generation == generation) cancelActiveFlight();
     });
@@ -194,6 +234,8 @@ class VelaPosterFlightController extends ChangeNotifier
 }
 
 class VelaPosterFlightTarget extends StatefulWidget {
+  static const entranceScaleKey = ValueKey('workspace-entrance-scale');
+
   const VelaPosterFlightTarget({
     super.key,
     required this.workKey,

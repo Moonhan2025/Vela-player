@@ -14,6 +14,7 @@ import 'package:vela_desktop/src/media/bangumi/index.dart'
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/offline_metadata_notice.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail/hero_widgets.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_home_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
@@ -267,15 +268,24 @@ void main() {
         final provider = FileImage(file!);
         await precacheImage(provider, context);
         if (context.mounted) {
-          await precacheImage(ResizeImage(provider, width: 240), context);
+          await precacheImage(ResizeImage(provider, width: 160), context);
         }
       });
       cache = const MetadataPatch('w', '缓存标题', cover: url);
       await tester.pumpWidget(shell(detail(chapters: false)));
+      final blur = tester.widget<ImageFiltered>(find.descendant(
+        of: find.byType(AtmosphericBackdrop),
+        matching: find.byType(ImageFiltered),
+      ));
+      expect(
+        find.byWidgetPredicate((w) => w is RepaintBoundary && w.child == blur),
+        findsOneWidget,
+      );
+      expect((blur.child! as Image).image, ResizeImage(FileImage(file!), width: 160));
       expect(find.byType(StreamCoverImage), findsNothing);
       expect(
         find.byWidgetPredicate(
-          (w) => w is Image && w.image == FileImage(file!),
+          (w) => w is Image && w.image == FileImage(file),
         ),
         findsOneWidget,
       );

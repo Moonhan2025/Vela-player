@@ -67,13 +67,13 @@ void main() {
         ),
       );
       double opacity() => t
-          .widget<Opacity>(
+          .widget<FadeTransition>(
             find.descendant(
               of: find.byType(WorkspaceEntrance),
-              matching: find.byType(Opacity),
+              matching: find.byType(FadeTransition),
             ),
           )
-          .opacity;
+          .opacity.value;
       await t.pumpWidget(stage());
       await t.pump(ms(50));
       expect(opacity(), inExclusiveRange(0, 1));
@@ -299,13 +299,13 @@ void main() {
           .transform
           .storage[0];
       double opacity() => t
-          .widget<Opacity>(
+          .widget<FadeTransition>(
             find.descendant(
               of: find.byType(WorkspaceEntrance),
-              matching: find.byType(Opacity),
+              matching: find.byType(FadeTransition),
             ),
           )
-          .opacity;
+          .opacity.value;
       await t.pumpWidget(page(WorkspaceTab.home));
       await quiet(t);
       final start = y();

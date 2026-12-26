@@ -133,15 +133,17 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
           if (file != null)
             Opacity(
               opacity: 0.50,
-              child: ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                child: Image(
-                  image: ResizeImage(FileImage(file), width: 240),
-                  fit: BoxFit.cover,
-                  alignment: const Alignment(0, -0.25),
-                  filterQuality: FilterQuality.medium,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              child: RepaintBoundary(
+                child: ImageFiltered(
+                  imageFilter: ui.ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+                  child: Image(
+                    image: ResizeImage(FileImage(file), width: 160),
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.25),
+                    filterQuality: FilterQuality.medium,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
                 ),
               ),
             )

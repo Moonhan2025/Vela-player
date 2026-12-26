@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart' show WorkspaceNavLayout;
 
 import '../appearance_tokens_ext.dart';
-import '../chromatic_mist_background.dart';
 import '../motion/vela_spring_motion.dart';
 import '../vela_brand_mark.dart';
 import '../vela_micro_widgets.dart';
@@ -18,7 +17,6 @@ class WorkspaceNavigationChrome extends StatelessWidget {
   const WorkspaceNavigationChrome({
     super.key,
     required this.layout,
-    this.allowCoverTint = true,
     required this.activeTab,
     required this.brandTarget,
     required this.hideBrand,
@@ -36,7 +34,6 @@ class WorkspaceNavigationChrome extends StatelessWidget {
   });
 
   final WorkspaceNavLayout layout;
-  final bool allowCoverTint;
   final WorkspaceTab activeTab;
   final GlobalKey brandTarget;
   final ValueChanged<WorkspaceTab> onTabSelected;
@@ -53,23 +50,6 @@ class WorkspaceNavigationChrome extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // The landing slot owns an opaque interior. Keep the mist in the
-        // reserved chrome strip so foreground artwork stays color-accurate.
-        if (sidebar || !minimalHideTopBar)
-          Positioned(
-            top: 0,
-            left: 0,
-            width: sidebar ? WorkspaceSidebar.barWidth : null,
-            height: sidebar ? null : WorkspaceTopBar.barHeight,
-            right: sidebar ? null : 0,
-            bottom: sidebar ? 0 : null,
-            child: IgnorePointer(
-              child: ChromaticMistBackground(
-                tokens: VelaAppearanceScope.of(context),
-                allowCoverTint: allowCoverTint,
-              ),
-            ),
-          ),
         if (sidebar)
           Positioned(
             top: 0,

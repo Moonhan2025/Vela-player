@@ -190,12 +190,9 @@ void main() {
     );
     addTearDown(ws.dispose);
     await ws.refresh();
-    final appearance = ValueNotifier(
-      const AppearancePreferences(
-        navLayout: WorkspaceNavLayout.topBar,
-        followSystemBrightness: true,
-      ),
-    );
+    final appearance = ValueNotifier(const AppearancePreferences(
+      navLayout: WorkspaceNavLayout.topBar, followSystemBrightness: true,
+    ));
     final thumbs = ValueNotifier(<String, File>{});
     final ambient = ChromaticAmbientController();
     addTearDown(ambient.dispose);
@@ -227,6 +224,9 @@ void main() {
     appearance.value = appearance.value.copyWith(navLayout: WorkspaceNavLayout.sidebar);
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(hero).dy, 42);
+    expect(tester.getTopLeft(hero).dx, WorkspaceSidebar.barWidth + 28);
+    expect(tester.getRect(find.byType(HomeMatrixBackground)), const Rect.fromLTWH(0, 0, 1280, 800));
+    expect(tester.getTopLeft(_key('workspace-sidebar-inset-stage')).dx, WorkspaceSidebar.barWidth);
     appearance.value = appearance.value.copyWith(homeLayoutMode: HomeLayoutMode.efficiencyGrid);
     await tester.pumpAndSettle();
     expect(hero, findsNothing);

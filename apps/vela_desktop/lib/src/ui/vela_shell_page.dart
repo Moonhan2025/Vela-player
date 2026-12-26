@@ -1705,7 +1705,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                       final prefs = _appearance.preferences;
                       final isSidebar =
                           prefs.navLayout == WorkspaceNavLayout.sidebar;
-                      final tokens = resolveLiveVelaVisualTokens(context, prefs);
                       final streamWidget = StreamWorkspace(
                         key: const ValueKey<String>(
                           'stream-workspace-discovery',
@@ -1762,7 +1761,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                               top: isSidebar || prefs.minimalHideTopBar
                                   ? 0 : WorkspaceTopBar.barHeight,
                             ),
-                            child: ColoredBox(color: tokens.canvasColor, child: streamWidget),
+                            child: streamWidget,
                           ),
                         ),
                       );
@@ -1798,7 +1797,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                           listenable: _workspaceCoordinator,
                           builder: (context, _) => WorkspaceNavigationChrome(
                             layout: appearance.navLayout,
-                            allowCoverTint: appearance.effectiveHomeAmbientTint,
                             activeTab: _workspaceCoordinator.activeTab,
                             brandTarget: _topBrandKey,
                             hideBrand: hideBrand,
@@ -2050,11 +2048,8 @@ class _VelaShellPageState extends State<VelaShellPage>
               hideBrandMark: !_splashDone,
               onOpenControlCenter: () =>
                   _openControlCenter(ControlCenterSection.playback),
-              // A standalone player without a library cannot save sources.
-              workspaceCoordinator: ctrl.library == null &&
-                      ctrl.workspaceLibrary.currentRepository == null
-                  ? null
-                  : _workspaceCoordinator,
+              workspaceCoordinator: _workspaceCoordinator,
+              standalone: ctrl.library == null && ctrl.workspaceLibrary.currentRepository == null,
               onOpenCommandPalette: _openCommandPalette,
               onImportTap: () =>
                   unawaited(_workspaceCoordinator.openImportDialog(context)),

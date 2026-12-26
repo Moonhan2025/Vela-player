@@ -273,7 +273,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
         .toList(growable: false);
 
     return ColoredBox(
-      color: tokens.stageMaskColor,
+      color: tokens.canvasColor.withValues(alpha: 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[

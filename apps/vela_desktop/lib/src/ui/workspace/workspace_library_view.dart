@@ -386,7 +386,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     }
 
     return ColoredBox(
-      color: tokens.stageMaskColor,
+      color: tokens.canvasColor.withValues(alpha: 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[

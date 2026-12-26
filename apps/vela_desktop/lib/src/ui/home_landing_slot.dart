@@ -31,6 +31,7 @@ class HomeLandingSlot extends StatelessWidget {
     required this.onOpenControlCenter,
     this.ambientTintArgb,
     this.workspaceCoordinator,
+    this.standalone = false,
     this.onImportTap,
     this.onOpenCommandPalette,
     this.onOpenDiscoverySubject,
@@ -45,6 +46,7 @@ class HomeLandingSlot extends StatelessWidget {
   final VoidCallback onOpenControlCenter;
   final ValueListenable<int?>? ambientTintArgb;
   final WorkspaceShellCoordinator? workspaceCoordinator;
+  final bool standalone;
   final VoidCallback? onImportTap;
   final VoidCallback? onOpenCommandPalette;
   final ValueChanged<BangumiSubjectCandidate>? onOpenDiscoverySubject;
@@ -152,6 +154,10 @@ class HomeLandingSlot extends StatelessWidget {
         return ListenableBuilder(
           listenable: ws,
           builder: (context, _) {
+            // A standalone player still needs a blank canvas below discovery.
+            if (standalone && ws.activeTab != WorkspaceTab.discovery) {
+              return _buildLegacyEmptyHome(prefs);
+            }
             if (ws.activeTab == WorkspaceTab.home &&
                 ws.isCatalogEmpty &&
                 ws.heroItems.isEmpty &&
@@ -181,6 +187,7 @@ class HomeLandingSlot extends StatelessWidget {
             final content = switch (ws.activeTab) {
               WorkspaceTab.home when !awaitingCards => WorkspaceHomeView(
                 immersive: isSidebar,
+                leadingInset: isSidebar ? WorkspaceSidebar.barWidth : 0.0,
                 brandMarkKey: brandMarkKey,
                 hideBrandMark: hideBrandMark,
                 onOpenLocalVideo: onImportTap,
@@ -323,10 +330,6 @@ class HomeLandingSlot extends StatelessWidget {
             };
             final isImmersiveHome =
                 isSidebar && ws.activeTab == WorkspaceTab.home && !awaitingCards;
-            final stageBody = Padding(
-              padding: EdgeInsets.only(top: isImmersiveHome ? 0.0 : topInset),
-              child: _TabStage(key: ObjectKey(ws), tab: ws.activeTab, content: content),
-            );
             final masked = ColoredBox(
               key: const ValueKey<String>('workspace-stage-mask'),
               color: tokens.canvasColor,
@@ -337,16 +340,22 @@ class HomeLandingSlot extends StatelessWidget {
                     tokens: tokens,
                     allowCoverTint: prefs.effectiveHomeAmbientTint,
                   ),
-                  if (isSidebar)
-                    Padding(
-                      padding: const EdgeInsets.only(left: WorkspaceSidebar.barWidth),
-                      child: KeyedSubtree(
-                        key: const ValueKey('workspace-sidebar-inset-stage'),
-                        child: stageBody,
-                      ),
-                    )
-                  else
-                    stageBody,
+                  Padding(
+                    padding: EdgeInsets.only(
+                      top: isImmersiveHome ? 0.0 : topInset,
+                      left: isSidebar && !isImmersiveHome ? WorkspaceSidebar.barWidth : 0.0,
+                    ),
+                    child: _TabStage(
+                      key: ObjectKey(ws),
+                      tab: ws.activeTab,
+                      content: isSidebar && !isImmersiveHome
+                          ? KeyedSubtree(
+                              key: const ValueKey('workspace-sidebar-inset-stage'),
+                              child: content,
+                            )
+                          : content,
+                    ),
+                  ),
                 ],
               ),
             );
@@ -430,7 +439,6 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
             key: const ValueKey<String>('workspace-sources-segment-bar'),
             padding: const EdgeInsets.fromLTRB(28, 12, 28, 10),
             decoration: BoxDecoration(
-              color: tokens.sidebarSurfaceColor,
               border: Border(bottom: BorderSide(color: tokens.hairlineBorderColor)),
             ),
             child: Row(

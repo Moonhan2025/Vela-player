@@ -38,7 +38,7 @@ Duration _ms(int value) => Duration(milliseconds: value);
 Finder _key(String name) => find.byKey(ValueKey(name));
 Finder get _target => find.byType(VelaPosterFlightTarget);
 Finder get _overlay => find.byWidgetPredicate(
-  (w) => w is Positioned && w.child is IgnorePointer && (w.child as IgnorePointer).child is ClipRRect,
+  (w) => w is Transform && w.child is RepaintBoundary && (w.child as RepaintBoundary).child is ClipRRect,
 );
 double _opacity(WidgetTester t, Finder root) =>
     t.widget<Opacity>(find.descendant(of: root, matching: find.byType(Opacity)).first).opacity;
@@ -226,12 +226,13 @@ void main() {
       await t.pump();
       expect(flight.hasActiveOverlay, isFalse);
       expect(_opacity(t, _target), 1);
-      final entrance = find.byType(WorkspaceEntrance);
-      expect(_opacity(t, entrance), mode == 'reduced' ? 1 : 0);
+      final fade = find.descendant(of: find.byType(WorkspaceEntrance), matching: find.byType(FadeTransition));
+      double alpha() => t.widget<FadeTransition>(fade.first).opacity.value;
+      expect(alpha(), mode == 'reduced' ? 1 : 0);
       await t.pump(_ms(90));
-      expect(_opacity(t, entrance), mode == 'reduced' ? equals(1) : inExclusiveRange(0, 1));
+      expect(alpha(), mode == 'reduced' ? equals(1) : inExclusiveRange(0, 1));
       await t.pump(_ms(130));
-      expect(_opacity(t, entrance), 1);
+      expect(alpha(), 1);
       expect(_overlay, findsNothing);
       await t.pumpWidget(const SizedBox());
       await _quiet(t);
@@ -282,7 +283,6 @@ void main() {
     }
     await _quiet(t);
   });
-
   testWidgets('the live shell cancels a matched overlay on playback admission', (t) async {
     final app = await mountChromaticShell(t);
     final origin = t.element(find.byType(WorkspaceTopBar));

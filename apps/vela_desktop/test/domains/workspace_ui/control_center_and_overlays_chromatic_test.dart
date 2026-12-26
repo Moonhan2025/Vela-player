@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/index.dart' show AppearanceStore;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
@@ -16,6 +17,8 @@ import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 import '../../control_center_ui_test.dart'
@@ -76,6 +79,52 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('shell chrome and embedded discovery leave the full mist visible', (tester) async {
+    final app = await mountChromaticShell(tester);
+    for (final layout in [WorkspaceNavLayout.topBar, WorkspaceNavLayout.sidebar]) {
+      await tester.runAsync(() => app.store.setNavLayout(layout));
+      await tester.pumpAndSettle();
+      final chrome = find.byType(WorkspaceNavigationChrome);
+      expect(tester.widget<WorkspaceNavigationChrome>(chrome).layout, layout);
+      final mist = find.byType(ChromaticMistBackground);
+      expect(find.descendant(of: chrome, matching: mist), findsNothing);
+      expect(tester.getRect(mist), tester.getRect(chrome));
+      tester.widget<WorkspaceNavigationChrome>(chrome).onTabSelected(WorkspaceTab.discovery);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('empty-stage-mask')), findsNothing);
+      expect(find.byKey(const ValueKey('workspace-discovery-slot-placeholder')), findsOneWidget);
+      expect(tester.getRect(mist), tester.getRect(chrome));
+      final workspace = find.byKey(const ValueKey('stream-workspace-discovery'));
+      expect(tester.widget<StreamWorkspace>(workspace).embedded, isTrue);
+      final material = find.descendant(of: workspace, matching: find.byType(Material)).first;
+      expect(tester.widget<Material>(material).color!.a, 0);
+      final inset = find.ancestor(of: workspace, matching: find.byType(Padding)).first;
+      expect(tester.widget<Padding>(inset).child, same(tester.widget(workspace)));
+      tester.widget<WorkspaceNavigationChrome>(chrome).onTabSelected(WorkspaceTab.home);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('online sources use the host canvas only when embedded', (tester) async {
+    for (final embedded in [true, false]) {
+      await tester.pumpWidget(MaterialApp(home: StreamWorkspace(
+        embedded: embedded,
+        initialDestination: StreamWorkspaceDestination.rules,
+        topSafeInset: embedded ? 0 : WorkspaceWindowChromeStrip.barHeight,
+      )));
+      final root = find.byType(StreamWorkspace);
+      final tokens = VelaAppearanceScope.of(tester.element(root));
+      final material = find.descendant(of: root, matching: find.byType(Material)).first;
+      expect(tester.widget<Material>(material).color,
+          embedded ? tokens.canvasColor.withValues(alpha: 0) : tokens.stageMaskColor);
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('reduce motion search operates the live home motion policy', (tester) async {
     final app = await mountChromaticShell(tester);
     void check(bool reduced) {

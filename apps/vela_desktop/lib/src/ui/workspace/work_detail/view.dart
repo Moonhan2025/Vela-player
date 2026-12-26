@@ -17,6 +17,7 @@ import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';
 import '../stream_workspace/session.dart' show StreamPane;
 import '../../appearance_tokens_ext.dart';
+import '../../chromatic_mist_background.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_smooth_wheel_scroll.dart';
 
@@ -404,16 +405,15 @@ class WorkDetailViewState extends WorkChaptersState {
     _syncDetail(visible);
     syncFrameViewport(visible);
     _syncCatalog(visible);
-    final selectedSeason = this.selectedSeason;
-    final selectedChapter = this.selectedChapter;
+    final selectedSeason = this.selectedSeason, selectedChapter = this.selectedChapter;
     final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];
     final activePhase = activePlayPhaseForWork;
-
     return Material(
       key: viewportKey,
       color: tokens.canvasColor,
       child: Stack(
         children: <Widget>[
+          Positioned.fill(child: ChromaticMistBackground(tokens: tokens)),
           ImmersiveScrollbar(
             controller: scrollController,
             child: VelaSmoothWheelScroll(

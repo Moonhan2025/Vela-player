@@ -3,12 +3,16 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
+import 'package:vela_desktop/src/ui/home_landing_slot.dart';
+import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
 import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
 import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
@@ -20,6 +24,8 @@ import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_series_drawer.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sources_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
+
+import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
 
 const _done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
 const _light = VelaSurfaceTheme.chromaticLight;
@@ -111,6 +117,59 @@ Widget _library(
 Finder _key(String value) => find.byKey(ValueKey(value));
 
 void main() {
+  testWidgets('library and local sources retain one opaque full-window canvas', (t) async {
+    await _desktop(t);
+    final dir = Directory.systemTemp.createTempSync('vela-stage-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final player = emptyShellFixture(dir).controller, store = AppearanceStore(directory: dir);
+    final ws = WorkspaceShellCoordinator(controller: player, appearanceStore: store,
+        allowFrameExtraction: false, allowRemoteCoverFetch: false);
+    final prefs = ValueNotifier(AppearancePreferences.defaults);
+    final thumbs = ValueNotifier(<String, File>{});
+    for (final close in [player.dispose, store.dispose, ws.dispose, prefs.dispose, thumbs.dispose]) {
+      addTearDown(close);
+    }
+    await ws.refresh();
+    final canvas = GlobalKey();
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: RepaintBoundary(key: canvas, child: HomeLandingSlot(
+      controller: player, workspaceCoordinator: ws, appearance: prefs, thumbnails: thumbs,
+      brandMarkKey: GlobalKey(), hideBrandMark: false, onOpenControlCenter: () {},
+    )))));
+    for (final theme in VelaSurfaceTheme.values) {
+      prefs.value = AppearancePreferences(surfaceTheme: theme);
+      List<int>? reference;
+      for (final tab in [WorkspaceTab.discovery, WorkspaceTab.library, WorkspaceTab.sources]) {
+        ws.selectTab(tab);
+        await t.pumpAndSettle();
+        final mask = _key('workspace-stage-mask'), mist = find.byType(ChromaticMistBackground);
+        expect(t.widget<ColoredBox>(mask).color, _tokens(theme).canvasColor);
+        expect(t.widget<ColoredBox>(mask).color.a, 1);
+        expect(t.getRect(mist), t.getRect(mask));
+        // Sample the blank gutter just inside the sidebar, using the bare discovery slot as reference.
+        final pixels = await t.runAsync(() async {
+          final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(canvas));
+          final image = await boundary.toImage(pixelRatio: .25);
+          final width = image.width;
+          final bytes = (await image.toByteData())!;
+          image.dispose();
+          return [for (final y in [20, 140, 255]) bytes.getUint32(4 * (y * width + 19))];
+        });
+        expect(pixels, isNotNull);
+        reference ??= pixels!;
+        expect(pixels, reference);
+        expect(reference.toSet(), theme == VelaSurfaceTheme.oledBlack ? {0x000000ff} : hasLength(greaterThan(1)));
+        if (tab == WorkspaceTab.discovery) {
+          expect(_key('workspace-discovery-slot-placeholder'), findsOneWidget);
+          continue;
+        }
+        final view = find.byType(tab == WorkspaceTab.library ? WorkspaceLibraryView : WorkspaceSourcesView);
+        final layers = find.descendant(of: view, matching: find.byType(ColoredBox));
+        expect(t.widget<ColoredBox>(layers.first).color.a, 0);
+      }
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
   for (final theme in VelaSurfaceTheme.values) {
     testWidgets('$theme detail keeps four readable tabs and a finite chart', (
       t,
@@ -120,6 +179,9 @@ void main() {
       final model = _model(1);
       await t.pumpWidget(_host(WorkDetailView(model: model), theme: theme));
       await t.pumpAndSettle();
+      final mist = find.byType(ChromaticMistBackground);
+      expect(t.getRect(mist), t.getRect(find.byType(WorkDetailView)));
+      expect(t.widget<ChromaticMistBackground>(mist).tokens.canvasColor, tokens.canvasColor);
       expect(
         t.widget<Text>(find.text('Work 1')).style?.color,
         tokens.textPrimaryColor,
@@ -427,12 +489,10 @@ void main() {
         expect(flight.isFlying, isTrue);
         await t.pump();
         final flyingPoster = find.byWidgetPredicate(
-          (w) =>
-              w is Positioned &&
-              w.child is IgnorePointer &&
-              (w.child as IgnorePointer).child is ClipRRect,
+          (w) => w is RepaintBoundary && w.child is ClipRRect && (w.child as ClipRRect).child is ColoredBox,
         );
-        final origin = t.getSize(flyingPoster);
+        final box = t.renderObject<RenderBox>(flyingPoster);
+        final origin = MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size).size;
         if (mode == WorkspaceLibraryViewMode.grid) {
           expect(origin.aspectRatio, closeTo(2 / 3, .001));
         } else {

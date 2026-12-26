@@ -256,6 +256,16 @@ void main() {
       ChromaticMistBackground(tokens: _tokens(_light), controller: controller),
     );
     const red = Color(0xffdd3344);
+    final cancelled = FileImage(File('cancelled-before-decode.png'));
+    final resized = ResizeImage(cancelled, width: 48, height: 48, policy: ResizeImagePolicy.fit);
+    final key = await resized.obtainKey(ImageConfiguration.empty);
+    controller.setCoverSource(sourceId: 'cancel', imageProvider: cancelled);
+    await tester.pump(_ms(239));
+    expect(imageCache.containsKey(key), isFalse);
+    controller.clearCoverSource('cancel');
+    await tester.pump(_ms(1));
+    expect(imageCache.containsKey(key), isFalse);
+    expect(controller.cacheSize, 0);
     final result = await tester.runAsync(() async {
       final recorder = ui.PictureRecorder();
       ui.Canvas(recorder)

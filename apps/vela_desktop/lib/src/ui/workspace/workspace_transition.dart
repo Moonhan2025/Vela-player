@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../motion/vela_matched_poster_flight.dart';
 import '../motion/vela_spring_motion.dart';
 import 'workspace_models.dart';
 
@@ -49,6 +50,7 @@ class WorkspaceEntrance extends StatefulWidget {
 class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     with SingleTickerProviderStateMixin {
   late final _progress = AnimationController(vsync: this);
+  late final _scale = Tween<double>(begin: .985, end: 1).animate(_progress);
   bool? _visible;
 
   @override
@@ -80,16 +82,13 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _progress,
-    child: widget.child,
-    builder: (context, child) {
-      final t = _progress.value;
-      return Transform.scale(
-        scale: .985 + .015 * t,
-        child: Opacity(opacity: t, child: child),
-      );
-    },
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _progress,
+    child: ScaleTransition(
+      key: VelaPosterFlightTarget.entranceScaleKey,
+      scale: _scale,
+      child: RepaintBoundary(child: widget.child),
+    ),
   );
 }
 

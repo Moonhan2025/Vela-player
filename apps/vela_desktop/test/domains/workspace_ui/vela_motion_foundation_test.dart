@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart' show timeDilation;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
 import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
 Widget _host(
   Widget child, {
@@ -221,6 +223,75 @@ void main() {
       await tester.pumpWidget(mode == 'disposed' ? _tile : skeleton(mode));
       expect(tester.binding.transientCallbackCount, 0, reason: mode);
     }
+  });
+
+  testWidgets('late target gets a full flight with a static clipped layer', (tester) async {
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final source = GlobalKey();
+    var ready = false;
+    final entry = OverlayEntry(builder: (_) => Stack(children: [
+      Positioned(left: 10, top: 20, child: SizedBox(key: source, width: 80, height: 120)),
+      if (ready)
+        const Positioned.fill(
+          child: WorkspaceEntrance(
+            identity: 'detail',
+            child: Stack(children: [
+              Positioned(left: 310, top: 160,
+                child: VelaPosterFlightTarget(workKey: 'work', child: _tile)),
+            ]),
+          ),
+        ),
+    ]));
+    await tester.pumpWidget(_host(VelaPosterFlightScope(
+      controller: flight, child: Overlay(initialEntries: [entry]),
+    )));
+    int capture() => flight.captureSource(workKey: 'work', sourceContext: source.currentContext!);
+    final expired = capture();
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(flight.generationId, greaterThan(expired));
+    final current = capture();
+    await tester.pump(const Duration(milliseconds: 400));
+    ready = true;
+    entry.markNeedsBuild();
+    await tester.pump();
+    await tester.pump();
+    final clip = find.byType(ClipRRect);
+    final original = tester.widget<ClipRRect>(clip);
+    expect(tester.getTopLeft(clip), const Offset(10, 20));
+    expect(tester.getBottomRight(clip), const Offset(90, 140));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(flight.generationId, current);
+    expect(flight.hasActiveOverlay, isTrue);
+    expect(tester.widget<ClipRRect>(clip), same(original));
+    expect(tester.getSize(clip), const Size.square(100));
+    expect(tester.getTopLeft(clip).dx, inExclusiveRange(10, 310));
+    final layer = find.byWidgetPredicate((w) => w is RepaintBoundary && w.child == original);
+    expect(layer, findsOneWidget);
+    expect(find.ancestor(of: layer, matching: find.byType(Transform)), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 270));
+    final builder = find.ancestor(of: layer, matching: find.byType(AnimatedBuilder)).first;
+    final t = (tester.widget<AnimatedBuilder>(builder).listenable as Animation<double>).value;
+    expect(tester.getTopLeft(clip), Offset.lerp(const Offset(10, 20), const Offset(310, 160), t));
+    await tester.pumpAndSettle();
+    expect(flight.hasActiveOverlay, isFalse);
+    expect(flight.hiddenTargetWorkKey, isNull);
+    expect(tester.binding.transientCallbackCount, 0);
+    timeDilation = 10;
+    try {
+      capture();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 649));
+      expect(flight.hasActiveOverlay, isTrue);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(flight.hasActiveOverlay, isFalse);
+      expect(tester.binding.transientCallbackCount, 0);
+    } finally {
+      timeDilation = 1;
+    }
+    entry..remove()..dispose();
+    await tester.pumpWidget(_tile);
   });
 
   testWidgets('root overlay lands and restores the target for every interruption', (

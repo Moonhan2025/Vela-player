@@ -40,9 +40,11 @@ int workspaceHomeLibraryColumns(double viewportWidth) {
 /// and [HomeLayoutMode.cinemaFocus].
 class WorkspaceHomeView extends StatelessWidget {
   final bool immersive;
+  final double leadingInset;
   const WorkspaceHomeView({
     super.key,
     this.immersive = true,
+    this.leadingInset = 0.0,
     required this.layoutMode,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.ambientTintEnabled = true,
@@ -166,7 +168,11 @@ class WorkspaceHomeView extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final viewportWidth = constraints.maxWidth;
+        final viewportWidth = constraints.maxWidth - leadingInset;
+        Widget foreground(Widget child) => leadingInset == 0 ? child : Padding(
+          padding: EdgeInsets.only(left: leadingInset),
+          child: KeyedSubtree(key: const ValueKey('workspace-sidebar-inset-stage'), child: child),
+        );
         final horizontalPad = viewportWidth >= 1600 ? 36.0 : 28.0;
         final columns = workspaceHomeLibraryColumns(viewportWidth);
         final gap = viewportWidth >= 960 ? 20.0 : 14.0;
@@ -184,8 +190,8 @@ class WorkspaceHomeView extends StatelessWidget {
             onImportTap: onImportTap,
             onOpenSourcesTap: onOpenSourcesTap,
           );
-          if (scope == null) return empty;
-          return Column(
+          if (scope == null) return foreground(empty);
+          return foreground(Column(
             children: [
               Padding(
                 padding: EdgeInsets.fromLTRB(
@@ -198,7 +204,7 @@ class WorkspaceHomeView extends StatelessWidget {
               ),
               Expanded(child: empty),
             ],
-          );
+          ));
         }
 
         final feed = HomeFeed(
@@ -342,7 +348,7 @@ class WorkspaceHomeView extends StatelessWidget {
               : null,
           sampleAmbientTint: sampleAmbientTint,
           intensity: backgroundTexture == HomeBackgroundTexture.pure ? 0 : 0.68,
-          child: feed,
+          child: foreground(feed),
         );
       },
     );
