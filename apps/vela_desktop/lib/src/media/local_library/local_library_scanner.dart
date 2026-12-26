@@ -759,7 +759,7 @@ class LocalLibraryScanner {
         cancelled = true;
       }
 
-      if (cancelled || rootUnavailable) {
+      if (cancelled || rootUnavailable || errorCode != null) {
         await _safeFinishScan(
           LibraryScanCompletion(
             endpointId: endpoint.endpointId,
@@ -1296,6 +1296,7 @@ final class _LocalScanWorkerHost {
     var totalFiles = 0;
     var totalDirs = 0;
     var entriesSinceYield = 0;
+    String? errorCode;
 
     Future<void> flushBatch() async {
       if (batch.isEmpty) return;
@@ -1332,11 +1333,13 @@ final class _LocalScanWorkerHost {
               entity.path,
               followLinks: false,
             );
-          } on FileSystemException {
+          } on IOException {
+            errorCode ??= 'entry_unreadable';
             continue;
           }
-          if (entityType == FileSystemEntityType.link ||
-              entityType == FileSystemEntityType.notFound) {
+          if (entityType == FileSystemEntityType.link) continue;
+          if (entityType == FileSystemEntityType.notFound) {
+            errorCode ??= 'entry_unreadable';
             continue;
           }
 
@@ -1363,10 +1366,14 @@ final class _LocalScanWorkerHost {
           final FileStat stat;
           try {
             stat = File(entity.path).statSync();
-          } on FileSystemException {
+          } on IOException {
+            errorCode ??= 'entry_unreadable';
             continue;
           }
-          if (stat.type != FileSystemEntityType.file) continue;
+          if (stat.type != FileSystemEntityType.file) {
+            errorCode ??= 'entry_unreadable';
+            continue;
+          }
 
           final classified = classifier.classifyFile(entity.path);
           totalFiles++;
@@ -1402,7 +1409,7 @@ final class _LocalScanWorkerHost {
             await flushBatch();
           }
         }
-      } on FileSystemException {
+      } on IOException {
         if (current.isRoot) {
           cancelledJobs.remove(req.jobId);
           replyPort.send(
@@ -1417,33 +1424,21 @@ final class _LocalScanWorkerHost {
           );
           return;
         }
+        // Keep scanning siblings, but unseen files cannot prove deletion.
+        errorCode = 'subdirectory_unreadable';
       }
     }
 
-    if (isCancelled()) {
-      batch.clear();
-      cancelledJobs.remove(req.jobId);
-      replyPort.send(
-        _ScanCompletedMsg(
-          req.jobId,
-          cancelled: true,
-          rootUnavailable: false,
-          totalFiles: totalFiles,
-          totalDirs: totalDirs,
-        ),
-      );
-      return;
-    }
-
-    await flushBatch();
-    cancelledJobs.remove(req.jobId);
+    if (!isCancelled()) await flushBatch();
+    final cancelled = cancelledJobs.remove(req.jobId);
     replyPort.send(
       _ScanCompletedMsg(
         req.jobId,
-        cancelled: false,
+        cancelled: cancelled,
         rootUnavailable: false,
         totalFiles: totalFiles,
         totalDirs: totalDirs,
+        errorCode: cancelled ? null : errorCode,
       ),
     );
   }
