@@ -85,7 +85,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       return parsed;
     }
 
-    final refusal = StreamRuleSafety.rejectionCode(document.payload);
+    final refusal = StreamRuleSafety.snapshotRejectionCode(document.payload);
     if (refusal != null) {
       reportError(refusal, switch (refusal) {
         'dangerous_field' || 'dangerous_value' => '规则包含自定义脚本或可执行内容',
@@ -117,7 +117,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     if (_isFlatK1()) validateCharset(payload);
     if (flag('deprecated') == true) reportError('deprecated', '作者已停用此规则');
     final baseUri = _parseBaseUri();
-    final commonHeaders = _commonHeaders();
+    final commonHeaders = _commonHeaders(baseUri);
     final stages = <StreamRuleStageKind, CompiledStreamRuleStage>{};
     if (commonHeaders != null) {
       if (_isFlatK1()) {
@@ -232,7 +232,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     return keys.any(payload.containsKey);
   }
 
-  Map<String, String>? _commonHeaders() {
+  Map<String, String>? _commonHeaders(Uri? baseUri) {
     final headers = <String, String>{};
     bool add(String name, String key) {
       final raw = payload[key];
@@ -243,10 +243,11 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       }
       final value = raw.trim();
       if (value.isEmpty) return true;
-      try {
-        StreamRuleSafety.validateHeader(name, value);
-      } on StreamRuleFormatException {
-        reportError('invalid_header', '$key 字段不安全');
+      final code = StreamRuleSafety.declarativeHeaderRejectionCode(
+        {name: value}, ruleBaseUri: baseUri,
+      );
+      if (code != null) {
+        reportError(code, '请求头不安全');
         return false;
       }
       headers[name] = value;

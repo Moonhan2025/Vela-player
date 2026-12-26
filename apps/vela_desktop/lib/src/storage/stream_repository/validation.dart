@@ -76,7 +76,7 @@ Map<String, Object?> _streamNormalizeJsonMap(
   required bool template,
 }) {
   if (template) {
-    final code = StreamRuleSafety.rejectionCode(raw, snapshot: true);
+    final code = StreamRuleSafety.snapshotRejectionCode(raw);
     if (code != null) throw StreamStorageRejected(code, '规则内容未通过安全检查');
   }
   var nodes = 0;
@@ -118,10 +118,6 @@ Map<String, Object?> _streamNormalizeJsonMap(
           throw const StreamStorageRejected('invalid_payload', '存储内容字段名过长');
         }
         final joinedKey = _streamKeyTokens(key).join();
-        final allowSafeHeaders =
-            template &&
-            _streamHeaderKeys.contains(joinedKey) &&
-            _streamIsSafeDeclarativeHeaderMap(entry.value);
         final allowAntiCrawler =
             antiCrawlerConfig &&
             _streamAntiCrawlerDeclarativeKeys.contains(joinedKey);
@@ -133,7 +129,6 @@ Map<String, Object?> _streamNormalizeJsonMap(
         _streamRejectUnsafeKey(
           key,
           template: template,
-          allowSafeHeaders: allowSafeHeaders,
           allowAntiCrawlerDeclarative: allowAntiCrawler,
         );
         result[key] = clone(
@@ -268,22 +263,9 @@ const Set<String> _streamAntiCrawlerDeclarativeKeys = <String>{
   'captchascript',
 };
 
-bool _streamIsSafeDeclarativeHeaderMap(Object? value) {
-  if (value is! Map || value.length > 24) return false;
-  for (final entry in value.entries) {
-    final key = entry.key;
-    final text = entry.value;
-    if (key is! String || text is! String || !StreamRuleSafety.canStoreHeader(key, text)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 void _streamRejectUnsafeKey(
   String key, {
   required bool template,
-  bool allowSafeHeaders = false,
   bool allowAntiCrawlerDeclarative = false,
 }) {
   final tokens = _streamKeyTokens(key);
@@ -291,7 +273,7 @@ void _streamRejectUnsafeKey(
   if (StreamRuleSafety.isCookieName(key)) {
     throw const StreamStorageRejected('secret_field', '不保存会话凭据');
   }
-  if (_streamHeaderKeys.contains(joined) && !allowSafeHeaders) {
+  if (!template && _streamHeaderKeys.contains(joined)) {
     throw const StreamStorageRejected('header_not_allowed', '请求头不在允许保存的范围内或格式无效。');
   }
   // Only the path-aware pass above can authorize these declarative fields.

@@ -122,8 +122,19 @@ void main() {
     final restored = importer.importPersisted(saved).entries.single;
     expect(restored.compiled, isNotNull, reason: restored.diagnostics.toString());
     expect(restored.rule!.id, document.id);
-    expect(streamValidatedTemplate({'headers': {'Referer': 'https://example.invalid/'}}),
-        contains('headers'));
+    const base = 'https://example.invalid';
+    for (final value in ['$base/', '$base/path']) {
+      expect(streamValidatedTemplate({
+        'baseURL': base,
+        'headers': {'Referer': value, 'X-Unknown': 'x'},
+      }), contains('headers'));
+    }
+    expect(() => streamValidatedTemplate({'headers': {'Referer': '$base/'}}),
+        throwsA(isA<StreamStorageRejected>()));
+    expect(() => streamValidatedTemplate({
+      'baseURL': base,
+      'headers': {'Referer': 'https://other.invalid/path'},
+    }), throwsA(isA<StreamStorageRejected>()));
     for (final value in ['https://127.1/', 'https://example.invalid/?secret=x',
         'https://example.invalid/path', 'http://example.invalid/']) {
       expect(() => streamValidatedTemplate({'headers': {'Referer': value}}),

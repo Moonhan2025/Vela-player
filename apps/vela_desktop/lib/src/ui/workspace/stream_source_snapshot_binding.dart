@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import '../../app/stream_play/management_index.dart';
 import '../../app/playback_orchestrator/index.dart' show WorkspaceRepositoryResolver, WorkspaceRuleSnapshots, StreamRuleSnapshot, StreamRuleSnapshotSaveOutcome, StreamRuleSnapshotSaveResult;
 import 'stream_rule_binding.dart';
+import 'stream_workspace/store.dart';
 import 'stream_rule_snapshot_worker.dart';
 
 const String kStreamSourceSnapshotSchema = 'vela.stream_source_snapshot.v1';
@@ -319,6 +320,9 @@ _ProjectedJsonRule _projectItem(
       '规则声明必须为对象',
     );
   }
+  if (StreamRuleSafety.snapshotRejectionCode(persistedMap) case final code?) {
+    throw StreamSourceCollectionException(code, '规则内容未通过安全检查');
+  }
   final persistedBatch = importSnapshotRule(persistedMap,persisted:true);
   if (persistedBatch.entries.length != 1) {
     throw const StreamSourceCollectionException('invalid_rule', '规则声明无效');
@@ -343,11 +347,8 @@ _ProjectedJsonRule _projectItem(
   } else {
     payload.remove('useWebview');
   }
-  if (_containsUnsafeContent(payload)) {
-    throw const StreamSourceCollectionException(
-      'dangerous_rule',
-      '规则包含危险或敏感内容',
-    );
+  if (StreamRuleSafety.snapshotRejectionCode(payload) case final code?) {
+    throw StreamSourceCollectionException(code, '规则内容未通过安全检查');
   }
   final batch = importSnapshotRule(payload);
   if (batch.entries.length != 1) {
@@ -483,6 +484,7 @@ final class StreamSourceSnapshotBinding {
         latestAggregate.collection,
         preview.aggregate.collection,
       )) {
+        currentRuleEditor?.reject('authorization_changed');
         return const StreamRuleSnapshotSaveResult(
           StreamRuleSnapshotSaveOutcome.conflict,
         );
@@ -591,35 +593,22 @@ final class StreamSourceSnapshotBinding {
   Future<bool> writeRuleSnapshot(String rawJson) async {
     final editor = currentRuleEditor;
     final base = editor == null ? _legacyBase : editor.base;
-    if (editor != null && base == null) return false;
-    Object? raw;
+    if (editor != null && base == null) return rejectRuleSave('snapshot_unavailable');
     try {
-      raw = jsonDecode(rawJson);
-    } catch (_) {
-      return false;
-    }
-    if (raw is! Map) return false;
-    final decodedRaw = _asStringMap(raw);
-    if (_containsUnsafeContent(decodedRaw)) return false;
-    final rawRules = decodedRaw['rules'];
-    final incoming = StreamRuleBindingSnapshot.parseMap(decodedRaw);
-    if (rawRules is List && rawRules.isNotEmpty && incoming.rules.isEmpty) {
-      return false;
-    }
-    final repo = await _resolveRepository();
-    if (repo == null) return false;
-    try {
+      final incoming = parseRuleSave(rawJson);
+      final repo = await _resolveRepository();
+      if (repo == null) return rejectRuleSave('repository_unavailable');
       final latest =
           await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
       if (!identical(repo, _repository) ||
           (base != null && !identical(base.repository, repo))) {
-        return false;
+        return rejectRuleSave('snapshot_conflict');
       }
       if (base?.snapshotId != latest?.snapshotId) {
         // Only the legacy playback path may merge timestamps onto newer data.
         if (editor != null || base == null ||
             ruleStructureDigest(incoming) != base.digest) {
-          return false;
+          return rejectRuleSave('snapshot_conflict');
         }
         return await _writePlaybackOnly(repo, incoming);
       }
@@ -648,9 +637,10 @@ final class StreamSourceSnapshotBinding {
         }
         return true;
       }
-      return false;
-    } catch (_) {
-      return false;
+      return rejectRuleSave(result.outcome == StreamRuleSnapshotSaveOutcome.duplicate
+          ? 'snapshot_duplicate' : 'snapshot_conflict');
+    } catch (error) {
+      return rejectRuleSave(ruleSaveFailureCode(error));
     }
   }
 
@@ -1123,40 +1113,6 @@ Map<String, Map<String, DateTime>> _decodeRecent(Object? raw) {
     if (versions.isNotEmpty) result[id] = versions;
   }
   return _normalizeRecent(result);
-}
-
-bool _containsUnsafeContent(Object? value) {
-  if (StreamRuleSafety.rejectionCode(value, snapshot: true) != null) return true;
-  bool invalidHeaders(Object? node) {
-    if (node is List) return node.any(invalidHeaders);
-    if (node is! Map) return false;
-    return node.entries.any((entry) {
-      final key = (entry.key as String).toLowerCase();
-      return ((key == 'headers' || key == 'header') &&
-              !_isSafeDeclarativeHeaderMap(entry.value)) ||
-          invalidHeaders(entry.value);
-    });
-  }
-  return invalidHeaders(value);
-}
-
-const Set<String> _safeDeclarativeHeaderNames = <String>{
-  'accept',
-  'accept-language',
-  'content-type',
-};
-
-bool _isSafeDeclarativeHeaderMap(Object? value) {
-  if (value is! Map) return false;
-  for (final entry in value.entries) {
-    final key = entry.key;
-    if (key is! String) return false;
-    if (!_safeDeclarativeHeaderNames.contains(key.trim().toLowerCase())) {
-      return false;
-    }
-    if (entry.value is! String) return false;
-  }
-  return true;
 }
 
 String _canonicalJson(Object? value) {

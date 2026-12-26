@@ -382,7 +382,7 @@ extension _VerifiedPlayback on StreamSourceSnapshotCodec {
       } else {
         payload.remove('useWebview');
       }
-      if (_containsUnsafeContent(payload)) throw const FormatException('Unsafe rule');
+      if (StreamRuleSafety.containsUnsafeContent(payload)) throw const FormatException('Unsafe rule');
       final compiled = importer.importPayload(payload).entries.single;
       final document = compiled.rule;
       if (!compiled.persisted || document == null || compiled.compiled == null) {
@@ -553,36 +553,6 @@ Map<String, Object?> _encodeRecent(Map<String, Map<String, DateTime>> recent) =>
         for (final version in entry.value.entries) version.key: version.value.toUtc().toIso8601String(),
       },
 };
-
-bool _containsUnsafeContent(Object? value) {
-  if (StreamRuleSafety.rejectionCode(value, snapshot: true) != null) return true;
-  bool invalidHeaders(Object? node) {
-    if (node is List) return node.any(invalidHeaders);
-    if (node is! Map) return false;
-    return node.entries.any((entry) {
-      final key = (entry.key as String).toLowerCase();
-      return ((key == 'headers' || key == 'header') && !_isSafeDeclarativeHeaderMap(entry.value)) ||
-          invalidHeaders(entry.value);
-    });
-  }
-
-  return invalidHeaders(value);
-}
-
-const Set<String> _safeDeclarativeHeaderNames = <String>{'accept', 'accept-language', 'content-type'};
-
-bool _isSafeDeclarativeHeaderMap(Object? value) {
-  if (value is! Map) return false;
-  for (final entry in value.entries) {
-    final key = entry.key;
-    if (key is! String) return false;
-    if (!_safeDeclarativeHeaderNames.contains(key.trim().toLowerCase())) {
-      return false;
-    }
-    if (entry.value is! String) return false;
-  }
-  return true;
-}
 
 String _canonicalJson(Object? value) {
   Object? normalize(Object? current) {

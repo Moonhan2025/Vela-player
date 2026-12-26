@@ -298,10 +298,14 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
 
   Future<bool> writeRuleSnapshotString(String rawJson) async {
     final normalized = normalizeLegacyRuleSnapshotForStorage(rawJson);
-    if (normalized == null) return false;
-    final snapshot = snapshotBinding;
-    if (snapshot != null) return snapshot.writeRuleSnapshot(normalized);
-    return workspaceStore.writeRuleSnapshot(normalized);
+    if (normalized == null) return false; // Normalization already recorded the cause.
+    try {
+      final snapshot = snapshotBinding;
+      if (snapshot != null) return await snapshot.writeRuleSnapshot(normalized);
+      return await workspaceStore.writeRuleSnapshot(normalized);
+    } catch (error) {
+      return rejectRuleSave(ruleSaveFailureCode(error));
+    }
   }
 
   // ---------------------------------------------------------------- discovery
