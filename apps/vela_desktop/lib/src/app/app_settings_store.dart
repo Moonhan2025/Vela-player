@@ -124,7 +124,10 @@ class AppSettingsStore {
   /// fail-open: corrupted documents keep the previous in-memory preferences.
   Future<void> reload() async {
     if (!persistToDisk) return;
-    await _load();
+    // A startup prefetch may still be reading the replaced file. Queue the
+    // recovered read behind it and make subsequent loads and writers await it.
+    _loadFuture = _loadFuture?.then((_) => _load()) ?? _load();
+    await _loadFuture;
   }
 
   Future<void> _load() async {
@@ -154,8 +157,16 @@ class AppSettingsStore {
       // Corrupted proxy config falls back to direct connections.
     }
     try {
-      final decoded = await _fileStore.read();
+      final document = await _fileStore.readChecked();
+      // Rolling back a first import deletes the file. An unreadable file,
+      // unlike a confirmed absence, retains the last usable preferences.
+      final decoded = document.missing
+          ? const <String, Object?>{}
+          : document.payload;
       if (decoded != null) {
+        _updateChannel = UpdateChannel.stable;
+        _allowSpeedWithEnhancement = false;
+        _seriesTrackMemory = const [];
         _runtimePreferences = AppRuntimePreferences.fromJson(decoded['runtime']);
         _publishRuntimePreferences();
         try {

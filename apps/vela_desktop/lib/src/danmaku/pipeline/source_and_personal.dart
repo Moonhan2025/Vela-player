@@ -14,12 +14,17 @@ import 'archive_storage.dart';
 import 'pipeline_models.dart';
 import 'timeline_engine.dart';
 
+enum PersonalRead { loaded, missing, failed }
+
 mixin SourceAndPersonal on ArchiveRestore {
   late final String _userDanmakuDir;
 
   DanmakuBindingKey? _pendingPersonalKey;
   DanmakuBindingKey? _personalKey;
-  bool ownsPersonalKey(DanmakuBindingKey key) => _personalKey == key;
+  PersonalRead? _personalRead;
+  // Keep ownership on failure so the caller can show the save failure toast.
+  bool ownsPersonalKey(DanmakuBindingKey key) => _personalRead != null && _personalKey == key;
+  final _localOffsets = <String, int>{};
   Future<void>? _personalWrites;
   bool _hasPresentationPreferences = false;
   DanmakuPresentationStyle? _presentationStyle;
@@ -45,6 +50,9 @@ mixin SourceAndPersonal on ArchiveRestore {
     final bucket = source(sourceId);
     if (bucket == null) return;
     bucket.manualOffsetMs = offset.inMilliseconds;
+    if (sourceId == 'user_local' || sourceId == 'local_sidecar' || sourceId.startsWith('file_')) {
+      _localOffsets[sourceId] = offset.inMilliseconds;
+    }
     final change = ++_offsetRevision;
     if (largePool) {
       await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -171,8 +179,17 @@ mixin SourceAndPersonal on ArchiveRestore {
 
     final key = _personalKey;
     final revision = episodeRevision;
+    if (_personalRead == PersonalRead.failed) {
+      return DanmakuSendResult(
+        comment: comment,
+        persistedLocally: false,
+        syncedUpstream: false,
+        upstreamError: '个人弹幕读取失败，本次未保存，请重新加载后重试',
+      );
+    }
     var persisted = false;
-    if (key != null &&
+    if (_personalRead != null &&
+        key != null &&
         key.isValid &&
         key.mediaCanonicalId.trim().isNotEmpty &&
         key.episodeKey == request.episodeKey) {
@@ -205,17 +222,7 @@ mixin SourceAndPersonal on ArchiveRestore {
           return;
         }
         if (!isCurrentEpisode(revision)) return;
-        installSource(
-          DanmakuSourceBucket(
-            info: DanmakuSourceInfo(
-              sourceId: 'user_local',
-              providerName: '本地发送记录',
-              label: '我的弹幕 (${comments.length})',
-              commentCount: comments.length,
-            ),
-            rawComments: comments,
-          ),
-        );
+        installLocalSource('user_local', '本地发送记录', '我的弹幕 (${comments.length})', comments);
       }));
       if (persisted && isCurrentEpisode(revision)) {
         await rebuildMergedTimeline(alignSources: false);
@@ -242,6 +249,8 @@ extension PersonalAccess on SourceAndPersonal {
   void configurePersonalDirectory(String dir) => _userDanmakuDir = dir;
   void primePersonalKey(DanmakuBindingKey? key) => _pendingPersonalKey = key;
   void resetPersonalKeys() {
+    _localOffsets.clear();
+    _personalRead = null;
     _personalKey = null;
     _pendingPersonalKey = null;
   }
@@ -251,55 +260,86 @@ extension PersonalAccess on SourceAndPersonal {
 
   DanmakuBindingKey takePersonalKey(DanmakuBindingKey fallback) {
     final key = _pendingPersonalKey ?? fallback;
-    resetPersonalKeys();
+    if (_personalKey != key) _localOffsets.clear();
+    _pendingPersonalKey = null;
+    _personalKey = key;
+    _personalRead = null;
     return key;
   }
 
   Future<void>? get personalWrites => _personalWrites;
-  void commitPersonalKey(DanmakuBindingKey key) => _personalKey = key;
+  void commitPersonalRead(PersonalRead result) => _personalRead = result;
 
-  Future<void> loadUserDanmakuFile(DanmakuBindingKey key, int revision) async {
+  void installLocalSource(String id, String provider, String label, List<DanmakuComment> comments) {
+    final offset = _localOffsets[id];
+    installSource(
+      DanmakuSourceBucket(
+        info: DanmakuSourceInfo(
+          sourceId: id,
+          providerName: provider,
+          label: label,
+          commentCount: comments.length,
+          enabled: isSourceEnabled(id),
+          offset: Duration(milliseconds: offset ?? 0),
+        ),
+        rawComments: comments,
+      )..manualOffsetMs = offset,
+    );
+  }
+
+  Future<String?> _readIfPresent(File file) async {
+    try {
+      return await file.readAsString();
+    } on PathNotFoundException {
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) rethrow;
+      return null;
+    }
+  }
+
+  Future<PersonalRead> loadUserDanmakuFile(DanmakuBindingKey key, int revision) async {
     final file = _userDanmakuFileFor(key);
     try {
-      // Both existence checks are independent. Keep the common cold miss
-      // to one round trip before the archive decision.
-      final safe = key.episodeKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-      final legacy = File(p.join(_userDanmakuDir, '$safe.json'));
-      final (hasCurrent, hasLegacy) = await (file.exists(), legacy.exists()).wait;
-      String raw;
-      if (hasCurrent) {
-        raw = await file.readAsString();
-      } else {
+      var raw = await _readIfPresent(file);
+      final fromLegacy = raw == null;
+      if (raw == null) {
+        final safe = key.episodeKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+        raw = await _readIfPresent(File(p.join(_userDanmakuDir, '$safe.json')));
+        if (raw == null) return PersonalRead.missing;
+      }
+      final rows = jsonDecode(raw);
+      if (rows is! List) return PersonalRead.failed;
+      if (fromLegacy) {
         // The old filename is lossy. Never infer ownership from playback order.
-        if (!hasLegacy) return;
-        final rows = jsonDecode(await legacy.readAsString());
-        if (rows is! List ||
-            rows.isEmpty ||
+        if (rows.isEmpty ||
             !rows.every(
               (row) =>
                   row is Map &&
                   row['mediaCanonicalId'] == key.mediaCanonicalId &&
                   row['episodeKey'] == key.episodeKey,
             )) {
-          return;
+          return PersonalRead.missing;
         }
         raw = jsonEncode(rows);
-        if (!isCurrentEpisode(revision)) return;
-        await file.writeAsString(raw, flush: true);
       }
       final parsed = DanmakuParser.parseJson(raw, sourceId: 'user_local', isSelfDefault: true);
-      if (parsed.isEmpty || !isCurrentEpisode(revision)) return;
-      installSource(
-        DanmakuSourceBucket(
-          info: DanmakuSourceInfo(
-            sourceId: 'user_local',
-            providerName: '本地发送记录',
-            label: '我的弹幕 (${parsed.length})',
-            commentCount: parsed.length,
-          ),
-          rawComments: parsed.toList(),
-        ),
-      );
-    } catch (_) {}
+      // The shared importer tolerates bad rows. Rewriting a partial history would lose them.
+      if (parsed.length != rows.length || !isCurrentEpisode(revision)) return PersonalRead.failed;
+      if (fromLegacy) {
+        await file.writeAsString(raw, flush: true);
+        if (!isCurrentEpisode(revision)) return PersonalRead.failed;
+      }
+      if (parsed.isNotEmpty) {
+        installLocalSource('user_local', '本地发送记录', '我的弹幕 (${parsed.length})', parsed);
+      }
+      return PersonalRead.loaded;
+    } on FileSystemException {
+      return PersonalRead.failed;
+    } on FormatException {
+      return PersonalRead.failed;
+    } on UnsupportedError {
+      // Non-finite timestamps cannot be converted to an integer.
+      return PersonalRead.failed;
+    }
   }
 }
