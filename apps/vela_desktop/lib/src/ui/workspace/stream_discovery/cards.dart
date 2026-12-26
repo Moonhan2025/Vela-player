@@ -2,84 +2,31 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../workspace_transition.dart';
-import '../../appearance_tokens_ext.dart';
-import '../../vela_micro_widgets.dart';
 import '../../../media/bangumi/index.dart';
+import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_spring_motion.dart';
+import '../../vela_micro_widgets.dart';
 import '../stream_cover_image.dart';
-
+import '../workspace_transition.dart';
 import 'models.dart';
 
-class SectionTabButton extends StatelessWidget {
-  const SectionTabButton({
-    super.key,
-    required this.section,
-    required this.selected,
-    required this.tokens,
-    required this.onTap,
-  });
-
-  final StreamDiscoverySection section;
-  final bool selected;
-  final VelaVisualTokens tokens;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return VelaFocusableButton(
-      key: ValueKey<String>('stream-discovery-tab-${section.name}'),
-      label: section.label,
-      selected: selected,
-      onActivate: onTap,
-      child: ExcludeSemantics(
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: AnimatedContainer(
-              duration: tokens.effectiveDuration(
-                const Duration(milliseconds: 140),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-              decoration: BoxDecoration(
-                color: selected
-                    ? tokens.accentColor.withValues(alpha: 0.20)
-                    : tokens.insetSurfaceColor,
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                border: Border.all(
-                  color: selected
-                      ? tokens.accentColor.withValues(alpha: 0.72)
-                      : tokens.hairlineBorderColor,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    _sectionIcon(section),
-                    size: 15,
-                    color: selected ? tokens.accentSoftColor : Colors.white54,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    section.label,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: TextStyle(
-                      color: selected ? Colors.white : Colors.white70,
-                      fontSize: VelaTypographyTokens.label,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+void _openSubject(
+  GlobalKey poster,
+  BangumiSubjectCandidate subject,
+  VoidCallback onOpen,
+) {
+  final image = poster.currentWidget;
+  final context = poster.currentContext;
+  if (image is StreamCoverImage && context != null) {
+    StreamCoverImage.captureSource(
+      context,
+      workKey: StreamCoverImage.workKeyFor(subject),
+      url: image.url,
+      cacheWidth: image.cacheWidth,
+      borderRadius: image.borderRadius,
     );
   }
+  onOpen();
 }
 
 class SubjectCard extends StatefulWidget {
@@ -105,7 +52,10 @@ class SubjectCard extends StatefulWidget {
 }
 
 class _SubjectCardState extends State<SubjectCard> {
+  final _poster = GlobalKey();
   bool _hovered = false;
+
+  void _open() => _openSubject(_poster, widget.subject, widget.onOpen);
 
   @override
   Widget build(BuildContext context) {
@@ -143,13 +93,15 @@ class _SubjectCardState extends State<SubjectCard> {
                       height: 30,
                       decoration: BoxDecoration(
                         color: isFavorite
-                            ? tokens.accentColor.withValues(alpha: 0.90)
-                            : const Color(0xA60D0F14),
+                            ? tokens.accentColor
+                            : tokens.curtainColor.withValues(alpha: .68),
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: isFavorite
                               ? tokens.accentColor
-                              : Colors.white.withValues(alpha: 0.18),
+                              : tokens.playbackForeground.withValues(
+                                  alpha: .18,
+                                ),
                         ),
                       ),
                       alignment: Alignment.center,
@@ -158,7 +110,9 @@ class _SubjectCardState extends State<SubjectCard> {
                             ? Icons.bookmark_rounded
                             : Icons.bookmark_border_rounded,
                         size: 16,
-                        color: isFavorite ? tokens.onAccentColor : Colors.white,
+                        color: isFavorite
+                            ? tokens.onAccentColor
+                            : tokens.playbackForeground,
                       ),
                     ),
                   ),
@@ -166,7 +120,6 @@ class _SubjectCardState extends State<SubjectCard> {
               ),
             ),
           );
-    const posterRadius = BorderRadius.all(Radius.circular(14));
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -174,53 +127,35 @@ class _SubjectCardState extends State<SubjectCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          AnimatedContainer(
-            duration: workspaceMotionDisabled(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.translationValues(
-              0,
-              _hovered && !workspaceMotionDisabled(context) ? -2 : 0,
-              0,
-            ),
-            decoration: BoxDecoration(
-              borderRadius: posterRadius,
-              border: Border.all(
-                color: _hovered
-                    ? tokens.accentColor.withValues(alpha: 0.48)
-                    : Colors.transparent,
-                width: 1.2,
-              ),
-            ),
-            child: ClipRRect(
-              borderRadius: posterRadius,
-              child: AspectRatio(
-                aspectRatio: 3 / 4,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    VelaFocusableButton(
-                      key: ValueKey<String>(
-                        'stream-discovery-subject-${widget.section.name}-${subject.id}',
-                      ),
-                      label: '查看作品：$title',
-                      onActivate: widget.onOpen,
-                      child: ExcludeSemantics(
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: widget.onOpen,
-                            child: _SubjectCover(coverUrl: subject.coverUrl),
+          VelaTactilePress(
+            child: AspectRatio(
+              aspectRatio: 2 / 3,
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  VelaFocusableButton(
+                    key: ValueKey<String>(
+                      'stream-discovery-subject-${widget.section.name}-${subject.id}',
+                    ),
+                    label: '查看作品：$title',
+                    onActivate: _open,
+                    child: ExcludeSemantics(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _open,
+                          child: _SubjectCover(
+                            poster: _poster,
+                            coverUrl: subject.coverUrl,
                           ),
                         ),
                       ),
                     ),
-                    if (favoriteButton != null)
-                      Positioned(right: 8, top: 8, child: favoriteButton),
-                  ],
-                ),
+                  ),
+                  if (favoriteButton != null)
+                    Positioned(right: 8, top: 8, child: favoriteButton),
+                ],
               ),
             ),
           ),
@@ -228,15 +163,15 @@ class _SubjectCardState extends State<SubjectCard> {
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: widget.onOpen,
+              onTap: _open,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
                 child: Text(
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.body,
                     fontWeight: FontWeight.w600,
                     height: 1.25,
@@ -252,20 +187,26 @@ class _SubjectCardState extends State<SubjectCard> {
 }
 
 class _SubjectCover extends StatelessWidget {
-  const _SubjectCover({required this.coverUrl});
+  const _SubjectCover({required this.poster, required this.coverUrl});
+
+  final GlobalKey poster;
 
   final String? coverUrl;
 
   @override
   Widget build(BuildContext context) {
-    const placeholder = ColoredBox(
-      color: Color(0xFF1B1D23),
+    final tokens = VelaAppearanceScope.of(context);
+    final placeholder = ColoredBox(
+      color: tokens.insetSurfaceColor,
       child: Center(
-        child: Icon(Icons.movie_outlined, color: Colors.white24, size: 28),
+        child: Icon(
+          Icons.movie_outlined,
+          color: tokens.iconMutedColor,
+          size: 28,
+        ),
       ),
     );
     final url = streamDiscoveryCoverUrl(coverUrl);
-    if (url.isEmpty) return placeholder;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth.isFinite
@@ -274,6 +215,8 @@ class _SubjectCover extends StatelessWidget {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         final cacheWidth = (width * dpr).round().clamp(400, 720);
         return StreamCoverImage(
+          key: poster,
+          borderRadius: VelaVisualTokensFlutterX.posterRadius,
           url: url,
           cacheWidth: cacheWidth,
           fit: BoxFit.cover,
@@ -302,6 +245,7 @@ class CalendarSortPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final status = tokens.statusColors(tokens.accentColor);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -311,15 +255,13 @@ class CalendarSortPill extends StatelessWidget {
           duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
-            color: selected
-                ? tokens.accentColor.withValues(alpha: 0.22)
-                : Colors.transparent,
+            color: selected ? status.bg : null,
             borderRadius: BorderRadius.circular(16),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? Colors.white : Colors.white60,
+              color: selected ? status.fg : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.caption,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
@@ -360,12 +302,10 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
     final tokens = widget.tokens;
     final bg = widget.selected
         ? tokens.accentColor
-        : (_hovered
-              ? Colors.white.withValues(alpha: 0.08)
-              : tokens.surfaceColor);
+        : (_hovered ? tokens.controlHoverFillColor : tokens.surfaceColor);
     final fg = widget.selected
         ? tokens.onAccentColor
-        : (widget.isToday ? tokens.accentColor : Colors.white70);
+        : (widget.isToday ? tokens.focusRingColor : tokens.textSecondaryColor);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -405,9 +345,7 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
                 Text(
                   '今天',
                   style: TextStyle(
-                    color: widget.selected
-                        ? tokens.onAccentColor.withValues(alpha: 0.85)
-                        : tokens.accentColor,
+                    color: fg,
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -417,9 +355,7 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
               Text(
                 '${widget.count}',
                 style: TextStyle(
-                  color: widget.selected
-                      ? tokens.onAccentColor.withValues(alpha: 0.78)
-                      : Colors.white38,
+                  color: widget.selected ? fg : tokens.textMutedColor,
                   fontSize: VelaTypographyTokens.caption,
                   fontWeight: FontWeight.w600,
                 ),
@@ -453,7 +389,10 @@ class CalendarHorizontalCard extends StatefulWidget {
 }
 
 class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
+  final _poster = GlobalKey();
   bool _hovered = false;
+
+  void _open() => _openSubject(_poster, widget.subject, widget.onOpen);
 
   @override
   Widget build(BuildContext context) {
@@ -467,6 +406,12 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
             subject.name.trim() != subject.nameCn.trim()
         ? subject.name.trim()
         : null;
+    final rated = (subject.score ?? 0) > 0;
+    final status = tokens.statusColors(
+      rated
+          ? Color(VelaAccentPalette.amberGold.primaryArgb)
+          : tokens.textMutedColor,
+    );
     final gradient = CoverGradientSpec.fromTitle(
       title,
       fallbackKey: 'bangumi:${subject.id}',
@@ -476,41 +421,37 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        key: ValueKey<String>('stream-calendar-card-${subject.id}'),
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onOpen,
-        child: AnimatedContainer(
-          duration: workspaceMotionDisabled(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          transform: Matrix4.translationValues(
-            0,
-            _hovered && !workspaceMotionDisabled(context) ? -2 : 0,
-            0,
-          ),
-          height: 132,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? Colors.white.withValues(alpha: 0.06)
-                : tokens.surfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            border: Border.all(
+      child: VelaTactilePress(
+        child: GestureDetector(
+          key: ValueKey<String>('stream-calendar-card-${subject.id}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _open,
+          child: AnimatedContainer(
+            duration: workspaceMotionDisabled(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            height: 132,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
               color: _hovered
-                  ? tokens.accentColor.withValues(alpha: 0.42)
-                  : tokens.hairlineBorderColor,
+                  ? tokens.controlHoverFillColor
+                  : tokens.surfaceColor,
+              borderRadius: VelaVisualTokensFlutterX.cardRadius,
+              border: Border.all(
+                color: _hovered
+                    ? tokens.accentColor.withValues(alpha: 0.42)
+                    : tokens.hairlineBorderColor,
+              ),
             ),
-          ),
-          child: Row(
-            children: <Widget>[
-              ClipRRect(
-                borderRadius: const BorderRadius.all(Radius.circular(12)),
-                child: SizedBox(
-                  width: 82,
-                  height: 112,
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 72,
+                  height: 108,
                   child: StreamCoverImage(
+                    key: _poster,
+                    borderRadius: const BorderRadius.all(Radius.circular(12)),
                     url: subject.coverUrl,
                     placeholder: DecoratedBox(
                       decoration: BoxDecoration(
@@ -526,95 +467,91 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: VelaTypographyTokens.title,
-                        fontWeight: FontWeight.w700,
-                        height: 1.25,
-                      ),
-                    ),
-                    if (subtitle != null) ...<Widget>[
-                      const SizedBox(height: 3),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
                       Text(
-                        subtitle,
-                        maxLines: 1,
+                        title,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: VelaTypographyTokens.caption,
+                        style: TextStyle(
+                          color: tokens.textPrimaryColor,
+                          fontSize: VelaTypographyTokens.title,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
                         ),
                       ),
-                    ],
-                    const Spacer(),
-                    Row(
-                      children: <Widget>[
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: subject.score != null && subject.score! > 0
-                                ? const Color(0x26FFCA61)
-                                : Colors.white.withValues(alpha: 0.07),
-                            borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
-                            child: Text(
-                              subject.score != null && subject.score! > 0
-                                  ? '★ ${subject.score!.toStringAsFixed(1)}'
-                                  : (subject.episodeCount != null &&
-                                            subject.episodeCount! > 0
-                                        ? '共 ${subject.episodeCount} 集'
-                                        : '当季热播'),
-                              style: TextStyle(
-                                color:
-                                    subject.score != null && subject.score! > 0
-                                    ? const Color(0xFFFFCA61)
-                                    : Colors.white70,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                      if (subtitle != null) ...<Widget>[
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondaryColor,
+                            fontSize: VelaTypographyTokens.caption,
                           ),
                         ),
-                        const Spacer(),
-                        if (widget.onToggleFavorite != null)
-                          Tooltip(
-                            message: widget.isFavorite ? '取消追番' : '追番',
-                            child: InkResponse(
-                              radius: 16,
-                              onTap: widget.onToggleFavorite,
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: Icon(
-                                  widget.isFavorite
-                                      ? Icons.bookmark_rounded
-                                      : Icons.bookmark_border_rounded,
-                                  size: 18,
-                                  color: widget.isFavorite
-                                      ? tokens.accentColor
-                                      : Colors.white54,
+                      ],
+                      const Spacer(),
+                      Row(
+                        children: <Widget>[
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: status.bg,
+                              borderRadius:
+                                  VelaVisualTokensFlutterX.badgeRadius,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                rated
+                                    ? '★ ${subject.score!.toStringAsFixed(1)}'
+                                    : (subject.episodeCount != null &&
+                                              subject.episodeCount! > 0
+                                          ? '共 ${subject.episodeCount} 集'
+                                          : '当季热播'),
+                                style: TextStyle(
+                                  color: status.fg,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
                           ),
-                      ],
-                    ),
-                  ],
+                          const Spacer(),
+                          if (widget.onToggleFavorite != null)
+                            Tooltip(
+                              message: widget.isFavorite ? '取消追番' : '追番',
+                              child: InkResponse(
+                                radius: 16,
+                                onTap: widget.onToggleFavorite,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(
+                                    widget.isFavorite
+                                        ? Icons.bookmark_rounded
+                                        : Icons.bookmark_border_rounded,
+                                    size: 18,
+                                    color: widget.isFavorite
+                                        ? tokens.accentColor
+                                        : tokens.textSecondaryColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -628,14 +565,6 @@ String sectionTitle(StreamDiscoverySection section) => switch (section) {
   StreamDiscoverySection.popular => '热门作品',
   StreamDiscoverySection.favorites => '追番与收藏',
   StreamDiscoverySection.search => '在线搜索',
-};
-
-IconData _sectionIcon(StreamDiscoverySection section) => switch (section) {
-  StreamDiscoverySection.currentSeason => Icons.auto_awesome_rounded,
-  StreamDiscoverySection.calendar => Icons.calendar_month_rounded,
-  StreamDiscoverySection.popular => Icons.local_fire_department_rounded,
-  StreamDiscoverySection.favorites => Icons.bookmark_rounded,
-  StreamDiscoverySection.search => Icons.search_rounded,
 };
 
 IconData emptyIcon(StreamDiscoverySection section) => switch (section) {

@@ -2,8 +2,10 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../../media/bangumi/index.dart' show BangumiSearchMetadata, SeriesRejectionEvidence;
+import '../../../media/bangumi/index.dart'
+    show BangumiSearchMetadata, SeriesRejectionEvidence;
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_spring_motion.dart';
 
 import '../stream_workspace/navigation.dart';
 import 'cards.dart';
@@ -82,6 +84,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       days.length - 1,
     );
     final activeDay = days[activeIdx];
+    final status = tokens.statusColors(tokens.accentColor);
     final quarter = ((now.month - 1) ~/ 3) + 1;
     final seasonName = switch (quarter) {
       1 => '冬季',
@@ -112,15 +115,15 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
               children: <Widget>[
                 Text(
                   '${now.year} 年$seasonName新番时间表',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.display,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: tokens.accentColor.withValues(alpha: 0.14),
+                    color: status.bg,
                     borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                   ),
                   child: Padding(
@@ -131,7 +134,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                     child: Text(
                       '${activeDay.label} · ${activeDay.items.length} 部更新',
                       style: TextStyle(
-                        color: tokens.accentColor,
+                        color: status.fg,
                         fontSize: VelaTypographyTokens.caption,
                         fontWeight: FontWeight.w600,
                       ),
@@ -191,13 +194,13 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       ),
       const SizedBox(height: 16),
       if (sortedItems.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 28),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 28),
           child: Center(
             child: Text(
               '当天暂无更新',
               style: TextStyle(
-                color: Colors.white38,
+                color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.body,
               ),
             ),
@@ -215,18 +218,22 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
               spacing: gap,
               runSpacing: gap,
               children: <Widget>[
-                for (final item in sortedItems)
+                for (final (index, item) in sortedItems.indexed)
                   SizedBox(
                     width: itemWidth > 0 ? itemWidth : 0,
-                    child: CalendarHorizontalCard(
-                      subject: item,
-                      tokens: tokens,
-                      isFavorite: favoriteIds.contains(item.id),
-                      onOpen: () => widget.onOpenSubject(item),
-                      onToggleFavorite:
-                          item.id <= 0 || widget.onToggleFavorite == null
-                          ? null
-                          : () => toggleFavorite(item),
+                    child: _stagger(
+                      index,
+                      item,
+                      CalendarHorizontalCard(
+                        subject: item,
+                        tokens: tokens,
+                        isFavorite: favoriteIds.contains(item.id),
+                        onOpen: () => widget.onOpenSubject(item),
+                        onToggleFavorite:
+                            item.id <= 0 || widget.onToggleFavorite == null
+                            ? null
+                            : () => toggleFavorite(item),
+                      ),
                     ),
                   ),
               ],
@@ -236,11 +243,21 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     ];
   }
 
+  Widget _stagger(int index, BangumiSubjectCandidate item, Widget card) =>
+      index < VelaFirstScreenStagger.maxAnimatedIndex
+      ? VelaFirstScreenStagger(
+          index: index,
+          itemKey: (item.id, item.name),
+          child: card,
+        )
+      : card;
+
   Widget buildSubjectGrid(
     StreamDiscoverySection section,
     List<BangumiSubjectCandidate> items,
-    VelaVisualTokens tokens,
-  ) {
+    VelaVisualTokens tokens, {
+    int offset = 0,
+  }) {
     if (items.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -263,19 +280,23 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           spacing: gap,
           runSpacing: gap,
           children: <Widget>[
-            for (final item in items)
+            for (final (index, item) in items.indexed)
               SizedBox(
                 width: itemWidth > 0 ? itemWidth : 0,
-                child: SubjectCard(
-                  section: section,
-                  subject: item,
-                  tokens: tokens,
-                  isFavorite: favoriteIds.contains(item.id),
-                  onOpen: () => widget.onOpenSubject(item),
-                  onToggleFavorite:
-                      item.id <= 0 || widget.onToggleFavorite == null
-                      ? null
-                      : () => toggleFavorite(item),
+                child: _stagger(
+                  offset + index,
+                  item,
+                  SubjectCard(
+                    section: section,
+                    subject: item,
+                    tokens: tokens,
+                    isFavorite: favoriteIds.contains(item.id),
+                    onOpen: () => widget.onOpenSubject(item),
+                    onToggleFavorite:
+                        item.id <= 0 || widget.onToggleFavorite == null
+                        ? null
+                        : () => toggleFavorite(item),
+                  ),
                 ),
               ),
           ],
@@ -308,11 +329,13 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           ),
         ],
       ),
-      if (_localNotice != null) Text(_localNotice!),
+      if (_localNotice != null)
+        Text(_localNotice!, style: TextStyle(color: tokens.textSecondaryColor)),
       for (final row in _matches ?? const <LibrarySeriesRecord>[])
         Material(
           type: MaterialType.transparency,
           child: ListTile(
+            textColor: tokens.textPrimaryColor,
             title: Text(row.displayTitle),
             subtitle: Text(row.originalTitle ?? ''),
             onTap: () => widget.onOpenSubject(
@@ -335,44 +358,15 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                 : '搜索“${state.query}”',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white54,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.label,
             ),
           ),
         ),
       );
     }
-    if (state.stale || state.offline) {
-      children.add(
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: buildStaleBanner(section, state, tokens),
-        ),
-      );
-    }
-    if (state.partial) {
-      children.add(
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: buildInfoBanner(
-            key: const ValueKey<String>('stream-discovery-partial-search'),
-            tokens: tokens,
-            icon: Icons.incomplete_circle_outlined,
-            color: const Color(0xFFFFCA58),
-            text: '结果不完整，可重试或继续加载',
-          ),
-        ),
-      );
-    }
-    if (state.notice != null) {
-      children.add(
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: buildNoticeBanner(section, state, tokens),
-        ),
-      );
-    }
+    children.addAll(buildMessages(section, state, tokens));
     if ((!hasPayload || state.offline) &&
         !state.busy &&
         !state.errorIsCancelled &&
@@ -407,7 +401,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       children.add(buildLoadingBlock(section, tokens));
     } else if (!hasPayload && !state.busy && state.notice == null) {
       if (state.query.trim().isEmpty) {
-        children.add(buildSearchPrompt());
+        children.add(buildSearchPrompt(tokens));
       } else {
         children.add(buildEmptyState(section, tokens));
       }
@@ -416,52 +410,15 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
         children.add(
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: buildInlineLoading(),
+            child: buildInlineLoading(tokens),
           ),
         );
       }
       children.add(const SizedBox(height: 12));
       children.addAll(_buildSearchResults(section, state, tokens));
-      if (state.hasMore && !state.busy) {
-        children.add(
-          Padding(
-            padding: const EdgeInsets.only(top: 16),
-            child: Center(
-              child: OutlinedButton.icon(
-                key: const ValueKey<String>('stream-discovery-more-search'),
-                style: compactButtonStyle(tokens),
-                onPressed: () => loadMore(section),
-                icon: const Icon(Icons.expand_more_rounded, size: 17),
-                label: const Text('加载更多'),
-              ),
-            ),
-          ),
-        );
-      } else if (!state.hasMore && !state.busy) {
-        children.add(
-          const Padding(
-            padding: EdgeInsets.only(top: 16),
-            child: Center(
-              child: Text(
-                '已加载全部',
-                style: TextStyle(
-                  color: Colors.white38,
-                  fontSize: VelaTypographyTokens.label,
-                ),
-              ),
-            ),
-          ),
-        );
-      }
+      if (!state.busy) children.add(buildFooter(section, state, tokens));
     }
-    return SingleChildScrollView(
-      key: const ValueKey<String>('stream-discovery-scroll-search'),
-      padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      ),
-    );
+    return buildScrollPage(section, horizontalPad, children);
   }
 
   Widget _buildSearchControls(VelaVisualTokens tokens) {
@@ -480,20 +437,20 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       textInputAction: TextInputAction.search,
       onSubmitted: (_) => submitSearch(),
       cursorColor: tokens.accentColor,
-      style: const TextStyle(
-        color: Colors.white,
+      style: TextStyle(
+        color: tokens.textPrimaryColor,
         fontSize: VelaTypographyTokens.body,
       ),
       decoration: InputDecoration(
         hintText: '输入中文、日文或别名，或带第二季、剧场版等关键词',
-        hintStyle: const TextStyle(
-          color: Colors.white38,
+        hintStyle: TextStyle(
+          color: tokens.textMutedColor,
           fontSize: VelaTypographyTokens.label,
         ),
-        prefixIcon: const Icon(
+        prefixIcon: Icon(
           Icons.search_rounded,
           size: 18,
-          color: Colors.white54,
+          color: tokens.textSecondaryColor,
         ),
         filled: true,
         fillColor: tokens.insetSurfaceColor,
@@ -560,11 +517,16 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     }
     final queryNorm = _normalizeSearchText(_stripQueryHints(state.query));
     final labels = broad && !state.rejectedIds.rejectOverflow
-        ? _seriesLabels(ranked, queryNorm) : <BangumiSubjectCandidate, String>{};
+        ? _seriesLabels(ranked, queryNorm)
+        : <BangumiSubjectCandidate, String>{};
     final timeline = state.timeline;
-    final root = state.items.where((item) => timeline.containsKey(item.id)).firstOrNull;
+    final root = state.items
+        .where((item) => timeline.containsKey(item.id))
+        .firstOrNull;
     if (root != null) {
-      final label = labels[root] ?? _seriesStem(root.nameCn.isEmpty ? root.name : root.nameCn);
+      final label =
+          labels[root] ??
+          _seriesStem(root.nameCn.isEmpty ? root.name : root.nameCn);
       for (final item in ranked) {
         if (timeline.containsKey(item.id)) labels[item] = label;
       }
@@ -574,10 +536,13 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       final label = labels[item];
       if (label == null || state.rejectedIds.contains(item.id)) continue;
       final key = timeline.containsKey(item.id)
-          ? 'graph:${root!.id}' : 'label:${_normalizeSearchText(label)}';
+          ? 'graph:${root!.id}'
+          : 'label:${_normalizeSearchText(label)}';
       groups.putIfAbsent(key, () => []).add(item);
     }
-    groups.removeWhere((_, items) => items.map((item) => item.id).toSet().length < 2);
+    groups.removeWhere(
+      (_, items) => items.map((item) => item.id).toSet().length < 2,
+    );
     if (groups.isEmpty) {
       return <Widget>[buildSubjectGrid(section, ranked, tokens)];
     }
@@ -587,10 +552,22 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     // Keep a direct search hit visible even when a large older timeline arrives.
     final full = _normalizeSearchText(state.query);
     final top = ranked.first;
-    final exact = timeline.isNotEmpty && [top.name, top.nameCn, ...top.aliases]
-        .any((name) => _normalizeSearchText(name) == full);
+    final exact =
+        timeline.isNotEmpty &&
+        [
+          top.name,
+          top.nameCn,
+          ...top.aliases,
+        ].any((name) => _normalizeSearchText(name) == full);
+    var offset = 0;
+    Widget grid(List<BangumiSubjectCandidate> items) {
+      final child = buildSubjectGrid(section, items, tokens, offset: offset);
+      offset += items.length;
+      return child;
+    }
+
     if (exact && standalone.remove(top)) {
-      children.add(buildSubjectGrid(section, [top], tokens));
+      children.add(grid([top]));
       children.add(const SizedBox(height: 14));
     }
     for (final group in groups.values) {
@@ -601,8 +578,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
             '系列入口 · ${labels[group.first]}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.title,
               fontWeight: FontWeight.w700,
             ),
@@ -614,26 +591,29 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       final ordered = group.where(participates).toList()
         ..sort((a, b) => timeline[a.id]!.compareTo(timeline[b.id]!));
       var index = 0;
-      children.add(buildSubjectGrid(section, [
-        for (final item in group) participates(item) ? ordered[index++] : item,
-      ], tokens));
+      children.add(
+        grid([
+          for (final item in group)
+            participates(item) ? ordered[index++] : item,
+        ]),
+      );
       children.add(const SizedBox(height: 14));
     }
     if (standalone.isNotEmpty) {
       children.add(
-        const Padding(
-          padding: EdgeInsets.only(bottom: 8),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
           child: Text(
             '独立作品',
             style: TextStyle(
-              color: Colors.white,
+              color: tokens.textPrimaryColor,
               fontSize: VelaTypographyTokens.title,
               fontWeight: FontWeight.w700,
             ),
           ),
         ),
       );
-      children.add(buildSubjectGrid(section, standalone, tokens));
+      children.add(grid(standalone));
     }
     return children;
   }
@@ -802,7 +782,8 @@ Map<BangumiSubjectCandidate, String> _seriesLabels(
   final keys = <BangumiSubjectCandidate, String>{};
   final prefixTags = <String, Set<String>>{};
   for (final item in items) {
-    final known = AnimeAliasCatalog.franchiseLabelFor(item.nameCn) ??
+    final known =
+        AnimeAliasCatalog.franchiseLabelFor(item.nameCn) ??
         AnimeAliasCatalog.franchiseLabelFor(item.name);
     if (known != null) {
       labels[item] = known;
@@ -829,14 +810,20 @@ Map<BangumiSubjectCandidate, String> _seriesLabels(
           break;
         }
         keys[item] = key;
-        prefixes.update(key, (old) => _sharedPrefix(old, prefix), ifAbsent: () => prefix);
+        prefixes.update(
+          key,
+          (old) => _sharedPrefix(old, prefix),
+          ifAbsent: () => prefix,
+        );
       }
       break;
     }
   }
   for (final entry in keys.entries) {
     final tags = prefixTags[entry.value];
-    labels[entry.key] = tags != null && tags.length == 1 ? tags.single : prefixes[entry.value]!;
+    labels[entry.key] = tags != null && tags.length == 1
+        ? tags.single
+        : prefixes[entry.value]!;
   }
   return labels;
 }

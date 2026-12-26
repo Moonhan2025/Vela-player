@@ -10,19 +10,8 @@ import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
 
-/// Home stage precision matrix background:
-/// - High-density continuous obsidian cipher weave (`0-9 a-z A-Z`) baked once
-///   per viewport [Size] into a static `ui.Picture` using 1 whole-row
-///   [TextPainter] per row inside a `saveLayer` modulated by a multi-frequency
-///   organic soft-cloud `BlendMode.dstIn` mask (resting floor ~0.022 alpha,
-///   organic cloud ridges ~0.09–0.14 alpha);
-/// - Independent bottom-edge soft-fog radial glow layer driven strictly by
-///   [AmbientTintColor.resolveHomeGlowPalette] (neutral low-alpha slate when
-///   cover tint is OFF/absent; HSL-clamped cover hue when ON);
-/// - On-demand ~700ms radial tap ripple reveal via [Listener] with
-///   [HitTestBehavior.translucent] (never mouse-hover tracking), stopping cleanly
-///   at rest for 0% idle wakeup;
-/// - Disabled under OLED pure-black mode; ripple disabled under Reduce Motion.
+/// Texture and on-demand ripples over the shared chromatic canvas.
+/// Dark: cloud-masked glyphs or film grain. Light: subtle charcoal texture.
 class HomeMatrixBackground extends StatefulWidget {
   const HomeMatrixBackground({
     super.key,
@@ -35,8 +24,10 @@ class HomeMatrixBackground extends StatefulWidget {
   });
 
   final ValueListenable<int?>? ambientTintArgb;
+
   /// Null preserves legacy pointer-down behavior. Zero keeps just the glow.
   final double? workspaceIntensity;
+
   /// Only the precision cinema stage replaces the cipher field with film grain.
   final double? cinemaHeroEdge;
   final ValueListenable<int?>? cinemaHeroTint;
@@ -56,19 +47,18 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   final ValueNotifier<int> _paintRevision = ValueNotifier<int>(0);
   final _MatrixStaticCache _staticCache = _MatrixStaticCache();
   ui.Image? _grain;
-  final List<({Offset origin, int startedAtUs})> _ripples =
-      <({Offset origin, int startedAtUs})>[];
+  final List<({Offset origin, int startedAtUs})> _ripples = <({Offset origin, int startedAtUs})>[];
 
   int _clockUs = 0;
   bool _reduceMotion = false;
   bool _oledPureBlack = false;
+  bool _light = false;
 
   /// Exposed for tests verifying 0% idle wakeup.
   bool get isAnimating => _ticker.isActive;
 
   /// Exposed for tests verifying ripple lifecycle cleanup.
-  Offset? get activeRippleOrigin =>
-      _ripples.isEmpty ? null : _ripples.last.origin;
+  Offset? get activeRippleOrigin => _ripples.isEmpty ? null : _ripples.last.origin;
 
   /// Exposed for tests verifying bounded concurrent ripple slots.
   int get activeRippleCount => _ripples.length;
@@ -87,9 +77,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
 
   void _onTick(Duration elapsed) {
     _clockUs = elapsed.inMicroseconds;
-    _ripples.removeWhere(
-      (ripple) => (_clockUs - ripple.startedAtUs) >= _rippleDurationUs,
-    );
+    _ripples.removeWhere((ripple) => (_clockUs - ripple.startedAtUs) >= _rippleDurationUs);
     if (_ripples.isEmpty) {
       _ticker.stop();
       _clockUs = 0;
@@ -114,8 +102,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       for (final ripple in _ripples)
         (
           origin: ripple.origin,
-          progress: ((_clockUs - ripple.startedAtUs) / _rippleDurationUs)
-              .clamp(0.0, 1.0),
+          progress: ((_clockUs - ripple.startedAtUs) / _rippleDurationUs).clamp(0.0, 1.0),
         ),
     ];
   }
@@ -124,10 +111,14 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final tokens = VelaAppearanceScope.of(context);
-    _reduceMotion = tokens.reduceMotion;
+    _reduceMotion = tokens.reduceMotion || MediaQuery.maybeDisableAnimationsOf(context) == true;
+    if (tokens.isLight != _light || tokens.oledPureBlack) {
+      _grain?.dispose();
+      _grain = null;
+      _light = tokens.isLight;
+    }
     _oledPureBlack = tokens.oledPureBlack;
-    if ((_reduceMotion || _oledPureBlack) &&
-        (_ticker.isActive || _ripples.isNotEmpty)) {
+    if ((_reduceMotion || _oledPureBlack) && (_ticker.isActive || _ripples.isNotEmpty)) {
       _stopAndClearRipples();
     }
   }
@@ -140,7 +131,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       _grain = null;
     }
     if ((widget.workspaceIntensity == 0 ||
-        (widget.cinemaHeroEdge == null) != (oldWidget.cinemaHeroEdge == null)) &&
+            (widget.cinemaHeroEdge == null) != (oldWidget.cinemaHeroEdge == null)) &&
         _ripples.isNotEmpty) {
       _stopAndClearRipples();
     }
@@ -178,25 +169,37 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     }
 
     Widget buildLayer(int? tintArgb) {
-      final palette = AmbientTintColor.resolveHomeGlowPalette(
-        ambientTintArgb: tintArgb,
-      );
+      final palette = AmbientTintColor.resolveHomeGlowPalette(ambientTintArgb: tintArgb);
       final intensity = widget.workspaceIntensity;
       final layers = Stack(
         fit: StackFit.expand,
         children: <Widget>[
           if (widget.cinemaHeroEdge != null) ...[
-            const ColoredBox(color: Color(0xff0e1014)),
-            _cinemaLight(widget.cinemaHeroLeftTint, tokens.reduceMotion,
-                name: 'cinema-hero-left-light', x: -0.39, upper: true),
-            _cinemaLight(widget.cinemaHeroTint, tokens.reduceMotion,
-                name: 'cinema-hero-light', x: 0.36, upper: true),
-            _cinemaLight(widget.ambientTintArgb, tokens.reduceMotion,
-                name: 'cinema-recent-light', x: -0.39, upper: false),
+            _cinemaLight(
+              widget.cinemaHeroLeftTint,
+              _reduceMotion,
+              name: 'cinema-hero-left-light',
+              x: -0.39,
+              upper: true,
+            ),
+            _cinemaLight(
+              widget.cinemaHeroTint,
+              _reduceMotion,
+              name: 'cinema-hero-light',
+              x: 0.36,
+              upper: true,
+            ),
+            _cinemaLight(
+              widget.ambientTintArgb,
+              _reduceMotion,
+              name: 'cinema-recent-light',
+              x: -0.39,
+              upper: false,
+            ),
             RepaintBoundary(
               key: const ValueKey('cinema-film-grain'),
               child: RawImage(
-                image: _grain ??= _filmTile(),
+                image: _grain ??= _filmTile(tokens),
                 repeat: ImageRepeat.repeat,
                 fit: BoxFit.none,
                 filterQuality: FilterQuality.none,
@@ -212,10 +215,8 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
             RepaintBoundary(
               key: const ValueKey<String>('home-matrix-ambient-glow'),
               child: intensity != null
-                  ? _workspaceGlow(palette, tokens.reduceMotion)
-                  : CustomPaint(
-                      painter: _HomeMatrixAmbientGlowPainter(palette: palette),
-                    ),
+                  ? _workspaceGlow(palette, _reduceMotion)
+                  : CustomPaint(painter: _HomeMatrixAmbientGlowPainter(palette: palette)),
             ),
             if (intensity != 0)
               RepaintBoundary(
@@ -223,7 +224,8 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
                 child: CustomPaint(
                   painter: _HomeMatrixPainter(
                     cache: _staticCache,
-                    intensity: intensity ?? 1,
+                    ink: tokens.textPrimaryColor.withValues(alpha: _light ? .035 : intensity ?? 1),
+                    light: _light,
                     accentColor: tokens.accentColor,
                     palette: palette,
                     repaint: _paintRevision,
@@ -240,7 +242,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
         return GestureDetector(
           excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
-          onTapUp: tokens.reduceMotion || intensity == 0
+          onTapUp: _reduceMotion || intensity == 0
               ? null
               : (event) => _startRipple(event.localPosition),
           child: layers,
@@ -248,9 +250,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       }
       return Listener(
         behavior: HitTestBehavior.translucent,
-        onPointerDown: tokens.reduceMotion
-            ? null
-            : (event) => _startRipple(event.localPosition),
+        onPointerDown: _reduceMotion ? null : (event) => _startRipple(event.localPosition),
         child: layers,
       );
     }
@@ -264,7 +264,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   }
 
   // Rasterize only a small tile, independent of viewport size and tint.
-  ui.Image _filmTile() {
+  ui.Image _filmTile(VelaVisualTokens tokens) {
     const side = 160;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
@@ -274,16 +274,22 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       points[i] = random.nextInt(side) + 0.5;
     }
     final paint = Paint()..strokeWidth = 1;
-    canvas.drawRawPoints(ui.PointMode.points, points, paint..color = const Color(0x06ffffff));
-    points.shuffle(random);
-    canvas.drawRawPoints(ui.PointMode.points, points, paint..color = const Color(0x28000000));
+    void scatter(Color ink) =>
+        canvas.drawRawPoints(ui.PointMode.points, points, paint..color = ink);
+    scatter(tokens.textPrimaryColor.withValues(alpha: _light ? .035 : .024));
+    if (!_light) {
+      points.shuffle(random);
+      scatter(tokens.curtainColor.withValues(alpha: .15));
+    }
     final picture = recorder.endRecording();
     final tile = picture.toImageSync(side, side);
     picture.dispose();
     return tile;
   }
 
-  Widget _cinemaLight(ValueListenable<int?>? tint, bool reduceMotion, {
+  Widget _cinemaLight(
+    ValueListenable<int?>? tint,
+    bool reduceMotion, {
     required String name,
     required double x,
     required bool upper,
@@ -294,36 +300,46 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
         valueListenable: tint,
         builder: (context, argb, _) {
           if (argb == null) return const SizedBox.shrink();
-          final target = Color(AmbientTintColor.clampAmbientTintArgb(argb))
-              .withValues(alpha: upper ? 0.38 : 0.27);
+          final target = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(
+            alpha: _light
+                ? .065
+                : upper
+                ? .38
+                : .27,
+          );
           Widget light(Color color) {
-            return Stack(fit: StackFit.expand, children: [
-              Positioned(
-                left: 0, right: 0,
-                top: upper ? widget.cinemaHeroEdge! - 240 : null,
-                bottom: upper ? null : -200,
-                height: upper ? 520 : 660,
-                child: Transform.scale(
-                  scaleX: 1.75,
-                  child: DecoratedBox(
-                    key: ValueKey(name),
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: Alignment(x, 0),
-                        radius: 0.5,
-                        colors: [
-                          color,
-                          color.withValues(alpha: color.a * 0.48),
-                          color.withValues(alpha: 0),
-                        ],
-                        stops: const [0, 0.44, 1],
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: upper ? widget.cinemaHeroEdge! - 240 : null,
+                  bottom: upper ? null : -200,
+                  height: upper ? 520 : 660,
+                  child: Transform.scale(
+                    scaleX: 1.75,
+                    child: DecoratedBox(
+                      key: ValueKey(name),
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: Alignment(x, 0),
+                          radius: 0.5,
+                          colors: [
+                            color,
+                            color.withValues(alpha: color.a * 0.48),
+                            color.withValues(alpha: 0),
+                          ],
+                          stops: const [0, 0.44, 1],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ]);
+              ],
+            );
           }
+
           if (reduceMotion) return light(target);
           return TweenAnimationBuilder<Color?>(
             tween: ColorTween(begin: target.withValues(alpha: 0), end: target),
@@ -344,11 +360,17 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
           center: const Alignment(0, 0.38),
           radius: 1.25,
           stops: const [0, 0.5, 1],
-          colors: [color, color.withValues(alpha: color.a * 0.64), color.withValues(alpha: 0)],
+          colors: [
+            color,
+            color.withValues(alpha: color.a * 0.64),
+            color.withValues(alpha: 0),
+          ],
         ),
       ),
     );
-    final target = Color(palette.hasCoverTint ? palette.primaryGlowArgb : palette.bottomEdgeGlowArgb);
+    final target = Color(
+      palette.hasCoverTint ? palette.primaryGlowArgb : palette.bottomEdgeGlowArgb,
+    );
     if (reduceMotion) return glow(target);
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(begin: target, end: target),
@@ -370,12 +392,14 @@ class _CinemaDots extends CustomPainter {
     const step = 12.0;
     const band = 42.0;
     final ink = Paint();
-    final color = Color.lerp(Colors.white, accent, 0.55)!;
+    final color = Color.lerp(VelaVisualTokensFlutterX.glint, accent, 0.55)!;
     for (final (:origin, :progress) in ripples()) {
       final radius = Curves.easeOutCubic.transform(progress) * 180;
       final alpha = math.sin(math.pi * progress) * 0.62;
-      final bounds = Rect.fromCircle(center: origin, radius: radius + band)
-          .intersect(Offset.zero & size);
+      final bounds = Rect.fromCircle(
+        center: origin,
+        radius: radius + band,
+      ).intersect(Offset.zero & size);
       for (var y = (bounds.top / step).ceil() * step; y < bounds.bottom; y += step) {
         for (var x = (bounds.left / step).ceil() * step; x < bounds.right; x += step) {
           final point = Offset(x, y);
@@ -403,56 +427,33 @@ class _HomeMatrixAmbientGlowPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final glows = palette.hasCoverTint
         ? <(Alignment center, double radius, Color color)>[
-            (
-              const Alignment(-0.48, 1.18),
-              0.95,
-              Color(palette.primaryGlowArgb),
-            ),
-            (
-              const Alignment(0.45, 1.14),
-              1.05,
-              Color(palette.secondaryGlowArgb),
-            ),
-            (
-              const Alignment(0.0, 1.30),
-              1.25,
-              Color(palette.bottomEdgeGlowArgb),
-            ),
+            (const Alignment(-0.48, 1.18), 0.95, Color(palette.primaryGlowArgb)),
+            (const Alignment(0.45, 1.14), 1.05, Color(palette.secondaryGlowArgb)),
+            (const Alignment(0.0, 1.30), 1.25, Color(palette.bottomEdgeGlowArgb)),
           ]
         : <(Alignment center, double radius, Color color)>[
-            (
-              const Alignment(-0.45, 1.20),
-              1.00,
-              Color(palette.secondaryGlowArgb),
-            ),
-            (
-              const Alignment(0.45, 1.18),
-              1.10,
-              Color(palette.bottomEdgeGlowArgb),
-            ),
+            (const Alignment(-0.45, 1.20), 1.00, Color(palette.secondaryGlowArgb)),
+            (const Alignment(0.45, 1.18), 1.10, Color(palette.bottomEdgeGlowArgb)),
           ];
     for (final (center, radius, color) in glows) {
       final gradient = RadialGradient(
         center: center,
         radius: radius,
-        colors: <Color>[color, const Color(0x00000000)],
+        colors: <Color>[color, color.withValues(alpha: 0)],
       );
-      canvas.drawRect(
-        rect,
-        Paint()..shader = gradient.createShader(rect),
-      );
+      canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
     }
   }
 
   @override
-  bool shouldRepaint(_HomeMatrixAmbientGlowPainter oldDelegate) =>
-      oldDelegate.palette != palette;
+  bool shouldRepaint(_HomeMatrixAmbientGlowPainter oldDelegate) => oldDelegate.palette != palette;
 }
 
 class _HomeMatrixPainter extends CustomPainter {
   _HomeMatrixPainter({
     required this.cache,
-    required this.intensity,
+    required this.ink,
+    required this.light,
     required this.accentColor,
     required this.palette,
     required this.repaint,
@@ -460,7 +461,8 @@ class _HomeMatrixPainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   final _MatrixStaticCache cache;
-  final double intensity;
+  final Color ink;
+  final bool light;
   final Color accentColor;
   final HomeAmbientGlowPalette palette;
   final Listenable repaint;
@@ -470,23 +472,16 @@ class _HomeMatrixPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final staticPicture = cache.obtainPicture(size: size, intensity: intensity);
+    final staticPicture = cache.obtainPicture(size, ink, light);
     canvas.drawPicture(staticPicture);
 
     final ripples = activeRipples();
     if (ripples.isEmpty) return;
 
-    final maxRadius = math.min(size.longestSide * 0.58, 520.0).clamp(
-      180.0,
-      520.0,
-    );
+    final maxRadius = math.min(size.longestSide * 0.58, 520.0).clamp(180.0, 520.0);
     const bandHalfWidth = 64.0;
-    final highlightColor = Color.lerp(Colors.white, accentColor, 0.55)!;
-    final ringBaseColor = Color.lerp(
-      accentColor,
-      Color(palette.matrixAccentTintArgb),
-      0.35,
-    )!;
+    final highlightColor = Color.lerp(ink, accentColor, 0.55)!;
+    final ringBaseColor = Color.lerp(accentColor, Color(palette.matrixAccentTintArgb), 0.35)!;
 
     for (final ripple in ripples) {
       final origin = ripple.origin;
@@ -511,30 +506,22 @@ class _HomeMatrixPainter extends CustomPainter {
 
       final outer = radius + bandHalfWidth;
       final inner = math.max(0.0, radius - bandHalfWidth);
-      final minCol = math.max(
-        0,
-        ((origin.dx - outer) / _MatrixStaticCache.cellW).floor(),
-      );
+      final minCol = math.max(0, ((origin.dx - outer) / _MatrixStaticCache.cellW).floor());
       final maxCol = math.min(
         (size.width / _MatrixStaticCache.cellW).floor(),
         ((origin.dx + outer) / _MatrixStaticCache.cellW).ceil(),
       );
-      final minRow = math.max(
-        0,
-        ((origin.dy - outer) / _MatrixStaticCache.cellH).floor(),
-      );
+      final minRow = math.max(0, ((origin.dy - outer) / _MatrixStaticCache.cellH).floor());
       final maxRow = math.min(
         (size.height / _MatrixStaticCache.cellH).ceil() - 1,
         ((origin.dy + outer) / _MatrixStaticCache.cellH).ceil(),
       );
 
       for (var row = minRow; row <= maxRow; row++) {
-        final cy =
-            row * _MatrixStaticCache.cellH + _MatrixStaticCache.cellH * 0.5;
+        final cy = row * _MatrixStaticCache.cellH + _MatrixStaticCache.cellH * 0.5;
         for (var col = minCol; col <= maxCol; col++) {
           final hash = _MatrixStaticCache.cellHash(col, row);
-          final cx =
-              col * _MatrixStaticCache.cellW + _MatrixStaticCache.cellW * 0.5;
+          final cx = col * _MatrixStaticCache.cellW + _MatrixStaticCache.cellW * 0.5;
           final dist = (Offset(cx, cy) - origin).distance;
           if (dist < inner || dist > outer) continue;
           final band = 1.0 - ((dist - radius).abs() / bandHalfWidth);
@@ -565,7 +552,8 @@ class _HomeMatrixPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HomeMatrixPainter oldDelegate) =>
-      oldDelegate.intensity != intensity ||
+      oldDelegate.ink != ink ||
+      oldDelegate.light != light ||
       oldDelegate.accentColor != accentColor ||
       oldDelegate.repaint != repaint ||
       (activeRipples().isNotEmpty && oldDelegate.palette != palette);
@@ -576,22 +564,22 @@ class _MatrixStaticCache {
   static const double cellW = 8.8;
   static const double cellH = 14.8;
   static const double gridPadding = 2.0;
-  static const String alphabet =
-      '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  static const String alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-  static const List<({Alignment center, double radius, double alpha})>
-      _softCloudLayers = <({Alignment center, double radius, double alpha})>[
-    (center: Alignment(-0.72, -0.52), radius: 0.78, alpha: 0.068),
-    (center: Alignment(0.64, -0.38), radius: 0.86, alpha: 0.062),
-    (center: Alignment(-0.18, 0.08), radius: 0.92, alpha: 0.056),
-    (center: Alignment(0.76, 0.56), radius: 0.74, alpha: 0.066),
-    (center: Alignment(-0.56, 0.68), radius: 0.82, alpha: 0.060),
-    (center: Alignment(0.14, -0.78), radius: 0.62, alpha: 0.052),
-  ];
+  static const List<({Alignment center, double radius, double alpha})> _softCloudLayers =
+      <({Alignment center, double radius, double alpha})>[
+        (center: Alignment(-0.72, -0.52), radius: 0.78, alpha: 0.068),
+        (center: Alignment(0.64, -0.38), radius: 0.86, alpha: 0.062),
+        (center: Alignment(-0.18, 0.08), radius: 0.92, alpha: 0.056),
+        (center: Alignment(0.76, 0.56), radius: 0.74, alpha: 0.066),
+        (center: Alignment(-0.56, 0.68), radius: 0.82, alpha: 0.060),
+        (center: Alignment(0.14, -0.78), radius: 0.62, alpha: 0.052),
+      ];
 
   ui.Picture? _picture;
   Size _size = Size.zero;
-  double _intensity = 1;
+  Color? _ink;
+  bool? _light;
   int _pictureBuildCount = 0;
   int _staticRowPainterCount = 0;
   Duration _lastBuildDuration = Duration.zero;
@@ -633,10 +621,7 @@ class _MatrixStaticCache {
     return spacing;
   }
 
-  TextPainter rippleGlyphPainter({
-    required int glyphIndex,
-    required Color color,
-  }) {
+  TextPainter rippleGlyphPainter({required int glyphIndex, required Color color}) {
     final key = (glyphIndex, color.toARGB32());
     return _rippleGlyphs.putIfAbsent(key, () {
       return TextPainter(
@@ -647,10 +632,7 @@ class _MatrixStaticCache {
             fontSize: fontSize,
             height: 1.0,
             fontFamily: 'Consolas',
-            fontFamilyFallback: const <String>[
-              'Microsoft YaHei UI',
-              'monospace',
-            ],
+            fontFamilyFallback: const <String>['Microsoft YaHei UI', 'monospace'],
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -658,14 +640,15 @@ class _MatrixStaticCache {
     });
   }
 
-  ui.Picture obtainPicture({required Size size, required double intensity}) {
-    if (_picture != null && _size == size && _intensity == intensity) {
+  ui.Picture obtainPicture(Size size, Color ink, bool light) {
+    if (_picture != null && _size == size && _ink == ink && _light == light) {
       return _picture!;
     }
     final sw = Stopwatch()..start();
     _picture?.dispose();
     _size = size;
-    _intensity = intensity;
+    _ink = ink;
+    _light = light;
     _pictureBuildCount++;
 
     final recorder = ui.PictureRecorder();
@@ -679,20 +662,16 @@ class _MatrixStaticCache {
     if (rows > 0 && cols > 0) {
       final letterSpacing = _resolveLetterSpacing();
       final rowStyle = TextStyle(
-        color: Colors.white.withValues(alpha: intensity),
+        color: ink,
         fontSize: fontSize,
         height: 1.0,
         letterSpacing: letterSpacing,
         fontFamily: 'Consolas',
-        fontFamilyFallback: const <String>[
-          'Microsoft YaHei UI',
-          'monospace',
-        ],
+        fontFamilyFallback: const <String>['Microsoft YaHei UI', 'monospace'],
       );
 
-      // Bake all dense cipher rows into an isolated layer, then modulate via
-      // multi-frequency organic soft-cloud BlendMode.dstIn alpha mask.
-      canvas.saveLayer(rect, Paint());
+      // The light theme paints directly at 3.5%, without a second alpha mask.
+      if (!light) canvas.saveLayer(rect, Paint());
       final rowBuffer = StringBuffer();
       for (var row = 0; row < rows; row++) {
         rowBuffer.clear();
@@ -709,26 +688,25 @@ class _MatrixStaticCache {
         rowPainter.dispose();
       }
 
-      canvas.saveLayer(rect, Paint()..blendMode = BlendMode.dstIn);
-      canvas.drawRect(
-        rect,
-        Paint()..color = const Color.fromRGBO(255, 255, 255, 0.022),
-      );
-      for (final cloud in _softCloudLayers) {
-        final gradient = RadialGradient(
-          center: cloud.center,
-          radius: cloud.radius,
-          colors: <Color>[
-            Color.fromRGBO(255, 255, 255, cloud.alpha),
-            Color.fromRGBO(255, 255, 255, cloud.alpha * 0.45),
-            const Color(0x00FFFFFF),
-          ],
-          stops: const <double>[0.0, 0.48, 1.0],
-        );
-        canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
+      if (!light) {
+        canvas.saveLayer(rect, Paint()..blendMode = BlendMode.dstIn);
+        canvas.drawRect(rect, Paint()..color = ink.withValues(alpha: .022));
+        for (final cloud in _softCloudLayers) {
+          final gradient = RadialGradient(
+            center: cloud.center,
+            radius: cloud.radius,
+            colors: <Color>[
+              ink.withValues(alpha: cloud.alpha),
+              ink.withValues(alpha: cloud.alpha * .45),
+              ink.withValues(alpha: 0),
+            ],
+            stops: const <double>[0.0, 0.48, 1.0],
+          );
+          canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
+        }
+        canvas.restore();
+        canvas.restore();
       }
-      canvas.restore();
-      canvas.restore();
     }
 
     _picture = recorder.endRecording();

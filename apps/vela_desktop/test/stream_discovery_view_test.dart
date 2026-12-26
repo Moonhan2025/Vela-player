@@ -780,7 +780,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.bySemanticsLabel('返回'), findsOneWidget);
       expect(find.bySemanticsLabel('添加播放来源'), findsOneWidget);
-      expect(find.bySemanticsLabel('当季'), findsOneWidget);
+      expect(find.bySemanticsLabel('季度新番'), findsOneWidget);
       expect(find.bySemanticsLabel('查看作品：作品一'), findsOneWidget);
       expect(find.bySemanticsLabel('收藏 作品一'), findsOneWidget);
     } finally {

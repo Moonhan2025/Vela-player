@@ -1,0 +1,559 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show SpringSimulation;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
+import 'package:vela_desktop/src/media/bangumi/index.dart' show StreamCoverCache;
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
+import 'package:vela_desktop/src/ui/empty_stage_home.dart';
+import 'package:vela_desktop/src/ui/home_landing_slot.dart';
+import 'package:vela_desktop/src/ui/home_matrix_background.dart';
+import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
+import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
+import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
+import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
+import 'package:vela_desktop/src/ui/vela_poster_card.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery/discovery_pill_bar.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
+
+import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
+
+const _light = AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight);
+final _tokens = VelaVisualTokens.fromPreferences(_light);
+Widget _host(Widget child, [AppearancePreferences prefs = _light]) => MaterialApp(
+  home: VelaAppearanceScope(
+    tokens: VelaVisualTokens.fromPreferences(prefs),
+    child: Scaffold(body: child),
+  ),
+);
+
+Finder _key(String name) => find.byKey(ValueKey(name));
+Finder get _add => _key('stream-discovery-manage-sources');
+Finder get _shimmer => find.byWidgetPredicate((w) => w is VelaSkeletonShimmer && w.active);
+
+void _expectRim(WidgetTester tester, Finder root, BorderRadius radius) {
+  final frames = tester.widgetList<Container>(
+    find.descendant(of: root, matching: find.byType(Container)),
+  );
+  final decoration = frames
+      .map((w) => w.foregroundDecoration)
+      .whereType<BoxDecoration>()
+      .singleWhere((d) => d.borderRadius == radius && d.border != null);
+  expect(decoration.border, _tokens.glassRimDecoration(radius).border);
+  expect(decoration.border!.top.width, 1);
+  expect(decoration.color?.a ?? 0, 0, reason: 'the foreground must not cover the image');
+  expect(decoration.boxShadow ?? [], isEmpty);
+}
+
+Widget _discovery({
+  VoidCallback? manage,
+  ValueChanged<BangumiSubjectCandidate>? open,
+  ValueChanged<BangumiSubjectCandidate>? favorite,
+  StreamDiscoveryPageStatus status = StreamDiscoveryPageStatus.complete,
+}) => StreamDiscoveryView(
+  hasConfiguredSources: true,
+  onOpenSubject: open ?? (_) {},
+  onManageSources: manage ?? () {},
+  onToggleFavorite: favorite,
+  loadCurrentSeason: (_) async => StreamDiscoveryPageResult(
+    status: status,
+    items: List.generate(
+      14,
+      (i) => BangumiSubjectCandidate(id: i + 1, name: 'Anime ${i + 1}', nameCn: ''),
+    ),
+  ),
+);
+
+Future<void> _size(WidgetTester tester, Size size) async {
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+}
+
+void main() {
+  testWidgets('landing applies the 42px inset once in both layouts and releases hero tint', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1280, 800));
+    final dir = Directory.systemTemp.createTempSync('vela-chromatic-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final fixture = emptyShellFixture(dir);
+    addTearDown(fixture.controller.dispose);
+    await fixture.seed();
+    final store = AppearanceStore(directory: dir);
+    addTearDown(store.dispose);
+    final ws = WorkspaceShellCoordinator(
+      controller: fixture.controller,
+      appearanceStore: store,
+      allowFrameExtraction: false,
+      allowRemoteCoverFetch: false,
+    );
+    addTearDown(ws.dispose);
+    await ws.refresh();
+    final appearance = ValueNotifier(
+      const AppearancePreferences(
+        navLayout: WorkspaceNavLayout.topBar,
+        followSystemBrightness: true,
+      ),
+    );
+    final thumbs = ValueNotifier(<String, File>{});
+    final ambient = ChromaticAmbientController();
+    addTearDown(ambient.dispose);
+    addTearDown(appearance.dispose);
+    addTearDown(thumbs.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(size: Size(1280, 800), platformBrightness: Brightness.light),
+            child: ChromaticAmbientScope(
+              controller: ambient,
+              child: HomeLandingSlot(
+                controller: fixture.controller,
+                workspaceCoordinator: ws,
+                appearance: appearance,
+                thumbnails: thumbs,
+                brandMarkKey: GlobalKey(),
+                hideBrandMark: false,
+                onOpenControlCenter: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final hero = find.byType(WorkspaceCinemaHero);
+    final mist = tester.widget<ChromaticMistBackground>(find.byType(ChromaticMistBackground));
+    expect(mist.tokens.isLight, isTrue);
+    expect(mist.mediaVisible, isFalse);
+    expect(tester.getTopLeft(hero).dy, 42);
+    expect(
+      tester.widget<Text>(_key('workspace-hero-title')).style!.color,
+      _tokens.playbackForeground,
+    );
+    final first = ambient.coverSourceId;
+    expect(first, isNotNull);
+    ws.selectHeroIndex(1);
+    await tester.pumpAndSettle();
+    expect(ambient.coverSourceId, isNotNull);
+    expect(ambient.coverSourceId, isNot(first));
+    appearance.value = appearance.value.copyWith(navLayout: WorkspaceNavLayout.sidebar);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(hero).dy, 42);
+    appearance.value = appearance.value.copyWith(homeLayoutMode: HomeLayoutMode.efficiencyGrid);
+    await tester.pumpAndSettle();
+    expect(hero, findsNothing);
+    expect(ambient.coverSourceId, isNull);
+    expect(find.byType(WorkspaceContinueCard), findsOneWidget);
+    expect(tester.widget<Text>(find.text('最近添加')).style!.color, _tokens.textPrimaryColor);
+    expect(find.byType(VelaSmoothWheelScroll), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('empty home follows live brightness and disables the grid on OLED', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('vela-empty-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final controller = emptyShellFixture(dir).controller;
+    addTearDown(controller.dispose);
+    for (final theme in [VelaSurfaceTheme.chromaticDark, VelaSurfaceTheme.oledBlack]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(800, 600),
+                platformBrightness: Brightness.light,
+              ),
+              child: EmptyStageHome(
+                controller: controller,
+                appearancePreferences: AppearancePreferences(
+                  surfaceTheme: theme,
+                  followSystemBrightness: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final mask = _key('empty-stage-mask');
+      final tokens = VelaAppearanceScope.of(tester.element(mask));
+      final oled = theme == VelaSurfaceTheme.oledBlack;
+      expect(tokens.isLight, !oled);
+      expect(tester.widget<ColoredBox>(mask).color.a, 1);
+      expect(find.byType(HomeMatrixBackground), oled ? findsNothing : findsOneWidget);
+      if (oled) expect(tester.widget<ColoredBox>(mask).color, tokens.canvasColor);
+    }
+  });
+
+  testWidgets('wide home has six portrait columns and twelve distinct stagger slots', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1920, 1080));
+    final action = SeriesPlaybackActionResolver.resolve(
+      resolvedSeriesId: 'sample',
+      episodes: const [],
+      sources: const [],
+      selection: SourceSelectionPolicy(identity: IdentityResolutionEngine(const [])),
+    );
+    await tester.pumpWidget(
+      _host(
+        WorkspaceHomeView(
+          layoutMode: HomeLayoutMode.efficiencyGrid,
+          continueItems: const [],
+          libraryItems: List.generate(
+            15,
+            (i) => WorkspaceSeriesCardModel(
+              canonicalId: 'local-$i',
+              title: 'Title $i',
+              action: action,
+              episodeCount: i + 1,
+            ),
+          ),
+          onPlayContinue: (_) {},
+          onOpenContinueDrawer: (_) {},
+          onPlaySeries: (_) {},
+          onOpenSeriesDrawer: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final cards = find.byType(VelaPosterCard);
+    expect(cards, findsNWidgets(12));
+    _expectRim(tester, cards.first, VelaVisualTokensFlutterX.posterRadius);
+    expect(tester.getTopLeft(cards.at(5)).dy, tester.getTopLeft(cards.first).dy);
+    expect(tester.getTopLeft(cards.at(6)).dy, greaterThan(tester.getTopLeft(cards.first).dy));
+    final slots = tester.widgetList<VelaFirstScreenStagger>(find.byType(VelaFirstScreenStagger));
+    expect(slots.map((s) => s.index), List.generate(12, (i) => i));
+    final art = find.descendant(of: cards.first, matching: find.byType(AspectRatio));
+    expect(tester.getSize(art).aspectRatio, closeTo(2 / 3, .001));
+    expect(
+      find.descendant(of: cards.first, matching: find.byType(VelaTactilePress)),
+      findsOneWidget,
+    );
+    await tester.binding.setSurfaceSize(const Size(500, 450));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(cards.at(3)).dy, greaterThan(tester.getTopLeft(cards.first).dy));
+    final wheel = tester.widget<VelaSmoothWheelScroll>(find.byType(VelaSmoothWheelScroll));
+    expect(wheel.controller.position.maxScrollExtent, greaterThan(60));
+    tester.binding.handlePointerEvent(
+      PointerScrollEvent(
+        kind: PointerDeviceKind.mouse,
+        position: tester.getCenter(cards.first),
+        scrollDelta: const Offset(0, 60),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 55));
+    expect(wheel.controller.offset, inExclusiveRange(0, 60));
+    await tester.pumpAndSettle();
+    expect(wheel.controller.offset, 60);
+  });
+
+  testWidgets('poster press preserves secondary click, drag and keyboard activation', (
+    tester,
+  ) async {
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final calls = <String>[];
+    await tester.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: Center(
+            child: SizedBox(
+              width: 160,
+              child: VelaPosterCard(
+                title: 'Local',
+                workKey: 'local-a',
+                onTap: () => calls.add('open-${flight.generationId}'),
+                onSecondaryTapUp: (_) => calls.add('secondary'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final card = find.byType(VelaPosterCard);
+    final mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(card));
+    await tester.pumpAndSettle();
+    await mouse.down(tester.getCenter(card));
+    await tester.pump();
+    await mouse.up();
+    await mouse.removePointer();
+    expect(calls, ['secondary']);
+    await tester.drag(card, const Offset(0, -80));
+    await tester.pumpAndSettle();
+    expect(calls, ['secondary']);
+    final before = flight.generationId;
+    Focus.of(tester.element(find.text('Local'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(flight.generationId, greaterThan(before));
+    expect(calls, ['secondary', 'open-${flight.generationId}']);
+    flight.cancelActiveFlight();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('local poster shimmers until first frame, fades and stops, including on error', (
+    tester,
+  ) async {
+    final cache = PaintingBinding.instance.imageCache;
+    for (final outcome in ['ready', 'failed', 'late']) {
+      final file = File('art-$outcome.png');
+      final provider = FileImage(file);
+      final pending = Completer<ImageInfo>();
+      cache.putIfAbsent(provider, () => OneFrameImageStreamCompleter(pending.future));
+      addTearDown(() => cache.evict(provider));
+      await tester.pumpWidget(
+        _host(
+          Center(
+            child: SizedBox(
+              width: 170,
+              child: VelaPosterCard(title: 'Artwork', posterFile: file, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      expect(_shimmer, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 35));
+      if (outcome == 'late') {
+        await tester.pump(StreamCoverCache.instance.timeout);
+        await tester.pump();
+        expect(_shimmer, findsNothing);
+        expect(tester.binding.transientCallbackCount, 0);
+      }
+      if (outcome == 'failed') {
+        pending.completeError(StateError('invalid artwork'));
+      } else {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawColor(_tokens.accentColor, ui.BlendMode.src);
+        final picture = recorder.endRecording();
+        pending.complete(ImageInfo(image: picture.toImageSync(2, 3)));
+        picture.dispose();
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(_shimmer, findsNothing);
+      if (outcome != 'failed') {
+        final fade = find.byType(VelaImageFadeIn);
+        expect(tester.widget<VelaImageFadeIn>(fade).ready, isTrue);
+        final opacity = find.descendant(of: fade, matching: find.byType(Opacity));
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.widget<Opacity>(opacity).opacity, inExclusiveRange(0, 1));
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.widget<Opacity>(opacity).opacity, 1);
+      }
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+    }
+  });
+
+  testWidgets('online cover keeps a transparent one pixel rim at 150% and no idle shimmer', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const radius = BorderRadius.all(Radius.circular(13));
+    await tester.pumpWidget(
+      _host(
+        Center(
+          child: RepaintBoundary(
+            key: const ValueKey('rim-sample'),
+            child: SizedBox(
+              width: 160,
+              height: 240,
+              child: StreamCoverImage(
+                url: null,
+                borderRadius: radius,
+                placeholder: ColoredBox(color: _tokens.curtainColor),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    _expectRim(tester, find.byType(StreamCoverImage), radius);
+    final boundary = tester.renderObject<RenderRepaintBoundary>(_key('rim-sample'));
+    final image = boundary.toImageSync(pixelRatio: tester.view.devicePixelRatio);
+    addTearDown(image.dispose);
+    expect(image.width, 240);
+    expect(image.height, 360);
+    final pixels = await tester.runAsync(
+      () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+    );
+    int channel(int x, int y, int c) => pixels!.getUint8(4 * (image.width * y + x) + c);
+    expect(channel(0, 0, 3), 0);
+    expect(channel(120, 0, 3), 255);
+    // A 1 logical pixel rim at 1.5x spans a full row and a blended row.
+    expect(channel(120, 0, 0), greaterThan(channel(120, 1, 0)));
+    expect(channel(120, 1, 0), greaterThan(channel(120, 2, 0)));
+    expect(channel(120, 2, 0), channel(120, 180, 0));
+    final curve = [
+      for (var y = 0; y < 20; y++)
+        for (var x = 0; x < 20; x++) channel(x, y, 3),
+    ];
+    expect(curve.any((a) => a > 0 && a < 255), isTrue, reason: 'anti-aliased corner');
+    expect(_shimmer, findsNothing);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  for (final mode in ['balanced', 'lite', 'reduced']) {
+    testWidgets('source action responds to hover, touch and keyboard ($mode)', (tester) async {
+      final lite = mode == 'lite';
+      final reduced = mode == 'reduced';
+      await _size(tester, Size(lite ? 360 : 1000, 720));
+      var opens = 0;
+      await tester.pumpWidget(
+        _host(
+          _discovery(manage: () => opens++),
+          _light.copyWith(
+            reduceMotion: reduced,
+            qualityTier: lite ? VisualQualityTier.lite : VisualQualityTier.balanced,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byType(DiscoveryPillBar);
+      expect(find.descendant(of: bar, matching: _add), findsOneWidget);
+      expect(find.ancestor(of: _add, matching: find.byType(Tooltip)), findsNothing);
+      expect(find.byTooltip('添加播放来源'), findsNothing);
+      final action = find.bySemanticsLabel('添加播放来源');
+      expect(action, findsOneWidget);
+      expect(tester.getSemantics(action).flagsCollection.isButton, isTrue);
+      for (final label in ['季度新番', '放送日历', '热门排行', '我的追番', '番剧索引']) {
+        expect(find.descendant(of: bar, matching: find.text(label)), findsOneWidget);
+      }
+      final pill = tester.widget<WorkspacePill>(
+        find.descendant(of: bar, matching: find.byType(WorkspacePill)),
+      );
+      expect(pill.count, 5);
+      expect(pill.index, 0);
+      final collapsed = tester.getSize(_add).width;
+      expect(collapsed, lessThan(50));
+      await tester.tap(_add);
+      expect(opens, 1);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(_add).width, collapsed);
+      Focus.of(tester.element(find.text('添加播放来源'))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(opens, 2);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      final center = tester.getCenter(_add);
+      await mouse.moveTo(center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 45));
+      final middle = tester.getSize(_add).width;
+      expect(middle, greaterThan(collapsed));
+      await tester.pump(const Duration(milliseconds: 65));
+      final at110 = tester.getSize(_add).width;
+      await tester.pumpAndSettle();
+      final expanded = tester.getSize(_add).width;
+      expect(expanded, greaterThan(middle));
+      if (reduced) {
+        expect(at110, expanded);
+      } else {
+        final spec = lite ? VelaMotionTokens.snappy : VelaMotionTokens.bouncy;
+        final spring = SpringSimulation(toSpringDescription(spec), 0, 1, 0);
+        expect((at110 - collapsed) / (expanded - collapsed), closeTo(spring.x(.110), .001));
+      }
+      expect(tester.getRect(_add).contains(center), isTrue);
+      await mouse.down(center);
+      await mouse.up();
+      expect(opens, 3);
+      await mouse.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(_add).width, collapsed);
+    });
+  }
+
+  testWidgets('discovery captures the matching poster before open, never for favorite', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1280, 800));
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    int? openedAtGeneration;
+    var favorites = 0;
+    await tester.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: Stack(
+            children: [
+              _discovery(
+                open: (item) {
+                  expect(item.id, 1);
+                  openedAtGeneration = flight.generationId;
+                },
+                favorite: (_) => favorites++,
+              ),
+              const Positioned(
+                right: 0,
+                bottom: 0,
+                child: VelaPosterFlightTarget(
+                  workKey: 'bangumi:1',
+                  child: SizedBox(width: 80, height: 120),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final slots = tester.widgetList<VelaFirstScreenStagger>(find.byType(VelaFirstScreenStagger));
+    expect(slots.map((s) => s.index), List.generate(12, (i) => i));
+    final initial = flight.generationId;
+    await tester.tap(_key('stream-discovery-favorite-currentSeason-1'));
+    expect(favorites, 1);
+    expect(flight.generationId, initial);
+    final poster = _key('stream-discovery-subject-currentSeason-1');
+    final rect = tester.getRect(poster);
+    await tester.tap(poster);
+    expect(openedAtGeneration, greaterThan(initial));
+    await tester.pump();
+    await tester.pump();
+    expect(flight.hiddenTargetWorkKey, 'bangumi:1');
+    expect(flight.isFlying, isTrue);
+    final overlay = find.byWidgetPredicate(
+      (w) => w is ClipRRect && w.child is ColoredBox && (w.child! as ColoredBox).child == null,
+    );
+    expect(tester.getRect(overlay.last), rect);
+    await tester.pumpAndSettle();
+    expect(flight.hasActiveOverlay, isFalse);
+  });
+
+  testWidgets('partial result notice uses AA light surface and dark text', (tester) async {
+    await tester.pumpWidget(_host(_discovery(status: StreamDiscoveryPageStatus.partial)));
+    await tester.pumpAndSettle();
+    final banner = _key('stream-discovery-partial-currentSeason');
+    final bg = (tester.widget<Container>(banner).decoration! as BoxDecoration).color!;
+    final fg = tester
+        .widget<Text>(find.descendant(of: banner, matching: find.byType(Text)))
+        .style!
+        .color!;
+    expect(bg.computeLuminance(), greaterThan(fg.computeLuminance()));
+    expect(wcagContrastRatio(bg.toARGB32(), fg.toARGB32()), greaterThanOrEqualTo(4.5));
+  });
+}

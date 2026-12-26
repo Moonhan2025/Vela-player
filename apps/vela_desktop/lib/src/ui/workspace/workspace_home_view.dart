@@ -9,9 +9,12 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../home_matrix_background.dart';
+import '../motion/vela_smooth_wheel_scroll.dart';
+import '../motion/vela_spring_motion.dart';
 import '../vela_poster_card.dart';
 import 'immersive_scrollbar.dart';
 import 'offline_metadata_notice.dart';
+import 'stream_cover_image.dart';
 import 'workspace_cinema_hero.dart';
 import 'workspace_continue_card.dart';
 import 'workspace_library_view.dart';
@@ -25,9 +28,8 @@ int workspaceHomeContinueColumns(double viewportWidth) =>
 
 /// Responsive column count for the Home "Library / Recent Updates" row:
 /// - `1280x720` (`width >= 960`): 5 columns
-/// - `1920x1080` (`width >= 1560`): 6–7 columns
+/// - `1920x1080` (`width >= 1560`): 6 columns
 int workspaceHomeLibraryColumns(double viewportWidth) {
-  if (viewportWidth >= 1860) return 7;
   if (viewportWidth >= 1560) return 6;
   if (viewportWidth >= 960) return 5;
   if (viewportWidth >= 680) return 4;
@@ -102,44 +104,56 @@ class WorkspaceHomeView extends StatelessWidget {
     // Browsing the carousel must not change the last watched show's palette.
     WorkspaceSeriesCardModel? recent;
     for (final item in libraryItems) {
-      if (item.lastWatchedAt != null && (recent == null ||
-          item.lastWatchedAt!.isAfter(recent.lastWatchedAt!))) {
+      if (item.lastWatchedAt != null &&
+          (recent == null || item.lastWatchedAt!.isAfter(recent.lastWatchedAt!))) {
         recent = item;
       }
     }
     if (recent != null) {
       final id = recent.canonicalId;
-      return heroItems.where((hero) => hero.seriesCanonicalId == id)
-          .firstOrNull?.highResPosterFile ?? recent.posterFile;
+      return heroItems
+              .where((hero) => hero.seriesCanonicalId == id)
+              .firstOrNull
+              ?.highResPosterFile ??
+          recent.posterFile;
     }
     if (recentOnly) return null;
     if (heroItems.isEmpty) {
       return preview.map((item) => item.posterFile).whereType<File>().firstOrNull;
     }
     final hero = heroItems[selectedHeroIndex.clamp(0, heroItems.length - 1)];
-    final series = preview
-        .where((item) => item.canonicalId == hero.seriesCanonicalId)
-        .firstOrNull;
+    final series = preview.where((item) => item.canonicalId == hero.seriesCanonicalId).firstOrNull;
     return hero.highResPosterFile ?? series?.posterFile;
   }
 
-  Widget _historyButton() => TextButton.icon(
+  Widget _historyButton(VelaVisualTokens tokens) => TextButton.icon(
     onPressed: onHistory,
     icon: const Icon(Icons.history_rounded, size: 17),
     label: const Text('观看历史', style: TextStyle(fontSize: VelaTypographyTokens.body)),
-    style: TextButton.styleFrom(foregroundColor: Colors.white70));
+    style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
+  );
 
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final scope = OfflineMetadataScope.of(context);
-    final notice = OfflineMetadataNotice(
-      home: true,
-      unmatched: libraryItems.isNotEmpty && libraryItems.every(
-        (item) => item.matchStatus == WorkspaceMatchStatus.unmatched &&
-            item.discoverySubject == null,
+    final notice = DecoratedBox(
+      // The shared metadata notice uses light lettering and collapses when idle.
+      decoration: BoxDecoration(
+        color: tokens.isLight ? tokens.curtainColor.withValues(alpha: .88) : null,
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
       ),
-      onSearch: onOpenSourcesTap,
+      child: OfflineMetadataNotice(
+        home: true,
+        unmatched:
+            libraryItems.isNotEmpty &&
+            libraryItems.every(
+              (item) =>
+                  item.matchStatus == WorkspaceMatchStatus.unmatched &&
+                  item.discoverySubject == null,
+            ),
+        onSearch: onOpenSourcesTap,
+      ),
     );
     final admittedContinue = continueItems
         .where((item) => item.action.showInContinueWatching)
@@ -149,185 +163,187 @@ class WorkspaceHomeView extends StatelessWidget {
       admittedContinue,
     );
 
-    return ColoredBox(
-      color: tokens.stageMaskColor,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final viewportWidth = constraints.maxWidth;
-          final horizontalPad = viewportWidth >= 1600 ? 36.0 : 28.0;
-          final columns = workspaceHomeLibraryColumns(viewportWidth);
-          final gap = viewportWidth >= 960 ? 20.0 : 14.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewportWidth = constraints.maxWidth;
+        final horizontalPad = viewportWidth >= 1600 ? 36.0 : 28.0;
+        final columns = workspaceHomeLibraryColumns(viewportWidth);
+        final gap = viewportWidth >= 960 ? 20.0 : 14.0;
 
-          final isEmpty =
-              admittedContinue.isEmpty &&
-              libraryItems.isEmpty &&
-              heroItems.isEmpty;
+        final isEmpty = admittedContinue.isEmpty && libraryItems.isEmpty && heroItems.isEmpty;
 
-          if (isEmpty) {
-            final empty = WorkspaceStarOrbitEmptyState(
-              brandMarkKey: brandMarkKey,
-              hideBrandMark: hideBrandMark,
-              onOpenLocalVideo: onOpenLocalVideo,
-              onAddLocalDirectory: onAddLocalDirectory,
-              onConnectMediaLibrary: onConnectMediaLibrary,
-              onOpenCommandPalette: onOpenCommandPalette,
-              onImportTap: onImportTap,
-              onOpenSourcesTap: onOpenSourcesTap,
-            );
-            if (scope == null) return empty;
-            return Column(children: [
+        if (isEmpty) {
+          final empty = WorkspaceStarOrbitEmptyState(
+            brandMarkKey: brandMarkKey,
+            hideBrandMark: hideBrandMark,
+            onOpenLocalVideo: onOpenLocalVideo,
+            onAddLocalDirectory: onAddLocalDirectory,
+            onConnectMediaLibrary: onConnectMediaLibrary,
+            onOpenCommandPalette: onOpenCommandPalette,
+            onImportTap: onImportTap,
+            onOpenSourcesTap: onOpenSourcesTap,
+          );
+          if (scope == null) return empty;
+          return Column(
+            children: [
               Padding(
-                padding: EdgeInsets.fromLTRB(horizontalPad,
-                    immersive ? WorkspaceWindowChromeStrip.barHeight : 0, horizontalPad, 0),
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  immersive ? WorkspaceWindowChromeStrip.barHeight : 0,
+                  horizontalPad,
+                  0,
+                ),
                 child: notice,
               ),
               Expanded(child: empty),
-            ]);
-          }
+            ],
+          );
+        }
 
-          final feed = _HomeFeed(
-            immersive: immersive,
-            builder: (controller) => SingleChildScrollView(
-              primary: false,
-              controller: controller,
-              padding: EdgeInsets.fromLTRB(
-                horizontalPad,
-                immersive && scope != null ? WorkspaceWindowChromeStrip.barHeight : 20,
-                horizontalPad,
-                32,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  notice,
-                  if (layoutMode == HomeLayoutMode.cinemaFocus &&
-                      heroItems.isNotEmpty) ...<Widget>[
-                    GestureDetector(
-                      // The artwork is never part of the blank stage.
-                      excludeFromSemantics: true,
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {},
-                      child: WorkspaceCinemaHero(
-                        items: scope == null ? heroItems : heroItems.map(scope.hero).toList(),
-                        selectedIndex: selectedHeroIndex,
-                        onSelectIndex: onSelectHeroIndex ?? (_) {},
-                        onPlay: onPlayHero ?? (_) {},
-                        onOpenDrawer: onOpenHeroDrawer ?? (_) {},
-                        backdropBuilder: heroBackdropBuilder,
-                        height: viewportWidth >= 1560 ? 400 : 340,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                  ],
-                  if (admittedContinue.isEmpty && onHistory != null)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: _historyButton(),
-                    ),
-                  if (admittedContinue.isNotEmpty) ...<Widget>[
-                    _SectionHeader(
-                      title: '继续观看',
-                      trailing: onHistory == null ? null : _historyButton(),
-                      accentColor: tokens.accentColor,
-                    ),
-                    const SizedBox(height: 12),
-                    _FixedColumnWrap(
-                      columns: columns,
-                      gap: gap,
-                      children: <Widget>[
-                        for (final item in admittedContinue.take(columns))
-                          WorkspaceContinueCard(
-                            key: ValueKey<String>(
-                              'workspace-continue-card-${item.seriesCanonicalId}',
-                            ),
-                            model: scope?.continuing(item) ?? item,
-                            onTap: () => onOpenContinueDrawer(item),
-                            onQuickPlay: () => onPlayContinue(item),
-                            onOpenDrawer: () => onOpenContinueDrawer(item),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-                  ],
-                  if (preview.isNotEmpty) ...<Widget>[
-                    _SectionHeader(
-                      title: '最近添加',
-                      accentColor: tokens.accentColor,
-                      trailing: onViewAllLibrary == null
-                          ? null
-                          : TextButton(
-                              onPressed: onViewAllLibrary,
-                              style: TextButton.styleFrom(
-                                foregroundColor: Colors.white70,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                              ),
-                              child: const Text('查看全部 ›'),
-                            ),
-                    ),
-                    const SizedBox(height: 12),
-                    _FixedColumnWrap(
-                      columns: columns,
-                      gap: gap,
-                      children: <Widget>[
-                        ...preview.take(columns * 2).map((series) {
-                          final art = scope?.cover(
-                            series.canonicalId, series.posterFile, series.remoteCoverUrl,
-                          ) ?? (file: series.posterFile, url: series.remoteCoverUrl);
-                          return VelaPosterCard(
-                            homeShelf: true,
-                            key: ValueKey<String>(
-                              'workspace-home-poster-${series.canonicalId}',
-                            ),
-                            title: scope?.title(series.canonicalId, series.title) ?? series.title,
-                            // Library rule: NO progress bar, NO current episode number.
-                            subtitle: series.librarySubtitle,
-                            posterFile: art.file,
-                            remoteCoverUrl: art.url,
-                            persistentBadgeText: series.isOnlineOnly
-                                ? '在线'
-                                : null,
-                            fallbackThumbnailFile: series.fallbackThumbnailFile,
-                            gradientPlaceholder: series.gradientPlaceholder,
-                            progress: null,
-                            onTap: () => handleWorkspaceSeriesTap(
-                              context,
-                              item: series,
-                              onPlaySeries: onOpenSeriesDrawer,
-                              onOpenDrawer: onOpenSeriesDrawer,
-                              onRetryUnavailable: onRetryUnavailable,
-                            ),
-                            onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
-                          );
-                        }),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
+        final feed = HomeFeed(
+          immersive: immersive,
+          builder: (controller) => SingleChildScrollView(
+            primary: false,
+            controller: controller,
+            padding: EdgeInsets.fromLTRB(
+              horizontalPad,
+              immersive ? WorkspaceWindowChromeStrip.barHeight : 0,
+              horizontalPad,
+              32,
             ),
-          );
-          final cinema = layoutMode == HomeLayoutMode.cinemaFocus &&
-              backgroundTexture == HomeBackgroundTexture.precisionGrid;
-          final sample = ambientTintEnabled && !tokens.oledPureBlack;
-          final hero = cinema && sample && heroItems.isNotEmpty
-              ? heroItems[selectedHeroIndex.clamp(0, heroItems.length - 1)]
-              : null;
-          return _WorkspaceBackdrop(
-            cover: sample ? _ambientCover(preview, recentOnly: cinema) : null,
-            heroCover: hero?.officialLandscapeBackdropFile ??
-                hero?.qualifiedVideoFrameFile ?? hero?.highResPosterFile,
-            cinemaHeroEdge: cinema ? (viewportWidth >= 1560 ? 420 : 360) : null,
-            sampleAmbientTint: sampleAmbientTint,
-            intensity: backgroundTexture == HomeBackgroundTexture.pure
-                ? 0
-                : 0.68,
-            child: feed,
-          );
-        },
-      ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (layoutMode == HomeLayoutMode.cinemaFocus && heroItems.isNotEmpty) ...<Widget>[
+                  GestureDetector(
+                    // The artwork is never part of the blank stage.
+                    excludeFromSemantics: true,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {},
+                    child: WorkspaceCinemaHero(
+                      items: scope == null ? heroItems : heroItems.map(scope.hero).toList(),
+                      selectedIndex: selectedHeroIndex,
+                      onSelectIndex: onSelectHeroIndex ?? (_) {},
+                      onPlay: onPlayHero ?? (_) {},
+                      onOpenDrawer: onOpenHeroDrawer ?? (_) {},
+                      backdropBuilder: heroBackdropBuilder,
+                      height: viewportWidth >= 1560 ? 400 : 340,
+                      ambientTintEnabled: ambientTintEnabled,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
+                notice,
+                if (admittedContinue.isEmpty && onHistory != null)
+                  Align(alignment: Alignment.centerRight, child: _historyButton(tokens)),
+                if (admittedContinue.isNotEmpty) ...<Widget>[
+                  _SectionHeader(
+                    title: '继续观看',
+                    trailing: onHistory == null ? null : _historyButton(tokens),
+                    accentColor: tokens.accentColor,
+                  ),
+                  const SizedBox(height: 12),
+                  _FixedColumnWrap(
+                    columns: columns,
+                    gap: gap,
+                    children: <Widget>[
+                      for (final item in admittedContinue.take(columns))
+                        WorkspaceContinueCard(
+                          key: ValueKey<String>(
+                            'workspace-continue-card-${item.seriesCanonicalId}',
+                          ),
+                          model: scope?.continuing(item) ?? item,
+                          onTap: () => onOpenContinueDrawer(item),
+                          onQuickPlay: () => onPlayContinue(item),
+                          onOpenDrawer: () => onOpenContinueDrawer(item),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                ],
+                if (preview.isNotEmpty) ...<Widget>[
+                  _SectionHeader(
+                    title: '最近添加',
+                    accentColor: tokens.accentColor,
+                    trailing: onViewAllLibrary == null
+                        ? null
+                        : TextButton(
+                            onPressed: onViewAllLibrary,
+                            style: TextButton.styleFrom(
+                              foregroundColor: tokens.textSecondaryColor,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            ),
+                            child: const Text('查看全部 ›'),
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  _FixedColumnWrap(
+                    columns: columns,
+                    gap: gap,
+                    firstIndex: math.min(admittedContinue.length, columns),
+                    children: <Widget>[
+                      ...preview.take(columns * 2).map((series) {
+                        final art =
+                            scope?.cover(
+                              series.canonicalId,
+                              series.posterFile,
+                              series.remoteCoverUrl,
+                            ) ??
+                            (file: series.posterFile, url: series.remoteCoverUrl);
+                        return VelaPosterCard(
+                          homeShelf: true,
+                          workKey: series.discoverySubject == null
+                              ? series.canonicalId
+                              : StreamCoverImage.workKeyFor(series.discoverySubject!),
+                          key: ValueKey<String>('workspace-home-poster-${series.canonicalId}'),
+                          title: scope?.title(series.canonicalId, series.title) ?? series.title,
+                          // Library rule: NO progress bar, NO current episode number.
+                          subtitle: series.librarySubtitle,
+                          posterFile: art.file,
+                          remoteCoverUrl: art.url,
+                          persistentBadgeText: series.isOnlineOnly ? '在线' : null,
+                          fallbackThumbnailFile: series.fallbackThumbnailFile,
+                          gradientPlaceholder: series.gradientPlaceholder,
+                          progress: null,
+                          onTap: () => handleWorkspaceSeriesTap(
+                            context,
+                            item: series,
+                            onPlaySeries: onOpenSeriesDrawer,
+                            onOpenDrawer: onOpenSeriesDrawer,
+                            onRetryUnavailable: onRetryUnavailable,
+                          ),
+                          onSecondaryTapUp: (_) => onOpenSeriesDrawer(series),
+                        );
+                      }),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+        final cinema =
+            layoutMode == HomeLayoutMode.cinemaFocus &&
+            backgroundTexture == HomeBackgroundTexture.precisionGrid;
+        final sample = ambientTintEnabled && !tokens.oledPureBlack;
+        final hero = cinema && sample && heroItems.isNotEmpty
+            ? heroItems[selectedHeroIndex.clamp(0, heroItems.length - 1)]
+            : null;
+        return _WorkspaceBackdrop(
+          cover: sample ? _ambientCover(preview, recentOnly: cinema) : null,
+          heroCover:
+              hero?.officialLandscapeBackdropFile ??
+              hero?.qualifiedVideoFrameFile ??
+              hero?.highResPosterFile,
+          cinemaHeroEdge: cinema
+              ? (viewportWidth >= 1560 ? 400 : 340) +
+                    (immersive ? WorkspaceWindowChromeStrip.barHeight : 0)
+              : null,
+          sampleAmbientTint: sampleAmbientTint,
+          intensity: backgroundTexture == HomeBackgroundTexture.pure ? 0 : 0.68,
+          child: feed,
+        );
+      },
     );
   }
 }
@@ -426,11 +442,7 @@ class _WorkspaceBackdropState extends State<_WorkspaceBackdrop> {
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({
-    required this.title,
-    required this.accentColor,
-    this.trailing,
-  });
+  const _SectionHeader({required this.title, required this.accentColor, this.trailing});
 
   final String title;
   final Color accentColor;
@@ -440,13 +452,16 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: <Widget>[
-        Icon(title == '继续观看' ? Icons.play_circle_outline_rounded :
-            Icons.library_add_outlined, size: 20, color: accentColor),
+        Icon(
+          title == '继续观看' ? Icons.play_circle_outline_rounded : Icons.library_add_outlined,
+          size: 20,
+          color: accentColor,
+        ),
         const SizedBox(width: 8),
         Text(
           title,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: VelaAppearanceScope.of(context).textPrimaryColor,
             fontSize: VelaTypographyTokens.display,
             fontWeight: FontWeight.w700,
           ),
@@ -462,10 +477,12 @@ class _FixedColumnWrap extends StatelessWidget {
   const _FixedColumnWrap({
     required this.columns,
     required this.gap,
+    this.firstIndex = 0,
     required this.children,
   });
 
   final int columns;
+  final int firstIndex;
   final double gap;
   final List<Widget> children;
 
@@ -474,16 +491,16 @@ class _FixedColumnWrap extends StatelessWidget {
     final safeCols = math.max(1, columns);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final itemWidth = math.max(
-          0.0,
-          (constraints.maxWidth - gap * (safeCols - 1)) / safeCols,
-        );
+        final itemWidth = math.max(0.0, (constraints.maxWidth - gap * (safeCols - 1)) / safeCols);
+        Widget tile(int index) {
+          final child = children[index];
+          final slot = firstIndex + index;
+          if (slot >= VelaFirstScreenStagger.maxAnimatedIndex) return child;
+          return VelaFirstScreenStagger(index: slot, itemKey: child.key!, child: child);
+        }
+
         final rows = <Widget>[];
         for (var i = 0; i < children.length; i += safeCols) {
-          final slice = children.sublist(
-            i,
-            math.min(children.length, i + safeCols),
-          );
           rows.add(
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -492,7 +509,7 @@ class _FixedColumnWrap extends StatelessWidget {
                   if (c > 0) SizedBox(width: gap),
                   SizedBox(
                     width: itemWidth,
-                    child: c < slice.length ? slice[c] : const SizedBox.shrink(),
+                    child: i + c < children.length ? tile(i + c) : const SizedBox.shrink(),
                   ),
                 ],
               ],
@@ -502,24 +519,21 @@ class _FixedColumnWrap extends StatelessWidget {
             rows.add(SizedBox(height: gap));
           }
         }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: rows,
-        );
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows);
       },
     );
   }
 }
 
-class _HomeFeed extends StatefulWidget {
-  const _HomeFeed({required this.immersive, required this.builder});
+class HomeFeed extends StatefulWidget {
+  const HomeFeed({super.key, required this.immersive, required this.builder});
   final bool immersive;
   final Widget Function(ScrollController) builder;
   @override
-  State<_HomeFeed> createState() => _HomeFeedState();
+  State<HomeFeed> createState() => _HomeFeedState();
 }
 
-class _HomeFeedState extends State<_HomeFeed> {
+class _HomeFeedState extends State<HomeFeed> {
   final controller = ScrollController();
   @override
   void dispose() {
@@ -529,9 +543,7 @@ class _HomeFeedState extends State<_HomeFeed> {
 
   @override
   Widget build(BuildContext context) {
-    final feed = widget.builder(controller);
-    return widget.immersive
-        ? ImmersiveScrollbar(controller: controller, child: feed)
-        : feed;
+    final feed = VelaSmoothWheelScroll(controller: controller, child: widget.builder(controller));
+    return widget.immersive ? ImmersiveScrollbar(controller: controller, child: feed) : feed;
   }
 }
