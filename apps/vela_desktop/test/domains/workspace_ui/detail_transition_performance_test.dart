@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -143,6 +144,88 @@ String _sampleSnapshotJson() {
 }
 
 void main() {
+  for (final cancel in [false, true]) {
+    testWidgets('thumb drag holds the old extent until ${cancel ? "cancel" : "release"}', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final flight = VelaPosterFlightController();
+      addTearDown(flight.dispose);
+      WorkDetailViewModel model(int count) => WorkDetailViewModel(
+        workId: 'bangumi:1',
+        title: 'Alpha',
+        isLoading: count == 0,
+        seasons: [
+          if (count > 0)
+            WorkSeasonViewData(
+              seasonKey: 'main',
+              label: 'Main',
+              chapters: [
+                for (var i = 1; i <= count; i++)
+                  WorkChapterViewData(chapterKey: 'ep$i', title: 'Episode $i', episodeNumber: i),
+              ],
+            ),
+        ],
+      );
+      Widget page(int count) => _wrap(
+        flight: flight,
+        child: WorkDetailView(model: model(count), expectedEpisodeCount: 12),
+      );
+      await tester.pumpWidget(page(0));
+      if (!cancel) {
+        flight.captureSource(
+          workKey: 'bangumi:1',
+          sourceContext: tester.element(find.byKey(const ValueKey('flight-origin-card'))),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(flight.isFlying, isTrue);
+      }
+      final scroll = find.byKey(const ValueKey('work-detail-scroll'));
+      final position = tester.widget<CustomScrollView>(scroll).controller!.position;
+      final initial = position.maxScrollExtent;
+      expect(initial, greaterThan(60));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final bounds = tester.getRect(scroll);
+      final start = Offset(bounds.right - 4.5, bounds.top + 150);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(start);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      final painter = tester.widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((w) => w.foregroundPainter).whereType<ScrollbarPainter>().single;
+      expect(painter.hitTestOnlyThumbInteractive(start, PointerDeviceKind.mouse), isTrue);
+      await mouse.down(start);
+      await tester.pump(const Duration(milliseconds: 10));
+      for (var i = 0; i < 14; i++) {
+        await mouse.moveBy(const Offset(0, 1));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(position.pixels, greaterThan(10));
+      expect(flight.isTransitioning, isFalse);
+      final before = position.pixels;
+      await tester.pumpWidget(page(20));
+      await tester.pumpWidget(page(32));
+      expect(position.maxScrollExtent, initial);
+      await mouse.moveBy(const Offset(0, 1));
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(position.pixels - before, inExclusiveRange(0, 3));
+      final last = position.pixels;
+      if (cancel) {
+        await mouse.cancel();
+      } else {
+        await mouse.up();
+      }
+      await tester.pumpAndSettle();
+      expect(position.pixels, closeTo(last, 1));
+      expect(position.maxScrollExtent, greaterThan(initial + 400));
+      expect(find.byKey(const ValueKey('work-detail-chapter-ep1')), findsOneWidget);
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
+
   testWidgets(
     'warm RuleSnapshotCache serves identical top and aggregate instances',
     (tester) async {

@@ -8,7 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/index.dart';
 import '../quality/network_acceleration_policy.dart';
-import '../app/stream_play/index.dart' show HttpHopClient, RequestContext, RequestPolicy, StreamAddressPolicy, StreamTransportHostPolicy, StreamRequestCancellation, Cancelled, redirectStatuses;
+import '../app/stream_play/index.dart' show HttpHopClient, RequestContext, RequestPolicy, StreamAddressPolicy, StreamTransportHostPolicy, StreamRequestCancellation, Cancelled, TransportFailure, redirectStatuses;
 import 'bangumi_search_client.dart';
 
 final class _CoverJob {
@@ -307,7 +307,7 @@ final class StreamCoverCache {
   }
 
   Future<http.Client> _ensureClient() {
-    final factory = clientFactory;
+    final factory = clientFactory ?? (_proxyProvider == null ? HttpBangumiSearchClient.createProxiedClient : null);
     if (factory != null) {
       final existing = _client;
       if (existing != null) return Future<http.Client>.value(existing);
@@ -330,6 +330,26 @@ final class StreamCoverCache {
     if (provider == null || !provider.usesProxy) return false;
     await provider.refresh();
     return true;
+  }
+
+  // Only canonical public image URLs can use a local proxy's hostname
+  // routing. Mirrors, redirects and arbitrary URLs retain the IP-pinned path.
+  @visibleForTesting
+  static bool usesArtworkHostname(Uri uri, String? proxyHost) {
+    if (proxyHost == null || !(InternetAddress.tryParse(proxyHost)?.isLoopback ?? false) ||
+        uri.scheme != 'https' || uri.port != 443 || uri.userInfo.isNotEmpty ||
+        uri.hasFragment) {
+      return false;
+    }
+    return switch (uri.host) {
+      'lain.bgm.tv' =>
+        (!uri.hasQuery || RegExp(r'^r=[0-9]{1,13}$').hasMatch(uri.query)) &&
+        RegExp(r'^/(r/[0-9]{1,4}/)?pic/(cover|crt|mono)/[lcmsg]/[a-f0-9]{2}/[a-f0-9]{2}/[a-zA-Z0-9_-]+\.(jpg|png|webp)$')
+            .hasMatch(uri.path),
+      'image.tmdb.org' => !uri.hasQuery &&
+          RegExp(r'^/t/p/(original|w[0-9]+)/[a-zA-Z0-9_-]+\.(jpg|png|webp)$').hasMatch(uri.path),
+      _ => false,
+    };
   }
 
   Future<Uint8List> _fetchCover(
@@ -367,7 +387,9 @@ final class StreamCoverCache {
       if (abort.isCompleted) throw const Cancelled();
       if (!current(uri)) throw const Cancelled();
       String? location;
-      if (clientFactory == null && _proxyProvider == null) {
+      final officialImage = hop == 0 && original == uri && !settings.usesCustomBangumiBaseUrl &&
+          usesArtworkHostname(uri, target.proxyEndpoint?.host);
+      if (!officialImage && clientFactory == null && _proxyProvider == null) {
         // Use the verified IP for both direct sockets and CONNECT. A second
         // DNS lookup by a generic HTTP client would allow rebinding.
         final result = await _hops.sendHop(
@@ -396,7 +418,8 @@ final class StreamCoverCache {
         }
         location = result.location;
       } else {
-        // Injected clients exercise cache cancellation and retry behavior.
+        // Local proxies may choose the wrong TLS origin on CONNECT to an IP.
+        // Reuse the Bangumi client with normal TLS verification and manual redirects.
         final client = await _ensureClient();
         if (!current(uri)) throw const Cancelled();
         if (abort.isCompleted) throw const Cancelled();
@@ -465,6 +488,9 @@ final class StreamCoverCache {
       await temp.rename(file.path);
       temp = null;
       return file;
+    } on TransportFailure catch (error) {
+      _recordFailure(Uri.tryParse(url), 0, error.status.name);
+      return null;
     } on TimeoutException {
       _recordFailure(Uri.tryParse(url), 0, 'timeout');
       return null;

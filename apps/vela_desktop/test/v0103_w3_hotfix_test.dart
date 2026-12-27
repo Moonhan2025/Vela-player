@@ -469,7 +469,8 @@ void main() {
         });
         await tester.pump(const Duration(milliseconds: 100));
 
-        expect(find.byTooltip('画中画'), findsOneWidget);
+        expect(find.byTooltip('画中画'), findsNothing);
+        expect(find.bySemanticsLabel('画中画'), findsOneWidget);
         final beforePip = tester.state(
           find.byType(DanmakuCanvasOverlay),
         ) as DanmakuCanvasOverlayDebugHandle;
@@ -479,13 +480,14 @@ void main() {
         );
         expect(find.byTooltip('弹幕设置'), findsOneWidget);
 
-        await tester.tap(find.byTooltip('画中画'));
+        await tester.tap(find.bySemanticsLabel('画中画'));
         await tester.binding.setSurfaceSize(const Size(640, 360));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(controller.windowState.isPip, isTrue);
-        expect(find.byTooltip('退出画中画'), findsOneWidget);
+        expect(find.byTooltip('退出画中画'), findsNothing);
+        expect(find.bySemanticsLabel('退出画中画'), findsOneWidget);
         expect(find.byTooltip('弹幕设置'), findsNothing);
 
         final debug = tester.state(

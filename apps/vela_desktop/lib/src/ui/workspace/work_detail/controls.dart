@@ -1,9 +1,12 @@
+import 'dart:io';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../media/bangumi/index.dart';
 import '../stream_cover_image.dart';
+import '../offline_metadata_notice.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 
@@ -43,184 +46,155 @@ abstract class WorkControlsState extends WorkSelectionState {
     VelaVisualTokens tokens,
     WorkDetailViewModel model,
   ) {
+    final tabs = _segments(
+      tokens, 'tab', 368, sectionTab, WorkDetailSectionTab.values, (tab) => tab.label,
+      (tab) {
+        if (sectionTab == tab) return;
+        setState(() => sectionTab = tab);
+        if (tab == WorkDetailSectionTab.relations) widget.onShowRelations?.call();
+      },
+    );
+    final filters = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        _segments(
+          tokens, 'mode', 230, model.sourceMode, WorkSourceMode.values, (mode) => mode.label,
+          widget.onSourceModeChanged,
+        ),
+        const SizedBox(width: 4),
+        Container(
+          decoration: BoxDecoration(
+            color: tokens.insetSurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(color: tokens.hairlineBorderColor),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IconButton(
+                key: const ValueKey<String>('work-detail-view-grid'),
+                tooltip: '网格视图',
+                iconSize: 16,
+                constraints: const BoxConstraints(
+                  minWidth: 32,
+                  minHeight: 30,
+                ),
+                padding: EdgeInsets.zero,
+                color: episodeGridView
+                    ? tokens.focusRingColor
+                    : tokens.textMutedColor,
+                onPressed: () {
+                  if (!episodeGridView) {
+                    setState(() => episodeGridView = true);
+                  }
+                },
+                icon: const Icon(Icons.grid_view_rounded),
+              ),
+              IconButton(
+                key: const ValueKey<String>('work-detail-view-list'),
+                tooltip: '列表视图',
+                iconSize: 16,
+                constraints: const BoxConstraints(
+                  minWidth: 32,
+                  minHeight: 30,
+                ),
+                padding: EdgeInsets.zero,
+                color: !episodeGridView
+                    ? tokens.focusRingColor
+                    : tokens.textMutedColor,
+                onPressed: () {
+                  if (episodeGridView) {
+                    setState(() => episodeGridView = false);
+                  }
+                },
+                icon: const Icon(Icons.view_list_rounded),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final episodes = sectionTab == WorkDetailSectionTab.episodes;
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: tokens.hairlineBorderColor)),
       ),
-      child: Wrap(
-        spacing: 12,
-        runSpacing: 10,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[
-          Container(
-            constraints: const BoxConstraints(maxWidth: 368),
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: tokens.controlFillColor,
-              borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            ),
-            child: Stack(
-              children: [
-                Positioned.fill(child: buildSectionIndicator()),
-                Row(
-                  children: [
-                    for (final tab in WorkDetailSectionTab.values)
-                      Expanded(child: _buildSectionTabButton(tokens, tab)),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (sectionTab == WorkDetailSectionTab.episodes)
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                for (final mode in WorkSourceMode.values)
-                  tokens.choiceChip(
-                    key: ValueKey<String>('work-detail-mode-${mode.name}'),
-                    label: mode.label,
-                    fontSize: 12,
-                    selected: model.sourceMode == mode,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    animationStyle: controlCenterChipAnimation(tokens),
-                    onSelected: widget.onSourceModeChanged == null
-                        ? null
-                        : (_) => widget.onSourceModeChanged!(mode),
-                  ),
-                const SizedBox(width: 4),
-                Container(
-                  decoration: BoxDecoration(
-                    color: tokens.insetSurfaceColor,
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                    border: Border.all(color: tokens.hairlineBorderColor),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      IconButton(
-                        key: const ValueKey<String>('work-detail-view-grid'),
-                        tooltip: '网格视图',
-                        iconSize: 16,
-                        constraints: const BoxConstraints(
-                          minWidth: 32,
-                          minHeight: 30,
-                        ),
-                        padding: EdgeInsets.zero,
-                        color: episodeGridView
-                            ? tokens.focusRingColor
-                            : tokens.textMutedColor,
-                        onPressed: () {
-                          if (!episodeGridView) {
-                            setState(() => episodeGridView = true);
-                          }
-                        },
-                        icon: const Icon(Icons.grid_view_rounded),
-                      ),
-                      IconButton(
-                        key: const ValueKey<String>('work-detail-view-list'),
-                        tooltip: '列表视图',
-                        iconSize: 16,
-                        constraints: const BoxConstraints(
-                          minWidth: 32,
-                          minHeight: 30,
-                        ),
-                        padding: EdgeInsets.zero,
-                        color: !episodeGridView
-                            ? tokens.focusRingColor
-                            : tokens.textMutedColor,
-                        onPressed: () {
-                          if (episodeGridView) {
-                            setState(() => episodeGridView = false);
-                          }
-                        },
-                        icon: const Icon(Icons.view_list_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSectionTabButton(
-    VelaVisualTokens tokens,
-    WorkDetailSectionTab tab,
-  ) {
-    final active = sectionTab == tab;
-    return InkWell(
-      key: ValueKey<String>('work-detail-tab-${tab.name}'),
-      onTap: () {
-        if (sectionTab == tab) return;
-        setState(() => sectionTab = tab);
-        if (tab == WorkDetailSectionTab.relations) {
-          widget.onShowRelations?.call();
-        }
-      },
-      borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
-        child: Text(
-          tab.label,
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: active ? tokens.textPrimaryColor : tokens.textSecondaryColor,
-            fontSize: VelaTypographyTokens.body,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget buildSecondaryTabPlaceholder(
-    VelaVisualTokens tokens,
-    WorkDetailSectionTab tab,
-  ) {
-    final message = switch (tab) {
-      WorkDetailSectionTab.episodes => '',
-      WorkDetailSectionTab.characters => '角色资料将在后续版本同步 Bangumi 角色条目。',
-      WorkDetailSectionTab.staff => '制作人员表将在后续版本同步 Bangumi 职员信息。',
-      WorkDetailSectionTab.relations => '关联系列信息可通过「系列与观看指南」查看或后续自动关联。',
-    };
-    return Container(
-      key: ValueKey<String>('work-detail-tab-empty-${tab.name}'),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-      decoration: BoxDecoration(
-        color: tokens.insetSurfaceColor.withValues(alpha: 0.72),
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(
-            Icons.auto_awesome_outlined,
-            size: 18,
-            color: tokens.iconSecondaryColor,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              message,
-              style: controlCenterSecondaryText.copyWith(
-                color: tokens.textSecondaryColor,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final stacked = constraints.maxWidth < 756;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              SizedBox(width: (constraints.maxWidth - (constraints.maxWidth >= 380 ? 102 : 48)).clamp(0.0, 368.0), child: tabs),
+              const SizedBox(width: 12),
+              Expanded(
+                child: model.isLoading || hasTemporaryDirectory(model)
+                    ? _directoryStatus(tokens, model) : const SizedBox.shrink(),
               ),
-            ),
-          ),
-        ],
-      ),
+              if (episodes && !stacked) ...[const SizedBox(width: 12), filters],
+            ]),
+            if (episodes && stacked) ...[const SizedBox(height: 10), filters],
+          ],
+        );
+      }),
     );
   }
+
+  Widget _segments<T extends Enum>(
+    VelaVisualTokens tokens,
+    String group,
+    double width,
+    T selected,
+    List<T> values,
+    String Function(T) label,
+    ValueChanged<T>? onSelect,
+  ) => Container(
+    key: ValueKey('work-detail-$group-group'),
+    width: width,
+    padding: const EdgeInsets.all(3),
+    decoration: BoxDecoration(
+      color: tokens.controlFillColor,
+      borderRadius: VelaVisualTokensFlutterX.cardRadius,
+    ),
+    child: Stack(
+      children: [
+        Positioned.fill(child: buildSectionIndicator(selected.index, values.length)),
+        Row(
+          children: [
+            for (final item in values)
+              Expanded(
+                child: Semantics(
+                  selected: item == selected,
+                  button: true,
+                  child: InkWell(
+                    key: ValueKey('work-detail-$group-${item.name}'),
+                    onTap: onSelect == null ? null : () => onSelect(item),
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
+                      child: Text(
+                        label(item),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: item == selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
+                          fontSize: VelaTypographyTokens.body,
+                          fontWeight: item == selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Widget buildChallengeOverlay(
     VelaVisualTokens tokens,
@@ -300,44 +274,66 @@ abstract class WorkControlsState extends WorkSelectionState {
     );
   }
 
-  Widget buildLoadingCard(VelaVisualTokens tokens, WorkDetailViewModel model) {
-    return ControlCenterCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  model.loadingStageLabel ?? '正在加载…',
-                  style: TextStyle(
-                    color: tokens.textPrimaryColor,
-                    fontSize: VelaTypographyTokens.body,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (widget.onCancelLoading != null)
-                TextButton(
-                  key: const ValueKey<String>('work-detail-cancel-loading'),
-                  onPressed: widget.onCancelLoading,
-                  child: const Text('取消加载'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: model.loadingProgress,
-              minHeight: 4,
-              backgroundColor: tokens.controlFillColor,
-              valueColor: AlwaysStoppedAnimation<Color>(tokens.actionAccentColor),
+  Widget buildEmptyChapters(VelaVisualTokens tokens) => Container(
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: tokens.insetSurfaceColor,
+      borderRadius: VelaVisualTokensFlutterX.cardRadius,
+      border: Border.all(color: tokens.hairlineBorderColor),
+    ),
+    child: Text('当前季度暂无可显示的章节。', style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
+  );
+
+  Widget buildChapterPlaceholder(VelaVisualTokens tokens, bool grid) => Container(
+    height: grid ? null : 56,
+    margin: grid ? null : const EdgeInsets.only(bottom: 4),
+    decoration: BoxDecoration(
+      color: tokens.insetSurfaceColor,
+      borderRadius: VelaVisualTokensFlutterX.cardRadius,
+    ),
+  );
+
+  bool hasTemporaryDirectory(WorkDetailViewModel model) =>
+      !model.isLoading && model.failureMessage != null &&
+      model.allChapters.any((c) => c.chapterKey.startsWith('provisional:'));
+
+  Widget _directoryStatus(VelaVisualTokens tokens, WorkDetailViewModel model) {
+    final loading = model.isLoading;
+    final message = loading ? model.loadingStageLabel ?? '正在加载…' : model.failureMessage!;
+    final action = loading ? widget.onCancelLoading : widget.onRetryLoading;
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxWidth < 90;
+      return Row(
+        children: [
+          if (!compact && loading && model.loadingProgress != null) ...[
+            SizedBox.square(dimension: 12, child: CircularProgressIndicator(
+              value: model.loadingProgress, strokeWidth: 2, color: tokens.actionAccentColor,
+            )),
+            const SizedBox(width: 6),
+          ],
+          if (!compact) ...[
+            Flexible(
+              child: Text(message, overflow: TextOverflow.ellipsis, maxLines: 1,
+                  style: TextStyle(fontSize: 12, color: tokens.textSecondaryColor)),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Tooltip(
+            message: compact ? message : action == null ? '' : (loading ? '取消加载' : '重试'),
+            child: IconButton(
+              key: ValueKey(loading ? 'work-detail-cancel-loading' : 'work-detail-retry'),
+              onPressed: action,
+              iconSize: 16,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              icon: Icon(action == null ? Icons.info_outline_rounded :
+                  loading ? Icons.close_rounded : Icons.refresh_rounded),
             ),
           ),
         ],
-      ),
-    );
+      );
+    });
   }
 
   Widget buildFailureCard(VelaVisualTokens tokens, WorkDetailViewModel model) {
@@ -383,6 +379,23 @@ abstract class WorkControlsState extends WorkSelectionState {
     );
   }
 
+  (File, String)? recoveredPoster;
+
+  String posterAddress(WorkDetailViewModel poster) {
+    final detail = poster.subjectDetail?.coverUrl?.trim();
+    if (detail != null && detail.isNotEmpty) return detail;
+    final url = poster.posterUrl?.trim();
+    if (url != null && url.isNotEmpty) return url;
+    // The offline projection normally omits the URL on cache hits. Keep an
+    // online repair path if the cached file is missing or fails to decode.
+    final scope = OfflineMetadataScope.of(context);
+    if (poster.posterFile == null || scope == null || scope.session.phase != ConnectionPhase.online) return '';
+    final snapshot = scope.workId == poster.workId ? scope.session.home?.cover?.trim() : null;
+    if (snapshot != null && snapshot.isNotEmpty) return snapshot;
+    final original = widget.model.subjectDetail?.coverUrl?.trim();
+    return original?.isNotEmpty == true ? original! : widget.model.posterUrl?.trim() ?? '';
+  }
+
   Widget buildPoster(WorkDetailViewModel model, VelaVisualTokens tokens) {
     final cacheWidth = canonicalPosterCacheWidth(
       MediaQuery.devicePixelRatioOf(context),
@@ -390,6 +403,22 @@ abstract class WorkControlsState extends WorkSelectionState {
     final file = model.posterFile ?? model.fallbackThumbnailFile;
     final spec = model.gradientPlaceholder;
     final fallback = _posterFallback(spec, tokens);
+    final posterUrl = posterAddress(model);
+    Widget remotePoster() => posterUrl.isEmpty ? fallback : StreamCoverImage(
+      url: posterUrl,
+      workKey: model.workId,
+      cacheWidth: cacheWidth,
+      fit: BoxFit.cover,
+      alignment: Alignment.topCenter,
+      gaplessPlayback: true,
+      borderRadius: VelaVisualTokensFlutterX.posterRadius,
+      onDecoded: (image) {
+        if (mounted && recoveredPoster != (image, posterUrl)) {
+          setState(() => recoveredPoster = (image, posterUrl));
+        }
+      },
+      placeholder: fallback,
+    );
     if (file != null) {
       return Image(
         image: canonicalPosterFileProvider(FileImage(file), cacheWidth),
@@ -397,25 +426,10 @@ abstract class WorkControlsState extends WorkSelectionState {
         alignment: Alignment.topCenter,
         gaplessPlayback: true,
         filterQuality: FilterQuality.medium,
-        errorBuilder: (_, _, _) => fallback,
+        errorBuilder: (_, _, _) => remotePoster(),
       );
     }
-    final posterUrl = model.subjectDetail?.coverUrl?.trim().isNotEmpty == true
-        ? model.subjectDetail!.coverUrl!.trim()
-        : (model.posterUrl?.trim() ?? '');
-    if (posterUrl.isNotEmpty) {
-      return StreamCoverImage(
-        url: posterUrl,
-        workKey: model.workId,
-        cacheWidth: cacheWidth,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        gaplessPlayback: true,
-        borderRadius: VelaVisualTokensFlutterX.posterRadius,
-        placeholder: fallback,
-      );
-    }
-    return fallback;
+    return remotePoster();
   }
 
   Widget _posterFallback(CoverGradientSpec? spec, VelaVisualTokens tokens) {

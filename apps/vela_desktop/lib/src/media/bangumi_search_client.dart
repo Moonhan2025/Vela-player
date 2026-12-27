@@ -230,6 +230,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     bool bypassCache = false,
   }) => _details.fetchSubjectDetail(subjectId, abortTrigger: abortTrigger, bypassCache: bypassCache);
 
+  /// On-demand cast or staff. A valid empty list is distinct from a failed request.
+  Future<List<({String name, String role, String? imageUrl, String? actor})>?> fetchSubjectCredits(
+    int subjectId, {
+    required bool characters,
+    Future<void>? abortTrigger,
+  }) => _details.fetchSubjectCredits(subjectId, characters: characters, abortTrigger: abortTrigger);
+
   /// Full typed episode catalogue with paging. All episode types are returned
   /// (no `type` query filter); duplicate sorts are preserved. Partial/failed
   /// results are reported explicitly and never masquerade as complete.

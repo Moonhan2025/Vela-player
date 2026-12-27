@@ -302,6 +302,8 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     if (playing) ...<Widget>[
                       _TitleBarAction(
                         key: const ValueKey<String>('titlebar-pip-action'),
+                        foreground: foreground,
+                        showTooltip: false,
                         tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
                         icon: Icons.picture_in_picture_alt_rounded,
                         active: controller.windowState.isPip,
@@ -312,6 +314,8 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                         key: const ValueKey<String>(
                           'titlebar-screenshot-action',
                         ),
+                        foreground: foreground,
+                        showTooltip: false,
                         tooltip: '截图 (F12)',
                         icon: Icons.photo_camera_outlined,
                         onTap: () => unawaited(controller.captureScreenshot()),
@@ -366,6 +370,7 @@ class _TitleBarAction extends StatefulWidget {
   const _TitleBarAction({
     super.key,
     required this.tooltip,
+    this.showTooltip = true,
     required this.icon,
     required this.onTap,
     this.foreground,
@@ -376,6 +381,7 @@ class _TitleBarAction extends StatefulWidget {
   });
 
   final String tooltip;
+  final bool showTooltip;
   final IconData icon;
   final VoidCallback onTap;
   final double iconSize;
@@ -401,42 +407,40 @@ class _TitleBarActionState extends State<_TitleBarAction> {
             ? tokens.controlHoverFillColor
             : tokens.playbackForeground.withAlpha(26));
     final caption = widget.foreground != null;
-    final action = VelaTooltip(
-      message: widget.tooltip,
-      preferBelow: true,
-      waitDuration: const Duration(milliseconds: 400),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: policy.hoverDuration,
-            width: 46,
-            height: caption ? 32 : 48,
-            decoration: BoxDecoration(
-              borderRadius: widget.hoverRadius,
-              color: _hovered ? hover : Colors.transparent,
-            ),
-            alignment: Alignment.center,
-            child: VelaTactilePress(
-              enableHoverLift: false,
-              child: Icon(
-                widget.icon,
-                size: widget.iconSize,
-                color: widget.active
-                    ? tokens.focusRingColor
-                    : _hovered && hover == tokens.dangerColor
-                    ? tokens.playbackForeground
-                    : widget.foreground ?? (tokens.isLight ? tokens.iconPrimaryColor : tokens.playbackForeground),
-              ),
+    final button = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: policy.hoverDuration,
+          width: 46,
+          height: caption ? 32 : 48,
+          decoration: BoxDecoration(
+            borderRadius: widget.hoverRadius,
+            color: _hovered ? hover : Colors.transparent,
+          ),
+          alignment: Alignment.center,
+          child: VelaTactilePress(
+            enableHoverLift: false,
+            child: Icon(
+              widget.icon,
+              size: widget.iconSize,
+              color: widget.active
+                  ? tokens.focusRingColor
+                  : _hovered && hover == tokens.dangerColor
+                  ? tokens.playbackForeground
+                  : widget.foreground ?? (tokens.isLight ? tokens.iconPrimaryColor : tokens.playbackForeground),
             ),
           ),
         ),
       ),
     );
+    final action = widget.showTooltip
+        ? VelaTooltip(message: widget.tooltip, preferBelow: true, child: button)
+        : Semantics(label: widget.tooltip, button: true, child: button);
     // Caption buttons touch the top edge. The rest of the playback strip
     // retains its 48 px hit region and click-through gradient below it.
     return caption

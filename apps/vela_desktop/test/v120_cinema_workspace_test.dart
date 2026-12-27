@@ -562,10 +562,15 @@ void main() {
           find.byKey(const ValueKey<String>('stream-workspace-back-work')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey<String>('work-detail-rating-histogram')),
-          findsOneWidget,
-        );
+        final chart = find.byKey(const ValueKey('work-detail-rating-histogram'));
+        final toggle = find.byKey(const ValueKey('work-detail-rating-toggle'));
+        expect(chart, findsNothing);
+        await tester.tap(toggle);
+        await tester.pump();
+        expect(chart, findsOneWidget);
+        await tester.tap(toggle);
+        await tester.pump();
+        expect(chart, findsNothing);
         expect(find.textContaining('MADHOUSE'), findsOneWidget);
         expect(find.text('奇幻'), findsOneWidget);
         expect(find.text('看过'), findsOneWidget);
@@ -588,9 +593,10 @@ void main() {
         expect(backCount, 1);
         expect(cancelCount, 1);
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('work-detail-tab-characters')),
-        );
+        await tester.tap(find.byKey(const ValueKey('work-detail-tab-characters')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('work-detail-tab-empty-characters')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('work-detail-tab-relations')));
         await tester.pump();
         await tester.pump();
         expect(

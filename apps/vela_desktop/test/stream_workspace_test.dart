@@ -915,6 +915,7 @@ void main() {
       expect(requests.last.reason, WorkPlayReason.continueWatching);
       expect(requests.last.chapterKey, 'bangumi:8:ep:802');
       expect(requests.last.startPositionMs, 42000);
+      await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-start-over')),

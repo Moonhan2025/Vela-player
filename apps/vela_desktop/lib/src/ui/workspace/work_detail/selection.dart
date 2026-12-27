@@ -57,11 +57,11 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   bool handlingImport = false;
   String? localNotice;
   WorkDetailSectionTab sectionTab = WorkDetailSectionTab.episodes;
-  Widget buildSectionIndicator() {
+  Widget buildSectionIndicator(int index, int count) {
     final tokens = VelaAppearanceScope.of(context);
     return WorkspacePill(
-      index: sectionTab.index,
-      count: WorkDetailSectionTab.values.length,
+      index: index,
+      count: count,
       vertical: false,
       padding: const EdgeInsets.symmetric(horizontal: 2),
       decoration: tokens.glassRimDecoration(VelaVisualTokensFlutterX.controlRadius).copyWith(

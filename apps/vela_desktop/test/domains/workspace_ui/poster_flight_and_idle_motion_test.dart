@@ -154,6 +154,60 @@ Widget _flightScene(VelaPosterFlightController flight, String path, AppearancePr
 }
 
 void main() {
+  testWidgets('central and edge poster flights share a bounded pace over 320ms', (t) async {
+    await t.binding.setSurfaceSize(const Size(1440, 960));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final source = GlobalKey();
+    for (final step in [8, 16]) {
+      for (final start in [const Offset(600, 300), const Offset(1200, 90),
+        const Offset(100, 670), const Offset(1200, 670)]) {
+        await t.pumpWidget(_host(VelaPosterFlightScope(
+          controller: flight,
+          child: Stack(children: [
+            Positioned(
+              left: start.dx, top: start.dy,
+              child: SizedBox(key: source, width: 192, height: 288),
+            ),
+            const Positioned(
+              left: 80, top: 64,
+              child: VelaPosterFlightTarget(
+                workKey: 'edge', duration: Duration(milliseconds: 320),
+                child: SizedBox(width: 160, height: 240),
+              ),
+            ),
+          ]),
+        )));
+        final origin = t.getCenter(find.byKey(source));
+        final destination = t.getCenter(_target);
+        final distance = (destination - origin).distance;
+        flight.captureSource(workKey: 'edge', sourceContext: source.currentContext!);
+        await t.pump();
+        await t.pump();
+        final poster = find.descendant(of: _overlay, matching: find.byType(ClipRRect));
+        expect(t.getCenter(poster), origin);
+        var previous = 0.0;
+        var peak = 0.0;
+        for (var ms = step; ms < 320; ms += step) {
+          await t.pump(_ms(step));
+          final fraction = (t.getCenter(poster) - origin).distance / distance;
+          expect(fraction, inInclusiveRange(previous, 1.0));
+          if (ms == 160) expect(fraction, closeTo(.5, .001));
+          if (fraction - previous > peak) peak = fraction - previous;
+          previous = fraction;
+        }
+        expect(peak, lessThanOrEqualTo(1.5 * step / 320), reason: '$start at $step ms');
+        expect(previous, greaterThan(.99));
+        await t.pump(_ms(step));
+        expect(flight.isTransitioning, isFalse);
+        expect(_overlay, findsNothing);
+        expect(_opacity(t, _target), 1);
+      }
+    }
+    await _quiet(t);
+  });
+
   for (final path in ['hero', 'play', 'continue', 'wall', 'discovery', 'library', 'list', 'related']) {
     testWidgets('$path matches the production detail identity and releases its overlay', (t) async {
       await t.binding.setSurfaceSize(const Size(1920, 1080));

@@ -237,24 +237,16 @@ abstract class WorkChaptersState extends WorkHeroState {
     WorkChapterViewData? selectedChapter,
     StreamPlayPhaseState? activePhase,
   ) {
-    if (chapters.isEmpty) {
-      return SliverToBoxAdapter(
-        child: Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: tokens.insetSurfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
-          ),
-          child: Text('当前季度暂无可显示的章节。', style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
-        ),
-      );
+    final loading = chapters.isEmpty && widget.model.isLoading;
+    if (chapters.isEmpty && !loading) {
+      return SliverToBoxAdapter(child: buildEmptyChapters(tokens));
     }
-
+    final expected = widget.model.subjectDetail?.eps ?? widget.expectedEpisodeCount ?? 0;
     final start = _page(chapters.length) * chapterPageSize;
     final grid = episodeGridView;
     final delegate = SliverChildBuilderDelegate(
       (context, index) {
+        if (loading) return buildChapterPlaceholder(tokens, grid);
         final chapter = chapters[start + index];
         final selected = selectedChapter?.chapterKey == chapter.chapterKey;
         final phase = activePhase?.chapterKey == chapter.chapterKey
@@ -284,7 +276,9 @@ abstract class WorkChaptersState extends WorkHeroState {
           ),
         );
       },
-      childCount: (chapters.length - start).clamp(0, chapterPageSize),
+      childCount: loading
+          ? (expected > 0 ? expected.clamp(1, chapterPageSize) : 8)
+          : (chapters.length - start).clamp(0, chapterPageSize),
       addAutomaticKeepAlives: false,
     );
     if (!grid) return SliverList(delegate: delegate);
@@ -332,8 +326,7 @@ abstract class WorkChaptersState extends WorkHeroState {
 
     final isLoadingPhase = activePhase != null;
     final model = widget.model;
-    final remote = chapter.stillUrl?.trim();
-    final ownStill = _failedUrls.contains(remote) ? null : remote;
+    final ownStill = chapter.stillUrl?.trim();
     final thumbnailFile = chapter.thumbnailFile ?? _frames[chapter.chapterKey];
     final fallback =
         (ownStill == null || ownStill.isEmpty) && thumbnailFile == null;
@@ -369,6 +362,21 @@ abstract class WorkChaptersState extends WorkHeroState {
           : VelaImageFadeIn(wasSynchronouslyLoaded: sync, child: child),
       errorBuilder: (_, _, _) => placeholder,
     );
+    Widget stillPlaceholder() {
+      if (localThumb != null) return localStill(localThumb);
+      if (fallback || !_failedUrls.contains(stillUrl)) return placeholder;
+      final file = model.posterFile ?? model.fallbackThumbnailFile;
+      if (file != null) return localStill(file);
+      final url = backdrop?.isNotEmpty == true ? backdrop : model.posterUrl?.trim();
+      if (url == null || url.isEmpty || url == stillUrl) return placeholder;
+      return StreamCoverImage(
+        url: url,
+        workKey: model.workId,
+        cacheWidth: canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context)),
+        borderRadius: BorderRadius.zero,
+        placeholder: placeholder,
+      );
+    }
     final isHovered = state.hovered;
     final disabled = workspaceMotionDisabled(context);
     final duration = disabled ? Duration.zero : const Duration(milliseconds: 140);
@@ -403,17 +411,18 @@ abstract class WorkChaptersState extends WorkHeroState {
                     key: imageKey,
                     url: stillUrl,
                     cacheWidth: thumbWidth,
+                    onDecoded: fallback ? null : (_) => _failedUrls.remove(stillUrl),
                     onFailure: fallback
                         ? null
                         : () {
                             if (!state.mounted) return;
-                            _failedUrls.add(stillUrl);
+                            if (!_failedUrls.add(stillUrl)) return;
                             state.refresh();
                             _scheduleFrames();
                           },
                     fit: BoxFit.cover,
                     borderRadius: BorderRadius.zero,
-                    placeholder: localThumb == null ? placeholder : localStill(localThumb),
+                    placeholder: stillPlaceholder(),
                   )
                 else if (localThumb != null)
                   localStill(localThumb)
@@ -715,116 +724,22 @@ abstract class WorkChaptersState extends WorkHeroState {
     return row;
   }
 
-  Widget buildFooterToolsStrip(
-    VelaVisualTokens tokens,
-    WorkDetailViewModel model,
-    WorkChapterViewData? chapter,
-  ) {
-    final canAdd =
-        chapter != null && widget.onAddPlaySource != null && !handlingImport;
-    final hasPlayable = chapter != null && resolveSelection(chapter) != null;
-    final addLabel = handlingImport ? '正在添加…' : '添加播放来源';
-    final correction = model.correction;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: tokens.insetSurfaceColor.withValues(alpha: 0.6),
-        borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              if (canContinue)
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('work-detail-start-over'),
-                  style: _smallOutlinedStyle(tokens),
-                  onPressed: handleStartFromBeginning,
-                  icon: const Icon(Icons.replay_rounded, size: 14),
-                  label: const Text('从头看'),
-                ),
-              if (widget.onOpenSeriesGuide != null)
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('work-detail-series-guide'),
-                  style: _smallOutlinedStyle(tokens),
-                  onPressed: widget.onOpenSeriesGuide,
-                  icon: const Icon(Icons.menu_book_rounded, size: 14),
-                  label: const Text('系列与观看指南'),
-                ),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('work-detail-add-source'),
-                style: _smallOutlinedStyle(tokens).copyWith(
-                  foregroundColor: WidgetStatePropertyAll(tokens.focusRingColor),
-                ),
-                onPressed: canAdd
-                    ? () => unawaited(handleAddPlaySource())
-                    : null,
-                icon: const Icon(Icons.add_link_rounded, size: 14),
-                label: Text(addLabel),
-              ),
-              OutlinedButton(
-                key: const ValueKey<String>('work-detail-correction-correct'),
-                style: _smallOutlinedStyle(tokens),
-                onPressed: widget.onCorrect,
-                child: const Text('纠错'),
-              ),
-              OutlinedButton(
-                key: const ValueKey<String>('work-detail-correction-lock'),
-                style: _smallOutlinedStyle(tokens),
-                onPressed: widget.onCorrectionLockChanged == null
-                    ? null
-                    : () => widget.onCorrectionLockChanged!(!correction.locked),
-                child: Text(correction.locked ? '解锁' : '锁定'),
-              ),
-              OutlinedButton(
-                key: const ValueKey<String>('work-detail-correction-undo'),
-                style: _smallOutlinedStyle(tokens),
-                onPressed: correction.canUndo ? widget.onUndoCorrection : null,
-                child: const Text('撤销'),
-              ),
-            ],
-          ),
-          if (chapter != null && !hasPlayable) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(
-              '当前集暂无播放来源，可添加来源后继续播放。',
-              style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
-            ),
-          ],
-          if (localNotice != null) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(
-              localNotice!,
-              key: const ValueKey<String>('work-detail-import-notice'),
-              style: TextStyle(
-                color: tokens.statusFg(kControlCenterWarning),
-                fontSize: VelaTypographyTokens.caption,
-                height: 1.4,
-              ),
-            ),
-          ],
-        ],
+  Widget buildChapterNotice(VelaVisualTokens tokens, WorkChapterViewData? chapter) {
+    final message = localNotice ?? (chapter != null && resolveSelection(chapter) == null
+        ? '当前集暂无播放来源，可添加来源后继续播放。'
+        : null);
+    if (message == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(
+        message,
+        key: localNotice == null ? null : const ValueKey('work-detail-import-notice'),
+        style: controlCenterSecondaryText.copyWith(
+          color: localNotice == null ? tokens.textSecondaryColor : tokens.statusFg(kControlCenterWarning),
+        ),
       ),
     );
   }
-
-  ButtonStyle _smallOutlinedStyle(VelaVisualTokens tokens) =>
-      OutlinedButton.styleFrom(
-        foregroundColor: tokens.textSecondaryColor,
-        side: BorderSide(color: tokens.hairlineBorderColor),
-        minimumSize: const Size(0, 30),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        shape: const RoundedRectangleBorder(
-          borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        ),
-      );
 }
 
 // Registration follows the sliver child lifecycle. Only mounted children

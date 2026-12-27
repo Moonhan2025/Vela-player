@@ -371,6 +371,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
       onShowRelations: showRelations,
       key: ValueKey<String>('stream-work-${model.workId}-${model.generation}'),
       model: model,
+      expectedEpisodeCount: activeSubject?.episodeCount,
       onBack: backFromWork,
       playPhase: playPhase,
       onCancelPlayPhase: widget.onCancelPlayPhase,

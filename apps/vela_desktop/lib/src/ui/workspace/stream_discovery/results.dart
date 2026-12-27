@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show SliverConstraints, SliverGridLayout;
 import 'package:vela_core/vela_core.dart';
 
 import '../../../media/bangumi/index.dart'
@@ -70,10 +71,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     if (state.calendarDays.isEmpty) {
       if (state.items.isEmpty) return const <Widget>[];
       return <Widget>[
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: buildSubjectGrid(section, state.items, tokens),
-        ),
+        const SizedBox(height: 12),
+        buildSubjectGrid(section, state.items, tokens),
       ];
     }
     final days = state.calendarDays;
@@ -207,39 +206,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           ),
         )
       else
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            if (width <= 0) return const SizedBox.shrink();
-            final columns = width >= 1040 ? 3 : (width >= 660 ? 2 : 1);
-            const gap = 14.0;
-            final itemWidth = (width - gap * (columns - 1)) / columns;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
-              children: <Widget>[
-                for (final (index, item) in sortedItems.indexed)
-                  SizedBox(
-                    width: itemWidth > 0 ? itemWidth : 0,
-                    child: _stagger(
-                      index,
-                      item,
-                      CalendarHorizontalCard(
-                        subject: item,
-                        tokens: tokens,
-                        isFavorite: favoriteIds.contains(item.id),
-                        onOpen: () => widget.onOpenSubject(item),
-                        onToggleFavorite:
-                            item.id <= 0 || widget.onToggleFavorite == null
-                            ? null
-                            : () => toggleFavorite(item),
-                      ),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
+        buildSubjectGrid(section, sortedItems, tokens, calendar: true),
     ];
   }
 
@@ -257,49 +224,40 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     List<BangumiSubjectCandidate> items,
     VelaVisualTokens tokens, {
     int offset = 0,
+    bool calendar = false,
   }) {
-    if (items.isEmpty) return const SizedBox.shrink();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        if (width <= 0) return const SizedBox.shrink();
-        final columns = width >= 1500
-            ? 6
-            : width >= 1100
-            ? 5
-            : width >= 820
-            ? 4
-            : width >= 560
-            ? 3
-            : width >= 360
-            ? 2
-            : 1;
-        const gap = 12.0;
-        final itemWidth = (width - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: <Widget>[
-            for (final (index, item) in items.indexed)
-              SizedBox(
-                width: itemWidth > 0 ? itemWidth : 0,
-                child: _stagger(
-                  offset + index,
-                  item,
-                  SubjectCard(
-                    section: section,
-                    subject: item,
-                    tokens: tokens,
-                    isFavorite: favoriteIds.contains(item.id),
-                    onOpen: () => widget.onOpenSubject(item),
-                    onToggleFavorite:
-                        item.id <= 0 || widget.onToggleFavorite == null
-                        ? null
-                        : () => toggleFavorite(item),
-                  ),
+    return SliverGrid.builder(
+      gridDelegate: _DiscoveryGridDelegate(
+        calendar,
+        MediaQuery.textScalerOf(context).scale(VelaTypographyTokens.body),
+      ),
+      itemCount: items.length,
+      itemBuilder: (_, index) {
+        final item = items[index];
+        final favorite = favoriteIds.contains(item.id);
+        void open() => widget.onOpenSubject(item);
+        final toggle = item.id <= 0 || widget.onToggleFavorite == null
+            ? null
+            : () => toggleFavorite(item);
+        return _stagger(
+          offset + index,
+          item,
+          calendar
+              ? CalendarHorizontalCard(
+                  subject: item,
+                  tokens: tokens,
+                  isFavorite: favorite,
+                  onOpen: open,
+                  onToggleFavorite: toggle,
+                )
+              : SubjectCard(
+                  section: section,
+                  subject: item,
+                  tokens: tokens,
+                  isFavorite: favorite,
+                  onOpen: open,
+                  onToggleFavorite: toggle,
                 ),
-              ),
-          ],
         );
       },
     );
@@ -333,21 +291,27 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       ),
       if (_localNotice != null)
         Text(_localNotice!, style: TextStyle(color: tokens.textSecondaryColor)),
-      for (final row in _matches ?? const <LibrarySeriesRecord>[])
-        Material(
-          type: MaterialType.transparency,
-          child: ListTile(
-            textColor: tokens.textPrimaryColor,
-            title: Text(row.displayTitle),
-            subtitle: Text(row.originalTitle ?? ''),
-            onTap: () => widget.onOpenSubject(
-              BangumiSubjectCandidate(
-                id: int.tryParse(row.externalIds['bangumi'] ?? '') ?? 0,
-                name: row.originalTitle ?? row.displayTitle,
-                nameCn: row.displayTitle,
+      if (_matches case final matches? when matches.isNotEmpty)
+        SliverList.builder(
+          itemCount: matches.length,
+          itemBuilder: (_, index) {
+            final row = matches[index];
+            return Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                textColor: tokens.textPrimaryColor,
+                title: Text(row.displayTitle),
+                subtitle: Text(row.originalTitle ?? ''),
+                onTap: () => widget.onOpenSubject(
+                  BangumiSubjectCandidate(
+                    id: int.tryParse(row.externalIds['bangumi'] ?? '') ?? 0,
+                    name: row.originalTitle ?? row.displayTitle,
+                    nameCn: row.displayTitle,
+                  ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
     ];
     if (state.query.trim().isNotEmpty) {
@@ -894,4 +858,39 @@ int? _parseChineseNumber(String raw) {
     return tens * 10 + ones;
   }
   return null;
+}
+
+// Compute the geometry without building offscreen cards. Reserve both title
+// lines so a long jump never has to estimate or correct the scrollbar extent.
+class _DiscoveryGridDelegate extends SliverGridDelegate {
+  const _DiscoveryGridDelegate(this.calendar, this.titleSize);
+  final bool calendar;
+  final double titleSize;
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) {
+    final width = constraints.crossAxisExtent;
+    final columns = calendar
+        ? (width >= 1040 ? 3 : (width >= 660 ? 2 : 1))
+        : switch (width) {
+            >= 1500 => 6,
+            >= 1100 => 5,
+            >= 820 => 4,
+            >= 560 => 3,
+            >= 360 => 2,
+            _ => 1,
+          };
+    final gap = calendar ? 14.0 : 12.0;
+    final posterWidth = (width - gap * (columns - 1)) / columns;
+    return SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      crossAxisSpacing: gap,
+      mainAxisSpacing: gap,
+      mainAxisExtent: calendar ? 132 : posterWidth * 1.5 + 8 + 2 * (titleSize * 1.25).ceil(),
+    ).getLayout(constraints);
+  }
+
+  @override
+  bool shouldRelayout(_DiscoveryGridDelegate oldDelegate) =>
+      calendar != oldDelegate.calendar || titleSize != oldDelegate.titleSize;
 }

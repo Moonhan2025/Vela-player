@@ -51,8 +51,16 @@ class _VelaBrandMarkPainter extends CustomPainter {
   Color get _cool => tokens.brandCoolColor;
   Color get _violet => tokens.brandVioletColor;
   Color get _warm => tokens.accentColor;
-  Color get _ink => tokens.textPrimaryColor;
-  Color get _shade => tokens.textMutedColor;
+  // Preserve the white specular light and center stream from icon.svg on
+  // light surfaces. A tinted sail separates the glass from the pale tile.
+  Color get _ink =>
+      tokens.isLight ? tokens.surfaceColor : tokens.textPrimaryColor;
+  Color get _mid => tokens.isLight
+      ? _mix(_violet, _cool, .38)
+      : tokens.textSecondaryColor;
+  Color get _shade => tokens.isLight
+      ? _mix(tokens.textMutedColor, _violet, .52)
+      : tokens.textMutedColor;
   Color _mix(Color start, Color end, double amount) =>
       Color.lerp(start, end, amount)!;
 
@@ -156,16 +164,17 @@ class _VelaBrandMarkPainter extends CustomPainter {
           ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 85),
       );
     }
+    final tip = tokens.isLight ? _mid : _ink;
     final back = LinearGradient(
       begin: Alignment(-.32, -.96),
       end: Alignment(.24, 1),
       colors: [
-        _ink,
+        tip,
         _mix(_ink, _shade, .8),
-        tokens.textSecondaryColor,
+        _mid,
         _shade,
         _mix(_ink, _shade, .42),
-        _ink,
+        tip,
       ],
       stops: [0, .18, .43, .65, .9, 1],
     );
@@ -199,12 +208,12 @@ class _VelaBrandMarkPainter extends CustomPainter {
       begin: Alignment(-.44, -1),
       end: Alignment(.34, .76),
       colors: [
-        _ink.withAlpha(189),
+        tip.withAlpha(189),
         _mix(_ink, _cool, .1).withAlpha(189),
-        tokens.textSecondaryColor.withAlpha(189),
+        _mid.withAlpha(189),
         _mix(_ink, _shade, .44).withAlpha(189),
         _mix(_ink, _warm, .16).withAlpha(189),
-        tokens.textSecondaryColor.withAlpha(189),
+        _mid.withAlpha(189),
       ],
       stops: [0, .23, .46, .72, .87, 1],
     );

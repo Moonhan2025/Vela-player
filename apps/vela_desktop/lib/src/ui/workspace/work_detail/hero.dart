@@ -10,12 +10,26 @@ import '../../chromatic_mist_background.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../vela_shell_page.dart' show VelaShellPage;
 import '../offline_metadata_notice.dart';
+import '../workspace_transition.dart';
 import 'controls.dart';
 import 'hero_widgets.dart';
 import 'models.dart';
+import 'view.dart' show WorkDetailView;
 
 abstract class WorkHeroState extends WorkControlsState {
   void backFromDetail();
+  bool _ratingExpanded = false;
+  bool _tagsExpanded = false;
+
+  @override
+  void didUpdateWidget(covariant WorkDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model.workId != widget.model.workId) {
+      recoveredPoster = null;
+      _ratingExpanded = _tagsExpanded = false;
+    }
+  }
+
   ChromaticAmbientController? _ambient;
   State<VelaShellPage>? _ambientOwner;
   String? _coverSource;
@@ -39,9 +53,10 @@ abstract class WorkHeroState extends WorkControlsState {
     WorkDetailViewModel model,
   ) {
     final poster = model.posterModel(context);
-    final cover = poster.subjectDetail?.coverUrl?.trim();
-    final backdropUrl = cover?.isNotEmpty == true ? cover : poster.posterUrl;
-    final backdropFile = poster.posterFile ?? poster.fallbackThumbnailFile;
+    final url = posterAddress(poster);
+    final backdropUrl = url.isEmpty ? null : url;
+    final recovered = recoveredPoster?.$2 == backdropUrl ? recoveredPoster?.$1 : null;
+    final backdropFile = recovered ?? poster.posterFile ?? poster.fallbackThumbnailFile;
     final ambient = ChromaticAmbientScope.maybeOf(context);
     final active = TickerMode.valuesOf(context).enabled && !tokens.oledPureBlack;
     if (ambient != _ambient || !active) releaseCoverSource();
@@ -110,7 +125,9 @@ abstract class WorkHeroState extends WorkControlsState {
                         ),
                         const SizedBox(width: 28),
                         Expanded(
-                          child: _buildHeroRightColumn(tokens, model, showActions: true, lowHeight: lowHeight),
+                          child: _buildHeroRightColumn(
+                            tokens, model, showActions: true, lowHeight: lowHeight, posterHeight: posterWidth * 1.5,
+                          ),
                         ),
                       ],
                     );
@@ -191,6 +208,7 @@ abstract class WorkHeroState extends WorkControlsState {
   }) {
     final poster = VelaPosterFlightTarget(
       workKey: model.workId,
+      duration: const Duration(milliseconds: 320),
       child: Container(
         decoration: tokens.glassRimDecoration(VelaVisualTokensFlutterX.posterRadius),
         clipBehavior: Clip.antiAlias,
@@ -243,8 +261,8 @@ abstract class WorkHeroState extends WorkControlsState {
         : null;
     final nearbyBtn = nearby == null
         ? null
-        : Tooltip(
-            message: '片源版本可能不同，续播位置可能有偏差。',
+        : Semantics(
+            hint: '不同片源的续播位置可能有偏差',
             child: TextButton.icon(
               key: const ValueKey<String>('work-detail-nearby'),
               style: TextButton.styleFrom(
@@ -333,9 +351,26 @@ abstract class WorkHeroState extends WorkControlsState {
   }
 
   Widget _buildHeroOverflowMenu(VelaVisualTokens tokens) {
+    final correction = widget.model.correction;
+    PopupMenuItem<String> action(String id, IconData icon, String label, {bool enabled = true}) {
+      final color = enabled ? tokens.textPrimaryColor : tokens.textDisabledColor;
+      return PopupMenuItem(
+        key: ValueKey('work-detail-$id'),
+        value: id,
+        enabled: enabled,
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: enabled ? tokens.textSecondaryColor : color),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: color)),
+          ],
+        ),
+      );
+    }
+
     return PopupMenuButton<String>(
       key: const ValueKey<String>('work-detail-hero-overflow'),
-      tooltip: '更多操作',
+      tooltip: '',
       color: tokens.surfaceColor,
       shape: RoundedRectangleBorder(
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -343,66 +378,31 @@ abstract class WorkHeroState extends WorkControlsState {
       ),
       onSelected: (value) {
         switch (value) {
-          case 'start_over':
+          case 'start-over':
             handleStartFromBeginning();
-          case 'series_guide':
+          case 'series-guide':
             widget.onOpenSeriesGuide?.call();
-          case 'add_source':
+          case 'add-source':
             unawaited(handleAddPlaySource());
+          case 'correction-correct':
+            widget.onCorrect?.call();
+          case 'correction-lock':
+            widget.onCorrectionLockChanged?.call(!widget.model.correction.locked);
+          case 'correction-undo':
+            widget.onUndoCorrection?.call();
         }
       },
-      itemBuilder: (_) => <PopupMenuEntry<String>>[
-        if (canContinue)
-          PopupMenuItem<String>(
-            value: 'start_over',
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  Icons.replay_rounded,
-                  size: 16,
-                  color: tokens.textSecondaryColor,
-                ),
-                const SizedBox(width: 8),
-                Text('从头看', style: TextStyle(color: tokens.textPrimaryColor)),
-              ],
-            ),
-          ),
-        if (widget.onOpenSeriesGuide != null)
-          PopupMenuItem<String>(
-            value: 'series_guide',
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  Icons.menu_book_rounded,
-                  size: 16,
-                  color: tokens.textSecondaryColor,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '系列与观看指南',
-                  style: TextStyle(color: tokens.textPrimaryColor),
-                ),
-              ],
-            ),
-          ),
-        if (widget.onAddPlaySource != null)
-          PopupMenuItem<String>(
-            value: 'add_source',
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  Icons.add_link_rounded,
-                  size: 16,
-                  color: tokens.textSecondaryColor,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '添加播放来源',
-                  style: TextStyle(color: tokens.textPrimaryColor),
-                ),
-              ],
-            ),
-          ),
+      itemBuilder: (_) => [
+        if (canContinue) action('start-over', Icons.replay_rounded, '从头看'),
+        if (widget.onOpenSeriesGuide != null) action('series-guide', Icons.menu_book_rounded, '系列与观看指南'),
+        action('add-source', Icons.add_link_rounded, handlingImport ? '正在添加…' : '添加播放来源',
+            enabled: selectedChapter != null && widget.onAddPlaySource != null && !handlingImport),
+        if (widget.onCorrect != null) action('correction-correct', Icons.edit_outlined, '纠错'),
+        if (widget.onCorrectionLockChanged != null)
+          action('correction-lock', correction.locked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+              correction.locked ? '解锁' : '锁定'),
+        if (widget.onUndoCorrection != null)
+          action('correction-undo', Icons.undo_rounded, '撤销', enabled: correction.canUndo),
       ],
       child: Container(
         width: 34,
@@ -414,6 +414,7 @@ abstract class WorkHeroState extends WorkControlsState {
         ),
         child: Icon(
           Icons.more_horiz_rounded,
+          semanticLabel: '更多操作',
           size: 18,
           color: tokens.textSecondaryColor,
         ),
@@ -426,6 +427,7 @@ abstract class WorkHeroState extends WorkControlsState {
     WorkDetailViewModel model, {
     bool showActions = false,
     bool lowHeight = false,
+    double posterHeight = 0,
   }) {
     final gap = lowHeight ? 8.0 : 12.0;
     final tight = lowHeight ? 6.0 : 10.0;
@@ -461,193 +463,209 @@ abstract class WorkHeroState extends WorkControlsState {
         ? detail.summary.trim()
         : scope?.synopsis(model.workId, model.subtitle.trim()) ??
               model.subtitle.trim();
-    final canExpandSynopsis = synopsis.length > 110 || synopsis.contains('\n');
-    final topTags =
-        detail?.tags.take(8).toList(growable: false) ??
-        const <BangumiSubjectTag>[];
-
+    final title = scope?.title(model.workId, model.title) ?? model.title;
+    if (showActions && originalTitle != null && originalTitle != title && !metaParts.contains(originalTitle)) {
+      metaParts.add(originalTitle);
+    }
+    final metadata = metaParts.join(' · ');
+    final seen = {
+      title.trim().toLowerCase(),
+      for (final part in metaParts) part.toLowerCase(),
+      if (detail != null && detail.date.length >= 4) detail.date.substring(0, 4),
+    };
+    final tags = [
+      for (final tag in detail?.tags ?? const <BangumiSubjectTag>[])
+        if (tag.name.trim().isNotEmpty && seen.add(tag.name.trim().toLowerCase()))
+          tag.name.trim(),
+    ];
+    final rating = detail?.rating;
     final collection = detail?.collection;
-    final hasStats =
-        collection != null &&
+    final hasStats = collection != null &&
         (collection.collect > 0 || collection.doing > 0 || collection.wish > 0);
-    return Column(
+    final loading = detail == null && model.isLoading;
+    return ConstrainedBox(
       key: const ValueKey<String>('work-detail-hero-right-column'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          scope?.title(model.workId, model.title) ?? model.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: tokens.textPrimaryColor,
-            fontSize: 26,
-            fontWeight: FontWeight.w800,
-            height: 1.24,
-            letterSpacing: -0.3,
-          ),
-        ),
-        if (originalTitle != null) ...<Widget>[
-          const SizedBox(height: 4),
-          Text(
-            originalTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: tokens.textSecondaryColor,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-        if (metaParts.isNotEmpty) ...<Widget>[
-          SizedBox(height: tight),
-          Text(
-            metaParts.join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: tokens.textSecondaryColor,
-              fontSize: VelaTypographyTokens.label,
-              height: 1.35,
-            ),
-          ),
-        ],
-        if (detail?.rating != null) ...<Widget>[
-          SizedBox(height: gap),
-          buildRatingPanel(tokens, detail!.rating!, model.workId),
-        ],
-        if (hasStats) ...<Widget>[
-          SizedBox(height: tight),
-          CollectionStatsStrip(
-            key: const ValueKey<String>('work-detail-watch-stats'),
-            collect: collection.collect,
-            doing: collection.doing,
-            wish: collection.wish,
-          ),
-        ],
-        if (synopsis.isNotEmpty) ...<Widget>[
-          SizedBox(height: gap),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
+      constraints: BoxConstraints(minHeight: posterHeight),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Tooltip(
+            message: title,
             child: Text(
-              synopsis,
-              maxLines: synopsisExpanded ? null : 3,
-              overflow: synopsisExpanded
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
+              title,
+              maxLines: showActions ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: tokens.textPrimaryColor,
-                fontSize: VelaTypographyTokens.body,
-                height: 1.55,
+                fontSize: 26,
+                fontWeight: FontWeight.w800,
+                height: 1.24,
+                letterSpacing: -0.3,
               ),
             ),
           ),
-          if (canExpandSynopsis) ...<Widget>[
+          if (!showActions && originalTitle != null && originalTitle != title) ...[
             const SizedBox(height: 4),
-            GestureDetector(
-              key: const ValueKey<String>('work-detail-synopsis-toggle'),
-              onTap: () => setState(() => synopsisExpanded = !synopsisExpanded),
+            Tooltip(
+              message: originalTitle,
+              child: Text(originalTitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: tokens.textSecondaryColor)),
+            ),
+          ],
+          // Keep the same single metadata line while the catalogue resolves.
+          if (showActions || metadata.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Tooltip(
+              message: metadata,
               child: Text(
-                synopsisExpanded ? '收起简介' : '展开全部',
+                metadata,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: tokens.focusRingColor,
-                  fontSize: VelaTypographyTokens.caption,
-                  fontWeight: FontWeight.w600,
+                  color: tokens.textSecondaryColor,
+                  fontSize: VelaTypographyTokens.label,
+                  height: 1.35,
                 ),
               ),
             ),
           ],
-        ],
-        if (topTags.isNotEmpty) ...<Widget>[
-          SizedBox(height: gap),
-          Wrap(
-            key: const ValueKey<String>('work-detail-top-tags'),
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final tag in topTags)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+          if (showActions) ...[
+            SizedBox(height: gap),
+            _buildHeroActions(tokens, model, inline: true),
+          ],
+          if (rating != null || hasStats) ...[
+            SizedBox(height: gap),
+            Wrap(
+              spacing: 20,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (rating != null)
+                  buildRatingPanel(
+                    tokens,
+                    rating,
+                    expanded: _ratingExpanded,
+                    onToggle: () => setState(() => _ratingExpanded = !_ratingExpanded),
                   ),
-                  decoration: BoxDecoration(
-                    color: tokens.isLight
-                        ? tokens.insetSurfaceColor
-                        : tokens.cardSurfaceColor,
-                    borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                    border: tokens.isLight
-                        ? null
-                        : Border.all(color: tokens.hairlineBorderColor),
+                if (hasStats)
+                  CollectionStatsStrip(
+                    key: const ValueKey<String>('work-detail-watch-stats'),
+                    collect: collection.collect,
+                    doing: collection.doing,
+                    wish: collection.wish,
                   ),
-                  child: Text(
-                    tag.name,
-                    style: TextStyle(
-                      color: tokens.isLight
-                          ? tokens.textSecondaryColor
-                          : tokens.textPrimaryColor,
-                      fontSize: VelaTypographyTokens.caption,
-                      fontWeight: FontWeight.w500,
+              ],
+            ),
+            if (_ratingExpanded && rating != null && rating.counts.values.any((c) => c > 0))
+              buildRatingDistribution(tokens, rating, model.workId),
+          ],
+          if (loading) _buildHeroLoadingSkeleton(tokens, synopsis.isEmpty),
+          if (synopsis.isNotEmpty && !metaParts.contains(synopsis)) ...[
+            SizedBox(height: tight),
+            _buildSynopsis(tokens, synopsis, lowHeight ? 2 : 3),
+          ],
+          if (tags.isNotEmpty) ...[
+            SizedBox(height: gap),
+            Wrap(
+              key: const ValueKey<String>('work-detail-top-tags'),
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final tag in _tagsExpanded ? tags : tags.take(4))
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: tokens.insetSurfaceColor,
+                      borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                    ),
+                    child: Text(
+                      tag,
+                      style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.caption),
                     ),
                   ),
-                ),
-            ],
-          ),
+                if (tags.length > 4)
+                  _toggle(tokens, 'work-detail-tags-toggle', _tagsExpanded ? '收起' : '+${tags.length - 4}',
+                      () => setState(() => _tagsExpanded = !_tagsExpanded)),
+              ],
+            ),
+          ],
         ],
-        if (detail == null && model.isLoading)
-          _buildHeroLoadingSkeleton(
-            tokens,
-            showMeta: metaParts.isEmpty,
-            showSynopsis: synopsis.isEmpty,
-          ),
-        if (showActions) ...<Widget>[
-          SizedBox(height: lowHeight ? 10 : 14),
-          _buildHeroActions(tokens, model, inline: true),
-        ],
-      ],
+      ),
     );
   }
 
-  Widget _buildHeroLoadingSkeleton(
-    VelaVisualTokens tokens, {
-    required bool showMeta,
-    required bool showSynopsis,
-  }) {
-    final tint = tokens.insetSurfaceColor.withValues(alpha: tokens.isLight ? 0.92 : 0.72);
-    final radius = BorderRadius.circular(6);
-    Widget bar(double height, {double? width, double widthFactor = 1}) {
-      final box = DecoratedBox(
-        decoration: BoxDecoration(color: tint, borderRadius: radius),
-        child: SizedBox(width: width, height: height),
-      );
-      return width != null ? box : FractionallySizedBox(widthFactor: widthFactor, child: box);
-    }
+  Widget _toggle(VelaVisualTokens tokens, String key, String label, VoidCallback onPressed) {
+    return TextButton(
+      key: ValueKey<String>(key),
+      style: TextButton.styleFrom(
+        foregroundColor: tokens.focusRingColor,
+        minimumSize: const Size(0, 26),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: const TextStyle(fontSize: VelaTypographyTokens.caption, fontWeight: FontWeight.w600),
+      ),
+      onPressed: onPressed,
+      child: Text(label),
+    );
+  }
 
+  Widget _buildSynopsis(VelaVisualTokens tokens, String synopsis, int lines) {
+    final style = DefaultTextStyle.of(context).style.merge(
+      TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.body, height: 1.5),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 680),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final measure = TextPainter(
+          text: TextSpan(text: synopsis, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: lines,
+          ellipsis: '…',
+        )..layout(maxWidth: constraints.maxWidth);
+        final truncated = measure.didExceedMaxLines;
+        measure.dispose();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnimatedSize(
+              alignment: Alignment.topLeft,
+              duration: workspaceMotionDisabled(context) ? Duration.zero : const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: Text(
+                synopsis,
+                maxLines: synopsisExpanded ? null : lines,
+                overflow: synopsisExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (truncated)
+              _toggle(tokens, 'work-detail-synopsis-toggle', synopsisExpanded ? '收起简介' : '展开全部',
+                  () => setState(() => synopsisExpanded = !synopsisExpanded)),
+          ],
+        );
+      }),
+    );
+  }
+
+  Widget _buildHeroLoadingSkeleton(VelaVisualTokens tokens, bool showSynopsis) {
+    final tint = tokens.insetSurfaceColor.withValues(alpha: tokens.isLight ? 0.92 : 0.72);
     return Column(
       key: const ValueKey<String>('work-detail-hero-skeleton'),
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        if (showMeta) ...<Widget>[const SizedBox(height: 12), bar(14, widthFactor: 0.46)],
-        const SizedBox(height: 16),
-        Row(
-          children: <Widget>[
-            bar(58, width: 112),
-            const SizedBox(width: 24),
-            Flexible(child: bar(58, width: 220)),
-          ],
-        ),
-        const SizedBox(height: 14),
-        bar(14, widthFactor: 0.34),
-        if (showSynopsis) ...<Widget>[
-          const SizedBox(height: 14),
-          bar(13, widthFactor: 0.92),
-          const SizedBox(height: 8),
-          bar(13, widthFactor: 0.86),
-          const SizedBox(height: 8),
-          bar(13, widthFactor: 0.60),
-        ],
-        const SizedBox(height: 16),
-        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[for (var i = 0; i < 4; i++) bar(24, width: 58)]),
+      children: [
+        for (final fraction in [0.54, if (showSynopsis) ...[0.92, 0.72], 0.36])
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: FractionallySizedBox(
+              widthFactor: fraction,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(6)),
+                child: const SizedBox(height: 14),
+              ),
+            ),
+          ),
       ],
     );
   }

@@ -1572,10 +1572,15 @@ void main() {
           progressFinder,
         );
         expect(progress.value, closeTo(42000 / 85000, 0.001));
-        expect(
-          find.byKey(const ValueKey<String>('work-detail-start-over')),
-          findsOneWidget,
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
+        await _pumpUntil(
+          tester,
+          () => find.byKey(const ValueKey('work-detail-start-over')).hitTestable().evaluate().isNotEmpty,
+          reason: 'wait for detail menu entry',
         );
+        expect(find.byKey(const ValueKey<String>('work-detail-start-over')), findsOneWidget);
+        await tester.tapAt(const Offset(1, 1));
+        await tester.pumpAndSettle();
 
         h.server.episodeName = '第二季 第2集';
         await _tapVisible(
@@ -1615,6 +1620,12 @@ void main() {
           const ValueKey<String>('work-detail-start-over'),
         );
         await _scrollWorkDetailToNonZero(tester);
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
+        await _pumpUntil(
+          tester,
+          () => find.byKey(const ValueKey('work-detail-start-over')).hitTestable().evaluate().isNotEmpty,
+          reason: 'wait for detail menu entry',
+        );
         expect(startOver, findsOneWidget);
         h.server.episodeName = '第二季 第2集';
         await _tapVisible(tester, startOver);
@@ -1644,6 +1655,12 @@ void main() {
         await tester.runAsync(() => _seedStreamFavorite(h));
         await _openWorkDetail(tester, h);
         await _scrollWorkDetailToNonZero(tester);
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
+        await _pumpUntil(
+          tester,
+          () => find.byKey(const ValueKey('work-detail-series-guide')).hitTestable().evaluate().isNotEmpty,
+          reason: 'wait for detail menu entry',
+        );
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-series-guide')),

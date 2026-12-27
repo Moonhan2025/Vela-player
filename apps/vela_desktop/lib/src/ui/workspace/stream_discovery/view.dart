@@ -387,12 +387,8 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
       if (section == StreamDiscoverySection.calendar) {
         children.addAll(buildCalendarContent(section, state, tokens));
       } else {
-        children.add(
-          Padding(
-            padding: EdgeInsets.only(top: inlineUtility ? 6 : 8),
-            child: buildSubjectGrid(section, state.items, tokens),
-          ),
-        );
+        children.add(SizedBox(height: inlineUtility ? 6 : 8));
+        children.add(buildSubjectGrid(section, state.items, tokens));
       }
       if (!state.busy) children.add(buildFooter(section, state, tokens));
     }

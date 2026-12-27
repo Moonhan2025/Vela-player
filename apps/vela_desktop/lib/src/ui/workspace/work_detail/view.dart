@@ -3,9 +3,12 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../../media/bangumi/index.dart' show HttpBangumiSearchClient;
+import '../stream_cover_image.dart';
 import '../immersive_scrollbar.dart';
 import '../offline_metadata_notice.dart';
 import '../../../app/playback_orchestrator/index.dart';
@@ -48,6 +51,7 @@ class WorkDetailView extends StatefulWidget {
     this.onRetryLoading,
     this.onOpenChallengeWindow,
     this.onCancelChallenge,
+    this.expectedEpisodeCount,
     this.enabledOnlineSourceCount,
     this.onOpenSourceProbeSheet,
   });
@@ -80,6 +84,7 @@ class WorkDetailView extends StatefulWidget {
   final VoidCallback? onRetryLoading;
   final VoidCallback? onOpenChallengeWindow;
   final VoidCallback? onCancelChallenge;
+  final int? expectedEpisodeCount;
   final int? enabledOnlineSourceCount;
   final VoidCallback? onOpenSourceProbeSheet;
 
@@ -101,6 +106,32 @@ class WorkDetailViewState extends WorkChaptersState {
   void backFromDetail() {
     _flight?.cancelActiveFlight();
     widget.onBack?.call();
+  }
+
+  // A thumb drag maps its initial track coordinate through the current
+  // scroll extent. Keep the slivers stable until release, not the overlays.
+  bool _dragging = false;
+  late Widget _scrollBody;
+
+  void _interruptFlight() {
+    if (_flight?.hiddenTargetWorkKey == widget.model.workId) {
+      _flight!.cancelActiveFlight();
+    }
+  }
+
+  void _releaseDrag() {
+    if (_dragging) setState(() => _dragging = false);
+  }
+
+  bool _onScroll(ScrollNotification event) {
+    if (event.depth != 0 || event.metrics.axis != Axis.vertical) return false;
+    if (event is ScrollStartNotification && event.dragDetails != null) {
+      _dragging = true;
+      _interruptFlight();
+    } else if (event is ScrollEndNotification && _dragging) {
+      _releaseDrag();
+    }
+    return false;
   }
 
   final _catalogPreheat = DetailCatalogPreheat();
@@ -129,9 +160,30 @@ class WorkDetailViewState extends WorkChaptersState {
   @override
   void didUpdateWidget(covariant WorkDetailView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model.workId != widget.model.workId ||
+        oldWidget.model.generation != widget.model.generation) {
+      _dragging = false;
+    }
     _catalogPreheat.markModelUpdated(
       modelChanged: oldWidget.model != widget.model,
       hasPlayPhase: widget.playPhase != null,
+    );
+  }
+
+  Widget _credits(WorkDetailViewModel model) {
+    final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
+    final subject = model.subjectDetail?.subjectId ?? workspace?.activeSubject?.id;
+    final store = workspace?.store;
+    final client = store != null && model.networkScope == store.scope ? store.client : null;
+    if (client == null || subject == null || subject <= 0) {
+      return SliverToBoxAdapter(
+        key: ValueKey('work-detail-tab-empty-${sectionTab.name}'),
+        child: Text('暂无${sectionTab.label}资料', style: TextStyle(color: VelaAppearanceScope.of(context).textSecondaryColor)),
+      );
+    }
+    return _SubjectCredits(
+      key: ValueKey((subject, sectionTab, client, model.networkScope)),
+      client: client, subject: subject, tab: sectionTab,
     );
   }
 
@@ -238,78 +290,88 @@ class WorkDetailViewState extends WorkChaptersState {
     final selectedSeason = this.selectedSeason, selectedChapter = this.selectedChapter;
     final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];
     final activePhase = activePlayPhaseForWork;
+    if (!visible) _dragging = false;
+    if (!_dragging) {
+      _scrollBody = ImmersiveScrollbar(
+        controller: scrollController,
+        child: VelaSmoothWheelScroll(
+          controller: scrollController,
+          child: CustomScrollView(
+            key: const ValueKey<String>('work-detail-scroll'),
+            controller: scrollController,
+            slivers: [
+              SliverToBoxAdapter(
+                child: buildAtmosphericHeroSection(tokens, model),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 8, 28, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      OfflineMetadataNotice(
+                        workId: model.workId,
+                        unmatched: model.title.trim().isEmpty,
+                        onSearch: widget.onOpenSourceProbeSheet,
+                      ),
+                      buildMiddleControlBar(tokens, model),
+                      if (localNotice != null || sectionTab == WorkDetailSectionTab.episodes)
+                        buildChapterNotice(tokens, selectedChapter),
+                      const SizedBox(height: 14),
+                      if (model.failureMessage != null && !hasTemporaryDirectory(model)) ...[
+                        buildFailureCard(tokens, model),
+                        const SizedBox(height: 14),
+                      ],
+                      if (sectionTab == WorkDetailSectionTab.episodes) ...[
+                        if (model.seasons.length > 1) ...[
+                          buildSeasonSection(tokens, model, selectedSeason),
+                          const SizedBox(height: 14),
+                        ],
+                        if (chapters.length > chapterPageSize) ...[
+                          buildChapterRanges(tokens, chapters.length),
+                          const SizedBox(height: 14),
+                        ],
+                      ] else if (sectionTab == WorkDetailSectionTab.relations)
+                        relatedCards(tokens, model, widget.onOpenRelatedSubject),
+                    ],
+                  ),
+                ),
+              ),
+              if (sectionTab == WorkDetailSectionTab.episodes)
+                SliverPadding(
+                  padding: EdgeInsets.only(left: widget.leftSafeInset + 28, right: 28),
+                  sliver: buildChaptersSection(
+                    tokens,
+                    chapters,
+                    selectedChapter,
+                    activePhase,
+                  ),
+                ),
+              if (sectionTab == WorkDetailSectionTab.characters || sectionTab == WorkDetailSectionTab.staff)
+                SliverPadding(
+                  padding: EdgeInsets.only(left: widget.leftSafeInset + 28, right: 28),
+                  sliver: _credits(model),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 48)),
+            ],
+          ),
+        ),
+      );
+    }
     return Material(
       key: viewportKey,
       type: MaterialType.transparency,
       child: Stack(
         children: <Widget>[
-          ImmersiveScrollbar(
-            controller: scrollController,
-            child: VelaSmoothWheelScroll(
-              controller: scrollController,
-              child: CustomScrollView(
-                key: const ValueKey<String>('work-detail-scroll'),
-                controller: scrollController,
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: buildAtmosphericHeroSection(tokens, model),
-                  ),
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 8, 28, 0),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          OfflineMetadataNotice(
-                            workId: model.workId,
-                            unmatched: model.title.trim().isEmpty,
-                            onSearch: widget.onOpenSourceProbeSheet,
-                          ),
-                          if (model.isLoading) ...[
-                            buildLoadingCard(tokens, model),
-                            const SizedBox(height: 14),
-                          ],
-                          if (model.failureMessage != null) ...[
-                            buildFailureCard(tokens, model),
-                            const SizedBox(height: 14),
-                          ],
-                          buildMiddleControlBar(tokens, model),
-                          const SizedBox(height: 14),
-                          if (sectionTab == WorkDetailSectionTab.episodes) ...[
-                            if (model.seasons.length > 1) ...[
-                              buildSeasonSection(tokens, model, selectedSeason),
-                              const SizedBox(height: 14),
-                            ],
-                            if (chapters.length > chapterPageSize) ...[
-                              buildChapterRanges(tokens, chapters.length),
-                              const SizedBox(height: 14),
-                            ],
-                          ] else if (sectionTab == WorkDetailSectionTab.relations)
-                            relatedCards(tokens, model, widget.onOpenRelatedSubject)
-                          else
-                            buildSecondaryTabPlaceholder(tokens, sectionTab),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (sectionTab == WorkDetailSectionTab.episodes)
-                    SliverPadding(
-                      padding: EdgeInsets.only(left: widget.leftSafeInset + 28, right: 28),
-                      sliver: buildChaptersSection(
-                        tokens,
-                        chapters,
-                        selectedChapter,
-                        activePhase,
-                      ),
-                    ),
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 20, 28, 48),
-                    sliver: SliverToBoxAdapter(
-                      child: buildFooterToolsStrip(tokens, model, selectedChapter),
-                    ),
-                  ),
-                ],
-              ),
+          Listener(
+            onPointerSignal: (event) {
+              if (event is PointerScrollEvent && event.scrollDelta.dy != 0) _interruptFlight();
+            },
+            onPointerUp: (_) => _releaseDrag(),
+            onPointerCancel: (_) => _releaseDrag(),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: _scrollBody,
             ),
           ),
           Positioned(
@@ -424,6 +486,101 @@ class WorkDetailViewState extends WorkChaptersState {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SubjectCredits extends StatefulWidget {
+  const _SubjectCredits({super.key, required this.client, required this.subject, required this.tab});
+
+  final HttpBangumiSearchClient client;
+  final int subject;
+  final WorkDetailSectionTab tab;
+
+  @override
+  State<_SubjectCredits> createState() => _SubjectCreditsState();
+}
+
+class _SubjectCreditsState extends State<_SubjectCredits> {
+  final _abort = Completer<void>();
+  late var _request = _load();
+
+  Future<List<({String name, String role, String? imageUrl, String? actor})>?> _load() =>
+      widget.client.fetchSubjectCredits(
+        widget.subject,
+        characters: widget.tab == WorkDetailSectionTab.characters,
+        abortTrigger: _abort.future,
+      );
+
+  @override
+  void dispose() {
+    _abort.complete();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final muted = TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label);
+    final title = widget.tab.label;
+    return FutureBuilder(
+      future: _request,
+      builder: (context, snapshot) {
+        final people = snapshot.data;
+        if (snapshot.connectionState != ConnectionState.done) {
+          return SliverToBoxAdapter(child: Text('正在加载$title…', style: muted));
+        }
+        if (people == null) {
+          return SliverToBoxAdapter(
+            child: Row(children: [
+              Text('$title加载失败', style: muted),
+              TextButton(onPressed: () => setState(() => _request = _load()), child: const Text('重试')),
+            ]),
+          );
+        }
+        if (people.isEmpty) return SliverToBoxAdapter(child: Text('暂无$title资料', style: muted));
+        return SliverGrid.builder(
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 340, mainAxisExtent: 90, crossAxisSpacing: 12, mainAxisSpacing: 12,
+          ),
+          itemCount: people.length,
+          itemBuilder: (context, index) {
+            final person = people[index];
+            final image = person.imageUrl;
+            final fallback = Icon(Icons.person_outline_rounded, color: tokens.iconSecondaryColor);
+            return Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: tokens.controlFillColor,
+                borderRadius: VelaVisualTokensFlutterX.cardRadius,
+              ),
+              child: Row(children: [
+                SizedBox(
+                  width: 52, height: 70,
+                  child: image == null ? fallback : StreamCoverImage(
+                    url: image, cacheWidth: 128, placeholder: fallback, showRim: false,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(person.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: tokens.textPrimaryColor, fontWeight: FontWeight.w600)),
+                      if (person.role.isNotEmpty)
+                        Text(person.role, maxLines: person.actor == null ? 2 : 1, overflow: TextOverflow.ellipsis, style: muted),
+                      if (person.actor != null)
+                        Text('配音  ${person.actor}', maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+                    ],
+                  ),
+                ),
+              ]),
+            );
+          },
+        );
+      },
     );
   }
 }

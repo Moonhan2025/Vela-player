@@ -40,6 +40,7 @@ class StreamCoverImage extends StatefulWidget {
     this.placeholder,
     this.onFailure,
     this.onResolved,
+    this.onDecoded,
     this.showRim = true,
     this.cacheWidth = 640,
     this.fit = BoxFit.cover,
@@ -58,6 +59,7 @@ class StreamCoverImage extends StatefulWidget {
   final Widget? placeholder;
   final VoidCallback? onFailure;
   final ValueChanged<File>? onResolved;
+  final ValueChanged<File>? onDecoded;
   final bool showRim;
   final int? cacheWidth;
   final BoxFit fit;
@@ -125,6 +127,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   late String? _url = MediaDisplayInfo.normalizeCoverUrl(widget.url);
   String? get _work => widget.workKey?.trim();
   DateTime? _failedAt;
+  Timer? _retryTimer;
   DateTime get _now => StreamCoverImage.nowForTesting?.call() ?? DateTime.now();
   int _retries = 0;
   int _generation = 0;
@@ -148,6 +151,8 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   }
 
   void _cancel() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _generation++;
     _reader?.cancel();
     _reader = null;
@@ -160,6 +165,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     if (_visible == visible) return;
     _visible = visible;
     if (visible) {
+      _retries = 0;
       _refresh();
     } else {
       if (_reader != null || _file == null) _cancel();
@@ -168,6 +174,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
 
   void _networkChanged() {
     _cache.syncNetwork();
+    _retries = 0;
     if (_file == null || _invalid != null) setState(_syncFromWidget);
   }
 
@@ -185,12 +192,33 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
 
   void _refresh() {
     if (!_visible || _peek() || _reader != null || _invalid != null && _file != null) return;
-    final failed = _failedAt;
-    if (failed != null) {
-      if (_url == null || _retries >= 2 || _now.difference(failed) < const Duration(seconds: 15)) return;
-      _retries++;
+    if (_failedAt != null) return _scheduleRetry();
+    // A grid can pass through several rows in one drag. Cache hits above
+    // stay immediate. Give only unseen work posters a short dwell time.
+    if (_retryTimer != null) return;
+    if (_work != null && _url != null &&
+        Scrollable.maybeOf(context, axis: Axis.vertical)?.position.isScrollingNotifier.value == true) {
+      _retryTimer = Timer(const Duration(milliseconds: 96), () {
+        // _cancel also cancels this timer on disposal, hide or URL change.
+        setState(_syncFromWidget);
+      });
+      return;
     }
     _syncFromWidget();
+  }
+
+  void _scheduleRetry() {
+    final url = _url;
+    if (!_visible || _retryTimer != null || _retries >= 2) return;
+    if (url == null || _network.allowedCover(url) == null) return;
+    // Respect StreamCoverCache's negative cache even across short tab switches.
+    final remaining = const Duration(seconds: 15) - _now.difference(_failedAt!);
+    void retry() {
+      _retries++;
+      _syncFromWidget();
+    }
+    if (remaining <= Duration.zero) return retry();
+    _retryTimer = Timer(remaining, () => setState(retry));
   }
 
   void _accept(String url, File file) {
@@ -261,6 +289,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     _published = file;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || generation != _generation || _invalid != null) return;
+      widget.onDecoded?.call(file);
       final url = _source!;
       final key = _work;
       if (key == null || key.isEmpty || _network.allowedCover(url) == null) return;
@@ -276,6 +305,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
       _file = null;
       _reader = null;
       _failedAt = _now;
+      _scheduleRetry();
     });
     widget.onFailure?.call();
   }

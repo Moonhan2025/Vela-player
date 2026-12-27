@@ -151,7 +151,9 @@ final class StreamHistoryTitles {
     required Iterable<StreamFavorite> favorites,
     required Iterable<LibrarySeriesRecord> library,
     required void Function(BangumiSubjectCandidate) onRecovered,
+    Set<int> visibleCoverIds = const {},
   }) async {
+    final missingCovers = <int, RecentWatchEntry>{};
     final groups = <int, List<RecentWatchEntry>>{};
     final stored = <int, BangumiSubjectCandidate>{};
     for (final entry in store.entries) {
@@ -164,11 +166,25 @@ final class StreamHistoryTitles {
                 streamSubjectTitle(previous) == entry.seriesTitle
             ? previous
             : entry.streamSubject(id, coverUrl: entry.bangumiCoverUrl);
-        if (entry.bangumiSubjectId == id && !entry.hasSweepRejection) continue;
+        if (entry.bangumiSubjectId == id && !entry.hasSweepRejection) {
+          // Playback can persist a valid title without the poster URL.
+          // Prefer the newest episode and reuse an exact sibling's artwork.
+          if (visibleCoverIds.contains(id) &&
+              MediaDisplayInfo.normalizeCoverUrl(stored[id]?.coverUrl) == null) {
+            final cover = MediaDisplayInfo.normalizeCoverUrl(entry.bangumiCoverUrl);
+            if (cover != null) {
+              stored[id] = (missingCovers[id] ?? entry).streamSubject(id, coverUrl: cover);
+              missingCovers.remove(id);
+            } else {
+              missingCovers.putIfAbsent(id, () => entry);
+            }
+          }
+          continue;
+        }
       }
       (groups[id] ??= []).add(entry);
     }
-    if (groups.isEmpty) return Map.unmodifiable(stored);
+    if (groups.isEmpty && missingCovers.isEmpty) return Map.unmodifiable(stored);
     final matches = <int, BangumiSubjectCandidate>{};
     void add(BangumiSubjectCandidate? item) {
       if (item != null &&
@@ -183,8 +199,13 @@ final class StreamHistoryTitles {
     for (final id in groups.keys) {
       add(cached[id]);
     }
+    final favoriteCovers = <int, String>{};
     for (final fav in favorites) {
-      add(streamFavoriteSubject(fav));
+      final subject = streamFavoriteSubject(fav);
+      add(subject);
+      if (subject == null || !missingCovers.containsKey(subject.id)) continue;
+      final cover = MediaDisplayInfo.normalizeCoverUrl(subject.coverUrl);
+      if (cover != null) favoriteCovers[subject.id] = cover;
     }
     for (final series in library) {
       final id = streamWorkSubjectId(
@@ -221,6 +242,20 @@ final class StreamHistoryTitles {
         await _write(entry, subject);
       }
     }
+    for (final MapEntry(key: id, value: entry) in missingCovers.entries) {
+      if (_disposed) break;
+      final url = MediaDisplayInfo.normalizeCoverUrl(cached[id]?.coverUrl) ??
+          favoriteCovers[id];
+      if (url != null) {
+        final subject = entry.streamSubject(id, coverUrl: url);
+        if (await _write(entry, subject)) matches[id] = subject;
+      } else if (client != null &&
+          VelaNetworkSettingsStore.instance.canRequestBangumi &&
+          !_pending.containsKey(id) &&
+          _retryAfter[id]?.isAfter(DateTime.now()) != true) {
+        _pending[id] = [entry];
+      }
+    }
     while (_running < 2 && _pending.isNotEmpty && !_disposed) {
       unawaited(_drain(onRecovered));
     }
@@ -238,10 +273,15 @@ final class StreamHistoryTitles {
         final entries = _pending.remove(id)!;
         _retryAfter[id] = DateTime.now().add(const Duration(minutes: 5));
         try {
-          // Both projections use the same endpoint. Keep the full response
-          // here so opening a work during history repair can share the request.
-          final detail = await streamSubjectDetail(client!, id);
+          // A missing poster only needs the subject row. Title recovery
+          // still shares the full detail request with an opening work.
+          final coverOnly = entries.every((e) =>
+              e.seriesTitle != null && e.bangumiSubjectId == id && !e.hasSweepRejection);
+          final detail = await streamSubjectDetail(client!, id, titleOnly: coverOnly);
           if (detail == null || _disposed) continue;
+          if (coverOnly && VelaNetworkSettingsStore.instance.allowedCover(detail.coverUrl) == null) {
+            continue;
+          }
           final subject = BangumiSubjectCandidate(
             id: id,
             name: detail.name,

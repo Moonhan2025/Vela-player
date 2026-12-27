@@ -130,7 +130,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
   bool _reduceMotion = false;
   late final AnimationController _reveal = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 160),
+    duration: const Duration(milliseconds: 180),
   );
   late final CurvedAnimation _revealCurve = CurvedAnimation(
     parent: _reveal,
@@ -199,7 +199,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
   @override
   void didUpdateWidget(covariant AtmosphericBackdrop oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.file?.path != widget.file?.path ||
+    if (oldWidget.file != widget.file ||
         oldWidget.url != widget.url) {
       _syncSource();
     }
@@ -460,141 +460,90 @@ String formatCount(int value) {
 
 Widget buildRatingPanel(
   VelaVisualTokens tokens,
+  BangumiSubjectRating rating, {
+  required bool expanded,
+  required VoidCallback onToggle,
+}) {
+  return Wrap(
+    key: const ValueKey<String>('work-detail-rating-panel'),
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 8,
+    children: [
+      Text(
+        rating.score > 0 ? rating.score.toStringAsFixed(1) : '--',
+        style: TextStyle(
+          color: tokens.statusFg(kControlCenterWarning),
+          fontSize: 20,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      if (rating.rank != null)
+        Text(
+          '#${rating.rank}',
+          style: TextStyle(color: tokens.focusRingColor, fontSize: 12),
+        ),
+      Text(
+        '${formatCount(rating.total)} 人评分',
+        style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
+      ),
+      if (rating.counts.values.any((c) => c > 0))
+        IconButton(
+          key: const ValueKey<String>('work-detail-rating-toggle'),
+          tooltip: expanded ? '收起评分分布' : '展开评分分布',
+          style: IconButton.styleFrom(
+            minimumSize: const Size.square(28),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: EdgeInsets.zero,
+            foregroundColor: tokens.textSecondaryColor,
+          ),
+          icon: Icon(expanded ? Icons.expand_less : Icons.bar_chart_rounded, size: 18),
+          onPressed: onToggle,
+        ),
+    ],
+  );
+}
+
+Widget buildRatingDistribution(
+  VelaVisualTokens tokens,
   BangumiSubjectRating rating,
   String workId,
 ) {
-  final fullStars = (rating.score / 2.0).floor().clamp(0, 5);
-  final hasHalf = (rating.score / 2.0) - fullStars >= 0.5;
-  final hasCounts = rating.counts.values.any((c) => c > 0);
-
-  return Align(
-    alignment: Alignment.centerLeft,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 468),
-      child: Padding(
-        key: const ValueKey<String>('work-detail-rating-panel'),
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: <Widget>[
-                    Text(
-                      rating.score > 0 ? rating.score.toStringAsFixed(1) : '--',
-                      style: TextStyle(
-                        color: tokens.statusFg(kControlCenterWarning),
-                        fontSize: 28,
-                        fontWeight: FontWeight.w800,
-                        height: 1.0,
-                      ),
-                    ),
-                    if (rating.rank != null) ...<Widget>[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.statusBg(tokens.accentColor),
-                          borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                          border: Border.all(
-                            color: tokens.statusBorder(tokens.accentColor),
-                          ),
-                        ),
-                        child: Text(
-                          '#${rating.rank}',
-                          style: TextStyle(
-                            color: tokens.focusRingColor,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    for (var i = 0; i < 5; i++)
-                      Icon(
-                        i < fullStars
-                            ? Icons.star_rounded
-                            : (i == fullStars && hasHalf
-                                  ? Icons.star_half_rounded
-                                  : Icons.star_border_rounded),
-                        size: 14,
-                        color: tokens.statusFg(kControlCenterWarning),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${formatCount(rating.total)} 人评分',
-                  style: TextStyle(color: tokens.textMutedColor, fontSize: 11),
-                ),
-              ],
+  return SizedBox(
+    width: 256,
+    height: 58,
+    child: Column(
+      children: [
+        Expanded(
+          child: SizedBox.expand(
+            child: VelaStaggeredBarReveal(
+              key: ValueKey(workId),
+              index: 0,
+              child: RatingHistogram(
+                workId: workId,
+                counts: rating.counts,
+                barColor: tokens.actionAccentColor,
+              ),
             ),
-            if (hasCounts) ...<Widget>[
-              const SizedBox(width: 26),
-              Flexible(
-                child: SizedBox(
-                  width: 256,
-                  height: 58,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: SizedBox.expand(
-                          // One 360ms spring for the plot. The painter staggers
-                          // each bucket within the same time budget.
-                          child: VelaStaggeredBarReveal(
-                            key: ValueKey(workId),
-                            index: 0,
-                            child: RatingHistogram(
-                              workId: workId,
-                              counts: rating.counts,
-                              barColor: tokens.actionAccentColor,
-                            ),
-                          ),
-                        ),
-                      ),
-                      SizedBox(
-                        height: 14,
-                        child: Row(
-                          children: [
-                            for (var i = 1; i <= 10; i++)
-                              Expanded(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    '$i',
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      color: tokens.textSecondaryColor,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
+          ),
+        ),
+        SizedBox(
+          height: 14,
+          child: Row(
+            children: [
+              for (var i = 1; i <= 10; i++)
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '$i',
+                      style: TextStyle(fontSize: 9.5, color: tokens.textSecondaryColor),
+                    ),
                   ),
                 ),
-              ),
             ],
-          ],
+          ),
         ),
-      ),
+      ],
     ),
   );
 }

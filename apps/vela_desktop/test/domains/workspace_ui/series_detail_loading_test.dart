@@ -28,6 +28,12 @@ import '../catalog_metadata/fixtures/series_graph_response.dart' show reply, roo
 
 class _Interleaved extends HttpBangumiSearchClient {
   _Interleaved() : super(client:MockClient((r) async {
+    if (r.url.path == '/v0/subjects/1/characters') {
+      return reply([{'id': 12, 'name': 'Alice', 'relation': '主角', 'actors': [{'name': 'VA'}]}]);
+    }
+    if (r.url.path == '/v0/subjects/1/persons') {
+      return reply([{'id': 13, 'name': 'Bob', 'relation': '导演'}]);
+    }
     if (r.url.path == '/v0/episodes') {
       return reply({'total':1,'data':[{'id':801,'type':0,'sort':1,'name':'First'}]});
     }
@@ -162,6 +168,18 @@ void main() {
         expect(model().allChapters.first.stillUrl,still);
         expect(model().generation,generation);
         expect(model().relatedLoading,isFalse);
+        await tester.tap(find.text('角色'));
+        await settle();
+        expect(find.text('Alice'), findsOneWidget);
+        expect(find.text('配音  VA'), findsOneWidget);
+        await tester.tap(find.text('制作人员'));
+        await settle();
+        expect(find.text('Alice'), findsNothing);
+        expect(find.text('Bob'), findsOneWidget);
+        expect(find.text('导演'), findsOneWidget);
+        await tester.tap(find.text('选集'));
+        await settle();
+        expect(model().allChapters.first.stillUrl, still);
         await tester.pumpWidget(const SizedBox());
       });
     }

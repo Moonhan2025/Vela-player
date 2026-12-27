@@ -368,6 +368,10 @@ void main() {
     await tester.pumpWidget(_host(view));
     await tester.pumpAndSettle();
     expect(find.text('第一页'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(
+      const ValueKey('stream-discovery-more-currentSeason'), skipOffstage: false,
+    ));
+    await tester.pumpAndSettle();
     expect(_moreKey(StreamDiscoverySection.currentSeason), findsOneWidget);
     expect(find.text('已加载全部'), findsNothing);
 
@@ -577,15 +581,27 @@ void main() {
 
     expect(opened, isEmpty);
     expect(find.textContaining('系列入口'), findsWidgets);
-    expect(find.text('独立作品'), findsOneWidget);
-    for (final id in [40, 41, 42, 43]) {
-      expect(_subjectKey(StreamDiscoverySection.search, id), findsOneWidget,
+    Future<void> show(int id) async {
+      await tester.ensureVisible(find.byKey(
+        ValueKey('stream-discovery-subject-search-$id'), skipOffstage: false,
+      ));
+      await tester.pumpAndSettle();
+      expect(_subjectKey(StreamDiscoverySection.search, id).hitTestable(), findsOneWidget,
           reason: '$id must stay an independent clickable item');
     }
 
+    for (final id in [40, 41, 42, 43]) {
+      await show(id);
+    }
+    await tester.ensureVisible(find.text('独立作品', skipOffstage: false));
+    await tester.pumpAndSettle();
+    expect(find.text('独立作品'), findsOneWidget);
+
+    await show(41);
     await _tapVisible(tester, _subjectKey(StreamDiscoverySection.search, 41));
     await tester.pump();
     expect(opened.map((s) => s.id), [41]);
+    await show(42);
     await _tapVisible(tester, _subjectKey(StreamDiscoverySection.search, 42));
     await tester.pump();
     expect(opened.map((s) => s.id), [41, 42]);
@@ -652,11 +668,13 @@ void main() {
 
     await tester.tap(_tab(StreamDiscoverySection.search));
     await tester.pumpAndSettle();
+    final restored = tester.state<ScrollableState>(scrollable).position.pixels;
+    expect(restored, closeTo(offset, 0.5));
+    tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+    await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byKey(_searchField));
     expect(field.controller!.text, 'beta search');
     expect(find.text('Beta 作品 1'), findsOneWidget);
-    final restored = tester.state<ScrollableState>(scrollable).position.pixels;
-    expect(restored, closeTo(offset, 0.5));
 
     await tester.tap(find.byKey(const ValueKey('stream-discovery-back')));
     await tester.pump();

@@ -473,7 +473,13 @@ void main() {
         tokens.textPrimaryColor,
       );
       expect(find.byType(VelaSmoothWheelScroll), findsOneWidget);
+      expect(find.byType(VelaStaggeredBarReveal), findsNothing);
+      await t.tap(_key('work-detail-rating-toggle'));
+      await t.pumpAndSettle();
       expect(find.byType(VelaStaggeredBarReveal), findsWidgets);
+      await t.tap(_key('work-detail-rating-toggle'));
+      await t.pumpAndSettle();
+      expect(find.byType(VelaStaggeredBarReveal), findsNothing);
       expect(t.binding.transientCallbackCount, 0);
       expect(
         t
@@ -481,20 +487,23 @@ void main() {
             .workKey,
         model.workId,
       );
+      WorkspacePill indicator(String group) => t.widget<WorkspacePill>(find.descendant(
+        of: _key('work-detail-$group-group'), matching: find.byType(WorkspacePill),
+      ));
+      expect(indicator('mode').count, 3);
+      expect(indicator('mode').index, model.sourceMode.index);
       const labels = ['选集', '角色', '制作人员', '关联系列'];
       for (final i in [1, 2, 3, 0]) {
         await t.tap(find.text(labels[i]));
         await t.pumpAndSettle();
-        final pill = t.widget<WorkspacePill>(find.byType(WorkspacePill));
+        final pill = indicator('tab');
         expect(pill.count, 4);
         expect(pill.index, i);
         expect(
           t.widget<Text>(find.text(labels[i])).style?.color,
           tokens.textPrimaryColor,
         );
-        if (i == 1) {
-          expect(_key('work-detail-tab-empty-characters'), findsOneWidget);
-        }
+        if (i == 1) expect(_key('work-detail-tab-empty-characters'), findsOneWidget);
         if (i == 2) expect(_key('work-detail-tab-empty-staff'), findsOneWidget);
         if (i == 3) expect(find.text('Second'), findsOneWidget);
       }
@@ -904,7 +913,10 @@ void main() {
                 children: [
                   Expanded(
                     child: WorkDetailView(
-                      model: _model(1),
+                      model: _model(1).withSeasons([
+                        ..._model(1).seasons,
+                        WorkSeasonViewData(seasonKey: 's2', label: 'Season 2', chapters: []),
+                      ]),
                       onBack: () {},
                       onSourceModeChanged: (_) {},
                     ),
@@ -916,6 +928,16 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      final modes = _key('work-detail-mode-group');
+      final group = t.widget<Container>(modes).decoration! as BoxDecoration;
+      final pill = t.widget<WorkspacePill>(find.descendant(of: modes, matching: find.byType(WorkspacePill)));
+      expect(pill.count, 3);
+      for (final mode in WorkSourceMode.values) {
+        final fg = t.widget<Text>(find.descendant(of: modes, matching: find.text(mode.label))).style!.color!;
+        final bg = (mode.index == pill.index ? pill.decoration as BoxDecoration : group).color!;
+        expect(bg.a, 1.0);
+        expect(wcagContrastRatio(fg.toARGB32(), bg.toARGB32()), greaterThanOrEqualTo(4.5));
+      }
       final chips = t.widgetList<ChoiceChip>(find.byType(ChoiceChip)).toList();
       expect(chips, isNotEmpty);
       for (final chip in chips) {
@@ -1057,7 +1079,7 @@ void main() {
     expect(find.byType(ShaderMask), findsNothing);
     expect(readyCalls, 0);
 
-    // Settle the flight and confirm 160ms fade-in + outer RepaintBoundary + post-flight callback.
+    // Settle the flight and confirm 180ms fade-in + outer RepaintBoundary + post-flight callback.
     flight.cancelActiveFlight();
     await t.pump();
     expect(find.byType(ShaderMask), findsOneWidget);
@@ -1075,6 +1097,60 @@ void main() {
     expect(t.widget<FadeTransition>(fade).opacity.value, 1.0);
     await t.pumpAndSettle();
     expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('detail keeps actions and tabs anchored as provisional episodes resolve', (t) async {
+    await _desktop(t);
+    final base = _model(1);
+    Future<void> render({bool loading = false, bool preview = false}) async {
+      final model = WorkDetailViewModel(
+        workId: base.workId,
+        title: base.title,
+        isLoading: loading,
+        failureMessage: preview ? 'Temporary directory' : null,
+        subjectDetail: loading ? null : BangumiSubjectDetail(
+          subjectId: 1, eps: 12, date: '2026-05-01', summary: 'Synopsis. ' * 70,
+          rating: base.subjectDetail!.rating,
+          tags: [
+            const BangumiSubjectTag(name: '2026', count: 50),
+            for (final tag in ['A', 'B', 'C', 'D', 'E', 'a'])
+              BangumiSubjectTag(name: tag, count: 10),
+          ],
+        ),
+        seasons: [
+          if (preview)
+            WorkSeasonViewData(seasonKey: 's', label: 'Season', chapters: [
+              WorkChapterViewData(chapterKey: 'provisional:1', title: 'Episode'),
+            ])
+          else if (!loading)
+            ...base.seasons,
+        ],
+      );
+      await t.pumpWidget(_host(WorkDetailView(model: model, onRetryLoading: () {})));
+      await t.pumpAndSettle();
+    }
+    double top(String key) => t.getTopLeft(_key('work-detail-$key')).dy;
+    await render(loading: true);
+    final play = top('continue'), tab = top('tab-episodes');
+    await render(preview: true);
+    expect(find.text('Temporary directory'), findsOneWidget);
+    expect(top('continue'), closeTo(play, 1));
+    expect(top('tab-episodes'), closeTo(tab, 1));
+    await render();
+    expect(find.text('Temporary directory'), findsNothing);
+    expect(top('continue'), closeTo(play, 1));
+    expect(top('tab-episodes'), closeTo(tab, 1));
+    expect(find.text('+1'), findsOneWidget);
+    expect(find.text('E'), findsNothing);
+    await t.tap(_key('work-detail-tags-toggle'));
+    await t.pumpAndSettle();
+    expect(find.text('E'), findsOneWidget);
+    expect(find.text('a'), findsNothing);
+    expect(find.text('2026'), findsNothing);
+    await t.tap(_key('work-detail-tags-toggle'));
+    await t.pumpAndSettle();
+    expect(find.text('E'), findsNothing);
+    expect(top('continue'), closeTo(play, 1));
   });
 
   testWidgets('loading hero right column holds static skeleton height without tickers', (t) async {
@@ -1113,6 +1189,48 @@ void main() {
     final resolvedHeight = t.getSize(_key('work-detail-hero-right-column')).height;
     expect((resolvedHeight - loadingHeight).abs(), lessThanOrEqualTo(90));
     expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('failed still keeps retrying over a local fallback and restores the remote frame', (t) async {
+    await _desktop(t);
+    const url = 'https://image.tmdb.org/t/p/w500/retry.jpg';
+    final cache = PaintingBinding.instance.imageCache;
+    final remote = File('remote-recovered.jpg');
+    final local = File('local-fallback.jpg');
+    for (final file in [remote, local]) {
+      final provider = ResizeImage(FileImage(file), width: 400);
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final frame = await t.runAsync(() => createTestImage(width: file == remote ? 20 : 10, height: 9));
+      cache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: frame!))));
+      addTearDown(() => cache.evict(key));
+    }
+    var attempts = 0;
+    StreamCoverImage.nowForTesting = t.binding.clock.now;
+    StreamCoverImage.resolveForTesting = (address, _) async {
+      expect(address, url);
+      return ++attempts == 1 ? null : remote;
+    };
+    addTearDown(() {
+      StreamCoverImage.nowForTesting = null;
+      StreamCoverImage.resolveForTesting = null;
+    });
+    final model = WorkDetailViewModel(
+      workId: 'retry-still', title: 'Still',
+      seasons: [
+        WorkSeasonViewData(seasonKey: 's', label: 'Season', chapters: [
+          WorkChapterViewData(chapterKey: 'ep', title: 'Episode', episodeNumber: 1, stillUrl: url, thumbnailFile: local),
+        ]),
+      ],
+    );
+    await t.pumpWidget(_host(WorkDetailView(model: model)));
+    await t.pumpAndSettle();
+    final image = find.descendant(of: _key('work-detail-chapter-still-ep'), matching: find.byType(RawImage));
+    expect(t.widget<RawImage>(image).image?.width, 10);
+    expect(attempts, 1);
+    await t.pump(const Duration(seconds: 15));
+    await t.pumpAndSettle();
+    expect(t.widget<RawImage>(image).image?.width, 20);
+    expect(attempts, 2);
   });
 
   testWidgets('chapters suppress shimmer and use canonical cacheWidth for fallback covers during flight', (t) async {
@@ -1287,8 +1405,22 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
-    await t.tap(_key('work-detail-synopsis-toggle'));
+    final toggle = _key('work-detail-synopsis-toggle');
+    double toggleY() => t.getTopLeft(toggle).dy;
+    final collapsed = toggleY();
+    await t.tap(toggle);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    final midway = toggleY();
     await t.pumpAndSettle();
+    final expanded = toggleY();
+    expect(midway, inExclusiveRange(collapsed, expanded));
+    await t.tap(toggle);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    expect(toggleY(), inExclusiveRange(collapsed, expanded));
+    await t.pumpAndSettle();
+    expect(toggleY(), closeTo(collapsed, 0.1));
     expect(t.takeException(), isNull);
 
     // 4. Full HD 1920x1080 uses larger 204px poster cleanly

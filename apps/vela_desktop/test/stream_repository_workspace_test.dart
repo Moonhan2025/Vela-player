@@ -668,6 +668,7 @@ void main() {
           const ValueKey<String>('stream-discovery-subject-currentSeason-8'),
         ),
       );
+      await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-add-source')),
@@ -980,6 +981,7 @@ void main() {
           .model
           .generation;
 
+      await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-add-source')),
@@ -1018,6 +1020,7 @@ void main() {
         generation,
       );
 
+      await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-add-source')),
@@ -1113,6 +1116,7 @@ void main() {
           const ValueKey<String>('stream-discovery-subject-currentSeason-8'),
         ),
       );
+      await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-add-source')),

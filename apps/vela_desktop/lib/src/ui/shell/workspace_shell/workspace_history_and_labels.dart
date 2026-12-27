@@ -44,6 +44,9 @@ final class WorkspaceHistory {
     );
     final result = await resolver.restore(
       favorites: _streamFavorites,
+      // The continue shelf shows at most six distinct works.
+      visibleCoverIds: controller().recentWatch.map((e) => e.streamSubjectId)
+          .whereType<int>().toSet().take(6).toSet(),
       library: catalog()?.allSeries ?? const [],
       onRecovered: (subject) {
         final data = catalog();
@@ -196,12 +199,8 @@ final class WorkspaceHistory {
     required List<({WorkspaceContinueCardModel card, DateTime? watchedAt})>
     continueList,
   }) {
-    if (_streamFavorites.isEmpty &&
-        !controller().recentWatch.any(
-          (e) => e.locator.startsWith(kStreamRecentLocatorPrefix),
-        )) {
-      return;
-    }
+    final recents = controller().recentWatch;
+    if (_streamFavorites.isEmpty && !recents.any((e) => isStreamRecentLocator(e.locator))) return;
 
     // Build local deduplication indices (prefer local when local files exist).
     final localBangumiIds = <int>{};
@@ -244,7 +243,7 @@ final class WorkspaceHistory {
 
     // 2. Index latest online watch progress (`vela-stream://...`) by canonical key.
     final recentByKey = <String, RecentWatchEntry>{};
-    for (final entry in controller().recentWatch) {
+    for (final entry in recents) {
       if (!entry.locator.startsWith(kStreamRecentLocatorPrefix)) continue;
       final parsed = parseStreamRecentLocator(entry.locator);
       if (parsed == null || parsed.episodeKey != entry.episodeKey) continue;

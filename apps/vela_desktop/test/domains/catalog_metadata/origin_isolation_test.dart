@@ -4,9 +4,138 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/media/stream_cover_cache.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
 
 void main() {
+  test('hostname routing is limited to local proxies and canonical public artwork', () {
+    const path = '/pic/cover/l/aa/bb/123_sample.jpg';
+    final url = Uri.https('lain.bgm.tv', path);
+    for (final proxy in [null, '192.0.2.1', 'localhost.example', '10.0.0.1']) {
+      expect(StreamCoverCache.usesArtworkHostname(url, proxy), isFalse);
+    }
+    for (final proxy in ['127.0.0.1', '::1']) {
+      for (final good in [url, Uri.https('lain.bgm.tv', '/pic/crt/m/ab/cd/12.jpg'),
+        Uri.https('lain.bgm.tv', '/r/400/pic/crt/l/ab/cd/12_crt_q.jpg', {'r': '1690086632'}),
+        Uri.https('image.tmdb.org', '/t/p/w500/xyz.jpg')]) {
+        expect(StreamCoverCache.usesArtworkHostname(good, proxy), isTrue);
+      }
+      for (final other in [url.replace(host: 'lain.bgm.tv.example'), url.replace(port: 444),
+        url.replace(scheme: 'http'), url.replace(userInfo: 'test'), url.replace(path: '/other'),
+        url.replace(query: 'r=123&key=value'), url.replace(query: 'r=word'),
+        url.replace(query: 'key=value'), url.replace(fragment: 'data')]) {
+        expect(StreamCoverCache.usesArtworkHostname(other, proxy), isFalse);
+      }
+    }
+  });
+
+
+  group('subject credits', () {
+    late VelaNetworkSettingsStore settings;
+    setUp(() {
+      final original = VelaNetworkSettingsStore.instance;
+      addTearDown(() => VelaNetworkSettingsStore.instance = original);
+      settings = VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false);
+    });
+
+    test('explicit requests preserve cast, distinct IDs and ordered staff roles', () async {
+      final log = <Uri>[];
+      final client = HttpBangumiSearchClient(client: MockClient((request) async {
+        log.add(request.url);
+        expect(request.method, 'GET');
+        expect(request.followRedirects, isFalse);
+        if (request.url.path.endsWith('/characters')) {
+          return http.Response('''[
+            {"id":1,"name":" A ","relation":"lead","images":{"medium":"http://lain.bgm.tv/a.jpg"},
+             "actors":[{"name":"Voice"},{"name":"Voice"},{"name":"B","name_cn":"Local"},null]},
+            {"id":2,"name":"C","images":{"grid":"https://external.test/img.jpg"}}
+          ]''', 200);
+        }
+        return http.Response('''[
+          {"id":3,"name":"X","relation":"direction"},
+          {"id":4,"name":"X","relation":"producer"},
+          {"id":3,"name":"X","relation":"writing"},
+          {"id":3,"name":"X","relation":"direction"}
+        ]''', 200);
+      }));
+      addTearDown(client.close);
+      expect(await client.fetchSubjectCredits(0, characters: true), isNull);
+      expect(log, isEmpty);
+      final cast = await client.fetchSubjectCredits(12, characters: true);
+      expect(log.single.toString(), 'https://api.bgm.tv/v0/subjects/12/characters');
+      expect(cast, [
+        (name: 'A', role: 'lead', imageUrl: 'https://lain.bgm.tv/a.jpg', actor: 'Voice / Local'),
+        (name: 'C', role: '', imageUrl: null, actor: null),
+      ]);
+      final staff = await client.fetchSubjectCredits(12, characters: false);
+      expect(log, hasLength(2));
+      expect(log.last.path, '/v0/subjects/12/persons');
+      expect(staff, [
+        (name: 'X', role: 'direction / writing', imageUrl: null, actor: null),
+        (name: 'X', role: 'producer', imageUrl: null, actor: null),
+      ]);
+    });
+
+    test('empty, malformed, redirect and custom origin images remain distinct', () async {
+      await settings.setBangumiBaseUrl('https://mirror.test/path');
+      final responses = [
+        http.Response('[]', 200),
+        http.Response('[{"error":"missing"}]', 200),
+        http.Response('{}', 200),
+        http.Response('[]', 302, headers: {'location': 'https://elsewhere.test/'}),
+        http.Response('[]', 503),
+        http.Response('[{"id":2,"name":"A","images":{"grid":"https://lain.bgm.tv/c.jpg"}}]', 200),
+      ];
+      final client = HttpBangumiSearchClient(client: MockClient((r) async {
+        expect(r.url.toString(), 'https://mirror.test/path/v0/subjects/9/persons');
+        expect(r.followRedirects, isFalse);
+        return responses.removeAt(0);
+      }));
+      addTearDown(client.close);
+      expect(await client.fetchSubjectCredits(9, characters: false), isEmpty);
+      for (var i = 0; i < 4; i++) {
+        expect(await client.fetchSubjectCredits(9, characters: false), isNull);
+      }
+      final staff = await client.fetchSubjectCredits(9, characters: false);
+      expect(staff!.single.imageUrl, isNull);
+      expect(responses, isEmpty);
+    });
+
+    testWidgets('abort, timeout and source change discard late responses', (tester) async {
+      for (final action in ['abort', 'timeout', 'switch']) {
+        final gate = Completer<http.Response>();
+        final stop = Completer<void>();
+        var calls = 0;
+        final client = HttpBangumiSearchClient(
+          timeout: const Duration(seconds: 1),
+          client: MockClient((r) {
+            calls++;
+            return gate.future;
+          }),
+        );
+        addTearDown(client.close);
+        final pending = client.fetchSubjectCredits(9, characters: true, abortTrigger: stop.future);
+        await tester.pump();
+        expect(calls, 1);
+        final late = http.Response('[{"id":1,"name":"Old"}]', 200);
+        switch (action) {
+          case 'abort':
+            stop.complete();
+          case 'timeout':
+            await tester.pump(const Duration(seconds: 1));
+          case 'switch':
+            await settings.setBangumiBaseUrl('https://other.test/api');
+            gate.complete(late);
+        }
+        await tester.pump();
+        expect(await pending, isNull, reason: action);
+        if (!gate.isCompleted) gate.complete(late);
+        await tester.pump();
+        expect(calls, 1);
+      }
+    });
+  });
+
   testWidgets('B6-I02/I05/I10 configured origin cannot hedge or survive switch', (tester) async {
     final old = VelaNetworkSettingsStore.instance;
     addTearDown(() => VelaNetworkSettingsStore.instance = old);

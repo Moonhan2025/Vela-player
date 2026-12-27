@@ -21,6 +21,7 @@ import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
 import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
+import 'package:vela_desktop/src/ui/vela_brand_mark.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart' show VelaLeftSlideToast;
 import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sidebar.dart';
@@ -64,6 +65,44 @@ Widget _surface(Widget child, {AppearancePreferences prefs = _light}) => Materia
 );
 
 void main() {
+  testWidgets('light brand keeps a white stream over a blue sail', (tester) async {
+    for (final size in [76.0, 28.0]) {
+      await tester.pumpWidget(
+        _surface(
+          Center(
+            child: VelaBrandMark(
+              size: size,
+              floating: size == 28,
+              showAmbientGlow: size == 76,
+            ),
+          ),
+        ),
+      );
+      final mark = find.descendant(
+        of: find.byType(VelaBrandMark),
+        matching: find.byType(CustomPaint),
+      );
+      final painter = tester.widget<CustomPaint>(mark).painter!;
+      final recorder = ui.PictureRecorder();
+      painter.paint(Canvas(recorder)..scale(2), Size.square(size));
+      final picture = recorder.endRecording();
+      final width = (size * 2).round();
+      final pixels = await tester.runAsync(() async {
+        final image = await picture.toImage(width, width);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return bytes!;
+      });
+      picture.dispose();
+      int offset(double y) => ((width * y).floor() * width + width ~/ 2) * 4;
+      final stream = offset(.49);
+      final sail = offset(.55);
+      expect(pixels!.getUint8(stream), greaterThan(220));
+      expect(pixels.getUint8(sail + 2), greaterThan(pixels.getUint8(sail) + 30));
+      expect(pixels.getUint8(stream), greaterThan(pixels.getUint8(sail) + 30));
+    }
+  });
+
   test('cinema mist projects all hues and neutral seeds into the safe gamut', () {
     final seeds = [
       0xff000000,

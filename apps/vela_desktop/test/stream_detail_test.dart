@@ -271,7 +271,8 @@ void main() {
         expect(find.text('01'), findsNothing);
         expect(find.text('追番'), findsOneWidget);
         expect(find.textContaining('暂无播放来源'), findsWidgets);
-        expect(find.byKey(const ValueKey<String>('work-detail-add-source')), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('work-detail-add-source')), findsNothing);
+        expect(find.byKey(const ValueKey('work-detail-hero-overflow')), findsOneWidget);
 
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-favorite')));
         expect(favorite, isTrue);
@@ -282,6 +283,7 @@ void main() {
         );
         expect(plays, isEmpty);
 
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-add-source')));
         expect(imports, hasLength(1));
         expect(imports.single.workId, 'work-movie');
@@ -459,6 +461,7 @@ void main() {
             ),
           ),
         );
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-add-source')),
@@ -487,6 +490,7 @@ void main() {
             ),
           ),
         );
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-add-source')),
@@ -535,7 +539,8 @@ void main() {
         );
 
         expect(find.textContaining('缺少剪辑信息'), findsNothing);
-        expect(find.byTooltip('片源版本可能不同，续播位置可能有偏差。'), findsOneWidget);
+        expect(find.byTooltip('片源版本可能不同，续播位置可能有偏差。'), findsNothing);
+        expect(find.byTooltip('更多操作'), findsNothing);
         expect(find.text('从 03:00 附近继续'), findsOneWidget);
 
         await _tapVisible(
@@ -552,16 +557,19 @@ void main() {
         expect(plays.last.startPositionMs, 180000);
         expect(plays.last.reason, WorkPlayReason.explicitNearby);
 
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-correction-correct')),
         );
         expect(corrected, 1);
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-correction-lock')),
         );
         expect(lockValue, isTrue);
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-correction-undo')),
@@ -797,6 +805,7 @@ void main() {
           ),
         );
 
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-add-source')));
         expect(imports, hasLength(1));
         expect(imports.single.generation, 7);
@@ -844,6 +853,7 @@ void main() {
             ),
           ),
         );
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-add-source')));
 
         await _pump(
@@ -897,6 +907,7 @@ void main() {
           ),
         );
         final state = tester.state<WorkDetailViewState>(find.byType(WorkDetailView));
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-add-source')));
         final offsetBefore = state.currentScrollOffset;
         expect(state.selectedChapterKey, 'ep1');
@@ -940,6 +951,7 @@ void main() {
             ),
           ),
         );
+        await _tapVisible(tester, find.byKey(const ValueKey('work-detail-hero-overflow')));
         await _tapVisible(tester, find.byKey(const ValueKey<String>('work-detail-add-source')));
         cancelCompleter.complete(WorkSourceImportOutcome.cancelled);
         await tester.pumpAndSettle();

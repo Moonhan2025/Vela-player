@@ -369,6 +369,25 @@ void main() {
 
       // Top playback title bar always locks to darkroom gradient & white chrome.
       final title = find.byType(CustomTitleBar);
+      for (final icon in [
+        Icons.picture_in_picture_alt_rounded,
+        Icons.photo_camera_outlined,
+        Icons.remove,
+        Icons.crop_square,
+        Icons.close,
+      ]) {
+        final glyph = _in(title, find.byIcon(icon));
+        final hit = tester.getRect(
+          find.ancestor(of: glyph, matching: find.byType(GestureDetector)).first,
+        );
+        expect(hit.size, const Size(46, 32));
+        expect(hit.top, tester.getTopLeft(title).dy);
+        expect(tester.getCenter(glyph), hit.center);
+      }
+      for (final label in ['画中画', '截图 (F12)']) {
+        expect(find.byTooltip(label), findsNothing);
+        expect(_in(title, find.bySemanticsLabel(label)), findsOneWidget);
+      }
       final scrim = tester.widget<DecoratedBox>(_key('custom-title-bar-scrim'));
       final gradient = (scrim.decoration as BoxDecoration).gradient!;
       final heading = tester.widget<Text>(_in(title, find.text('One')));

@@ -513,6 +513,67 @@ final class BangumiSubjectDetails {
     return abortTrigger == null ? flight : Future.any([flight, abortTrigger.then((_) => null)]);
   }
 
+  Future<List<({String name, String role, String? imageUrl, String? actor})>?> fetchSubjectCredits(
+    int subjectId, {
+    required bool characters,
+    Future<void>? abortTrigger,
+  }) async {
+    if (subjectId <= 0) return null;
+    if (bangumiNetwork.loading) await bangumiNetwork.ensureLoaded();
+    final key = _key(baseUrl, subjectId);
+    final endpoint = characters ? 'characters' : 'persons';
+    final uri = Uri.tryParse('$baseUrl/v0/subjects/$subjectId/$endpoint');
+    if (uri == null || !_transport.allowsUri(uri)) return null;
+    final request = http.AbortableRequest('GET', uri, abortTrigger: abortTrigger);
+    // Use the cancellable, single-origin GET path, including during body reads.
+    final response = await _requests.readJson(request, catalog: true);
+    final body = response.body;
+    if (response.status != 200 || body is! List<Object?> || key != _key(baseUrl, subjectId)) return null;
+    final credits = <int, ({String name, String? imageUrl, Set<String> roles, Set<String> actors})>{};
+    String text(Object? value) => value is String ? value.trim() : '';
+    String displayName(Map<Object?, Object?> row) {
+      final local = text(row['name_cn']);
+      return local.isEmpty ? text(row['name']) : local;
+    }
+
+    for (final row in body.whereType<Map<Object?, Object?>>()) {
+      final id = row['id'];
+      final name = displayName(row);
+      if (id is! int || id <= 0 || name.isEmpty || hasBangumiError(row)) continue;
+      final credit = credits.putIfAbsent(id, () => (
+        name: name,
+        imageUrl: _creditImage(row['images']),
+        roles: <String>{},
+        actors: <String>{},
+      ));
+      final role = text(row['relation']);
+      if (role.isNotEmpty) credit.roles.add(role);
+      final actors = row['actors'];
+      if (characters && actors is List<Object?>) {
+        credit.actors.addAll(actors.whereType<Map<Object?, Object?>>().map(displayName).where((s) => s.isNotEmpty));
+      }
+    }
+    if (body.isNotEmpty && credits.isEmpty) return null;
+    return List.unmodifiable(credits.values.map((c) => (
+      name: c.name,
+      role: c.roles.join(' / '),
+      imageUrl: c.imageUrl,
+      actor: c.actors.isEmpty ? null : c.actors.join(' / '),
+    )));
+  }
+
+  String? _creditImage(Object? images) {
+    if (images is! Map<Object?, Object?>) return null;
+    for (final size in const ['medium', 'grid', 'small', 'large']) {
+      final url = MediaDisplayInfo.normalizeCoverUrl(bangumiCoverUrl(images[size]));
+      if (url == null) continue;
+      final uri = Uri.parse(url);
+      if (_transport.officialDefault && uri.origin != 'https://lain.bgm.tv') continue;
+      if (uri.userInfo.isEmpty && bangumiNetwork.allowedCover(url) != null) return url;
+    }
+    return null;
+  }
+
   Future<BangumiSubjectDetail?> fetchSubjectDetail(
     int subjectId, {
     Future<void>? abortTrigger,

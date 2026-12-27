@@ -197,16 +197,71 @@ void main() {
     expect(attempts, 1);
     await show(true);
     expect((attempts, failures), (2, 2));
-    await tester.pump(const Duration(seconds: 16));
-    expect(attempts, 2);
+    await tester.pump(const Duration(seconds: 14));
+    expect((attempts, failures), (2, 2));
+    await tester.pump(const Duration(seconds: 1));
+    expect((attempts, failures), (3, 3)); // No parent rebuild needed.
     await show(true);
     expect((attempts, failures), (3, 3));
     await tester.pump(const Duration(minutes: 1));
-    await show(false);
-    await show(true);
     expect((attempts, failures), (3, 3));
     expect(tester.binding.transientCallbackCount, 0);
+    await show(false);
+    await show(true);
+    expect((attempts, failures), (4, 4)); // A new visit can recover.
+    await show(false);
+    await tester.pump(const Duration(seconds: 10));
+    await show(true);
+    expect(attempts, 4);
+    await tester.pump(const Duration(seconds: 5));
+    expect((attempts, failures), (5, 5));
+    expect(tester.binding.transientCallbackCount, 0);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('visible cover recovers without rebuilding and cancels obsolete retries', (tester) async {
+    final file = File('recovered-cover.png');
+    final image = FileImage(file);
+    final cache = PaintingBinding.instance.imageCache;
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const Color(0xff00ff00), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final frame = ImageInfo(image: picture.toImageSync(2, 3));
+    picture.dispose();
+    cache.putIfAbsent(image, () => OneFrameImageStreamCompleter(Future.value(frame)));
+    addTearDown(() {
+      cache.evict(image);
+      StreamCoverImage.resolveForTesting = null;
+      StreamCoverImage.nowForTesting = null;
+    });
+    final requests = <String>[];
+    StreamCoverImage.nowForTesting = tester.binding.clock.now;
+    StreamCoverImage.resolveForTesting = (url, _) async {
+      requests.add(Uri.parse(url).path);
+      return requests.length == 3 ? file : null;
+    };
+    Future<void> show(String path) async {
+      await tester.pumpWidget(_host(StreamCoverImage(
+        url: 'https://example.org/$path',
+        cacheWidth: null,
+      )));
+      await tester.pump();
+    }
+    await show('old');
+    await tester.pump(const Duration(seconds: 5));
+    await show('new');
+    await tester.pump(const Duration(seconds: 14));
+    expect(requests, ['/old', '/new']);
+    expect(_key('cover-image-error'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(tester.widget<RawImage>(find.byType(RawImage)).image?.height, 3);
+    await tester.pump(const Duration(minutes: 1));
+    expect(requests, ['/old', '/new', '/new']);
+    await show('unmounted');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 16));
+    expect(requests.length, 4);
   });
 
   testWidgets('probe dialog inherits the live workspace palette on every open', (tester) async {

@@ -49,10 +49,11 @@ class WorkspaceEntrance extends StatefulWidget {
 
 class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     with SingleTickerProviderStateMixin {
-  static const int _flightSyncedFadeMs = 260;
+  static const int _flightSyncedFadeMs = 300;
 
   late final _progress = AnimationController(vsync: this);
   late final _scale = Tween<double>(begin: .985, end: 1).animate(_progress);
+  late final _flightFade = _progress.drive(CurveTween(curve: Curves.easeIn));
   bool? _visible;
   bool _skipScale = false;
 
@@ -97,7 +98,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
 
   @override
   Widget build(BuildContext context) => FadeTransition(
-    opacity: _progress,
+    opacity: _skipScale ? _flightFade : _progress,
     child: ScaleTransition(
       key: VelaPosterFlightTarget.entranceScaleKey,
       scale: _skipScale ? kAlwaysCompleteAnimation : _scale,

@@ -30,14 +30,23 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     final controller = _controllers.putIfAbsent(section, ScrollController.new);
     return VelaSmoothWheelScroll(
       controller: controller,
-      child: SingleChildScrollView(
+      child: CustomScrollView(
         controller: controller,
         key: ValueKey('stream-discovery-scroll-${section.name}'),
-        padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
-        ),
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 32),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                for (final child in children)
+                  if (child is SliverGrid || child is SliverList)
+                    child
+                  else
+                    SliverToBoxAdapter(child: child),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

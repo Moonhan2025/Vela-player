@@ -96,6 +96,64 @@ Widget _systemLight(Size size, Widget child) => MaterialApp(home: Scaffold(body:
 )));
 
 void main() {
+  testWidgets('discovery mounts nearby rows only and restores the first poster after a long drag', (tester) async {
+    await _size(tester, const Size(1280, 800));
+    final requests = <String>{};
+    StreamCoverImage.resolveForTesting = (url, _) async {
+      requests.add(url);
+      return null;
+    };
+    addTearDown(() => StreamCoverImage.resolveForTesting = null);
+    await tester.pumpWidget(_host(StreamDiscoveryView(
+      hasConfiguredSources: true,
+      onOpenSubject: (_) {},
+      onManageSources: () {},
+      pageSize: 120,
+      loadCurrentSeason: (_) async => StreamDiscoveryPageResult(
+        status: StreamDiscoveryPageStatus.complete,
+        items: List.generate(120, (i) => BangumiSubjectCandidate(
+          id: i + 1, name: 'Season ${i + 1}', nameCn: '', coverUrl: 'https://example.org/${i + 1}.jpg',
+        )),
+      ),
+    )));
+    await tester.pumpAndSettle();
+    final first = _key('stream-discovery-subject-currentSeason-1');
+    final last = _key('stream-discovery-subject-currentSeason-120');
+    final start = tester.getTopLeft(first);
+    final position = Scrollable.of(tester.element(first)).position;
+    expect(requests.length, inInclusiveRange(5, 25));
+    expect(last, findsNothing);
+    final extent = position.maxScrollExtent;
+    for (final fraction in [.5, 1.0, .75, .0]) {
+      position.jumpTo(fraction * extent);
+      await tester.pumpAndSettle();
+      expect(find.byType(StreamCoverImage).evaluate().length, inInclusiveRange(1, 25));
+      expect(position.pixels, closeTo(fraction * extent, 1));
+      if (fraction == 1) {
+        expect(first, findsNothing);
+        expect(last.hitTestable(), findsOneWidget);
+      }
+    }
+    expect(tester.getTopLeft(first), start);
+    expect(requests.length, lessThan(100));
+    requests.clear();
+    final drag = position.drag(DragStartDetails(globalPosition: Offset.zero), () {});
+    for (var i = 0; i < 4; i++) {
+      final delta = Offset(0, -extent / 4);
+      drag.update(DragUpdateDetails(
+        globalPosition: Offset.zero, delta: delta, primaryDelta: delta.dy,
+      ));
+      await tester.pump(const Duration(milliseconds: 12));
+    }
+    expect(requests, isEmpty, reason: 'skip covers swept past during a fast drag');
+    drag.end(DragEndDetails(primaryVelocity: 0));
+    await tester.pumpAndSettle();
+    expect(requests, contains('https://example.org/120.jpg'));
+    expect(requests.length, lessThanOrEqualTo(25));
+    expect(last.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cover resolver errors and stalls release shimmer and use the supplied fallback', (tester) async {
     addTearDown(() => StreamCoverImage.resolveForTesting = null);
     var failures = 0;
@@ -673,7 +731,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final slots = tester.widgetList<VelaFirstScreenStagger>(find.byType(VelaFirstScreenStagger));
+    final slots = tester.widgetList<VelaFirstScreenStagger>(
+      find.byType(VelaFirstScreenStagger, skipOffstage: false),
+    );
     expect(slots.map((s) => s.index), List.generate(12, (i) => i));
     final initial = flight.generationId;
     await tester.tap(_key('stream-discovery-favorite-currentSeason-1'));

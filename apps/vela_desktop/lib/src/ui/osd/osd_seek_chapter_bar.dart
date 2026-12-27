@@ -575,7 +575,7 @@ class _SeekBarPainter extends CustomPainter {
     final ink = tokens.textPrimaryColor;
     final railY = size.height - 6.0;
     final hovered = hoverFraction != null;
-    final heatmapHeight = hovered ? 18.0 : 13.0;
+    final heatmapHeight = hovered ? 22.0 : 18.0;
     final playedWidth = (size.width * progress).clamp(0.0, size.width);
 
     if (buckets.isNotEmpty) {
@@ -585,31 +585,19 @@ class _SeekBarPainter extends CustomPainter {
         railY: railY,
         heatmapHeight: heatmapHeight,
       );
-      final heatmapRect = Rect.fromLTWH(
-        0,
-        railY - heatmapHeight,
-        size.width,
-        heatmapHeight,
-      );
+      final heatmapRect = Rect.fromLTRB(0, railY - heatmapHeight, size.width, railY);
 
-      // Soft airy vertical fade for the unplayed density wave.
+      // Keep the ridge readable on bright frames. Filling the open path
+      // closes it along the rail without stroking the baseline.
       canvas.drawPath(
         path,
         Paint()
-          ..shader = LinearGradient(
-            begin: Alignment.bottomCenter,
-            end: Alignment.topCenter,
-            colors: [
-              ink.withValues(alpha: 0.03),
-              ink.withValues(alpha: 0.18),
-            ],
-          ).createShader(heatmapRect),
+          ..style = PaintingStyle.stroke
+          ..strokeJoin = StrokeJoin.round
+          ..strokeWidth = 3
+          ..color = Colors.black.withValues(alpha: .65),
       );
-      if (playedWidth > 1.0) {
-        canvas.save();
-        canvas.clipRect(
-          Rect.fromLTWH(0, railY - heatmapHeight - 2, playedWidth, heatmapHeight + 3),
-        );
+      void drawWave(Color color) {
         canvas.drawPath(
           path,
           Paint()
@@ -617,11 +605,26 @@ class _SeekBarPainter extends CustomPainter {
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
               colors: [
-                accent.withValues(alpha: 0.06),
-                accent.withValues(alpha: 0.42),
+                color.withValues(alpha: .24),
+                color.withValues(alpha: .58),
               ],
             ).createShader(heatmapRect),
         );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeJoin = StrokeJoin.round
+            ..strokeWidth = 1.4
+            ..color = color.withValues(alpha: .95),
+        );
+      }
+
+      drawWave(ink);
+      if (playedWidth > 1.0) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTRB(0, 0, playedWidth, railY));
+        drawWave(accent);
         canvas.restore();
       }
     }
@@ -708,11 +711,9 @@ class _SeekBarPainter extends CustomPainter {
     final path = Path()..moveTo(0, railY);
     if (buckets.length == 1) {
       final y = railY - buckets.first.normalizedIntensity * heatmapHeight;
-      path
-        ..lineTo(0, y)
-        ..lineTo(width, y)
-        ..lineTo(width, railY)
-        ..close();
+      path.lineTo(0, y);
+      path.lineTo(width, y);
+      path.lineTo(width, railY);
       return path;
     }
 
@@ -731,14 +732,14 @@ class _SeekBarPainter extends CustomPainter {
     }
     path
       ..lineTo(points.last.dx, points.last.dy)
-      ..lineTo(width, railY)
-      ..close();
+      ..lineTo(width, railY);
     return path;
   }
 
   @override
   bool shouldRepaint(covariant _SeekBarPainter oldDelegate) {
     return oldDelegate.tokens != tokens ||
+        oldDelegate.accent != accent ||
         oldDelegate.progress != progress ||
         oldDelegate.buffered != buffered ||
         oldDelegate.hoverFraction != hoverFraction ||

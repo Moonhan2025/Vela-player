@@ -5,10 +5,18 @@ import 'package:flutter/rendering.dart' show RenderTransform;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import 'vela_spring_motion.dart';
+
+// Smoothstep caps travel at 1.5 times the average velocity and reaches
+// both ends at rest. The controller value is the actual travel fraction.
+class _PosterTravel extends Curve {
+  const _PosterTravel();
+
+  @override
+  double transformInternal(double t) => t * t * (3 - 2 * t);
+}
 
 class VelaPosterFlightScope
     extends InheritedNotifier<VelaPosterFlightController> {
@@ -63,7 +71,6 @@ Rect? _globalRect(BuildContext context, {bool landing = false}) {
 
 class VelaPosterFlightController extends ChangeNotifier
     with WidgetsBindingObserver {
-  static const int _flightDurationMs = 280;
 
   final ValueNotifier<bool> _transitioning = ValueNotifier<bool>(false);
   final List<VoidCallback> _settledCallbacks = <VoidCallback>[];
@@ -202,6 +209,7 @@ class VelaPosterFlightController extends ChangeNotifier
     );
     final from = local(_source);
     final to = local(destination);
+    final duration = target.widget.duration;
     final endRadius = target.widget.borderRadius;
     final provider = _image;
     final startX = from.width / to.width, startY = from.height / to.height;
@@ -258,21 +266,16 @@ class VelaPosterFlightController extends ChangeNotifier
       ),
     );
     overlay.insert(entry);
-    // Crisp 280 ms critically damped landing synced with the 260 ms page fade.
-    const spring = VelaMotionTokens.smooth;
-    const rate = 480 / _flightDurationMs;
-    animateWithVelaSpring(
-      progress,
-      target: 1,
-      spec: VelaSpringSpec(
-        spring.mass,
-        spring.stiffness * rate * rate,
-        spring.damping * rate,
-      ),
-      tolerance: const Tolerance(distance: .004, velocity: .08),
-    ).then<void>((_) {
-      if (_generation == generation) cancelActiveFlight();
-    });
+    // Flutter completes animateTo strictly after its duration. Include the
+    // exact landing tick so the target and input unlock on that same frame.
+    final travelTime = duration > Duration.zero
+        ? duration - const Duration(microseconds: 1)
+        : Duration.zero;
+    progress
+        .animateTo(1, duration: travelTime, curve: const _PosterTravel())
+        .then<void>((_) {
+          if (_generation == generation) cancelActiveFlight();
+        });
     notifyListeners();
   }
 
@@ -357,11 +360,13 @@ class VelaPosterFlightTarget extends StatefulWidget {
     required this.workKey,
     required this.child,
     this.borderRadius = VelaVisualTokensFlutterX.posterRadius,
+    this.duration = const Duration(milliseconds: 280),
   });
 
   final String workKey;
   final Widget child;
   final BorderRadius borderRadius;
+  final Duration duration;
 
   @override
   State<VelaPosterFlightTarget> createState() => _VelaPosterFlightTargetState();

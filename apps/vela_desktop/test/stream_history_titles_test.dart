@@ -200,6 +200,106 @@ void main() {
     expect(calls, 0);
   });
 
+  test('a titled online recent still recovers its own cached poster before detail opens', () async {
+    const cover = 'https://lain.bgm.tv/pic/cover/l/aa/bb/51_test.jpg';
+    final entry = recent(51, title: 'saved title', position: 62);
+    await store.upsert(entry);
+    discovery.rememberSubjects(const [
+      BangumiSubjectCandidate(id: 51, name: 'catalog title', nameCn: '', coverUrl: cover),
+      BangumiSubjectCandidate(id: 52, name: 'saved title', nameCn: '', coverUrl: 'https://example.org/wrong.jpg'),
+    ]);
+
+    final subjects = await resolver.restore(
+      favorites: const [], library: const [], visibleCoverIds: const {51},
+      onRecovered: (_) => fail('warm cache'),
+    );
+    expect(subjects[51]?.coverUrl, cover);
+    final saved = store.entries.single;
+    expect(saved.bangumiCoverUrl, cover);
+    expect(saved.seriesTitle, 'saved title');
+    expect(saved.lastPosition, entry.lastPosition);
+    expect(saved.episodeKey, entry.episodeKey);
+    expect(calls, 0);
+  });
+
+  test('a continuing work reads a missing poster once, without reopening detail or changing progress', () async {
+    const cover = 'https://lain.bgm.tv/pic/cover/l/aa/bb/51_test.jpg';
+    final entry = recent(51, title: 'saved title', position: 62);
+    await store.upsert(entry);
+    await store.upsert(recent(160209, title: 'not on shelf'));
+    final gate = Completer<http.Response>();
+    respond = (request) {
+      expect(request.url.path, '/v0/subjects/51');
+      return gate.future;
+    };
+    Future<Map<int, BangumiSubjectCandidate>> restore() => resolver.restore(
+      favorites: const [], library: const [], visibleCoverIds: const {51},
+      onRecovered: (subject) {
+        expect(subject.id, 51);
+        expect(subject.coverUrl, cover);
+        recovered.complete();
+      },
+    );
+    await Future.wait([restore(), restore()]);
+    await requested.future.timeout(const Duration(seconds: 2));
+    await store.upsert(recent(51, title: 'saved title', position: 80));
+    gate.complete(http.Response(jsonEncode({
+      'id': 51, 'type': 2, 'name': 'original', 'images': {'large': cover},
+    }), 200));
+    await recovered.future.timeout(const Duration(seconds: 2));
+    final saved = store.findByLocator(entry.locator)!;
+    expect(saved.bangumiCoverUrl, cover);
+    expect(saved.seriesTitle, 'saved title');
+    expect(saved.lastPosition.inSeconds, 80);
+    expect((await restore())[51]?.coverUrl, cover);
+    expect(calls, 1);
+  });
+
+  test('favorite poster joins by exact ID without changing the saved title', () async {
+    await store.upsert(recent(51, title: 'saved title'));
+    const cover = 'https://example.org/51.jpg';
+    await resolver.restore(library: const [], visibleCoverIds: const {51},
+      onRecovered: (_) => fail('favorite hit'), favorites: [
+      StreamFavorite(
+        favoriteId: 'f', workId: 'bangumi:51', label: 'other name',
+        payload: const {'coverUrl': cover}, createdAt: DateTime.utc(2025),
+      ),
+    ]);
+    expect(store.entries.single.bangumiCoverUrl, cover);
+    expect(store.entries.single.seriesTitle, 'saved title');
+    expect(calls, 0);
+  });
+
+  test('an earlier episode can supply a poster but not replace the recent title', () async {
+    const cover = 'https://example.org/51.jpg';
+    final older = recent(51, episode: 90, title: 'older');
+    await store.upsert(RecentWatchEntry.fromJson({...older.toJson(), 'bangumiCoverUrl': cover})!);
+    await store.upsert(recent(51, title: 'newest', position: 62));
+    final subjects = await resolver.restore(
+      favorites: const [], library: const [], visibleCoverIds: const {51},
+      onRecovered: (_) => fail('sibling hit'),
+    );
+    expect(subjects[51]?.coverUrl, cover);
+    expect(subjects[51]?.nameCn, 'newest');
+    expect(calls, 0);
+  });
+
+  test('a poster reply for a different work is never attached to history', () async {
+    await store.upsert(recent(51, title: 'saved title'));
+    respond = (_) async => http.Response(jsonEncode({
+      'id': 52, 'type': 2, 'name': 'saved title',
+      'images': {'large': 'https://example.org/52.jpg'},
+    }), 200);
+    await resolver.restore(
+      favorites: const [], library: const [], visibleCoverIds: const {51},
+      onRecovered: (_) => fail('wrong id'),
+    );
+    await requested.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
+    expect(store.entries.single.bangumiCoverUrl, isNull);
+    expect(calls, 1);
+  });
+
   test('T07 T08 exact siblings only, memory, disk, favorite and library precede offline', () async {
     await seed();
     final other = BangumiDiscoveryCache(directory: discovery.directory);
