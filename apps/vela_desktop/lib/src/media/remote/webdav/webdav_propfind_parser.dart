@@ -10,6 +10,7 @@ final class WebdavEntry {
     required this.segments,
     required this.name,
     required this.isDirectory,
+    this.resourceTypeKnown = true,
     this.sizeBytes,
     this.modifiedAt,
     this.etag,
@@ -20,6 +21,7 @@ final class WebdavEntry {
   final List<String> segments;
   final String name;
   final bool isDirectory;
+  final bool resourceTypeKnown;
   final int? sizeBytes;
   final DateTime? modifiedAt;
   final String? etag;
@@ -31,6 +33,11 @@ final class WebdavEntry {
 /// Accepts arbitrary namespace prefixes (`d:`, `D:`, default `DAV:`, etc.) by
 /// matching XML local element names and honoring HTTP 200 `<propstat>` blocks.
 abstract final class WebdavPropfindParser {
+  static final _okStatus = RegExp(
+    r'^HTTP/\d+(?:\.\d+)?\s+200(?:\s|$)',
+    caseSensitive: false,
+  );
+
   static List<WebdavEntry> parseMultistatus(
     String xmlBody, {
     required Uri baseHttpUri,
@@ -61,6 +68,7 @@ abstract final class WebdavPropfindParser {
 
       String? displayName;
       var isDir = false;
+      var resourceTypeKnown = false;
       int? sizeBytes;
       DateTime? modifiedAt;
       String? etag;
@@ -69,11 +77,8 @@ abstract final class WebdavPropfindParser {
       for (final propstat in response.childElements.where(
         (e) => _isDavLocal(e, 'propstat'),
       )) {
-        final statusElem = _firstChild(propstat, 'status');
-        if (statusElem != null &&
-            !RegExp(r'\b200\b').hasMatch(statusElem.innerText)) {
-          continue;
-        }
+        final status = _firstChild(propstat, 'status')?.innerText.trim();
+        if (status == null || !_okStatus.hasMatch(status)) continue;
         final prop = _firstChild(propstat, 'prop');
         if (prop == null) continue;
 
@@ -81,9 +86,9 @@ abstract final class WebdavPropfindParser {
         if (dn != null && dn.isNotEmpty) displayName = dn;
 
         final rt = _firstChild(prop, 'resourcetype');
-        if (rt != null &&
-            rt.childElements.any((c) => _isDavLocal(c, 'collection'))) {
-          isDir = true;
+        if (rt != null) {
+          resourceTypeKnown = true;
+          isDir |= rt.childElements.any((c) => _isDavLocal(c, 'collection'));
         }
 
         final lenText = _firstChild(prop, 'getcontentlength')?.innerText.trim();
@@ -116,6 +121,7 @@ abstract final class WebdavPropfindParser {
               ? segments.last
               : (displayName ?? 'webdav'),
           isDirectory: isDir,
+          resourceTypeKnown: resourceTypeKnown,
           sizeBytes: sizeBytes,
           modifiedAt: modifiedAt,
           etag: etag,

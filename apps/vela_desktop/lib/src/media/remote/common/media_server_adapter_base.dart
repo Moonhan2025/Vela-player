@@ -634,18 +634,7 @@ base class MediaServerAdapterBase
     required int limit,
   }) async {
     final offset = cursor == null ? 0 : (int.tryParse(cursor) ?? 0);
-    final outcome = await _runAuthenticatedJson(
-      buildPath: (userId) => '/Users/$userId/Items',
-      queryParams: {
-        ...queryParams,
-        'StartIndex': '$offset',
-        'Limit': '$limit',
-      },
-    );
-    if (!outcome.report.ok || outcome.value == null) {
-      throw PlaybackConnectionFailure(outcome.report);
-    }
-    final body = outcome.value!;
+    final body = await _requestItems(queryParams, offset, limit);
     final rawItems = _extractItemsList(body);
     final total = _nonNegativeInt(body['TotalRecordCount']) ?? rawItems.length;
 
@@ -675,46 +664,74 @@ base class MediaServerAdapterBase
     );
   }
 
+  Future<Map<String, Object?>> _requestItems(
+    Map<String, String> queryParams,
+    int offset,
+    int limit,
+  ) async {
+    final outcome = await _runAuthenticatedJson(
+      buildPath: (userId) => '/Users/$userId/Items',
+      queryParams: {
+        ...queryParams,
+        'StartIndex': '$offset',
+        'Limit': '$limit',
+      },
+    );
+    if (!outcome.report.ok || outcome.value == null) {
+      throw PlaybackConnectionFailure(outcome.report);
+    }
+    return outcome.value!;
+  }
+
   Future<List<Map<String, Object?>>> _fetchAllItems({
     required Map<String, String> queryParams,
   }) async {
     const pageSize = 200;
-    final collected = <Map<String, Object?>>[];
-    final seenIds = <String>{};
+    final collected = <String, Map<String, Object?>>{};
     var startIndex = 0;
+    int? total;
 
     while (true) {
-      final outcome = await _runAuthenticatedJson(
-        buildPath: (userId) => '/Users/$userId/Items',
-        queryParams: {
-          ...queryParams,
-          'StartIndex': '$startIndex',
-          'Limit': '$pageSize',
-        },
-      );
-      if (!outcome.report.ok || outcome.value == null) {
-        throw PlaybackConnectionFailure(outcome.report);
+      final body = await _requestItems(queryParams, startIndex, pageSize);
+      final rawItems = body['Items'];
+      if (rawItems is! List<Object?>) {
+        throw PlaybackConnectionFailure(_protocolError);
       }
-      final rawItems = _extractItemsList(outcome.value!);
-      var added = 0;
-      for (final item in rawItems) {
-        final id = item['Id'] as String?;
-        if (id != null && seenIds.add(id)) {
-          collected.add(item);
-          added++;
+      final declared = body['TotalRecordCount'];
+      if (declared != null) {
+        if (declared is! int || declared < 0) {
+          throw PlaybackConnectionFailure(_protocolError);
         }
+        // A later page cannot revoke an earlier promise of more items.
+        if (total == null || declared > total) total = declared;
       }
-      final total = _nonNegativeInt(outcome.value!['TotalRecordCount']) ??
-          collected.length;
-      if (added == 0 ||
-          rawItems.length < pageSize ||
-          collected.length >= total) {
-        break;
+      final before = collected.length;
+      for (final item in rawItems) {
+        if (item is! Map<String, Object?>) {
+          throw PlaybackConnectionFailure(_protocolError);
+        }
+        final id = item['Id'];
+        if (id is! String || id.isEmpty) {
+          throw PlaybackConnectionFailure(_protocolError);
+        }
+        collected.putIfAbsent(id, () => item);
+      }
+      final stalled = collected.length == before;
+      if (total == null) {
+        if (stalled || rawItems.length < pageSize) break;
+      } else {
+        if (collected.length >= total) break;
+        if (stalled) throw PlaybackConnectionFailure(_protocolError);
       }
       startIndex += rawItems.length;
     }
-    return collected;
+    return collected.values.toList();
   }
+
+  ConnectionReport get _protocolError => ConnectionReport(
+    status: ConnectionStatus.protocolError,
+    serverName: _serverName,
+  );
 
   Future<CredentialOperationOutcome<Map<String, Object?>>>
       _runAuthenticatedJson({
@@ -744,13 +761,7 @@ base class MediaServerAdapterBase
               final json =
                   MediaServerAuth.decodeJsonObject(result.response!.bodyBytes);
               if (json == null) {
-                return (
-                  report: ConnectionReport(
-                    status: ConnectionStatus.protocolError,
-                    serverName: _serverName,
-                  ),
-                  value: null,
-                );
+                return (report: _protocolError, value: null);
               }
               return (report: result.report, value: json);
             },
@@ -788,12 +799,7 @@ base class MediaServerAdapterBase
   }) async {
     final baseUri = DirectPlayValidator.resolveServerPath(_baseHttpUri, subPath);
     if (baseUri == null) {
-      return RemoteHttpResult(
-        report: ConnectionReport(
-          status: ConnectionStatus.protocolError,
-          serverName: _serverName,
-        ),
-      );
+      return RemoteHttpResult(report: _protocolError);
     }
     final uri = queryParams.isEmpty
         ? baseUri
@@ -864,14 +870,7 @@ base class MediaServerAdapterBase
     }
     final json = MediaServerAuth.decodeJsonObject(result.response!.bodyBytes);
     if (json == null) {
-      return (
-        report: ConnectionReport(
-          status: ConnectionStatus.protocolError,
-          serverName: _serverName,
-        ),
-        item: null,
-        activeCred: active,
-      );
+      return (report: _protocolError, item: null, activeCred: active);
     }
     final items = _extractItemsList(json);
     final match = items.cast<Map<String, Object?>?>().firstWhere(

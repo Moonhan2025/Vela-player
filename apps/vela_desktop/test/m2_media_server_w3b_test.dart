@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/remote/auth/playback_auth_session.dart';
 import 'package:vela_desktop/src/media/remote/common/direct_play_validator.dart';
@@ -15,6 +16,7 @@ import 'package:vela_desktop/src/media/remote/common/remote_credentials.dart';
 import 'package:vela_desktop/src/media/remote/emby/emby_media_source_adapter.dart';
 import 'package:vela_desktop/src/media/remote/jellyfin/jellyfin_media_source_adapter.dart';
 import 'package:vela_desktop/src/media/remote/subtitles/secure_external_subtitle_loader.dart';
+import 'package:vela_desktop/src/media/remote/webdav/webdav_media_source_adapter.dart';
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
@@ -42,16 +44,16 @@ String _resolveMockNasScript() {
     if (candidate.existsSync()) return candidate.path;
     dir = dir.parent;
   }
-  throw StateError('Cannot locate tool/vela_qa_mcp/mock_nas.mjs');
+  throw StateError('Cannot locate tool/vela_qa_mcp/mock_nas.mjs from ${Directory.current.path}');
 }
 
-final class _MockNasHarness {
-  _MockNasHarness._(this._process, this._lines);
+final class MockNasHarness {
+  MockNasHarness._(this._process, this._lines);
 
   final Process _process;
   final StreamIterator<String> _lines;
 
-  static Future<_MockNasHarness> spawn() async {
+  static Future<MockNasHarness> spawn() async {
     final nodeExe = _resolveNodeExecutable();
     final scriptPath = _resolveMockNasScript();
     const driver = '''
@@ -79,7 +81,7 @@ process.once('SIGTERM', () => { void shutdown(); });
     final lines = StreamIterator(
       proc.stdout.transform(utf8.decoder).transform(const LineSplitter()),
     );
-    return _MockNasHarness._(proc, lines);
+    return MockNasHarness._(proc, lines);
   }
 
   Future<Map<String, Object?>> call(Map<String, Object?> payload) async {
@@ -114,7 +116,141 @@ process.once('SIGTERM', () => { void shutdown(); });
   }
 }
 
+typedef ScanPages = List<(String, http.Response)>;
+
+// Exercise the real coordinator and finishScan, including their failure reports.
+Future<void> verifyRemoteRescan(
+  MediaSourceProtocol protocol,
+  String bId,
+  ScanPages initial,
+  ScanPages next, {
+  ConnectionStatus? status = ConnectionStatus.ok,
+  int itemCount = 2,
+}) async {
+  final root = await Directory.systemTemp.createTemp('vela_remote_');
+  addTearDown(() => root.delete(recursive: true));
+  final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+  final repo = await SqliteLibraryRepository.open(data);
+  addTearDown(repo.close);
+  final endpoint = MediaSourceEndpoint(
+    endpointId: 'nas', kind: MediaSourceKind.privateCloud, displayName: 'NAS',
+    baseUri: Uri.parse('https://nas.example.invalid'), protocol: protocol,
+    credentialRef: 'vault:nas',
+  );
+  await repo.catalogTransaction((tx) => tx.putEndpoint(endpoint));
+  final store = MemoryCredentialStore();
+  await writeEndpointCredential(store, 'vault:nas', const RemoteCredentialPayload(
+    userId: 'viewer', accessToken: 'stub',
+  ), endpoint: endpoint);
+
+  late WorkspaceLibraryCoordinator library;
+  late ScanPages pages;
+  final requests = <String>[];
+  http.Client client() => MockClient((request) async {
+    requests.add(request.url.queryParameters['StartIndex'] ?? request.url.path);
+    if (requests.length > pages.length) return http.Response('', 500);
+    if (status == null && pages == next) await library.cancelEndpointScan('nas');
+    return pages[requests.length - 1].$2;
+  });
+  library = WorkspaceLibraryCoordinator(
+    catalogRepository: repo, dataDir: data, credentialStore: store,
+    remoteAdapterFactory: (ep, creds) => switch (protocol) {
+      MediaSourceProtocol.emby => EmbyMediaSourceAdapter(
+        endpoint: ep, credentialStore: creds, createClient: client),
+      MediaSourceProtocol.jellyfin => JellyfinMediaSourceAdapter(
+        endpoint: ep, credentialStore: creds, createClient: client),
+      MediaSourceProtocol.webdav => WebdavMediaSourceAdapter(
+        endpoint: ep, credentialStore: creds, createClient: client),
+      _ => throw UnsupportedError(protocol.name),
+    },
+  );
+  addTearDown(library.dispose);
+  Future<WorkspaceScanSummary> scan(ScanPages responses) async {
+    pages = responses;
+    requests.clear();
+    return library.scanEndpoint('nas');
+  }
+
+  final seed = await scan(initial);
+  expect((seed.succeeded, seed.itemCount), (true, 2));
+  final b = await repo.readCatalogSnapshot((v) async =>
+      (await v.sourceItems()).singleWhere((i) => i.providerItemId == bId));
+  await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
+    episode: LogicalEpisodeKey(b.seriesCanonicalId!, b.episodeKey!),
+    positionMs: 55000, durationMs: 120000, watchedMs: 35000,
+    revision: 1, updatedAt: DateTime.utc(2026, 12, 14),
+  )));
+
+  Future<DateTime?> lastScan() => repo.readCatalogSnapshot(
+      (v) async => (await v.endpoints()).single.lastScannedAt);
+
+  Future<void> check(
+    ScanPages responses, ConnectionStatus? expected, int count,
+  ) async {
+    final previousScan = await lastScan();
+    expect(previousScan, isNotNull);
+    final revision = library.catalogRevisionListenable.value;
+    final result = await scan(responses);
+    final success = expected == ConnectionStatus.ok;
+    final absent = success && count < 2;
+    await repo.readCatalogSnapshot((v) async {
+      final facts = (await v.factsForKeys([b.key])).values.single;
+      final episode = (await v.episodes(b.seriesCanonicalId!)).single;
+      expect((episode.lastPositionMs, episode.watchedMs, episode.revision), (55000, 35000, 1));
+      expect(facts.availability, absent
+          ? SourceItemAvailability.missing : SourceItemAvailability.available);
+    });
+    expect(requests, responses.map((page) => page.$1));
+    expect(result.itemCount, success ? count : 0);
+    expect((result.succeeded, result.cancelled, result.connectionStatus),
+        (success, expected == null, expected));
+    if (!success) expect(await lastScan(), previousScan);
+    expect(library.catalogRevisionListenable.value, revision + (success ? 1 : 0));
+  }
+
+  await check(next, status, itemCount);
+  if (itemCount < 2) await check(initial, ConnectionStatus.ok, 2);
+}
+
 void main() {
+  for (final protocol in [MediaSourceProtocol.emby, MediaSourceProtocol.jellyfin]) {
+    http.Response page(List<String> ids, [int? total]) => http.Response(jsonEncode({
+      'Items': [for (final id in ids) {'Id': id, 'Name': id, 'Type': 'Movie'}],
+      'TotalRecordCount': ?total,
+    }), 200);
+    final initial = [('0', page(['A', 'B'], 2))];
+    final short = ('0', page(['A'], 2));
+    final full = ('0', page(List.filled(200, 'A')));
+    void rescan(String name, ScanPages pages, {
+      ConnectionStatus? status = ConnectionStatus.ok, int itemCount = 2,
+    }) => test('$protocol rescan $name', () => verifyRemoteRescan(
+        protocol, 'B', initial, pages, status: status, itemCount: itemCount));
+
+    rescan('short then B', [short, ('1', page(['B'], 2))]);
+    for (final ids in [<String>[], ['A']]) {
+      rescan('stalled $ids', [short, ('1', page(ids, 2))],
+          status: ConnectionStatus.protocolError);
+    }
+    rescan('later total omitted', [short, ('1', page([]))],
+        status: ConnectionStatus.protocolError);
+    rescan('later total shrinks', [short, ('1', page([], 1))],
+        status: ConnectionStatus.protocolError);
+    for (final body in [
+      '{}', '{"Items":{}}', '{"Items":[null]}', '{"Items":[{"Id":""}]}',
+      '{"Items":[],"TotalRecordCount":-1}', '{"Items":[],"TotalRecordCount":0.5}',
+    ]) {
+      rescan('invalid $body', [('0', http.Response(body, 200))],
+          status: ConnectionStatus.protocolError);
+    }
+    rescan('auth', [('0', http.Response('', 401))], status: ConnectionStatus.authFailed);
+    rescan('cancel', [('0', page(['A'], 1))], status: null);
+    rescan('no total', [full, ('200', page(['B']))]);
+    rescan('no total repeated page', [full, ('200', full.$2)], itemCount: 1);
+    rescan('empty', [('0', page([], 0))], itemCount: 0);
+    rescan('empty no total', [('0', page([]))], itemCount: 0);
+    rescan('remove and restore', [('0', page(['A'], 1))], itemCount: 1);
+  }
+
   test('poster 403 is a permission denial, never a login retry', () async {
     final store = MemoryCredentialStore();
     final endpoint = MediaSourceEndpoint(
@@ -277,14 +413,14 @@ void main() {
   });
 
   group('Emby & Jellyfin adapters against live mock_nas.mjs (G5)', () {
-    late _MockNasHarness nas;
+    late MockNasHarness nas;
     late String embyUrl;
     late String jellyfinUrl;
     late String username;
     late String password;
 
     setUpAll(() async {
-      nas = await _MockNasHarness.spawn();
+      nas = await MockNasHarness.spawn();
       final info = await nas.call({'action': 'start'});
       embyUrl = info['embyUrl'] as String;
       jellyfinUrl = info['jellyfinUrl'] as String;

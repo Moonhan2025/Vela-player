@@ -23,6 +23,12 @@ typedef WebdavScanResult = ({
   int videoCount,
 });
 
+typedef _WebdavVideo = ({
+  WebdavEntry entry,
+  MediaItem item,
+  List<RemoteSubtitleTrack> subtitles,
+});
+
 /// WebDAV protocol adapter implementing [RemoteMediaSourceAdapter],
 /// [RemoteCatalogCapabilities], and [ExternalSubtitleProvider].
 final class WebdavMediaSourceAdapter
@@ -211,7 +217,8 @@ final class WebdavMediaSourceAdapter
     int chunkSize = 100,
   }) async {
     final segments = _resolveFolderSegments(rootFolderId);
-    final discovered = await _walkVideos(segments, maxDepth: maxDepth);
+    final discovered =
+        await _walkVideos(segments, maxDepth: maxDepth, fullScan: true);
     final now = DateTime.now().toUtc();
     final seriesById = <String, LibrarySeriesRecord>{};
     final scanItems = <LibraryScanItem>[];
@@ -535,7 +542,10 @@ final class WebdavMediaSourceAdapter
     return outcome.value!;
   }
 
-  Future<List<WebdavEntry>> _listDirectory(List<String> segments) async {
+  Future<List<WebdavEntry>> _listDirectory(
+    List<String> segments, {
+    bool fullScan = false,
+  }) async {
     final outcome = await runSafeCredentialOperation<List<WebdavEntry>>(
       store: _credentialStore,
       endpoint: endpoint,
@@ -545,11 +555,14 @@ final class WebdavMediaSourceAdapter
     if (!outcome.report.ok || outcome.value == null) {
       throw PlaybackConnectionFailure(outcome.report);
     }
+    final entries = outcome.value!;
+    if (fullScan && entries.any((entry) => !entry.resourceTypeKnown)) {
+      throw PlaybackConnectionFailure(ConnectionReport(
+        status: ConnectionStatus.protocolError, serverName: 'WebDAV',
+      ));
+    }
     final selfPath = WebdavPath.joinSegments(segments);
-    return [
-      for (final entry in outcome.value!)
-        if (entry.relativePath != selfPath) entry,
-    ];
+    return entries.where((entry) => entry.relativePath != selfPath).toList();
   }
 
   Future<CredentialOperationOutcome<List<WebdavEntry>>> _propfind(
@@ -557,21 +570,17 @@ final class WebdavMediaSourceAdapter
     required String depth,
     required RemoteCredentialPayload? credential,
   }) async {
-    final uri = WebdavPath.buildRequestUri(
-      _httpBaseUri,
-      segments,
-      isDirectory: true,
-    );
-    final headers = <String, String>{
-      ..._authHeaders(credential),
-      'Depth': depth,
-      'Content-Type': 'application/xml; charset=utf-8',
-    };
+    final uri =
+        WebdavPath.buildRequestUri(_httpBaseUri, segments, isDirectory: true);
     final result = await _transport.send(
       method: 'PROPFIND',
       uri: uri,
       serverName: 'WebDAV',
-      headers: headers,
+      headers: {
+        ..._authHeaders(credential),
+        'Depth': depth,
+        'Content-Type': 'application/xml; charset=utf-8',
+      },
       bodyText: _propfindBody,
       expectedStatuses: const {207, 200},
     );
@@ -585,21 +594,12 @@ final class WebdavMediaSourceAdapter
     return (report: result.report, value: parsed);
   }
 
-  Future<
-      List<
-          ({
-            WebdavEntry entry,
-            MediaItem item,
-            List<RemoteSubtitleTrack> subtitles,
-          })>> _walkVideos(
+  Future<List<_WebdavVideo>> _walkVideos(
     List<String> rootSegments, {
     required int maxDepth,
+    bool fullScan = false,
   }) async {
-    final results = <({
-      WebdavEntry entry,
-      MediaItem item,
-      List<RemoteSubtitleTrack> subtitles,
-    })>[];
+    final results = <_WebdavVideo>[];
     final visitedDirs = <String>{};
     final queue = Queue<({List<String> segments, int depth})>()
       ..add((segments: rootSegments, depth: 0));
@@ -609,7 +609,7 @@ final class WebdavMediaSourceAdapter
       final relPath = WebdavPath.joinSegments(current.segments);
       if (!visitedDirs.add(relPath)) continue;
 
-      final entries = await _listDirectory(current.segments);
+      final entries = await _listDirectory(current.segments, fullScan: fullScan);
       entries.sort(
         (a, b) => RemoteScanBatchBuilder.naturalCompare(a.name, b.name),
       );
