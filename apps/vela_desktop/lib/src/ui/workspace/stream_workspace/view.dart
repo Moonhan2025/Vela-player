@@ -17,6 +17,7 @@ import '../stream_repository_binding.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_rule_snapshot_worker.dart';
+import '../stream_source_snapshot_binding.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
 import '../workspace_transition.dart';
@@ -187,7 +188,6 @@ class _StreamWorkspaceState extends StreamNavigationState {
     pane = widget.initialDestination == StreamWorkspaceDestination.rules
         ? StreamPane.rules
         : StreamPane.discovery;
-    discoveryBuilt = pane == StreamPane.discovery;
     rulesBuilt = pane == StreamPane.rules;
     webViewChallenge = widget.webViewChallengeListenable?.value;
     playPhase = widget.playPhaseListenable?.value;
@@ -199,6 +199,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
       onHandleEscape: _handleEscape,
     );
     final pendingSubject = widget.controller?._takePendingSubject();
+    discoveryBuilt = pane == StreamPane.discovery && pendingSubject == null;
     if (pendingSubject != null) {
       openSubject(pendingSubject, notify: false);
     }
@@ -442,15 +443,14 @@ class _StreamWorkspaceState extends StreamNavigationState {
   }
 
   @override
-  bool hasConfiguredSourcesIn(String? raw) {
-    if (raw == null) return false;
-    final loaded = _cache.lookup(raw);
-    if (loaded == null) return super.hasConfiguredSourcesIn(raw);
-    final collection = loaded.aggregate.collection;
-    return loaded.top.rules.isNotEmpty ||
-        collection.repositories.isNotEmpty ||
-        collection.directItems.isNotEmpty;
-  }
+  StreamRuleBindingSnapshot cachedRuleSnapshot(String? raw) => raw == null
+      ? StreamRuleBindingSnapshot.empty()
+      : (_cache.lookup(raw)?.top ?? StreamRuleBindingSnapshot.parseSnapshot(raw));
+
+  @override
+  StreamSourceSnapshotAggregate cachedRuleAggregate(String? raw) => raw == null
+      ? StreamSourceSnapshotAggregate.empty()
+      : (_cache.lookup(raw)?.aggregate ?? StreamSourceSnapshotCodec.decode(raw));
 
   Widget? _localPane;
   Widget? _repositoryPane;

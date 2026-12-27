@@ -157,7 +157,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
   }
 
   Future<bool> choiceCurrent(WorkSourceProbePlaySelection choice) async {
-    final snapshot = StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
+    final snapshot = cachedRuleSnapshot(await readRuleSnapshotString());
     return playableRulesFromSnapshot(snapshot).any(choice.matches);
   }
 
@@ -311,7 +311,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     if (!onlineAllowed || model == null || subject == null || source == null) return [];
     final attempt = playAttempt;
     final rules = playableRulesFromSnapshot(
-      StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+      cachedRuleSnapshot(await readRuleSnapshotString()),
     );
     final rule = rules
         .where(
@@ -460,7 +460,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       }
       final snapshot = model.sourceMode == WorkSourceMode.localOnly
           ? StreamRuleBindingSnapshot.empty()
-          : StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
+          : cachedRuleSnapshot(await readRuleSnapshotString());
       if (!current()) return null;
       await shell.controller.openStreamPlay(
         PlaybackLaunchIntent.online(
@@ -481,7 +481,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       setState(() => notice = '本集没有可用的本地文件');
       return null;
     }
-    final snapshot = StreamRuleBindingSnapshot.parseSnapshot(
+    final snapshot = cachedRuleSnapshot(
       await readRuleSnapshotString(),
     );
     if (!current()) return null;
@@ -590,7 +590,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       readEnabledRules: () async {
         final raw = await read();
         if (raw == null) return null;
-        return playableRulesFromSnapshot(StreamRuleBindingSnapshot.parseSnapshot(raw));
+        return playableRulesFromSnapshot(cachedRuleSnapshot(raw));
       },
       detailScope: detailScope,
       ruleNetworkRevision: choice?.ruleNetworkRevision,
@@ -645,7 +645,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         );
         if (selectedRule == null || !current()) return;
         final latest = playableRulesFromSnapshot(
-            StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()));
+            cachedRuleSnapshot(await readRuleSnapshotString()));
         if (!current()) return;
         if (!latest.any((r) => catalogRuleRevision(r) == catalogRuleRevision(selectedRule))) {
           rejectStaleChoice();
@@ -773,7 +773,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final model = workModel;
     if (subject == null || model == null) return;
     final rawSnapshot = await readRuleSnapshotString();
-    final snapshot = StreamRuleBindingSnapshot.parseSnapshot(rawSnapshot);
+    final snapshot = cachedRuleSnapshot(rawSnapshot);
     final playable = playableRulesFromSnapshot(snapshot);
     if (!mounted || !onlineAllowed || attempt != playAttempt) return;
     if (enabledOnlineSourceCount != playable.length) {
@@ -953,7 +953,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         );
         if (!valid()) return null;
         final latest = playableRulesFromSnapshot(
-          StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+          cachedRuleSnapshot(await readRuleSnapshotString()),
         );
         if (!valid()) return null;
         if (!latest.any(selection.matches)) {
@@ -1222,7 +1222,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     } else {
       try {
         final raw = await workspaceStore.readRuleSnapshot();
-        final current = StreamRuleBindingSnapshot.parseSnapshot(raw);
+        final current = cachedRuleSnapshot(raw);
         final updated = recordVerifiedStreamRulePlayback(
           current,
           ruleId: ruleId,

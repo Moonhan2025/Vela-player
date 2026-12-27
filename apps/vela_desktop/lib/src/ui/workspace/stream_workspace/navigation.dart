@@ -8,6 +8,7 @@ import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart';
 import '../../../media/bangumi/index.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
+import '../../motion/vela_matched_poster_flight.dart';
 import '../../vela_shell_page.dart';
 import '../work_source_probe_sheet.dart';
 import '../stream_discovery_binding.dart';
@@ -16,6 +17,7 @@ import '../stream_rule_binding.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
 
+import 'detail_transition_gate.dart';
 import 'episodes.dart' show applyStreamEpisodeStills, episodeStillTargets;
 import 'playback.dart';
 import 'session.dart';
@@ -98,13 +100,41 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     super.workModel = next;
   }
 
+  final _transitionGate = DetailTransitionGate();
+  @override
+  void dispose() {
+    _transitionGate.dispose();
+    super.dispose();
+  }
+  bool _canFlushWork(int generation) => mounted && generation == workGeneration && pane == StreamPane.work;
+  void _commitDetailPatch(DetailTransitionPatch patch) {
+    setState(() {
+      if (patch.model case final model?) {
+        final isFav = activeSubject == null ? model.isFavorite : favoriteIds.contains(activeSubject!.id);
+        workModel = model.isFavorite == isFav ? model : copyWorkModel(model, isFavorite: isFav);
+      }
+      if (patch.enabledOnlineSourceCount case final count?) enabledOnlineSourceCount = count;
+      if (patch.hasConfiguredSources case final has?) hasConfiguredSources = has;
+      if (patch.selectedChapterKey case final key?) selectedWorkChapterKey = key;
+      if (patch.clearWorkAbort != null && workAbort == patch.clearWorkAbort) workAbort = null;
+    });
+  }
+  void _submitWork(int generation, {DetailWorkModelTransform? model, int? count, bool? hasSources,
+    String? chapterKey, Completer<void>? clearAbort, int? subjectId, bool immediate = false}) =>
+      _transitionGate.submit(
+        generation: generation, liveModel: workModel, commit: _commitDetailPatch,
+        canFlush: (g) => _canFlushWork(g) && (subjectId == null || activeSubject?.id == subjectId),
+        transformModel: model, enabledOnlineSourceCount: count, hasConfiguredSources: hasSources,
+        selectedChapterKey: chapterKey, clearWorkAbort: clearAbort, forceImmediate: immediate,
+      );
   Completer<void>? _graphAbort;
   bool _relationsVisible = false;
   void showRelations() {
     _relationsVisible = true;
     final subject = activeSubject;
-    if (subject == null || workModel?.relatedLoading == true ||
-        workModel?.relatedGroups.isNotEmpty == true) {
+    if (subject == null || workModel?.relatedLoading == true || workModel?.relatedGroups.isNotEmpty == true) return;
+    if (_graphOwner == (subject.id, workGeneration) && _graphAbort?.isCompleted == false) {
+      if (workModel != null) setState(() => workModel = copyWorkModel(workModel!, relatedLoading: true, relatedFailed: false));
       return;
     }
     unawaited(_loadGraph(subject, workGeneration, false));
@@ -129,7 +159,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     _graphOwner = (subject.id, generation);
     final token = _graphAbort = Completer<void>();
     final groups = <String, List<BangumiSubjectCandidate>>{};
-    if (workModel != null) {
+    if (workModel != null && _relationsVisible) {
       setState(() => workModel = copyWorkModel(workModel!, relatedLoading: true, relatedFailed: false));
     }
     var failed = false;
@@ -162,8 +192,12 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         activeSubject?.id != subject.id || workModel == null) {
       return;
     }
-    setState(() => workModel = copyWorkModel(workModel!, relatedGroups: groups,
-        relatedLoading: false, relatedFailed: failed));
+    _submitWork(
+      generation,
+      subjectId: subject.id,
+      immediate: _relationsVisible,
+      model: (m) => copyWorkModel(m, relatedGroups: groups, relatedLoading: false, relatedFailed: failed),
+    );
     if (result == null || token.isCompleted) return;
     try {
       final offline = await BangumiDataFallbackClient.shared.offlineSubjects();
@@ -180,14 +214,14 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   Future<int> fallbackSourceCount() async => playableRulesFromSnapshot(
-    StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+    cachedRuleSnapshot(await readRuleSnapshotString()),
   ).length;
 
   Future<void> searchSources(String query) async {
     if (!onlineAllowed) return;
     final attempt = playAttempt;
     final rules = playableRulesFromSnapshot(
-      StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+      cachedRuleSnapshot(await readRuleSnapshotString()),
     );
     if (!mounted || !onlineAllowed || attempt != playAttempt || rules.isEmpty || pane != StreamPane.discovery) return;
     await showWorkspaceDialog<void>(
@@ -260,6 +294,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
     final generation = advanceWorkGeneration();
+    _transitionGate.beginGeneration(generation, VelaPosterFlightScope.readOf(context),
+        canFlush: _canFlushWork, commit: _commitDetailPatch);
     selectedWorkChapterKey = null;
     cancelDirectRead();
     cancelGraph();
@@ -320,11 +356,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       activeSubject = widget.localBinding?.resolveSubject(activeSubject!, detail) ??
           resolveStreamSubject(activeSubject!, detail);
       activeSubjectDetail = resolveStreamDetail(activeSubject!, detail);
-      final current = workModel;
-      if (current == null) return;
-      setState(() {
-        workModel = copyWorkModel(current, subjectDetail: activeSubjectDetail);
-      });
+      _submitWork(generation, subjectId: subjectId,
+          model: (m) => copyWorkModel(m, subjectDetail: activeSubjectDetail));
     } catch (_) {}
   }
 
@@ -380,24 +413,15 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     try {
       final initial = store.scope;
       final stills = await pending;
-      if (initial != store.scope || !mounted ||
-          abort.isCompleted ||
-          stills.isEmpty ||
-          generation != workGeneration ||
-          activeSubject?.id != subject.id) {
+      if (initial != store.scope || !mounted || abort.isCompleted || stills.isEmpty ||
+          generation != workGeneration || activeSubject?.id != subject.id) {
         return;
       }
-      final current = workModel;
-      if (current == null) return;
-      setState(() {
-        workModel = _withStills(current, stills);
-      });
+      _submitWork(generation, subjectId: subject.id, model: (m) => _withStills(m, stills));
     } catch (_) {
       // A failed lookup leaves local frames eligible.
     } finally {
-      if (mounted && workAbort == abort) {
-        setState(() => workAbort = null);
-      }
+      if (mounted && workAbort == abort) _submitWork(generation, clearAbort: abort);
     }
   }
 
@@ -416,7 +440,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       if (!current()) return null;
       clearFrameTargets();
       if (_relationsVisible || store.client.cachedSeriesGraph(subject.id) != null) {
-        unawaited(_loadGraph(subject, generation, bypassCache));
+        _transitionGate.runWhenSettled(generation,
+            canRun: () => _canFlushWork(generation) && activeSubject?.id == subject.id && _graphAbort == null,
+            action: () => unawaited(_loadGraph(subject, generation, bypassCache)));
       }
       final cachedReady = subject.id > 0 ? store.readCachedEpisodeCatalog(subject.id) : null;
       bool fresh(BangumiDiscoverySnapshot<BangumiEpisodeCatalog>? cached) =>
@@ -472,7 +498,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
 
       final rawRuleSnapshot = await readRuleSnapshotString();
       if (!current()) return null;
-      final ruleSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
+      final ruleSnapshot = cachedRuleSnapshot(
         rawRuleSnapshot,
       );
       final ruleSources = _buildRuleSources(ruleSnapshot);
@@ -495,9 +521,10 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       final cached = await cachedAndStarted;
       if (!current()) return null;
       Future<void> preview() async {
-        if (!current() || workModel?.allChapters.isNotEmpty == true) return;
+        final latest = _transitionGate.latestModelFor(generation, workModel);
+        if (!current() || latest?.allChapters.isNotEmpty == true) return;
         final model = await loadStreamWorkDetail(
-          sourceMode: workModel?.sourceMode ?? WorkSourceMode.localFirst,
+          sourceMode: latest?.sourceMode ?? WorkSourceMode.localFirst,
           store: store,
           subject: subject,
           previewOnly: true,
@@ -510,11 +537,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           sharedSources: ruleSources,
           selectedChapterKey: selectedChapterKey,
         );
-        if (!current() || model.allChapters.isEmpty || workModel?.allChapters.isNotEmpty == true) return;
-        setState(() {
-          workModel = copyWorkModel(model, sourceMode: workModel?.sourceMode);
-          enabledOnlineSourceCount = playableRulesFromSnapshot(ruleSnapshot).length;
-        });
+        final after = _transitionGate.latestModelFor(generation, workModel);
+        if (!current() || model.allChapters.isEmpty || after?.allChapters.isNotEmpty == true) return;
+        _submitWork(generation, subjectId: subject.id,
+            count: playableRulesFromSnapshot(ruleSnapshot).length,
+            model: (m) => copyWorkModel(model, sourceMode: m.sourceMode));
       }
 
       if (cached != null || previous?.isNotEmpty == true) await preview();
@@ -527,7 +554,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       if (!current()) return null;
       if (mounted && generation == workGeneration && !abort.isCompleted && _graphAbort == null &&
           subject.id > 0 && ruleSources.isNotEmpty && activeSubjectDetail?.platform.toUpperCase() == 'TV') {
-        unawaited(_loadGraph(subject, generation, bypassCache));
+        _transitionGate.runWhenSettled(generation,
+            canRun: () => _canFlushWork(generation) && activeSubject?.id == subject.id && _graphAbort == null,
+            action: () => unawaited(_loadGraph(subject, generation, bypassCache)));
       }
       if (!mounted || abort.isCompleted || generation != workGeneration) return null;
       final chosenRule = playableRulesFromSnapshot(ruleSnapshot)
@@ -583,7 +612,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         return null;
       }
       if (fallback != null && (fallbackAttempt != playAttempt || !onlineAllowed)) return null;
-      final currentModel = workModel;
+      final currentModel = _transitionGate.latestModelFor(generation, workModel);
       final priorKey = selectedWorkChapterKey ?? selectedChapterKey;
       final prior = currentModel?.chapterByKey(priorKey);
       final replacement = prior == null || prior.episodeNumber == null
@@ -609,28 +638,28 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           model.allChapters.every((c) => !c.catalogComplete) &&
           (prior.sources.any((s) => s.routes.any((r) => r.routeId.startsWith('stream-index:'))) ||
               !model.allChapters.any((c) => c.chapterKey == priorKey))) {
-        if (workAbort == abort) setState(() => workAbort = null);
+        if (workAbort == abort) _submitWork(generation, clearAbort: abort);
         return currentModel;
       }
       final loadedModel = copyWorkModel(
         model,
         selectedChapterKey: model.chapterByKey(priorKey)?.chapterKey ?? replacement?.chapterKey,
         sourceMode: currentModel?.sourceMode,
-        relatedGroups: workModel?.relatedGroups,
-        relatedLoading: workModel?.relatedLoading,
-        relatedFailed: workModel?.relatedFailed,
+        relatedGroups: currentModel?.relatedGroups,
+        relatedLoading: currentModel?.relatedLoading,
+        relatedFailed: currentModel?.relatedFailed,
         isFavorite: favoriteIds.contains(subject.id),
         subjectDetail: activeSubjectDetail,
       );
-      final enabledCount = playableRulesFromSnapshot(ruleSnapshot).length;
-      setState(() {
-        hasConfiguredSources = hasConfiguredSourcesIn(rawRuleSnapshot);
-        enabledOnlineSourceCount = enabledCount;
-        selectedWorkChapterKey =
-            loadedModel.selectedChapterKey ??
-            loadedModel.allChapters.firstOrNull?.chapterKey;
-        workModel = loadedModel;
-      });
+      _submitWork(
+        generation,
+        subjectId: subject.id,
+        immediate: playFallback,
+        hasSources: hasConfiguredSourcesIn(rawRuleSnapshot),
+        count: playableRulesFromSnapshot(ruleSnapshot).length,
+        chapterKey: loadedModel.selectedChapterKey ?? loadedModel.allChapters.firstOrNull?.chapterKey,
+        model: (_) => loadedModel,
+      );
       // Only the originating tap may start playback. Refreshes only project the directory.
       if (playFallback &&
           fallback != null &&
@@ -641,20 +670,12 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         if (row == null) {
           setState(() => notice = '该来源没有可确认的正片线路');
         } else {
-          unawaited(
-            handleWorkPlay(
-              WorkPlayRequest(
-                workId: loadedModel.workId,
-                chapterKey: row.chapterKey,
-                seasonKey: loadedModel.seasonKeyOfChapter(row.chapterKey),
-                sourceId: row.sources.single.sourceId,
-                routeId: row.sources.single.routes.first.routeId,
-                generation: generation,
-                startPositionMs: 0,
-                reason: WorkPlayReason.chapterTap,
-              ),
-            ),
-          );
+          unawaited(handleWorkPlay(WorkPlayRequest(
+            workId: loadedModel.workId, chapterKey: row.chapterKey,
+            seasonKey: loadedModel.seasonKeyOfChapter(row.chapterKey),
+            sourceId: row.sources.single.sourceId, routeId: row.sources.single.routes.first.routeId,
+            generation: generation, startPositionMs: 0, reason: WorkPlayReason.chapterTap,
+          )));
         }
       }
       final pending = early.then<Map<int, String>>((stills) {
@@ -685,33 +706,19 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     }
   }
 
-  List<WorkPlaySourceViewData> _buildRuleSources(
-    StreamRuleBindingSnapshot snapshot,
-  ) {
-    return <WorkPlaySourceViewData>[
-      for (final source in snapshot.enabledSources)
-        WorkPlaySourceViewData(
-          sourceId: encodeStreamRuleSourceId(source.ruleId, source.version),
-          displayName: source.name.trim().isEmpty
-              ? source.ruleId
-              : source.name.trim(),
-          detailLabel:
-              source.compiled.compatible &&
-                  (source.compiled.playReady || source.compiled.requiresWebview)
-              ? '在线播放'
-              : '不可用',
-          isLocal: false,
-          availability:
-              source.compiled.compatible &&
-                  (source.compiled.playReady || source.compiled.requiresWebview)
-              ? SourceItemAvailability.available
-              : SourceItemAvailability.disabled,
-          routes: const <WorkPlayRouteViewData>[
-            WorkPlayRouteViewData(routeId: 'stream-auto', label: '自动线路'),
-          ],
-        ),
-    ];
-  }
+  List<WorkPlaySourceViewData> _buildRuleSources(StreamRuleBindingSnapshot snapshot) => [
+    for (final source in snapshot.enabledSources)
+      WorkPlaySourceViewData(
+        sourceId: encodeStreamRuleSourceId(source.ruleId, source.version),
+        displayName: source.name.trim().isEmpty ? source.ruleId : source.name.trim(),
+        detailLabel: source.compiled.compatible && (source.compiled.playReady || source.compiled.requiresWebview)
+            ? '在线播放' : '不可用',
+        isLocal: false,
+        availability: source.compiled.compatible && (source.compiled.playReady || source.compiled.requiresWebview)
+            ? SourceItemAvailability.available : SourceItemAvailability.disabled,
+        routes: const [WorkPlayRouteViewData(routeId: 'stream-auto', label: '自动线路')],
+      ),
+  ];
 
   Future<void> openSeriesGuide() async {
     final model = workModel;
@@ -753,18 +760,14 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       if (mounted) setState(() => notice = '指南章节已返回作品详情');
       return;
     }
-    await handleWorkPlay(
-      WorkPlayRequest(
-        workId: model.workId,
-        seasonKey:
-            model.seasonKeyOfChapter(chapter.chapterKey) ??
-            model.selectedSeasonKey,
-        chapterKey: chapter.chapterKey,
-        generation: model.generation,
-        startPositionMs: 0,
-        reason: WorkPlayReason.chapterTap,
-      ),
-    );
+    await handleWorkPlay(WorkPlayRequest(
+      workId: model.workId,
+      seasonKey: model.seasonKeyOfChapter(chapter.chapterKey) ?? model.selectedSeasonKey,
+      chapterKey: chapter.chapterKey,
+      generation: model.generation,
+      startPositionMs: 0,
+      reason: WorkPlayReason.chapterTap,
+    ));
   }
 
   Future<void> handleGuideOpenWork(String localWorkId) async {
@@ -775,6 +778,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   void backFromWork() {
+    _transitionGate.cancelGeneration();
     cancelGraph();
     workAbort?.complete();
     workAbort = null;
@@ -799,6 +803,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
   }
 
   void cancelWorkLoading() {
+    _transitionGate.cancelGeneration();
     cancelGraph();
     workAbort?.complete();
     workAbort = null;
@@ -825,6 +830,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
     final generation = advanceWorkGeneration();
+    _transitionGate.cancelGeneration();
     cancelGraph();
     workAbort?.complete();
     final abort = Completer<void>();
@@ -853,25 +859,16 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     unawaited(setFavorite(subject, value));
   }
 
-  Future<WorkSourceImportOutcome> handleAddPlaySource(
-    WorkSourceImportRequest request,
-  ) {
+  Future<WorkSourceImportOutcome> handleAddPlaySource(WorkSourceImportRequest request) {
     final model = workModel;
-    if (pane != StreamPane.work ||
-        request.generation != workGeneration ||
-        activeSubject == null ||
-        model == null ||
-        model.workId != request.workId ||
-        model.chapterByKey(request.chapterKey) == null) {
-      return Future<WorkSourceImportOutcome>.value(
-        WorkSourceImportOutcome.cancelled,
-      );
+    if (pane != StreamPane.work || request.generation != workGeneration || activeSubject == null ||
+        model == null || model.workId != request.workId || model.chapterByKey(request.chapterKey) == null) {
+      return Future.value(WorkSourceImportOutcome.cancelled);
     }
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     armedAutoContinue = null;
     pendingWorkImportRequest = request;
-    final completer = Completer<WorkSourceImportOutcome>();
-    pendingRuleImport = completer;
+    final completer = pendingRuleImport = Completer<WorkSourceImportOutcome>();
     openRules(returnTo: StreamPane.work, tab: SourcesTab.discover);
     return completer.future;
   }
@@ -884,11 +881,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     final request = pendingWorkImportRequest;
     final pending = pendingRuleImport;
     if (request == null || pending == null || pending.isCompleted) return;
-    if (!mounted ||
-        pane != StreamPane.rules ||
-        rulesReturn != StreamPane.work ||
-        request.generation != workGeneration ||
-        activeSubject == null ||
+    if (!mounted || pane != StreamPane.rules || rulesReturn != StreamPane.work ||
+        request.generation != workGeneration || activeSubject == null ||
         workModel?.chapterByKey(request.chapterKey) == null) {
       completePendingRuleImport(WorkSourceImportOutcome.cancelled);
       return;
@@ -897,18 +891,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     final generation = request.generation;
     cancelGraph();
     workAbort?.complete();
-    final abort = Completer<void>();
-    workAbort = abort;
+    final abort = workAbort = Completer<void>();
     final loaded = await loadWorkDetail(subject, generation, abort);
-    if (!mounted ||
-        generation != workGeneration ||
-        pendingWorkImportRequest != request ||
-        pendingRuleImport != pending ||
-        pending.isCompleted) {
-      if (mounted &&
-          pendingWorkImportRequest == request &&
-          pendingRuleImport == pending &&
-          !pending.isCompleted) {
+    if (!mounted || generation != workGeneration || pendingWorkImportRequest != request ||
+        pendingRuleImport != pending || pending.isCompleted) {
+      if (mounted && pendingWorkImportRequest == request && pendingRuleImport == pending && !pending.isCompleted) {
         completePendingRuleImport(WorkSourceImportOutcome.cancelled);
       }
       return;
@@ -921,21 +908,15 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       completePendingRuleImport(WorkSourceImportOutcome.failed);
       return;
     }
-    final token = AutoContinueToken(
-      generation: generation,
-      workId: request.workId,
-      chapterKey: request.chapterKey,
+    final token = armedAutoContinue = AutoContinueToken(
+      generation: generation, workId: request.workId, chapterKey: request.chapterKey,
     );
-    armedAutoContinue = token;
     setState(() {
       pane = StreamPane.work;
       rulesReturn = null;
     });
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted ||
-        pendingWorkImportRequest != request ||
-        pendingRuleImport != pending ||
-        pending.isCompleted) {
+    if (!mounted || pendingWorkImportRequest != request || pendingRuleImport != pending || pending.isCompleted) {
       if (identical(armedAutoContinue, token)) armedAutoContinue = null;
       return;
     }

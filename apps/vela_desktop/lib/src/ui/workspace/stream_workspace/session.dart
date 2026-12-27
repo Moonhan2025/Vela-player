@@ -271,11 +271,19 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     }
   }
 
+  StreamRuleBindingSnapshot cachedRuleSnapshot(String? raw) => raw == null
+      ? StreamRuleBindingSnapshot.empty()
+      : StreamRuleBindingSnapshot.parseSnapshot(raw);
+
+  StreamSourceSnapshotAggregate cachedRuleAggregate(String? raw) => raw == null
+      ? StreamSourceSnapshotAggregate.empty()
+      : StreamSourceSnapshotCodec.decode(raw);
+
   bool hasConfiguredSourcesIn(String? raw) {
     if (raw == null || raw.trim().isEmpty) return false;
-    final parsed = StreamRuleBindingSnapshot.parseSnapshot(raw);
+    final parsed = cachedRuleSnapshot(raw);
     if (parsed.rules.isNotEmpty) return true;
-    final aggregate = StreamSourceSnapshotCodec.decode(raw);
+    final aggregate = cachedRuleAggregate(raw);
     return aggregate.collection.repositories.isNotEmpty ||
         aggregate.collection.directItems.isNotEmpty;
   }

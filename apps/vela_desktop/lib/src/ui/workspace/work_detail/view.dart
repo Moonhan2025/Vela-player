@@ -10,18 +10,15 @@ import '../immersive_scrollbar.dart';
 import '../offline_metadata_notice.dart';
 import '../../../app/playback_orchestrator/index.dart';
 import '../../../app/stream_play/management_index.dart';
-import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../vela_shell_page.dart';
-import '../stream_source_snapshot_binding.dart';
-import '../stream_rule_binding.dart';
 import '../stream_workspace/playback.dart';
-import '../stream_workspace/session.dart' show StreamPane;
 import '../../appearance_tokens_ext.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_smooth_wheel_scroll.dart';
 
 import '../workspace_transition.dart';
 import 'chapters.dart';
+import 'detail_catalog_preheat.dart';
 import 'models.dart';
 import 'selection.dart';
 import 'relations.dart';
@@ -106,21 +103,12 @@ class WorkDetailViewState extends WorkChaptersState {
     widget.onBack?.call();
   }
 
-  final _preheat = StreamCatalogPreheat();
-  StreamRequestCancellation? _warmToken;
-  VoidCallback? _cancelWarm;
-  void _stopWarm() {
-    _warmToken?.cancel();
-    _warmToken = null;
-    _cancelWarm?.call();
-    _cancelWarm = null;
-  }
-  final _network = VelaNetworkSettingsStore.instance;
+  final _catalogPreheat = DetailCatalogPreheat();
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_escape);
-    _network.listenable.addListener(_stopWarm);
+    _catalogPreheat.attach();
   }
   void Function(WorkDetailViewModel, bool)? _publishDetail;
   WorkDetailViewModel? _published;
@@ -138,62 +126,12 @@ class WorkDetailViewState extends WorkChaptersState {
     });
   }
 
-  Object? _scheduledWork;
-  Object? _target;
-  int _revision = 0;
-  Timer? _refreshTimer;
-  bool _refresh = true;
-
   @override
   void didUpdateWidget(covariant WorkDetailView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _refresh = widget.playPhase == null && oldWidget.model != widget.model;
-  }
-
-  StreamEpisodeProbeInput _input(
-    StreamPlaybackState workspace,
-    WorkChapterViewData chapter,
-    List<CompiledStreamRule> rules, {
-    void Function(String, List<StreamRuleChapterRoad>)? onRoads,
-  }) {
-    final subject = workspace.activeSubject!;
-    final detail = workspace.activeSubjectDetail;
-    final model = widget.model;
-    final pool = workspace.widget.sourceProbePool ?? const StreamSourceProbePool();
-    final aliases = expandStreamSearchAliases(
-      <String?>[
-        subject.nameCn,
-        subject.name,
-        ...subject.aliases,
-        ...?detail?.aliases,
-        model.title,
-        model.originalTitle,
-      ].map(streamWorkTitle),
-    );
-    final kind = model.isMovie
-        ? StreamEpisodeKind.movie
-        : switch (chapter.kind) {
-            WorkChapterKind.main => StreamEpisodeKind.episode,
-            WorkChapterKind.special => StreamEpisodeKind.special,
-            WorkChapterKind.recap => StreamEpisodeKind.recap,
-          };
-    return directoryProbeInput(
-      pool: pool,
-      rules: rules,
-      episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
-      work: workspace.queryForDetail(model, chapter.chapterKey) ?? StreamEpisodeQuery(
-        aliases: aliases,
-        year: int.tryParse(chapter.year ?? ''),
-        seasonNumber: chapter.seasonNumber ?? streamSubjectSeason(subject, detail),
-        kind: kind,
-        episodeNumber: model.isMovie ? null : chapter.episodeNumber,
-        seasonEpisodeNumber:
-            kind == StreamEpisodeKind.episode && chapter.seasonEpisodeNumber != chapter.episodeNumber
-            ? chapter.seasonEpisodeNumber
-            : null,
-        episodeTitle: chapter.displayTitle,
-      ),
-      onRoads: onRoads,
+    _catalogPreheat.markModelUpdated(
+      modelChanged: oldWidget.model != widget.model,
+      hasPlayPhase: widget.playPhase != null,
     );
   }
 
@@ -206,13 +144,13 @@ class WorkDetailViewState extends WorkChaptersState {
     if (source == null || chapter == null || workspace == null) return [];
     final raw = await workspace.readRuleSnapshotString();
     if (!mounted || !workspace.mounted || widget.model != model || workspace.activeSubject == null) return [];
-    final rules = workspace.stableRules(StreamRuleBindingSnapshot.parseSnapshot(raw));
+    final rules = workspace.stableRules(workspace.cachedRuleSnapshot(raw));
     final rule = rules
         .where((r) => r.document.id == source.ruleId && r.document.version == source.version)
         .firstOrNull;
     if (rule == null) return [];
     var roads = <StreamRuleChapterRoad>[];
-    final input = _input(workspace, chapter, [rule], onRoads: (_, list) => roads = list);
+    final input = buildDetailEpisodeProbeInput(workspace, model, chapter, [rule], onRoads: (_, list) => roads = list);
     final cache = catalogFor(input)..syncRules(catalogRulesRevision(rules));
     final token = StreamRequestCancellation();
     final timer = Timer(input.budgetConfig.queryTimeout, token.cancel);
@@ -263,136 +201,19 @@ class WorkDetailViewState extends WorkChaptersState {
     }
   }
 
-  void _syncCatalog(bool visible) {
-    final model = widget.model;
-    final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
-    final subject = workspace?.activeSubject;
-    final resume = model.chapterByKey(model.resume.chapterKey);
-    final chapter = resume != null && !resume.chapterKey.startsWith('local:')
-        ? resume
-        : model.allChapters
-              .where((c) => !c.chapterKey.startsWith('local:') && c.kind == WorkChapterKind.main)
-              .firstOrNull;
-    if (!visible ||
-        workspace == null ||
-        workspace.pane != StreamPane.work ||
-        workspace.seriesGuideOpen ||
-        subject == null ||
-        chapter == null ||
-        workspace.workModel?.workId != model.workId ||
-        model.sourceMode == WorkSourceMode.localOnly) {
-      _revision++;
-      _refreshTimer?.cancel();
-      _stopWarm();
-      _preheat.cancel();
-      _target = _scheduledWork = null;
-      return;
-    }
-    final target = (
-      model.workId,
-      model.generation,
-      subject.id,
-      chapter.chapterKey,
-      chapter.seasonNumber,
-      widget.enabledOnlineSourceCount,
-      Object.hashAll(chapter.sources.map((s) => s.sourceId)),
-      workspace.workPreferredRuleIds[model.workId],
-    );
-    if (_target == target && !_refresh) return;
-    _refresh = false;
-    if (_target != target) {
-      _stopWarm();
-      _preheat.cancel();
-      _scheduledWork = null;
-      _target = target;
-    }
-    final store = workspace.widget.workspaceStore;
-    final resolver = workspace.widget.repositoryResolver;
-    final controller = context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller;
-    if (controller != null && (store != null || resolver != null)) {
-      final read =
-          store?.readRuleSnapshot ??
-          StreamSourceSnapshotBinding(repositoryResolver: resolver!).readRuleSnapshot;
-      bindDetailRuleReader(controller, () async {
-        final raw = await read();
-        if (raw == null) return null;
-        return [
-          for (final source in StreamRuleBindingSnapshot.parseSnapshot(raw).enabledSources) source.compiled,
-        ];
-      });
-    }
-    final revision = ++_revision;
-    _refreshTimer?.cancel();
-    _refreshTimer = Timer(const Duration(milliseconds: 150), () {
-      if (mounted && workspace.mounted && revision == _revision) {
-        unawaited(_schedule(workspace, chapter, revision));
-      }
-    });
-  }
-
-  Future<void> _schedule(StreamPlaybackState workspace, WorkChapterViewData chapter, int revision) async {
-    try {
-      final raw = await workspace.readRuleSnapshotString();
-      if (!mounted || !workspace.mounted || revision != _revision) return;
-      final rules = workspace.stableRules(StreamRuleBindingSnapshot.parseSnapshot(raw));
-      final input = _input(workspace, chapter, rules);
-      final workId = widget.model.workId;
-      final saved = StreamSourceSnapshotCodec.decode(raw).workPreferences['workPreferredRule:$workId'];
-      final preferred =
-          chapter.resumePreferredRuleId ?? (saved is String ? saved : workspace.workPreferredRuleIds[workId]);
-      final key = (
-        _target,
-        catalogRulesRevision(rules),
-        input.work.seasonNumber,
-        input.work.episodeNumber,
-        input.work.aliases.join('\u0000'),
-        preferred,
-        catalogFor(input).winner(catalogWorkKey(input)),
-      );
-      if (_scheduledWork == key) return;
-      _scheduledWork = key;
-      final beginWarm = detailPreheat(context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller);
-      if (beginWarm == null) {
-        _preheat.schedule(() async => input, workId: workId, preferredRule: preferred, debounce: Duration.zero);
-        return;
-      }
-      _stopWarm();
-      final token = _warmToken = StreamRequestCancellation();
-      final warm = beginWarm();
-      _cancelWarm = warm.cancel;
-      final health = StreamSourceHealthStore.desktop;
-      if (health.needsLoad) await health.load();
-      if (!mounted || token.isCancelled || revision != _revision) return;
-      final cache = catalogFor(input);
-      cache.syncRules(catalogRulesRevision(rules));
-      final ranked = prioritizeCatalog(input, cache, health, preferred: preferred)
-          .where((r) => !r.requiresWebview).take(4);
-      final probes = {for (final rule in ranked) rule: _input(workspace, chapter, [rule])};
-      final results = await Future.wait([
-        for (final entry in probes.entries)
-          discoverCatalog(StreamEpisodeProbe(entry.value, null), entry.key, token, cache),
-      ]);
-      if (!mounted || token.isCancelled || revision != _revision) return;
-      final match = results.map((r) => r.match).nonNulls.firstOrNull;
-      if (match != null) await warm.current(probes[match.rule]!, match);
-    } catch (_) {
-      // Background failures never affect visible playback.
-    }
-  }
+  VelaPlayerController? _shellController() =>
+      mounted ? context.findAncestorWidgetOfExactType<VelaShellPage>()?.controller : null;
 
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_escape);
     if (_flight?.hiddenTargetWorkKey == widget.model.workId) _flight?.cancelActiveFlight();
     releaseCoverSource();
-    _refreshTimer?.cancel();
     if (_published case final previous?) {
       final publish = _publishDetail;
       scheduleMicrotask(() => publish?.call(previous, false));
     }
-    _network.listenable.removeListener(_stopWarm);
-    _stopWarm();
-    _preheat.cancel();
+    _catalogPreheat.dispose();
     super.dispose();
   }
 
@@ -402,10 +223,18 @@ class WorkDetailViewState extends WorkChaptersState {
     final model = widget.model;
     final visible = TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
-    _flight = VelaPosterFlightScope.maybeOf(context);
+    _flight = VelaPosterFlightScope.readOf(context);
     _syncDetail(visible);
     syncFrameViewport(visible);
-    _syncCatalog(visible);
+    _catalogPreheat.sync(
+      visible: visible,
+      isMounted: () => mounted,
+      model: model,
+      workspace: context.findAncestorStateOfType<StreamPlaybackState>(),
+      enabledOnlineSourceCount: widget.enabledOnlineSourceCount,
+      resolveShellController: _shellController,
+      flight: _flight,
+    );
     final selectedSeason = this.selectedSeason, selectedChapter = this.selectedChapter;
     final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];
     final activePhase = activePlayPhaseForWork;
