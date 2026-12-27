@@ -37,10 +37,28 @@ function Resolve-FlutterExecutable {
 
 $flutterExe = Resolve-FlutterExecutable -Explicit $FlutterBin
 
-# Prevent LNK1168 file locks if an older vela_desktop instance is still open.
-Get-Process -Name 'vela_desktop' -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Output "Stopping running vela_desktop.exe (PID=$($_.Id)) before build..."
-    Stop-Process -Id $_.Id -Force
+$runnerDir = Join-Path $appRoot "build/windows/x64/runner/$Config"
+# Refuse a locked runner before pub. Only a missing process means an empty list.
+$targetExe = [IO.Path]::GetFullPath((Join-Path $runnerDir 'vela_desktop.exe'))
+try {
+    $players = Get-Process -Name 'vela_desktop' -ErrorAction Stop
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenName,*') {
+        throw "vela_desktop process list unknown. Cannot safely build $targetExe. $_"
+    }
+    $players = @()
+}
+foreach ($player in $players) {
+    try {
+        $exe = $player.Path
+        if (-not [IO.Path]::IsPathFullyQualified($exe)) { throw 'Expected an absolute executable path.' }
+        $exe = [IO.Path]::GetFullPath($exe)
+    } catch {
+        throw "vela_desktop path unknown (PID=$($player.Id)). Cannot safely build $targetExe. $_"
+    }
+    if ([string]::Equals($exe, $targetExe, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "vela_desktop target busy (PID=$($player.Id)). Close $targetExe before building."
+    }
 }
 
 Push-Location $appRoot
