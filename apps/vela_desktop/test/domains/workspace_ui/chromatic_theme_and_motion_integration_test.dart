@@ -238,7 +238,7 @@ void main() {
       final header = find.descendant(of: find.byType(WorkSourceProbeSheet), matching: find.text('播放来源'));
       expect(tester.widget<Text>(header).style!.color, tokens.textPrimaryColor);
       final route = tester.widget<TextButton>(_key('probe-route-toggle'));
-      expect(route.style!.foregroundColor!.resolve({}), light ? Color.lerp(tokens.focusRingColor, tokens.textPrimaryColor, .18) : tokens.accentColor);
+      expect(route.style!.foregroundColor!.resolve({}), light ? tokens.accentTextColor : tokens.accentColor);
       await _escape(tester);
     }
     await _unmount(tester);
@@ -276,7 +276,7 @@ void main() {
   );
 
   testWidgets(
-    'playing toast and search follow the same live theme as global overlays',
+    'playing toast and search lock to darkroom while global overlays follow live theme',
     (tester) async {
       final app = await mountChromaticShell(tester);
       await tester.runAsync(
@@ -327,19 +327,20 @@ void main() {
         );
         for (final type in [VelaLeftSlideToast, DanmakuSearchDialog]) {
           final tokens = _theme(tester, type);
-          expect(tokens.isLight, !oled);
+          expect(tokens.isLight, isFalse);
           expect(tokens.oledPureBlack, oled);
         }
         for (final title in ['Playback notice', '搜索并绑定弹幕']) {
           final element = tester.element(find.text(title));
           final local = VelaAppearanceScope.of(element);
-          expect(local.isLight, !oled);
+          expect(local.isLight, isFalse);
+          expect(local.oledPureBlack, oled);
           final card = find.ancestor(of: find.text(title), matching: find.byWidgetPredicate(
             (w) => w is Container && w.decoration is BoxDecoration &&
               (w.decoration! as BoxDecoration).color == local.overlaySurfaceColor,
           )).first;
           final surface = tester.widget<Container>(card).decoration! as BoxDecoration;
-          if (!oled) expect(surface.boxShadow, local.elevatedDropShadows);
+          expect(surface.boxShadow, isNull);
           expect(surface.border, local.overlayBorder);
           expect((element.widget as Text).style!.color, local.textPrimaryColor);
         }
@@ -514,16 +515,15 @@ void main() {
               () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
             );
             image.dispose();
-            // Flutter's square test glyphs overlap when letter spacing is negative.
-            // The dominant non-transparent ink should be round(255 * .035).
+            // Light precisionGrid lowers glyph ink to ~0.009 (~alpha 2) with a
+            // soft vertical fade so the texture stays barely perceptible.
             final counts = List.filled(256, 0);
             for (var i = 3; i < rgba!.lengthInBytes; i += 4) {
               final alpha = rgba.getUint8(i);
               if (alpha != 0) counts[alpha]++;
             }
-            expect(counts[9], greaterThan(0));
-            expect(counts.indexOf(counts.reduce((a, b) => a > b ? a : b)), 9);
-            expect(counts.skip(19).every((n) => n == 0), isTrue);
+            expect(counts.skip(1).take(5).any((n) => n > 0), isTrue);
+            expect(counts.skip(7).every((n) => n == 0), isTrue);
           }
           await tester.pumpWidget(_host(home(empty: true), prefs));
           expect(find.byType(WorkspaceStarOrbitEmptyState), findsOneWidget);

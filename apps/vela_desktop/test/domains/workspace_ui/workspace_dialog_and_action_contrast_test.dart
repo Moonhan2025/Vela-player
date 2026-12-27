@@ -136,7 +136,7 @@ void _checkContrast(
       final states = <WidgetState>{if (hover) WidgetState.hovered};
       final fg = style.foregroundColor!.resolve(states)!;
       final overlay = style.overlayColor!.resolve(states);
-      if (hover) expect(overlay, tokens.accentColor.withAlpha(20));
+      if (hover) expect(overlay, tokens.actionAccentColor.withAlpha(20));
       final bg = overlay == null
           ? entry.value
           : Color.alphaBlend(overlay, entry.value);
