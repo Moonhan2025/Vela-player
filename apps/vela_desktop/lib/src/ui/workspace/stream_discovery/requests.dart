@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import '../stream_discovery_binding.dart' show DiscoverySeriesMembers;
+import '../stream_workspace/session.dart' show StreamSessionState;
 import 'models.dart';
 import 'view.dart';
 
@@ -16,6 +17,11 @@ class SectionState {
   List<StreamDiscoveryCalendarDay> calendarDays =
       <StreamDiscoveryCalendarDay>[];
   int nextPage = 0;
+  String? cursor;
+  DiscoveryIndexFilters? filters;
+  DateTime? anchor;
+  bool restarting = false;
+  int emptyPages = 0;
   bool hasMore = false;
   bool loading = false;
   bool refreshing = false;
@@ -56,10 +62,12 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   };
   late final TextEditingController searchController;
   final Set<int> favoriteIds = <int>{};
+  int? _favoriteRevision;
   int? selectedCalendarDayIndex;
   bool calendarSortByScore = false;
 
   final _network = VelaNetworkSettingsStore.instance;
+  Listenable? _memoryChanges;
   late int _revision = _network.revision;
   final _dirty = <StreamDiscoverySection>{};
 
@@ -77,7 +85,10 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     _revision = _network.revision;
     StreamCoverCache.instance.syncNetwork();
     for (final entry in sections.entries) {
-      if (!entry.value.visited || entry.key == StreamDiscoverySection.favorites) {
+      if (!entry.value.visited ||
+          (entry.key == StreamDiscoverySection.favorites && !entry.value.busy) ||
+          (entry.key == StreamDiscoverySection.search && !entry.value.busy &&
+              entry.value.nextPage == 0 && entry.value.query.isEmpty)) {
         continue;
       }
       _invalidateInFlight(entry.value);
@@ -101,6 +112,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       text: widget.initialSearchQuery ?? '',
     );
     favoriteIds.addAll(widget.favoriteIds);
+    _favoriteRevision = context.findAncestorStateOfType<StreamSessionState>()?.favoriteRevision;
     final state = sections[active]!;
     state.visited = true;
     if (active != StreamDiscoverySection.search) {
@@ -117,10 +129,20 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   @override
   void didUpdateWidget(covariant StreamDiscoveryView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_sameIds(oldWidget.favoriteIds, widget.favoriteIds)) {
+    if (!identical(oldWidget.favoriteIds, widget.favoriteIds)) {
       favoriteIds
         ..clear()
         ..addAll(widget.favoriteIds);
+      const section = StreamDiscoverySection.favorites;
+      final state = sections[section]!;
+      final revision = context.findAncestorStateOfType<StreamSessionState>()?.favoriteRevision;
+      final changed = revision == null ? !_sameIds(oldWidget.favoriteIds, favoriteIds)
+          : revision != _favoriteRevision;
+      _favoriteRevision = revision;
+      if (state.visited && (changed || state.items.isEmpty && !state.busy &&
+          favoriteIds.isNotEmpty && oldWidget.favoriteIds.isEmpty)) {
+        _startRequest(section, page: 0, refresh: true, more: false, reset: true, notify: false);
+      }
     }
   }
 
@@ -129,6 +151,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
 
   @override
   void dispose() {
+    _memoryChanges?.removeListener(_networkChanged);
     _network.listenable.removeListener(_networkChanged);
     for (final state in sections.values) {
       state.cancelSeries();
@@ -186,12 +209,23 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     final loader = _loaderFor(section);
     _invalidateInFlight(state, more: more);
     final normalizedQuery = (query ?? state.query).trim();
+    final known = <int, BangumiSubjectCandidate>{};
+    if (!more && (section == StreamDiscoverySection.currentSeason ||
+        section == StreamDiscoverySection.calendar && state.anchor != null)) {
+      for (final other in sections.values) {
+        for (final item in other.items.followedBy(other.calendarDays.expand((day) => day.items))) {
+          if (item.id > 0) known.putIfAbsent(item.id, () => item);
+        }
+      }
+    }
     if (section == StreamDiscoverySection.search) state.query = normalizedQuery;
+    if (!more) state.emptyPages = 0;
     if (reset) {
       state.clearSeries();
       state.items = <BangumiSubjectCandidate>[];
       state.calendarDays = <StreamDiscoveryCalendarDay>[];
       state.nextPage = 0;
+      state.cursor = null;
       state.hasMore = false;
       state.stale = false;
       state.offline = false;
@@ -213,6 +247,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       return;
     }
     final hasPayload = state.items.isNotEmpty || state.calendarDays.isNotEmpty;
+    state.loading = state.refreshing = state.loadingMore = false;
     if (more) {
       state.loadingMore = true;
     } else if (refresh && hasPayload) {
@@ -230,6 +265,10 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       query: normalizedQuery,
       refresh: refresh,
       abortTrigger: abort.future,
+      cursor: more ? state.cursor : null,
+      filters: state.filters,
+      anchor: state.anchor,
+      knownSubjects: known.values.toList(),
     );
     if (notify) setState(() {});
     unawaited(_runRequest(state, loader, request, id));
@@ -244,19 +283,34 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     final revision = _revision;
     StreamDiscoveryPageResult result;
     try {
-      result = await loader(request);
+      final pending = loader(request);
+      if (_memoryChanges == null) {
+        final session = context.findAncestorStateOfType<StreamSessionState>();
+        _memoryChanges = session?.storeInstance?.memoryChanges;
+        _memoryChanges?.addListener(_networkChanged);
+      }
+      result = await pending;
     } catch (_) {
       result = const StreamDiscoveryPageResult(
         items: <BangumiSubjectCandidate>[],
         status: StreamDiscoveryPageStatus.failed,
       );
     }
-    if (!mounted ||
-        state.requestId != id ||
-        (request.section != StreamDiscoverySection.favorites &&
-            revision != _revision)) {
+    if (!mounted || state.requestId != id || revision != _revision) {
       return;
     }
+    if (result.invalidated) {
+      if (!state.restarting) {
+        state.restarting = true;
+        _startRequest(request.section, page: 0, refresh: true, more: false, reset: true);
+        return;
+      }
+      result = const StreamDiscoveryPageResult(
+        items: [], status: StreamDiscoveryPageStatus.failed,
+        message: '收藏记录有更新，请重试',
+      );
+    }
+    state.restarting = false;
     state.abort = null;
     state.offline = result.offline;
     state.outage = result.offline ? result.message : null;
@@ -266,8 +320,12 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     state.loading = false;
     state.refreshing = false;
     state.loadingMore = false;
+    // An expired but readable page still owns its upstream pagination,
+    // including a first page whose entire payload was filtered out.
+    final cachedPage = result.status == StreamDiscoveryPageStatus.failed &&
+        result.stale && (more || !hasPayload && result.hasMore);
     if (result.status == StreamDiscoveryPageStatus.complete ||
-        result.status == StreamDiscoveryPageStatus.partial) {
+        result.status == StreamDiscoveryPageStatus.partial || cachedPage) {
       if (more) {
         state.items = <BangumiSubjectCandidate>[
           ...state.items,
@@ -282,6 +340,13 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
         state.calendarDays = List<StreamDiscoveryCalendarDay>.unmodifiable(
           result.calendarDays,
         );
+      }
+      if (request.section == StreamDiscoverySection.favorites ||
+          request.section == StreamDiscoverySection.popular ||
+          request.section == StreamDiscoverySection.currentSeason) {
+        state.cursor = result.nextCursor;
+        final seen = <int>{};
+        state.items = state.items.where((item) => item.id <= 0 || seen.add(item.id)).toList();
       }
       if (request.section == StreamDiscoverySection.search) {
         if (!more) state.clearSeries();
@@ -323,6 +388,16 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
           result.status == StreamDiscoveryPageStatus.cancelled;
       state.retryMore = more;
     }
+    // Bound automatic advancement for very sparse filters. The empty state
+    // keeps the manual continuation available after the first skipped page.
+    if (result.items.isNotEmpty) state.emptyPages = 0;
+    if (state.hasMore && result.items.isEmpty && state.notice == null &&
+        ++state.emptyPages == 1 &&
+        (request.section != StreamDiscoverySection.favorites ||
+            state.cursor != request.cursor)) {
+      _startRequest(request.section, page: state.nextPage, refresh: request.refresh, more: true);
+      return;
+    }
     setState(() {});
     final load = result.loadSeries;
     if (load == null || more || !_visible || active != request.section) return;
@@ -361,62 +436,28 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
 
   void refresh(StreamDiscoverySection section) {
     final state = sections[section]!;
-    if (section == StreamDiscoverySection.search) {
-      final query = state.query.trim().isEmpty
-          ? searchController.text.trim()
-          : state.query.trim();
-      if (query.isEmpty) return;
-      _startRequest(section, page: 0, refresh: true, more: false, query: query);
-    } else {
-      _startRequest(section, page: 0, refresh: true, more: false);
+    if (section == StreamDiscoverySection.search && state.nextPage == 0 &&
+        state.query.isEmpty && state.filters == null) {
+      submitSearch();
+      return;
     }
+    _startRequest(section, page: 0, refresh: true, more: false);
   }
 
   void retry(StreamDiscoverySection section) {
     final state = sections[section]!;
     if (state.busy) return;
-    if (section == StreamDiscoverySection.search) {
-      final query = state.query.trim().isEmpty
-          ? searchController.text.trim()
-          : state.query.trim();
-      if (query.isEmpty) return;
-      if (state.retryMore && state.items.isNotEmpty) {
-        _startRequest(
-          section,
-          page: state.nextPage,
-          refresh: false,
-          more: true,
-          query: query,
-        );
-      } else {
-        _startRequest(
-          section,
-          page: 0,
-          refresh: state.items.isNotEmpty,
-          more: false,
-          query: query,
-          reset: state.items.isEmpty,
-        );
-      }
-      return;
-    }
-    if (state.retryMore &&
-        (state.items.isNotEmpty || state.calendarDays.isNotEmpty)) {
+    if (state.retryMore) {
       _startRequest(section, page: state.nextPage, refresh: false, more: true);
-    } else if (state.items.isEmpty && state.calendarDays.isEmpty) {
-      _startRequest(section, page: 0, refresh: false, more: false, reset: true);
     } else {
-      _startRequest(section, page: 0, refresh: true, more: false);
+      _startRequest(section, page: 0, refresh: state.items.isNotEmpty, more: false);
     }
   }
 
   void loadMore(StreamDiscoverySection section) {
     final state = sections[section]!;
     if (state.busy || !state.hasMore) return;
-    if (section == StreamDiscoverySection.search &&
-        state.query.trim().isEmpty) {
-      return;
-    }
+    state.emptyPages = 0;
     _startRequest(
       section,
       page: state.nextPage,
@@ -426,9 +467,93 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     );
   }
 
+  void clearSearchIfBlank(String text) {
+    if (text.trim().isNotEmpty) return;
+    const section = StreamDiscoverySection.search;
+    _invalidateInFlight(sections[section]!);
+    setState(() => sections[section] = SectionState()
+      ..visited = true
+      ..filters = sections[section]!.filters);
+  }
+
+  Widget dateControls(StreamDiscoverySection section, SectionState state) {
+    final week = section == StreamDiscoverySection.calendar;
+    final anchor = state.anchor ?? DateTime.now();
+    final start = DateTime(anchor.year, anchor.month, anchor.day - anchor.weekday + 1);
+    final q = (anchor.month - 1) ~/ 3;
+    void select(DateTime? date) {
+      state.anchor = date;
+      selectedCalendarDayIndex = null;
+      _startRequest(section, page: 0, refresh: false, more: false, reset: true);
+    }
+    return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+      TextButton(
+        onPressed: () => select(week ? DateTime(start.year, start.month, start.day - 7)
+            : DateTime(anchor.year, q * 3 - 2)),
+        child: Text(week ? '上一周' : '上一季'),
+      ),
+      Text(week ? (state.anchor == null ? '本周' :
+          '${start.year}/${start.month}/${start.day} 起 · 仅已知分集，缺失日期未知')
+          : '${anchor.year} 年第${q + 1}季'),
+      if (state.anchor != null) ...[
+        TextButton(
+          onPressed: () {
+            final next = week ? DateTime(start.year, start.month, start.day + 7)
+                : DateTime(anchor.year, q * 3 + 4);
+            final now = DateTime.now();
+            select((week ? now.difference(next).inDays < 7 :
+                next.year == now.year && next.month + 2 >= now.month) ? null : next);
+          },
+          child: Text(week ? '下一周' : '下一季'),
+        ),
+        TextButton(onPressed: () => select(null), child: Text(week ? '本周' : '本季')),
+      ]
+    ]);
+  }
+
+  Future<void> chooseFilters() async {
+    final state = sections[StreamDiscoverySection.search]!;
+    final filters = await showDialog<DiscoveryIndexFilters>(
+      context: context,
+      builder: (_) => DiscoveryFilterDialog(initial: state.filters),
+    );
+    if (!mounted || filters == null) return;
+    sections[StreamDiscoverySection.search]!.filters = filters.tagGroups.isEmpty &&
+        (filters.platform ?? '').isEmpty && filters.minScore == null &&
+        filters.from == null && filters.sort == 'default' ? null : filters;
+    submitSearch();
+  }
+
+  Widget rankedCard(StreamDiscoverySection section, BangumiSubjectCandidate item, Widget card) {
+    final rank = item.discoveryRank;
+    if (rank == null || section != StreamDiscoverySection.popular) return card;
+    return Stack(fit: StackFit.expand, children: [
+      card,
+      Positioned(left: 6, top: 6, child: IgnorePointer(child: Material(
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(padding: const EdgeInsets.all(4), child: Text('排名 $rank')),
+      ))),
+    ]);
+  }
+
+  Widget rankingControls(SectionState state) => Wrap(spacing: 8, children: [
+    for (final entry in const {'default': '热度', 'rank': '页内排名', 'score': '页内评分'}.entries)
+      ChoiceChip(
+        label: Text(entry.value),
+        selected: (state.filters?.sort ?? 'default') == entry.key,
+        onSelected: (selected) {
+          if (!selected) return;
+          state.filters = entry.key == 'default' ? null : (
+            sort: entry.key, from: null, until: null, tagGroups: const <List<String>>[],
+            minScore: null, platform: null,
+          );
+          _startRequest(StreamDiscoverySection.popular, page: 0, refresh: false, more: false, reset: true);
+        },
+      ),
+  ]);
+
   void submitSearch() {
     final query = searchController.text.trim();
-    if (query.isEmpty) return;
     _startRequest(
       StreamDiscoverySection.search,
       page: 0,

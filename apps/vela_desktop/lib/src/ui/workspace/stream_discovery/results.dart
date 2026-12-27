@@ -15,6 +15,22 @@ import 'models.dart';
 import 'requests.dart';
 
 abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
+  @override
+  Iterable<Widget> buildMessages(StreamDiscoverySection section, SectionState state,
+      VelaVisualTokens tokens) => [
+    if (section == StreamDiscoverySection.currentSeason || section == StreamDiscoverySection.calendar)
+      dateControls(section, state),
+    if (section == StreamDiscoverySection.popular) rankingControls(state),
+    ...super.buildMessages(section, state, tokens),
+  ];
+
+  @override
+  Widget buildEmptyState(StreamDiscoverySection section, VelaVisualTokens tokens) =>
+      sections[section]!.hasMore ? buildFooter(section, sections[section]!, tokens)
+          : section == StreamDiscoverySection.calendar && sections[section]!.anchor != null
+              ? const Center(child: Text('暂无已知分集记录，本周放送情况未知'))
+              : super.buildEmptyState(section, tokens);
+
   int _localRequest = 0;
   List<LibrarySeriesRecord>? _matches;
   String? _localNotice;
@@ -76,21 +92,13 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       ];
     }
     final days = state.calendarDays;
-    final now = DateTime.now();
-    final todayIdx = (now.weekday - 1).clamp(0, days.length - 1);
-    final activeIdx = (selectedCalendarDayIndex ?? todayIdx).clamp(
-      0,
-      days.length - 1,
-    );
+    final now = state.anchor ?? DateTime.now();
+    final todayIdx = state.anchor == null ? (now.weekday - 1).clamp(0, days.length - 1) : -1;
+    final activeIdx = (selectedCalendarDayIndex ?? todayIdx).clamp(0, days.length - 1);
     final activeDay = days[activeIdx];
     final status = tokens.statusColors(tokens.accentColor);
     final quarter = ((now.month - 1) ~/ 3) + 1;
-    final seasonName = switch (quarter) {
-      1 => '冬季',
-      2 => '春季',
-      3 => '夏季',
-      _ => '秋季',
-    };
+    final seasonName = ['冬季', '春季', '夏季', '秋季'][quarter - 1];
     final sortedItems = List<BangumiSubjectCandidate>.of(activeDay.items);
     if (calendarSortByScore) {
       sortedItems.sort((a, b) {
@@ -113,7 +121,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 Text(
-                  '${now.year} 年$seasonName新番时间表',
+                  state.anchor == null ? '${now.year} 年$seasonName新番时间表' : '已知放送记录',
                   style: TextStyle(
                     color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.display,
@@ -239,9 +247,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
         final toggle = item.id <= 0 || widget.onToggleFavorite == null
             ? null
             : () => toggleFavorite(item);
-        return _stagger(
-          offset + index,
-          item,
+        return _stagger(offset + index, item, rankedCard(section, item,
           calendar
               ? CalendarHorizontalCard(
                   subject: item,
@@ -258,7 +264,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                   onOpen: open,
                   onToggleFavorite: toggle,
                 ),
-        );
+        ));
       },
     );
   }
@@ -273,6 +279,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       _buildSearchControls(tokens),
       Wrap(
         children: [
+          TextButton(onPressed: chooseFilters, child: Text(state.filters == null ? '筛选' : '已筛选 · 页内排序')),
           TextButton.icon(
             style: tokens.workspaceActionStyle,
             onPressed: () => _directSearch(searchController.text.trim()),
@@ -366,7 +373,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     if (state.loading && !hasPayload) {
       children.add(buildLoadingBlock(section, tokens));
     } else if (!hasPayload && !state.busy && state.notice == null) {
-      if (state.query.trim().isEmpty) {
+      if (state.query.trim().isEmpty && state.nextPage == 0) {
         children.add(buildSearchPrompt(tokens));
       } else {
         children.add(buildEmptyState(section, tokens));
@@ -391,7 +398,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final field = TextField(
       key: const ValueKey<String>('stream-discovery-search-field'),
       controller: searchController,
-      onChanged: (_) {
+      onChanged: (text) {
+        clearSearchIfBlank(text);
         if (_localNotice != null) {
           setState(() {
             _localRequest++;
@@ -476,6 +484,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     SectionState state,
     VelaVisualTokens tokens,
   ) {
+    if (state.filters != null || state.query.isEmpty) return [buildSubjectGrid(section, state.items, tokens)];
     final ranked = _rankSearchResults(state.items, state.query);
     final broad = _isBroadQuery(state.query);
     if (!broad && state.timeline.isEmpty) {

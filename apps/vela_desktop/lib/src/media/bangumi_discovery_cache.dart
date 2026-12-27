@@ -21,7 +21,7 @@ BangumiSubjectCandidate mergeBangumiAliases(
   BangumiSubjectCandidate? previous,
 ) {
   if (previous == null || previous.id != latest.id) return latest;
-  return BangumiSubjectCandidate(
+  return withSearchMetadata(BangumiSubjectCandidate(
     id: latest.id,
     name: latest.name.trim().isEmpty ? previous.name : latest.name,
     nameCn: latest.nameCn.isEmpty ? previous.nameCn : latest.nameCn,
@@ -31,7 +31,8 @@ BangumiSubjectCandidate mergeBangumiAliases(
     coverUrl: bangumiCoverUrl(latest.coverUrl ?? previous.coverUrl),
     score: latest.score ?? previous.score,
     rank: latest.rank ?? previous.rank,
-  );
+  ), latest.seriesTags, latest.seriesAirDate, discoveryTags: latest.discoveryTags,
+      endDate: latest.discoveryEndDate, platform: latest.discoveryPlatform);
 }
 
 /// Disk cache snapshot for a Bangumi discovery payload.
@@ -121,10 +122,9 @@ final class BangumiDiscoveryCache {
     final payload = envelope.payload;
     if (payload is! Map<Object?, Object?>) return null;
     final page = _decodeSubjectPage(payload);
-    if (page == null ||
-        (key.startsWith('season:') && page.offset == 0 && page.items.isEmpty)) {
-      return null;
-    }
+    if (page == null) return null;
+    final rows = page.searchRowCount ?? page.items.length;
+    if (key.startsWith('season:') && page.offset == 0 && rows == 0) return null;
     return BangumiDiscoveryCacheEntry<BangumiSubjectPage>(
       value: page,
       cachedAt: envelope.cachedAt,
@@ -231,9 +231,7 @@ final class BangumiDiscoveryCache {
 
   Future<BangumiDiscoveryCacheStats> stats() async {
     try {
-      if (!await directory.exists()) {
-        return BangumiDiscoveryCacheStats.empty;
-      }
+      if (!await directory.exists()) return BangumiDiscoveryCacheStats.empty;
       var count = 0;
       var bytes = 0;
       await for (final entity in directory.list(followLinks: false)) {
@@ -254,6 +252,7 @@ final class BangumiDiscoveryCache {
   static Listenable get changes => _changes;
   static final _generations = <String, int>{};
   String get _scope => p.canonicalize(directory.absolute.path);
+  bool sharesDirectory(BangumiDiscoveryCache other) => _scope == other._scope;
   int get generation => _generations[_scope] ?? 0;
   File get _marker => File(p.join(directory.path, '.generation'));
   static final _stamps = <String, int>{};
@@ -263,31 +262,23 @@ final class BangumiDiscoveryCache {
     return now > previous ? now : previous + 1;
   }
 
-  void _replaceMarker(int stamp) {
+  Future<void> _replaceMarker(int stamp) async {
     final temp = File('${_marker.path}.$pid.${_tempSeq++}.tmp');
     try {
-      temp.writeAsStringSync('$stamp', flush: true);
-      temp.renameSync(_marker.path);
+      await temp.writeAsString('$stamp', flush: true);
+      await temp.rename(_marker.path);
     } finally {
       try {
-        if (temp.existsSync()) temp.deleteSync();
+        if (await temp.exists()) await temp.delete();
       } on FileSystemException {
         // Orphaned temporary files are ignored by readers.
       }
     }
   }
 
-  int get _stamp => _stamps.putIfAbsent(_scope, () {
+  Future<int?> _diskStamp() async {
     try {
-      return _diskStamp() ?? -1;
-    } on FileSystemException {
-      return -1;
-    }
-  });
-
-  int? _diskStamp() {
-    try {
-      final stamp = int.parse(_marker.readAsStringSync());
+      final stamp = int.parse(await _marker.readAsString());
       if (stamp > 0) return stamp;
     } on PathNotFoundException {
       return 0;
@@ -299,30 +290,46 @@ final class BangumiDiscoveryCache {
 
   // A cached stamp may predate a clear in another process. Sample even on
   // forced refresh and cold misses, before the caller starts network work.
-  int captureFeedStamp() {
-    final previous = _stamps[_scope];
-    if (previous == -1) return -1; // Local clear pending or unreadable marker.
+  static final _clearing = <String>{};
+  static final _reads = <(String, int), Future<(int, int)>>{};
+  int get _stamp => _stamps[_scope] ?? -1;
+  Future<int> _initialStamp() async => _stamps[_scope] ?? await captureFeedStamp();
+  Future<int> captureFeedStamp() async => (await sampleFeedGeneration()).$1;
+  Future<(int, int)> sampleFeedGeneration() {
+    final key = (_scope, generation);
+    if (_clearing.contains(key.$1)) return Future.value((-1, key.$2));
+    return _reads.putIfAbsent(key, () => _sample(key).whenComplete(() { _reads.remove(key); }));
+  }
+
+  Future<(int, int)> _sample((String, int) key) async {
     try {
-      final disk = _diskStamp() ?? -1;
+      final disk = await _diskStamp() ?? -1;
+      if (key != (_scope, generation)) return (-1, key.$2);
+      final previous = _stamps[_scope];
       if (previous == null) {
         _stamps[_scope] = disk;
       } else if (previous != disk) {
         _observeGeneration(disk);
       }
-      return disk;
+      return (disk, generation);
     } on FileSystemException {
-      return -1;
+      return (-1, key.$2);
     }
   }
 
   // Only repair a corrupt marker while holding the same lock as clear().
   // A different valid stamp invalidates all outstanding work in this isolate.
-  bool _checkStamp(int captured) {
-    final disk = _diskStamp();
+  Future<bool> _checkStamp(int captured, int epoch) async {
+    final disk = await _diskStamp();
+    if (generation != epoch) return false;
     if (disk == null) {
-      if (captured != -1) return false;
+      if (captured != -1) {
+        _observeGeneration(-1);
+        return false;
+      }
       final fresh = _nextStamp();
-      _replaceMarker(fresh);
+      await _replaceMarker(fresh);
+      if (generation != epoch) return false;
       _stamps[_scope] = fresh;
       return true;
     }
@@ -371,7 +378,7 @@ final class BangumiDiscoveryCache {
   Future<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?> readEpisodes(int id, String policy) async {
     final epoch = generation;
     // Capture even a cold miss before the caller starts its network request.
-    final stamp = _stamp;
+    final stamp = await _initialStamp();
     if (stamp < 0) return null;
     try {
       final file = _episodeFile(id, policy);
@@ -478,8 +485,9 @@ final class BangumiDiscoveryCache {
         rows.map((r) => r.externalId).toSet().length != rows.length) {
       return Future.value();
     }
-    final captured = _stamp;
+    final sample = _initialStamp();
     return _enqueue<BangumiDiscoveryCacheEntry<BangumiEpisodeCatalog>?>(() async {
+      final captured = await sample;
       if (!current() || epoch != generation) return null;
       // A write started during a local clear is queued behind its marker.
       final expected = captured < 0 ? _stamp : captured;
@@ -491,7 +499,7 @@ final class BangumiDiscoveryCache {
         lock = await _lockCache(file);
         if (lock == null || !current() || epoch != generation) return null;
         generationLock = await _lockCache(_marker);
-        if (generationLock == null || !current() || epoch != generation || !_checkStamp(expected)) return null;
+        if (generationLock == null || !current() || epoch != generation || !await _checkStamp(expected, epoch)) return null;
         final committed = await readEpisodes(id, policy);
         if (!current() || epoch != generation) return null;
         if (committed != null && catalog.weakerThan(committed.value)) {
@@ -570,6 +578,7 @@ final class BangumiDiscoveryCache {
     final epoch = _generations[scope] = generation + 1;
     // Block reads immediately, including while we wait for a remote writer.
     _stamps[scope] = -1;
+    _clearing.add(scope);
     _syncMemory();
     final result = _enqueue<bool>(() async {
       clearFailures = 0;
@@ -580,10 +589,10 @@ final class BangumiDiscoveryCache {
       }
       try {
         try {
-          final previous = _diskStamp() ?? 0;
+          final previous = await _diskStamp() ?? 0;
           final next = _nextStamp();
           final stamp = next > previous ? next : previous + 1;
-          _replaceMarker(stamp);
+          await _replaceMarker(stamp);
           if (epoch == generation) _stamps[scope] = stamp;
         } on FileSystemException {
           clearFailures++;
@@ -610,7 +619,7 @@ final class BangumiDiscoveryCache {
       return false;
     });
     _changes.value++;
-    return result;
+    return result.whenComplete(() { if (epoch == generation) _clearing.remove(scope); });
   }
 
   Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?> _readFile(
@@ -629,18 +638,15 @@ final class BangumiDiscoveryCache {
       final text = await file.readAsString();
       final decoded = jsonDecode(text);
       if (decoded is! Map<Object?, Object?>) return null;
-      if (epoch != generation || _stamp < 0 || (decoded['generation'] ?? 0) != _stamp) return null;
+      final stamp = await _initialStamp();
+      if (epoch != generation || stamp < 0 || (decoded['generation'] ?? 0) != stamp) return null;
       if (decoded['sourcePolicyHash'] != expected ||
           active != sourcePolicyHash()) {
         return null;
       }
       if (decoded['version'] != _schemaVersion) return null;
       final actual = decoded['key'];
-      if (actual is! String ||
-          (key != null && key != actual) ||
-          file.path != _fileForKey(actual).path) {
-        return null;
-      }
+      if (actual is! String || (key != null && key != actual) || file.path != _fileForKey(actual).path) return null;
       final cachedMs = decoded['cachedAtEpochMs'];
       final expiresMs = decoded['expiresAtEpochMs'];
       if (cachedMs is! int || expiresMs is! int) return null;
@@ -662,14 +668,15 @@ final class BangumiDiscoveryCache {
   ) {
     final epoch = generation;
     final revision = VelaNetworkSettingsStore.instance.bangumiScopeRevision;
-    final captured = requestStamp ?? _stamp;
+    final sample = requestStamp == null ? _initialStamp() : Future.value(requestStamp);
     return _enqueue<void>(() async {
+      final captured = await sample;
       if (epoch != generation || revision != VelaNetworkSettingsStore.instance.bangumiScopeRevision) return;
       final expected = requestStamp == null && captured < 0 ? _stamp : captured;
       final lock = await _lockCache(_marker);
       if (lock == null) return;
       try {
-        if (epoch != generation || !_checkStamp(expected)) return;
+        if (epoch != generation || !await _checkStamp(expected, epoch)) return;
         final now = _clock();
         final doc = <String, Object?>{
           'generation': _stamp,
@@ -704,7 +711,11 @@ final class BangumiDiscoveryCache {
         'aliases': item.aliases,
         if (item.coverUrl != null) 'coverUrl': item.coverUrl,
         if (item.score != null) 'score': item.score,
-        if (item.rank != null) 'rank': item.rank,
+        'rank': ?item.discoveryRank,
+        'date': ?item.seriesAirDate?.toIso8601String(),
+        'end': ?item.discoveryEndDate?.toIso8601String(),
+        'platform': ?item.discoveryPlatform,
+        if (item.discoveryTags.isNotEmpty) 'tags': item.discoveryTags.toList(),
       };
 
   static BangumiSubjectCandidate? _decodeCandidate(Object? raw) {
@@ -713,9 +724,7 @@ final class BangumiDiscoveryCache {
     final name = raw['name'];
     if (id is! int || id <= 0 || name is! String) return null;
     final nameCn = raw['nameCn'] is String ? raw['nameCn'] as String : '';
-    final episodeCount = raw['episodeCount'] is int
-        ? raw['episodeCount'] as int
-        : null;
+    final episodeCount = raw['episodeCount'] is int ? raw['episodeCount'] as int : null;
     final type = raw['type'] is int ? raw['type'] as int : 2;
     final aliasesRaw = raw['aliases'];
     final aliases = <String>[
@@ -725,12 +734,11 @@ final class BangumiDiscoveryCache {
     ];
     final coverUrl = bangumiCoverUrl(raw['coverUrl']);
     final rawScore = raw['score'];
-    final score = rawScore is num && rawScore.isFinite && rawScore > 0
-        ? rawScore.toDouble()
-        : null;
+    final score = rawScore is num && rawScore.isFinite && rawScore > 0 ? rawScore.toDouble() : null;
     final rawRank = raw['rank'];
     final rank = rawRank is int && rawRank > 0 ? rawRank : null;
-    return BangumiSubjectCandidate(
+    final tags = raw['tags'] is List ? (raw['tags'] as List).whereType<String>().toSet() : <String>{};
+    return withSearchMetadata(BangumiSubjectCandidate(
       id: id,
       name: name,
       nameCn: nameCn,
@@ -740,17 +748,18 @@ final class BangumiDiscoveryCache {
       coverUrl: coverUrl,
       score: score,
       rank: rank,
-    );
+    ), tags.where((t) => t.endsWith('系列')).toSet(), parseBangumiDate(raw['date']),
+        discoveryTags: tags, endDate: parseBangumiDate(raw['end']),
+        platform: raw['platform'] is String ? raw['platform'] as String : null);
   }
 
   Map<String, Object?> _encodeSubjectPage(BangumiSubjectPage page) =>
       <String, Object?>{
         'total': page.total,
+        'searchRowCount': ?page.searchRowCount,
         'offset': page.offset,
         'limit': page.limit,
-        'items': <Map<String, Object?>>[
-          for (final item in page.items) _encodeCandidate(_memory[item.id] ?? item),
-        ],
+        'items': [for (final item in page.items) _encodeCandidate(item)],
       };
 
   static BangumiSubjectPage? _decodeSubjectPage(Map<Object?, Object?> raw) {
@@ -758,12 +767,9 @@ final class BangumiDiscoveryCache {
     final offset = raw['offset'];
     final limit = raw['limit'];
     final itemsRaw = raw['items'];
-    if (total is! int ||
-        offset is! int ||
-        limit is! int ||
-        itemsRaw is! List<Object?>) {
-      return null;
-    }
+    final count = raw['searchRowCount'];
+    if (count != null && (count is! int || count < 0)) return null;
+    if (total is! int || offset is! int || limit is! int || itemsRaw is! List<Object?>) return null;
     final items = <BangumiSubjectCandidate>[];
     for (final entry in itemsRaw) {
       final candidate = _decodeCandidate(entry);
@@ -771,6 +777,7 @@ final class BangumiDiscoveryCache {
     }
     return BangumiSubjectPage(
       items: List<BangumiSubjectCandidate>.unmodifiable(items),
+      searchRowCount: count as int?,
       total: total,
       offset: offset,
       limit: limit,
@@ -812,15 +819,9 @@ final class BangumiDiscoveryCache {
       days.add(
         BangumiCalendarDay(
           weekdayId: weekdayId,
-          weekdayCn: rawDay['weekdayCn'] is String
-              ? rawDay['weekdayCn'] as String
-              : '',
-          weekdayEn: rawDay['weekdayEn'] is String
-              ? rawDay['weekdayEn'] as String
-              : '',
-          weekdayJa: rawDay['weekdayJa'] is String
-              ? rawDay['weekdayJa'] as String
-              : '',
+          weekdayCn: rawDay['weekdayCn'] is String ? rawDay['weekdayCn'] as String : '',
+          weekdayEn: rawDay['weekdayEn'] is String ? rawDay['weekdayEn'] as String : '',
+          weekdayJa: rawDay['weekdayJa'] is String ? rawDay['weekdayJa'] as String : '',
           items: List<BangumiSubjectCandidate>.unmodifiable(items),
         ),
       );

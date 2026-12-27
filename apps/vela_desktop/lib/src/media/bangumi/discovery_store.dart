@@ -5,9 +5,11 @@ import 'package:flutter/foundation.dart' show Listenable, ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import '../../storage/index.dart' show SqliteLibraryRepository, StreamFavorite;
 import '../bangumi_discovery_cache.dart';
 import '../bangumi_search_client.dart' show HttpBangumiSearchClient, clearDiscoveryStillMemory;
 import 'catalog_models.dart';
+import 'discovery_filter_query.dart';
 import 'proxy_transport.dart';
 
 class BangumiDiscoverySnapshot<T> {
@@ -55,12 +57,38 @@ class BangumiDiscoveryStore {
     DateTime Function()? clock,
     this.ttl = const Duration(minutes: 30),
     this.diskCache,
-  }) : _clock = clock ?? DateTime.now;
+    Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})>
+      Function(LibraryM4Repository repository, {String? cursor, required int limit})? favoritePageReader,
+  }) : _favoritePageReader = favoritePageReader ?? _sqliteReader,
+       _clock = clock ?? DateTime.now;
 
   final HttpBangumiSearchClient client;
   final DateTime Function() _clock;
   final Duration ttl;
   final BangumiDiscoveryCache? diskCache;
+  // W3A: replace null with (repo, {cursor, required limit}) =>
+  // repo.queryFavoritesPage(cursor: cursor, limit: limit) once W2C lands.
+  static final Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})>
+      Function(SqliteLibraryRepository repository, {String? cursor, required int limit})? _sqliteReader = null;
+  final Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})>
+      Function(SqliteLibraryRepository repository, {String? cursor, required int limit})? _favoritePageReader;
+
+  bool supportsFavoritesPage(LibraryM4Repository repository) =>
+      repository is SqliteLibraryRepository && _favoritePageReader != null;
+
+  Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})> queryFavoritesPage({
+    required LibraryM4Repository repository,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final reader = _favoritePageReader;
+    if (repository is! SqliteLibraryRepository || reader == null) {
+      throw UnsupportedError('This repository has no favorites cursor');
+    }
+    if (limit <= 0) throw ArgumentError.value(limit, 'limit');
+    return reader(repository, cursor: cursor, limit: limit);
+  }
+
   final _memory = <String, Object>{};
   Object? _memoryScope;
   Map<String, Object> get _cache {
@@ -406,8 +434,48 @@ class BangumiDiscoveryStore {
     );
   }
 
+  Future<BangumiDiscoveryRefresh<BangumiSubjectPage>> refreshIndex({
+    String keyword = '',
+    List<List<String>> tagGroups = const [],
+    DateTime? from,
+    DateTime? until,
+    double? minScore,
+    String? platform,
+    String sort = 'default',
+    int limit = 20,
+    int offset = 0,
+    bool forceRefresh = false,
+    Future<void>? abortTrigger,
+  }) async {
+    if (bangumiNetwork.loading) await bangumiNetwork.ensureLoaded();
+    final query = DiscoveryFilterQuery(
+      keyword: keyword, tagGroups: tagGroups, from: from, until: until,
+      minScore: minScore, platform: platform, sort: sort, limit: limit, offset: offset,
+      policy: _feedPolicy,
+    );
+    // Keep text searches in memory only, as in refreshSearchPage.
+    final cache = query.discovery ? diskCache : null;
+    final key = query.key;
+    return _refresh<BangumiSubjectPage>(
+      key: key,
+      forceRefresh: forceRefresh,
+      memoryFirst: true,
+      readDisk: cache == null ? null : () => cache.readSubjectPage(key, policy: query.policy),
+      writeDisk: cache == null ? null :
+          (value, stamp) => cache.writeSubjectPage(key, value, policy: query.policy, requestStamp: stamp),
+      fetch: () async {
+        final page = query.discovery
+            ? await client.fetchPopular(limit: limit, offset: offset, abortTrigger: abortTrigger)
+            : await client.searchAnimeBasePage(query.keyword, bypassCache: forceRefresh,
+                limit: limit, offset: offset, abortTrigger: abortTrigger);
+        return _pageResult(query.project(page));
+      },
+    );
+  }
+
   Future<BangumiDiscoveryRefresh<T>> _refresh<T>({
     required String key,
+    bool memoryFirst = false,
     bool forceRefresh = false,
     Future<BangumiDiscoveryCacheEntry<T>?> Function()? readDisk,
     Future<void> Function(T value, int stamp)? writeDisk,
@@ -418,7 +486,9 @@ class BangumiDiscoveryStore {
     fetch,
   }) async {
     if (bangumiNetwork.loading) await bangumiNetwork.ensureLoaded();
-    final requestStamp = writeDisk == null ? null : diskCache!.captureFeedStamp();
+    final before = scope;
+    final sample = writeDisk == null ? null : await diskCache!.sampleFeedGeneration();
+    final requestStamp = sample?.$1;
     final initial = scope;
     BangumiDiscoveryRefresh<T> cancelled() => BangumiDiscoveryRefresh<T>(
       status: BangumiFetchStatus.failed,
@@ -429,10 +499,16 @@ class BangumiDiscoveryStore {
       preservedPrevious: false,
       stale: false,
     );
-    var previous = _cache[key] as BangumiDiscoverySnapshot<T>?;
+    // A remote marker change observed by this sample may advance the cache
+    // generation. Any independent scope change still retires the request.
+    final shared = diskCache?.sharesDirectory(BangumiDiscoveryCache.instance) ?? false;
+    final expected = (before.$1, before.$2, before.$3, sample?.$2 ?? before.$4,
+        shared ? sample?.$2 ?? before.$5 : before.$5);
+    if (expected != initial) return cancelled();
+    var previous = requestStamp == -1 ? null : _cache[key] as BangumiDiscoverySnapshot<T>?;
     final nowBeforeFetch = _clock();
-    if (readDisk != null && !forceRefresh) {
-      if (previous != null && !previous.isExpiredAt(nowBeforeFetch)) {
+    if ((memoryFirst || readDisk != null) && !forceRefresh) {
+      if (requestStamp != -1 && previous != null && !previous.isExpiredAt(nowBeforeFetch)) {
         return BangumiDiscoveryRefresh<T>(
           status: BangumiFetchStatus.complete,
           issue: null,
@@ -443,6 +519,8 @@ class BangumiDiscoveryStore {
           stale: false,
         );
       }
+    }
+    if (readDisk != null && !forceRefresh && requestStamp != -1) {
       final diskEntry = await readDisk();
       if (initial != scope) return cancelled();
       if (diskEntry != null) {
@@ -468,6 +546,11 @@ class BangumiDiscoveryStore {
     }
     final report = onFeed;
     final attempt = await fetch();
+    if (initial != scope) return cancelled();
+    if (attempt.status != BangumiFetchStatus.complete && requestStamp != null &&
+        await diskCache!.captureFeedStamp() != requestStamp) {
+      return cancelled();
+    }
     final now = _clock();
     if (initial != scope) return cancelled();
     final feed = attempt.attemptedValue;
@@ -495,7 +578,7 @@ class BangumiDiscoveryStore {
         stale: false,
       );
     }
-    if (previous == null && readDisk != null) {
+    if (previous == null && readDisk != null && requestStamp != -1) {
       final diskEntry = await readDisk();
       if (initial != scope) return cancelled();
       if (diskEntry != null) {

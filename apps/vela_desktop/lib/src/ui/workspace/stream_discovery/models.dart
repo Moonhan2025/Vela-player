@@ -1,5 +1,7 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 enum StreamDiscoverySection {
@@ -15,6 +17,15 @@ enum StreamDiscoverySection {
 
 enum StreamDiscoveryPageStatus { complete, partial, failed, cancelled }
 
+typedef DiscoveryIndexFilters = ({
+  List<List<String>> tagGroups,
+  DateTime? from,
+  DateTime? until,
+  double? minScore,
+  String? platform,
+  String sort,
+});
+
 class StreamDiscoveryPageRequest {
   const StreamDiscoveryPageRequest({
     required this.section,
@@ -23,6 +34,10 @@ class StreamDiscoveryPageRequest {
     required this.query,
     required this.refresh,
     required this.abortTrigger,
+    this.cursor,
+    this.filters,
+    this.anchor,
+    this.knownSubjects = const [],
   });
 
   final StreamDiscoverySection section;
@@ -31,6 +46,11 @@ class StreamDiscoveryPageRequest {
   final String query;
   final bool refresh;
   final Future<void> abortTrigger;
+
+  final String? cursor;
+  final DiscoveryIndexFilters? filters;
+  final DateTime? anchor;
+  final List<BangumiSubjectCandidate> knownSubjects;
 
   int get offset => page * pageSize;
 }
@@ -52,6 +72,8 @@ class StreamDiscoveryPageResult {
     required this.items,
     required this.status,
     this.hasMore = false,
+    this.nextCursor,
+    this.invalidated = false,
     this.stale = false,
     this.offline = false,
     this.calendarDays = const <StreamDiscoveryCalendarDay>[],
@@ -62,6 +84,8 @@ class StreamDiscoveryPageResult {
   final List<BangumiSubjectCandidate> items;
   final StreamDiscoveryPageStatus status;
   final bool hasMore;
+  final String? nextCursor;
+  final bool invalidated;
   final bool stale;
   final bool offline;
   final List<StreamDiscoveryCalendarDay> calendarDays;
@@ -73,3 +97,109 @@ class StreamDiscoveryPageResult {
 typedef StreamDiscoveryPageLoader = Future<StreamDiscoveryPageResult> Function(
   StreamDiscoveryPageRequest request,
 );
+
+class DiscoveryFilterDialog extends StatefulWidget {
+  const DiscoveryFilterDialog({super.key, this.initial});
+  final DiscoveryIndexFilters? initial;
+
+  @override
+  State<DiscoveryFilterDialog> createState() => _DiscoveryFilterDialogState();
+}
+
+class _DiscoveryFilterDialogState extends State<DiscoveryFilterDialog> {
+  late final initial = widget.initial;
+  final form = GlobalKey<FormState>();
+  late String sort = initial?.sort ?? 'default';
+  String tags = '', platform = '';
+  double? score;
+  int? year;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('番剧索引 · 留空关键词可直接浏览'),
+    scrollable: true,
+    content: Form(
+      key: form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextFormField(
+            initialValue: initial?.tagGroups
+                .map((tags) => tags.join('、'))
+                .join('；'),
+            decoration: const InputDecoration(
+              labelText: '标签 · 顿号分隔任选，分号分组同时满足',
+            ),
+            onSaved: (value) => tags = value ?? '',
+          ),
+          TextFormField(
+            initialValue: initial?.platform,
+            decoration: const InputDecoration(labelText: '平台，如 TV'),
+            onSaved: (value) => platform = value?.trim() ?? '',
+          ),
+          TextFormField(
+            initialValue: initial?.from?.year.toString(),
+            decoration: const InputDecoration(labelText: '首播年份'),
+            validator: (value) {
+              year = int.tryParse(value ?? '');
+              return value!.isEmpty ||
+                      year != null && year! >= 1000 && year! <= 9999
+                  ? null
+                  : '请输入四位年份';
+            },
+          ),
+          TextFormField(
+            initialValue: initial?.minScore?.toString(),
+            decoration: const InputDecoration(labelText: '最低评分'),
+            validator: (value) {
+              score = double.tryParse(value ?? '');
+              return value!.isEmpty ||
+                      score != null && score! >= 0 && score! <= 10
+                  ? null
+                  : '评分范围为 0 到 10';
+            },
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: sort,
+            decoration: const InputDecoration(labelText: '页内排序'),
+            items: [
+              for (final entry in const {
+                'default': '默认',
+                'score': '评分',
+                'rank': '排名',
+                'date': '首播日期',
+              }.entries)
+                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+            ],
+            onChanged: (value) => sort = value!,
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (!form.currentState!.validate()) return;
+          form.currentState!.save();
+          final DiscoveryIndexFilters filters = (
+            tagGroups: [
+              for (final group in tags.split(RegExp('[；;]')))
+                if (group.trim().isNotEmpty) group.split(RegExp('[、,，]')),
+            ],
+            from: year == null ? null : DateTime.utc(year!),
+            until: year == null ? null : DateTime.utc(year! + 1),
+            minScore: score,
+            platform: platform,
+            sort: sort,
+          );
+          Navigator.pop(context, filters);
+        },
+        child: const Text('应用'),
+      ),
+    ],
+  );
+}

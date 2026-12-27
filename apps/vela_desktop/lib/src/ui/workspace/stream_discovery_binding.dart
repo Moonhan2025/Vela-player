@@ -116,13 +116,28 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
           final refresh = await store.refreshCurrentSeason(
             limit: request.pageSize,
             offset: request.offset,
-            now: now,
+            now: request.anchor ?? now,
             forceRefresh: request.refresh,
             abortTrigger: request.abortTrigger,
           );
-          return _mapSubjectRefresh(refresh);
+          final result = _mapSubjectRefresh(refresh);
+          if (request.page != 0 || result.status != StreamDiscoveryPageStatus.complete ||
+              request.knownSubjects.isEmpty) {
+            return result;
+          }
+          final anchor = request.anchor ?? now ?? DateTime.now();
+          final seen = result.items.map((item) => item.id).toSet();
+          return StreamDiscoveryPageResult(
+            status: result.status,
+            hasMore: result.hasMore,
+            items: [
+              ...result.items,
+              for (final item in request.knownSubjects)
+                if (item.id > 0 && item.overlapsQuarter(anchor) == true && seen.add(item.id)) item,
+            ],
+          );
         },
-        now: now,
+        now: request.anchor ?? now,
         fallback: fallback,
       );
 
@@ -133,6 +148,8 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
       (request) => _route(
         request,
         (store) async {
+          final week = request.anchor;
+          if (week != null) return store._knownWeek(week, request.knownSubjects);
           final refresh = await store.refreshCalendar(
             forceRefresh: request.refresh,
             abortTrigger: request.abortTrigger,
@@ -143,8 +160,46 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
         fallback: fallback,
       );
 
+  // Only in-memory catalogues are evidence. Never shift today's calendar
+  // or fan out requests to manufacture a historical schedule.
+  StreamDiscoveryPageResult _knownWeek(
+    DateTime anchor,
+    List<BangumiSubjectCandidate> subjects,
+  ) {
+    final days = <int, Map<int, BangumiSubjectCandidate>>{};
+    for (final subject in subjects) {
+      final catalog = readEpisodeCatalog(subject.id)?.value;
+      if (catalog == null) continue;
+      for (final episode in catalog.episodesInWeek(anchor)) {
+        final day = episode.airDate!.weekday;
+        (days[day] ??= {})[subject.id] = subject;
+      }
+    }
+    return StreamDiscoveryPageResult(
+      status: StreamDiscoveryPageStatus.complete,
+      items: const [],
+      calendarDays: [
+        for (final day in days.keys.toList()..sort())
+          StreamDiscoveryCalendarDay(
+            label: '星期${'一二三四五六日'[day - 1]}',
+            items: days[day]!.values.toList(),
+          ),
+      ],
+    );
+  }
+
   StreamDiscoveryPageLoader popularLoader() =>
       (request) => _route(request, (store) async {
+        final sort = request.filters?.sort;
+        if (sort == 'rank' || sort == 'score') {
+          return _mapSubjectRefresh(await store.refreshIndex(
+            sort: sort!,
+            limit: request.pageSize,
+            offset: request.offset,
+            forceRefresh: request.refresh,
+            abortTrigger: request.abortTrigger,
+          ));
+        }
         final refresh = await store.refreshPopular(
           limit: request.pageSize,
           offset: request.offset,
@@ -156,6 +211,22 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
 
   StreamDiscoveryPageLoader searchLoader() =>
       (request) => _route(request, (store) async {
+        final filters = request.filters;
+        if (filters != null || request.query.trim().isEmpty) {
+          return _mapSubjectRefresh(await store.refreshIndex(
+            keyword: request.query.trim(),
+            tagGroups: filters?.tagGroups ?? const [],
+            from: filters?.from,
+            until: filters?.until,
+            minScore: filters?.minScore,
+            platform: filters?.platform,
+            sort: filters?.sort ?? 'default',
+            forceRefresh: request.refresh,
+            limit: request.pageSize,
+            offset: request.offset,
+            abortTrigger: request.abortTrigger,
+          ));
+        }
         final refresh = await store.refreshSearchPage(
           request.query,
           bypassCache: request.refresh,
@@ -204,6 +275,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
     final calendar = request.section == StreamDiscoverySection.calendar;
     if (cancelled ||
         request.page != 0 ||
+        primary.hasMore ||
         primary.items.isNotEmpty ||
         primary.calendarDays.isNotEmpty ||
         (!calendar &&
@@ -292,7 +364,7 @@ StreamDiscoveryPageResult _mapSubjectRefresh(
     items: items,
     status: StreamDiscoveryPageStatus.failed,
     hasMore: page != null && _pageHasMore(page),
-    stale: items.isNotEmpty || refresh.stale,
+    stale: hasCached || refresh.stale,
     offline: _unavailable(refresh),
     message: _discoveryFailureMessage(issue, status: refresh.httpStatus, hasCached: hasCached),
   );
@@ -335,8 +407,10 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
   );
 }
 
-bool _pageHasMore(BangumiSubjectPage page) =>
-    page.items.isNotEmpty && page.offset + (page.searchRowCount ?? page.items.length) < page.total;
+bool _pageHasMore(BangumiSubjectPage page) {
+  final rows = page.searchRowCount ?? page.items.length;
+  return rows > 0 && page.offset + rows < page.total;
+}
 
 String _calendarDayLabel(BangumiCalendarDay day) {
   final cn = day.weekdayCn.trim();
