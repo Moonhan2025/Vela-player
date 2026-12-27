@@ -1,10 +1,9 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
+import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/remote/auth/playback_auth_session.dart';
@@ -16,103 +15,51 @@ import 'package:vela_desktop/src/media/remote/webdav/webdav_propfind_parser.dart
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
-String _resolveNodeExecutable() {
-  final envExe = Platform.environment['NODE_EXE'];
-  if (envExe != null && envExe.isNotEmpty && File(envExe).existsSync()) {
-    return envExe;
-  }
-  final rawPath = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
-  final sep = Platform.isWindows ? ';' : ':';
-  final binName = Platform.isWindows ? 'node.exe' : 'node';
-  for (final rawDir in rawPath.split(sep)) {
-    final cleaned = rawDir.trim().replaceAll('"', '');
-    if (cleaned.isEmpty) continue;
-    final candidate = File(p.join(cleaned, binName));
-    if (candidate.existsSync()) return candidate.path;
-  }
-  return 'node';
-}
-
-String _resolveMockNasScript() {
-  var dir = Directory.current.absolute;
-  for (var i = 0; i < 6; i++) {
-    final candidate = File(p.join(dir.path, 'tool', 'vela_qa_mcp', 'mock_nas.mjs'));
-    if (candidate.existsSync()) return candidate.path;
-    dir = dir.parent;
-  }
-  throw StateError('Cannot locate tool/vela_qa_mcp/mock_nas.mjs from ${Directory.current.path}');
-}
-
-final class _MockNasHarness {
-  _MockNasHarness._(this._process, this._lines);
-
-  final Process _process;
-  final StreamIterator<String> _lines;
-
-  static Future<_MockNasHarness> spawn() async {
-    final nodeExe = _resolveNodeExecutable();
-    final scriptPath = _resolveMockNasScript();
-    const driver = '''
-import { pathToFileURL } from 'node:url';
-import { createInterface } from 'node:readline';
-const { mockNas } = await import(pathToFileURL(process.argv[2]).href);
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  try {
-    const res = await mockNas(JSON.parse(line));
-    process.stdout.write(JSON.stringify({ ok: true, result: res }) + '\\n');
-  } catch (e) {
-    process.stdout.write(JSON.stringify({ ok: false, error: String(e) }) + '\\n');
-  }
-});
-const shutdown = async () => { await mockNas({ action: 'stop' }); process.exit(0); };
-rl.on('close', () => { void shutdown(); });
-process.once('SIGTERM', () => { void shutdown(); });
-''';
-    final proc = await Process.start(
-      nodeExe,
-      ['--input-type=module', '-e', driver, 'vela-driver', scriptPath],
-    );
-    final lines = StreamIterator(
-      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()),
-    );
-    return _MockNasHarness._(proc, lines);
-  }
-
-  Future<Map<String, Object?>> call(Map<String, Object?> payload) async {
-    _process.stdin.writeln(jsonEncode(payload));
-    await _process.stdin.flush();
-    if (!await _lines.moveNext()) {
-      throw StateError('mock_nas harness exited unexpectedly');
-    }
-    final decoded = jsonDecode(_lines.current) as Map<String, Object?>;
-    if (decoded['ok'] != true) {
-      throw StateError('mock_nas error: ${decoded['error']}');
-    }
-    return decoded['result'] as Map<String, Object?>;
-  }
-
-  Future<void> dispose() async {
-    try {
-      await call({'action': 'stop'}).timeout(const Duration(seconds: 2));
-    } catch (_) {}
-    try {
-      await _process.stdin.close();
-    } catch (_) {}
-    _process.kill(ProcessSignal.sigterm);
-    await _process.exitCode.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () {
-        _process.kill(ProcessSignal.sigkill);
-        return -1;
-      },
-    );
-    await _lines.cancel();
-  }
-}
+import 'm2_media_server_w3b_test.dart'
+    show MockNasHarness, ScanPages, verifyRemoteRescan;
 
 void main() {
+  group('WebDAV rescan', () {
+    String prop(String xml, int code) => '<propstat><prop>$xml</prop>'
+        '<status>HTTP/1.1 $code</status></propstat>';
+    String entry(String path, String props) =>
+        '<response><href>$path</href>$props</response>';
+    http.Response multi(String body) =>
+        http.Response('<multistatus xmlns="DAV:">$body</multistatus>', 207);
+    final file = prop('<resourcetype/>', 200);
+    const folder = '<resourcetype><collection/></resourcetype>';
+    final known = prop(folder, 200);
+    final a = entry('/A.mkv', file);
+    final child = ('/dir/', multi(entry('/dir/B.mkv', file)));
+    (String, http.Response) root(String props) =>
+        ('/', multi(a + entry('/dir/', props)));
+    final initial = [root(known), child];
+    void rescan(String name, ScanPages pages, {
+      ConnectionStatus status = ConnectionStatus.ok, int itemCount = 2,
+    }) => test(name, () => verifyRemoteRescan(
+        MediaSourceProtocol.webdav, WebdavPath.encodeProviderItemId('/dir/B.mkv'),
+        initial, pages, status: status, itemCount: itemCount));
+
+    for (final code in [403, 404, 500]) {
+      rescan('unknown folder $code', [root(prop(folder, code))],
+          status: ConnectionStatus.protocolError);
+    }
+    rescan('missing status', [root('<propstat><prop>$folder</prop></propstat>')],
+        status: ConnectionStatus.protocolError);
+    rescan('no type', [root(prop('<displayname>dir</displayname>', 200))],
+        status: ConnectionStatus.protocolError);
+    rescan('unknown self', [
+      root(known),
+      ('/dir/', multi(entry('/dir/', prop(folder, 403)))),
+    ], status: ConnectionStatus.protocolError);
+    final optional = prop('<getetag/>', 404);
+    rescan('optional 404', [
+      root(known + optional),
+      ('/dir/', multi(entry('/dir/B.mkv', optional + file))),
+    ]);
+    rescan('remove and restore', [('/', multi(a))], itemCount: 1);
+  });
+
   group('WebDAV path encoding & XML namespace tolerance (unit)', () {
     test('single-pass percent encoding/decoding prevents double encoding and rejects traversal', () {
       final base = Uri.parse('http://127.0.0.1:8080/webdav');
@@ -209,7 +156,7 @@ void main() {
   });
 
   group('WebDAV adapter against live mock_nas.mjs (G4)', () {
-    late _MockNasHarness nas;
+    late MockNasHarness nas;
     late String webdavUrl;
     late String username;
     late String password;
@@ -218,7 +165,7 @@ void main() {
     late WebdavMediaSourceAdapter adapter;
 
     setUpAll(() async {
-      nas = await _MockNasHarness.spawn();
+      nas = await MockNasHarness.spawn();
       final info = await nas.call({'action': 'start'});
       webdavUrl = info['webdavUrl'] as String;
       final creds = info['credentials'] as Map<String, Object?>;
