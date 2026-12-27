@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import 'danmaku_parser.dart';
 import 'danmu_api_models.dart';
+import 'danmu_request_policy.dart' show DanmuRateLimitException, DanmuTlsException;
 import 'danmu_search_terms.dart';
+import 'danmu_stream_guard.dart';
 
 /// The last observer to leave closes the underlying request. A cancelled
 /// dialog cannot cancel a matching preload.
@@ -49,7 +52,7 @@ class DanmuApiTransport {
       // Remote dandanplay-compatible providers may omit the favorites API.
       if (!requireApi && resp.statusCode == 404) return true;
       if (resp.statusCode != 200) return false;
-      final data = jsonDecode(utf8.decode(resp.bodyBytes));
+      final data = await DanmakuParser.decodeJson(resp.bodyBytes, allowMalformed: false);
       return data is List || (data is Map &&
           (data['favorites'] is List || data['success'] == true ||
            (!requireApi && data['animes'] is List)));
@@ -83,25 +86,17 @@ class DanmuApiTransport {
         ..followRedirects = followRedirects
         ..headers.addAll(headers ?? (post ? _jsonPostHeaders : _jsonGetHeaders));
       if (post) request.body = jsonEncode(body ?? const <String, Object?>{});
-      final response = _client.send(request).then(http.Response.fromStream);
-      final pending = cancelled == null ? response : Future.any<http.Response>([
-        response,
-        cancelled.then<http.Response>((_) {
-          if (!abort.isCompleted) abort.complete();
-          throw http.RequestAbortedException();
-        }),
-      ]);
-      if (timeout == null) return await pending;
-      return await pending.timeout(timeout, onTimeout: () {
-        if (!abort.isCompleted) abort.complete();
-        throw TimeoutException('Sidecar request timed out', timeout);
-      });
+      return await DanmuStreamGuard.read(
+        _client.send(request), abort: abort, timeout: timeout, cancelled: cancelled,
+      );
     } on TimeoutException {
       throw TimeoutException('Sidecar request timed out', timeout);
     } on FormatException {
       throw const FormatException('Invalid sidecar data');
     } on http.ClientException {
       throw http.ClientException('Sidecar request failed');
+    } on TlsException {
+      throw DanmuTlsException();
     } on IOException {
       throw http.ClientException('Sidecar network failure');
     }
@@ -112,8 +107,9 @@ class DanmuApiTransport {
   Future<List<T>> _request<T>(
     String url,
     Duration? timeout,
-    List<T> Function(String) parse, {
+    FutureOr<List<T>> Function(Uint8List) parse, {
     Future<void>? cancelled,
+    bool Function()? isCurrent,
     Map<String, Object?>? body,
   }) async {
     final Uri uri;
@@ -122,6 +118,8 @@ class DanmuApiTransport {
     } on FormatException {
       throw const FormatException('Invalid sidecar data');
     }
+    var stale = false;
+    cancelled?.then((_) => stale = true);
     final resp = await _sendUri(
       uri,
       timeout,
@@ -133,25 +131,20 @@ class DanmuApiTransport {
       throw TimeoutException('Sidecar request timed out', timeout);
     }
     if (resp.statusCode == 429) {
-      throw DanmuHttpStatusException(
-        statusCode: 429,
-        errorCode: 'http_429',
-        countsAsBreakerFailure: false,
-      );
+      throw DanmuRateLimitException(resp.headers['retry-after']);
     }
-    if (resp.statusCode >= 500 || resp.statusCode == 403 || resp.statusCode == 404) {
+    if (resp.statusCode != 200) {
       throw DanmuHttpStatusException(
         statusCode: resp.statusCode,
         countsAsBreakerFailure: resp.statusCode >= 500,
         errorCode: 'http_${resp.statusCode}',
       );
     }
-    if (resp.statusCode != 200) {
-      throw DanmuHttpStatusException(statusCode: resp.statusCode,
-          countsAsBreakerFailure: false, errorCode: 'http_${resp.statusCode}');
-    }
     try {
-      return parse(utf8.decode(resp.bodyBytes, allowMalformed: true));
+      if (stale || isCurrent?.call() == false) throw http.RequestAbortedException();
+      final result = await parse(resp.bodyBytes);
+      if (stale || isCurrent?.call() == false) throw http.RequestAbortedException();
+      return result;
     } on FormatException {
       throw const FormatException('Invalid sidecar data');
     }
@@ -166,7 +159,7 @@ class DanmuApiTransport {
       _request(
         '${_endpoint(server.url)}/api/v2/match',
         timeout,
-        (data) => _parseMatches(data, body),
+        (data) async => _parseMatches(await DanmakuParser.decodeJson(data), body),
         cancelled: cancelled,
         body: body,
       );
@@ -192,10 +185,9 @@ class DanmuApiTransport {
   }
 
   static List<DanmuServerMatch> _parseMatches(
-    String data,
+    Object? decoded,
     Map<String, Object?> body,
   ) {
-    final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?> || decoded['isMatched'] != true) {
       return const <DanmuServerMatch>[];
     }
@@ -259,7 +251,7 @@ class DanmuApiTransport {
       entry.result = _request(
         '$endpoint/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
         null,
-        (data) => _parseAnime(data, server, entry, keyword, generation),
+        (data) async => _parseAnime(await DanmakuParser.decodeJson(data), server, entry, keyword, generation),
         cancelled: entry.abort.future,
       );
       return entry;
@@ -289,9 +281,8 @@ class DanmuApiTransport {
     }
   }
 
-  static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server,
+  static List<DanmuAnimeSearchResult> _parseAnime(Object? decoded, DanmuServer server,
       _PendingSearch entry, String keyword, int generation) {
-    final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?> || decoded['success'] == false) {
       throw const FormatException('Search failed');
     }
@@ -365,14 +356,13 @@ class DanmuApiTransport {
     return _request(
         '${_endpoint(server.url)}/api/v2/bangumi/${Uri.encodeComponent(bangumiId)}',
         timeout,
-        (data) => _parseEpisodes(data, expectedTitle, onCatalogueType, onCatalogueTitle),
+        (data) async => _parseEpisodes(await DanmakuParser.decodeJson(data), expectedTitle, onCatalogueType, onCatalogueTitle),
         cancelled: cancelled,
       );
   }
 
-  static List<DanmuEpisodeInfo> _parseEpisodes(String data, String? expectedTitle,
+  static List<DanmuEpisodeInfo> _parseEpisodes(Object? decoded, String? expectedTitle,
       void Function(String type)? onCatalogueType, void Function(String title)? onCatalogueTitle) {
-    final decoded = jsonDecode(data);
     if (decoded is! Map<String, Object?>) {
       return const <DanmuEpisodeInfo>[];
     }
@@ -427,13 +417,15 @@ class DanmuApiTransport {
     DanmuServer server,
     int episodeId, {
     Future<void>? cancelled,
+    bool Function()? isCurrent,
     required String sourceId,
     required Duration timeout,
   }) => _request(
     '${_endpoint(server.url)}/api/v2/comment/$episodeId?withRelated=true&chConvert=0',
     timeout,
-    (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
+    (data) => DanmakuParser.parseBytes(data, sourceId: sourceId, allowMalformed: true),
     cancelled: cancelled,
+    isCurrent: isCurrent,
   );
 
   /// Fetches danmaku for an already-validated public HTTPS [validatedUrl] via
@@ -444,6 +436,7 @@ class DanmuApiTransport {
   Future<List<DanmakuComment>> fetchCommentsByDirectUrl(
     DanmuServer server,
     String validatedUrl, {
+    Future<void>? cancelled,
     required String sourceId,
     required Duration timeout,
   }) async {
@@ -468,7 +461,9 @@ class DanmuApiTransport {
       throw const FormatException('Invalid sidecar direct URL request');
     }
 
-    final resp = await _sendUri(uri, timeout);
+    var stale = false;
+    cancelled?.then((_) => stale = true);
+    final resp = await _sendUri(uri, timeout, cancelled: cancelled);
     if (resp.statusCode >= 500) {
       throw DanmuHttpStatusException(
         statusCode: resp.statusCode,
@@ -482,6 +477,9 @@ class DanmuApiTransport {
         resp.statusCode == 429) {
       final code = _extractSanitizedErrorCodeFromBody(resp.bodyBytes) ??
           'http_${resp.statusCode}';
+      if (resp.statusCode == 429) {
+        throw DanmuRateLimitException(resp.headers['retry-after'], directCode: code);
+      }
       throw DanmuDirectUrlRejectedException(
         statusCode: resp.statusCode,
         errorCode: code,
@@ -491,10 +489,12 @@ class DanmuApiTransport {
       return const <DanmakuComment>[];
     }
     try {
-      return DanmakuParser.parseJson(
-        utf8.decode(resp.bodyBytes, allowMalformed: true),
-        sourceId: sourceId,
+      if (stale) throw http.RequestAbortedException();
+      final result = await DanmakuParser.parseBytes(
+        resp.bodyBytes, sourceId: sourceId, allowMalformed: true,
       );
+      if (stale) throw http.RequestAbortedException();
+      return result;
     } on FormatException {
       throw const FormatException('Invalid sidecar data');
     }
@@ -614,9 +614,7 @@ class DanmuApiTransport {
       );
     }
     try {
-      return _parseManagedSourcesSnapshot(
-        utf8.decode(resp.bodyBytes, allowMalformed: true),
-      );
+      return _parseManagedSourcesSnapshot(await DanmakuParser.decodeJson(resp.bodyBytes));
     } on DanmuAdminCapabilityUnsupportedException {
       rethrow;
     } on FormatException {
@@ -624,8 +622,7 @@ class DanmuApiTransport {
     }
   }
 
-  static DanmuManagedSourcesSnapshot _parseManagedSourcesSnapshot(String data) {
-    final decoded = jsonDecode(data);
+  static DanmuManagedSourcesSnapshot _parseManagedSourcesSnapshot(Object? decoded) {
     if (decoded is! Map<Object?, Object?>) {
       throw const DanmuAdminCapabilityUnsupportedException('admin_schema_invalid');
     }

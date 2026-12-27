@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../danmaku_parser.dart';
 import 'pipeline_models.dart';
+
+typedef _Highlight = ({DanmakuBurstPeak peak, HighlightKind kind});
 
 /// The synchronous query reads the published list directly. Rebuilds only
 /// transfer the job snapshot to a worker, never the live pipeline.
@@ -17,6 +20,7 @@ mixin TimelineEngine on PipelineSession {
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
   List<DanmakuBurstItem> _burstItems = const [];
   List<DanmakuBurstPeak> _burstPeaks = const [];
+  List<_Highlight> _highlightPeaks = const [];
   Duration _mediaDuration = Duration.zero;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
@@ -29,6 +33,10 @@ mixin TimelineEngine on PipelineSession {
   List<DanmakuDensityBucket> get currentDensityBuckets => _densityBuckets;
 
   List<DanmakuBurstPeak> get currentBurstPeaks => _burstPeaks;
+
+  /// Classified highlights have a stricter floor than the existing HUD's
+  /// burst markers. Both are computed from the same published buckets.
+  List<({DanmakuBurstPeak peak, HighlightKind kind})> get currentHighlightPeaks => _highlightPeaks;
 
   DanmakuFilterConfig get filterConfig => _filterConfig;
 
@@ -68,15 +76,29 @@ mixin TimelineEngine on PipelineSession {
     Duration lookbehind = const Duration(seconds: 8),
     Duration lookahead = const Duration(milliseconds: 500),
   }) {
-    if (_mergedComments.isEmpty) return const <DanmakuComment>[];
+    final (start, end) = _windowRange(position, lookbehind, lookahead);
+    if (start >= end) return const <DanmakuComment>[];
+    return _mergedComments.sublist(start, end);
+  }
 
-    final minTime = position - lookbehind;
-    final maxTime = position + lookahead;
+  /// Borrow only for this frame. Keeping the view alive also keeps the entire
+  /// immutable episode snapshot alive. Use [queryWindow] for an owned copy.
+  List<DanmakuComment> queryWindowView(
+    Duration position, {
+    Duration lookbehind = const Duration(seconds: 8),
+    Duration lookahead = const Duration(milliseconds: 500),
+  }) {
+    final (start, end) = _windowRange(position, lookbehind, lookahead);
+    if (start >= end) return const <DanmakuComment>[];
+    return UnmodifiableListView(_mergedComments.getRange(start, end));
+  }
 
-    final startIdx = _lowerBound(_mergedComments, minTime);
-    final endIdx = _upperBound(_mergedComments, maxTime);
-    if (startIdx >= endIdx) return const <DanmakuComment>[];
-    return _mergedComments.sublist(startIdx, endIdx);
+  (int, int) _windowRange(Duration position, Duration lookbehind, Duration lookahead) {
+    if (_mergedComments.isEmpty) return (0, 0);
+    return (
+      _lowerBound(_mergedComments, position - lookbehind),
+      _upperBound(_mergedComments, position + lookahead),
+    );
   }
 
   void _recomputeHeatmap() {
@@ -90,6 +112,7 @@ mixin TimelineEngine on PipelineSession {
       buckets: _densityBuckets,
       bursts: _burstItems,
     );
+    _highlightPeaks = detectHighlightPeaks(buckets: _densityBuckets, bursts: _burstItems);
   }
 
   static int _lowerBound(List<DanmakuComment> list, Duration target) {
@@ -142,6 +165,7 @@ extension TimelinePublication on TimelineEngine {
     _densityBuckets = const <DanmakuDensityBucket>[];
     _burstItems = const [];
     _burstPeaks = const [];
+    _highlightPeaks = const [];
     _bumpTimelineRevision();
     emitSources();
   }
@@ -179,6 +203,7 @@ extension TimelinePublication on TimelineEngine {
     _burstItems = result.bursts;
     _densityBuckets = result.buckets;
     _burstPeaks = result.peaks;
+    _highlightPeaks = result.highlights;
     if (job.duration != _mediaDuration) _recomputeHeatmap();
     _bumpTimelineRevision();
   }
@@ -196,6 +221,7 @@ typedef _TimelineResult = ({
   List<DanmakuBurstItem> bursts,
   List<DanmakuDensityBucket> buckets,
   List<DanmakuBurstPeak> peaks,
+  List<_Highlight> highlights,
 });
 
 /// Contains only Dart values. Never capture the pipeline, client or notifiers.
@@ -304,6 +330,7 @@ final class _TimelineJob {
       peaks: List<DanmakuBurstPeak>.unmodifiable(
         DanmakuBurstPeakExtractor.extractPeaks(buckets: buckets, bursts: burstItems),
       ),
+      highlights: detectHighlightPeaks(buckets: buckets, bursts: burstItems),
     );
   }
 
@@ -331,7 +358,6 @@ final class _TimelineJob {
         }
       }
     }
-    List<int>? referenceTimes;
     final results = <String, DanmakuAlignmentResult>{};
     for (final bucket in _sources.values) {
       final sourceId = bucket.info.sourceId;
@@ -343,16 +369,7 @@ final class _TimelineJob {
           bucket.info.enabled &&
           sourceId != 'user_local';
       final result = canAlign
-          ? DanmakuCrossSourceAligner.align(
-              sourceId: sourceId,
-              referenceTimestampsMs: referenceTimes ??= [
-                for (final comment in reference.rawComments) comment.timestamp.inMilliseconds,
-              ],
-              targetTimestampsMs: [
-                for (final comment in bucket.rawComments) comment.timestamp.inMilliseconds,
-              ],
-              manualOffsetMs: manual,
-            )
+          ? _align(reference, bucket)
           : DanmakuAlignmentResult(
               sourceId: sourceId,
               suggestedOffsetMs: 0,
@@ -370,11 +387,7 @@ final class _TimelineJob {
     if (supplement != null && primary != null) {
       // Keep the primary on its existing clock even if the supplement is
       // larger. Evaluate compatibility independently of manual overrides.
-      final alignment = DanmakuCrossSourceAligner.align(
-        sourceId: pipelineSupplementalSourceId,
-        referenceTimestampsMs: [for (final c in primary.rawComments) c.timestamp.inMilliseconds],
-        targetTimestampsMs: [for (final c in supplement.rawComments) c.timestamp.inMilliseconds],
-      );
+      final alignment = _relativeAlignment(primary, supplement);
       final compatible =
           alignment.autoApplied &&
           (_filterConfig.autoAlignEnabled || alignment.suggestedOffsetMs == 0);
@@ -394,6 +407,78 @@ final class _TimelineJob {
       );
     }
     _alignmentResults = Map.unmodifiable(results);
+  }
+
+  DanmakuAlignmentResult _align(DanmakuSourceBucket reference, DanmakuSourceBucket target) {
+    // The reference may occur later in source order. Its old published
+    // offset may itself be a previous automatic adjustment.
+    final relative = _relativeAlignment(reference, target);
+    final referenceMs = reference.manualOffsetMs ?? 0;
+    final manual = target.manualOffsetMs;
+    return relative.copyWith(
+      appliedOffsetMs:
+          manual ?? (relative.autoApplied ? referenceMs + relative.appliedOffsetMs : 0),
+      manualOverride: manual != null,
+      autoApplied: manual == null && relative.autoApplied,
+      reason: manual == null ? relative.reason : 'manualOverride',
+    );
+  }
+
+  DanmakuAlignmentResult _relativeAlignment(
+    DanmakuSourceBucket reference,
+    DanmakuSourceBucket target,
+  ) {
+    final (left, right) = _anchorInputs(reference, target);
+    final estimate = DanmakuOffsetEstimator.estimate(reference: left, target: right);
+    final relativeMs = (estimate.offsetSeconds * 1000).round();
+    return DanmakuAlignmentResult(
+      sourceId: target.info.sourceId,
+      suggestedOffsetMs: relativeMs,
+      appliedOffsetMs: estimate.accepted ? relativeMs : 0,
+      confidence: estimate.confidence,
+      autoApplied: estimate.accepted,
+      manualOverride: false,
+      reason: estimate.reason,
+    );
+  }
+
+  // Some exports prepend the source label to every line. Only ignore it for
+  // exact copies, with the same ordered payloads and the same timestamp delta
+  // on every row. Keep raw clocks, displayed text and all estimator vetoes.
+  static (List<DanmakuComment>, List<DanmakuComment>) _anchorInputs(
+    DanmakuSourceBucket reference,
+    DanmakuSourceBucket target,
+  ) {
+    final a = reference.rawComments;
+    final b = target.rawComments;
+    final left = reference.info.label;
+    final right = target.info.label;
+    if (a.isEmpty || a.length != b.length || left.isEmpty || right.isEmpty || left == right) {
+      return (a, b);
+    }
+    final shift = a.first.timestamp - b.first.timestamp;
+    for (var i = 0; i < a.length; i++) {
+      if (!a[i].text.startsWith('$left ') ||
+          !b[i].text.startsWith('$right ') ||
+          a[i].timestamp - b[i].timestamp != shift ||
+          a[i].text.substring(left.length) != b[i].text.substring(right.length)) {
+        return (a, b);
+      }
+    }
+    List<DanmakuComment> untag(List<DanmakuComment> rows, String label) => [
+      for (final c in rows)
+        DanmakuComment(
+          id: c.id,
+          sourceId: c.sourceId,
+          timestamp: c.timestamp,
+          text: c.text.substring(label.length + 1),
+          mode: c.mode,
+          colorArgb: c.colorArgb,
+          fontSize: c.fontSize,
+          isSelf: c.isSelf,
+        ),
+    ];
+    return (untag(a, left), untag(b, right));
   }
 
   List<DanmakuComment> _clusterBursts(

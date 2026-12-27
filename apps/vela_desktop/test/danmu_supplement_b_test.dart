@@ -197,7 +197,7 @@ void main() {
     expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2']);
   });
 
-  test('429 on an optional probe preserves the primary and blocks retries', () async {
+  test('429 without Retry-After pauses optional probes and preserves primary loads', () async {
     configure(launcher: 'managed');
     shows = ['${tv}bilibili', '${tv}bahamut', '${tv}renren'];
     counts = [80, 600, 900];
@@ -209,8 +209,9 @@ void main() {
     expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2']);
     calls.clear();
     expect(await best.fetchSupplement!(), isNull);
-    expect(await load(), isNull);
     expect(calls, isEmpty);
+    expect((await load())?.episodeId, 1);
+    expect(probes(), ['/api/v2/comment/1']);
   });
 
   test('richer candidates cannot override edition, season or episode evidence', () async {

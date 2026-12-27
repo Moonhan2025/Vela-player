@@ -1,10 +1,42 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import 'danmu_api_models.dart';
 import 'sidecar_process_lifecycle.dart';
+
+/// Preserve Retry-After without exposing the raw header in logs or UI.
+final class DanmuRateLimitException extends DanmuDirectUrlRejectedException {
+  DanmuRateLimitException(this._retryAfter, {String? directCode})
+      : super(
+          statusCode: 429,
+          errorCode: directCode ?? 'http_429',
+          endpointLabel: directCode == null ? 'danmaku_api' : 'direct_url',
+        );
+
+  final String? _retryAfter;
+
+  DateTime? retryAt(DateTime now) {
+    final value = _retryAfter?.trim() ?? '';
+    if (value.isEmpty) return null;
+    if (RegExp(r'^\d+$').hasMatch(value)) {
+      final seconds = int.tryParse(value);
+      if (seconds == null || seconds > (8640000000000000 - now.millisecondsSinceEpoch) ~/ 1000) return null;
+      return now.add(Duration(seconds: seconds));
+    }
+    try {
+      return HttpDate.parse(value);
+    } on HttpException {
+      return null;
+    }
+  }
+}
+
+final class DanmuTlsException extends http.ClientException {
+  DanmuTlsException() : super('TLS handshake failed');
+}
 
 /// Per-endpoint circuit breaker for the danmaku HTTP fan-out.
 ///
@@ -107,6 +139,20 @@ final class DanmuMatchRun {
 
   bool rateLimited = false;
   bool incompleteSearch = false;
+  String? failureCode;
+  DateTime? retryAt;
+
+  void noteQuota(DateTime until, {required bool cached}) {
+    rateLimited = true;
+    failureCode = cached ? 'quota_cooldown' : 'http_429';
+    retryAt = until;
+  }
+
+  void acceptPrimary() {
+    rateLimited = false;
+    failureCode = null;
+    retryAt = null;
+  }
 }
 
 /// One manual lookup owns its deadline and feedback, never the shared pool.
@@ -257,14 +303,40 @@ class DanmuRequestPolicy {
   final _manualBreakers = <String, _ServerBreaker>{};
   // Quota is shared across discovery, bound reads and automatic comments.
   // Neither a successful sibling request nor a health probe restores quota.
-  final _limitedUntil = <String, DateTime>{};
+  final _limitedUntil = <String, ({DateTime until, bool serverDirected})>{};
   final _supplementUntil = <String, DateTime>{};
 
   bool supplementLimited(DanmuServer server) =>
       _supplementUntil[_breakerKey(server.url)]?.isAfter(clock()) ?? false;
 
   bool rateLimited(DanmuServer server) =>
-      _limitedUntil[_breakerKey(server.url)]?.isAfter(clock()) ?? false;
+      _limitedUntil[_breakerKey(server.url)]?.until.isAfter(clock()) ?? false;
+
+  void noteExhausted(DanmuMatchRun run, List<DanmuServer> servers) {
+    final deadlines = servers.map((s) => _limitedUntil[_breakerKey(s.url)]?.until).nonNulls;
+    if (deadlines.isNotEmpty) {
+      run.noteQuota(deadlines.reduce((a, b) => a.isBefore(b) ? a : b), cached: true);
+    }
+  }
+
+  /// A saved numeric handle is meaningful only at its issuing endpoint.
+  static DanmuServer? resolve(List<DanmuServer> servers, String? url) {
+    final normalized = normalizeUrl(url ?? '');
+    if (normalized.isEmpty) return servers.firstOrNull;
+    return servers.where((s) => s.url == normalized).firstOrNull;
+  }
+
+  void retainServers(List<DanmuServer> servers) {
+    final allowed = servers.map((server) => _breakerKey(server.url)).toSet();
+    for (final breaker in [..._breakers.values, ..._manualBreakers.values]) {
+      breaker.releaseProbe();
+    }
+    _limitedUntil.removeWhere((key, _) => !allowed.contains(key));
+    _supplementUntil.removeWhere((key, _) => !allowed.contains(key));
+    _breakers.removeWhere((key, _) => !allowed.contains(key));
+    _manualBreakers.removeWhere((key, _) => !allowed.contains(key));
+    advanceGeneration();
+  }
   int _nextBreakerGeneration = 0;
   int _policyGeneration = 0;
   int _pauseDepth = 0;
@@ -363,7 +435,8 @@ class DanmuRequestPolicy {
   void clearBreakers() {
     _breakers.clear();
     _manualBreakers.clear();
-    _limitedUntil.clear();
+    // A child restart cannot grant fresh quota on an external service.
+    _limitedUntil.removeWhere((_, entry) => !entry.serverDirected || !entry.until.isAfter(clock()));
     _supplementUntil.clear();
   }
 
@@ -409,6 +482,7 @@ class DanmuRequestPolicy {
 
   static String classifyErrorCode(Object error) {
     if (error is DanmuHttpStatusException) return error.errorCode;
+    if (error is DanmuTlsException || error is TlsException) return 'tls_failed';
     if (error is TimeoutException) return 'timeout';
     if (error is SocketException) return 'network_error';
     if (error is HttpException) return 'http_error';
@@ -448,14 +522,19 @@ class DanmuRequestPolicy {
       return DanmuServerOutcome<T>.skipped();
     }
     final key = _breakerKey(server.url);
-    if (!explicitRetry && rateLimited(server)) {
-      run?.rateLimited = true;
+    final blockedAtStart = _limitedUntil[key];
+    if (blockedAtStart != null &&
+        (!explicitRetry || blockedAtStart.serverDirected) && blockedAtStart.until.isAfter(clock())) {
+      if (!supplement) run?.noteQuota(blockedAtStart.until, cached: true);
       return DanmuServerOutcome<T>.skipped(errorCode: 'http_429');
     }
-    final blockedAtStart = _limitedUntil[key];
+    if (supplement && supplementLimited(server)) {
+      return DanmuServerOutcome<T>.skipped(errorCode: 'http_429');
+    }
     final pool = run is DanmuManualQuery ? _manualBreakers : _breakers;
     final breaker = _breakerFor(pool, key);
     if (!breaker.tryAcquire()) {
+      if (!supplement && run?.rateLimited != true) run?.failureCode = 'circuit_open';
       return DanmuServerOutcome<T>.skipped(errorCode: breaker.lastErrorCode);
     }
     bool ownsBreaker() => pool[key]?.generation == breaker.generation;
@@ -489,16 +568,27 @@ class DanmuRequestPolicy {
         return DanmuServerOutcome<T>.skipped();
       }
       final code = classifyErrorCode(error);
-      if (code == 'http_429' && supplement) {
+      if (code == 'http_429' || error is DanmuRateLimitException) {
         final now = clock();
-        _supplementUntil.removeWhere((_, until) => !until.isAfter(now));
-        _supplementUntil[key] = now.add(circuitCooldown);
-      }
-      if (code == 'http_429' && !supplement) {
-        run?.rateLimited = true;
-        final now = clock();
-        _limitedUntil.removeWhere((_, until) => !until.isAfter(now));
-        _limitedUntil[key] = now.add(circuitCooldown);
+        final directed = error is DanmuRateLimitException ? error.retryAt(now) : null;
+        final until = directed ?? now.add(circuitCooldown);
+        // Optional probes without a server deadline share only the supplement
+        // cooldown. An explicit endpoint deadline applies to every request.
+        if (supplement) {
+          _supplementUntil.removeWhere((_, t) => !t.isAfter(now));
+          if (_supplementUntil[key]?.isAfter(until) != true) _supplementUntil[key] = until;
+        }
+        if (!supplement || directed != null) {
+          _limitedUntil.removeWhere((_, entry) => !entry.until.isAfter(now));
+          final prior = _limitedUntil[key];
+          _limitedUntil[key] = (
+            until: prior != null && prior.until.isAfter(until) ? prior.until : until,
+            serverDirected: directed != null || prior?.serverDirected == true,
+          );
+          if (!supplement) run?.noteQuota(_limitedUntil[key]!.until, cached: false);
+        }
+      } else if (!supplement && run?.rateLimited != true) {
+        run?.failureCode = code;
       }
       final shouldCount = countsAsBreakerFailure?.call(error) ??
           (error is! DanmuHttpStatusException || error.countsAsBreakerFailure);

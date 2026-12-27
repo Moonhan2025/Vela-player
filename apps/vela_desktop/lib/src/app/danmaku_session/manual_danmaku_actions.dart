@@ -212,6 +212,7 @@ final class ManualDanmakuActions {
     final key = bindingKeyFor(item, identity);
     final episodeKey = key.episodeKey;
     final resolvedSeriesId = key.mediaCanonicalId;
+    _streams.discardStreamPreload();
     _session.cancelAutomaticWork();
     final load = _session.autoLoad.currentGeneration;
     bool current() =>
@@ -334,6 +335,8 @@ final class ManualDanmakuActions {
     final episodeKey = key.episodeKey;
     final resolvedSeriesId = key.mediaCanonicalId;
 
+    _session.cancelQuotaRecovery();
+    _streams.discardStreamPreload();
     _beginManualRetry();
     final result = await pipeline.loadCommentsByDirectUrl(
       rawUrl,
@@ -415,6 +418,7 @@ final class ManualDanmakuActions {
         bound?.isManual != true &&
         series?.isManual != true &&
         ArchiveAndRecovery.needsSupplement(pipeline.mergedComments, _session.playback.duration);
+    _session.cancelQuotaRecovery();
     _beginManualRetry();
     Set<(String, int, String, DanmakuMode)> effective() => {
       for (final c in pipeline.mergedComments)

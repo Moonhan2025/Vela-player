@@ -167,6 +167,8 @@ final class ArchiveAndRecovery {
     required int generation,
     required int sessionGeneration,
     DanmakuEpisodeBinding? originalManual,
+    DanmuMatchRun? failedRun,
+    ({DanmakuSeriesBinding binding, int target})? mapped,
     bool canRecoverFromWarmupTimeout = false,
     String seriesKey = '',
     required DanmakuBindingKey bindingKey,
@@ -187,8 +189,75 @@ final class ArchiveAndRecovery {
         pipeline.isSourceEnabled('danmu_api') &&
         !hasMatchedRemoteDanmaku(pipeline);
     if (!current()) return;
+    final bound = _session.bindings.get(bindingKey);
+    final series = mapped?.binding;
+    final context = searchTitlesFor(item, _session.identity, _session.displayInfo(item, _session.identity));
+    bool unchanged() =>
+        current() &&
+        identical(_session.bindings.get(bindingKey), bound) &&
+        _evidence.mappedSeries(seriesKey, context, episodeNumber) == mapped;
+    Future<void> retry(DanmuMatchRun run) async {
+      if (!await pipeline.ensureSidecarAvailable().timeout(
+            _session.autoLoad.budgets.sidecarReadyBudget,
+            onTimeout: () => false,
+          ) ||
+          !run.active) {
+        return;
+      }
+      final budget = _session.autoLoad.budgets.totalRemoteBudget;
+      final result = bound == null
+          ? await _evidence.runSeriesOrTitleDanmakuMatch(
+              execution: run,
+              pipeline: pipeline,
+              seriesKey: seriesKey,
+              fileName: fileName,
+              fileHash16Mb: fileHash16Mb,
+              fileSizeBytes: fileSizeBytes,
+              mediaTitle: mediaTitle,
+              episodeNumber: episodeNumber,
+              context: context,
+              budget: budget,
+            )
+          : await _evidence.fetchBinding(pipeline, bound, run, budget);
+      if (!run.active || result == null || result.comments.isEmpty) return;
+      if (bound?.isManual == true || (bound == null && series?.isManual == true)) {
+        await pipeline.applyRemoteArchiveComments(
+          expectedFence: fence,
+          episodeKey: bindingKey.episodeKey,
+          comments: result.comments,
+          label: result.label,
+          serverUrl: result.serverUrl,
+          serverLabel: result.serverLabel,
+          episodeId: result.episodeId,
+          bangumiId: result.bangumiId,
+          bangumiTitle: result.bangumiTitle,
+        );
+      } else {
+        await _applyRecoveredRemoteDanmaku(
+          pipeline: pipeline,
+          fence: fence,
+          item: item,
+          sessionGeneration: sessionGeneration,
+          bindingKey: bindingKey,
+          fallbackTitle: parsedTitle,
+          context: context,
+          episodeNumber: episodeNumber,
+          matched: result,
+          generation: generation,
+          retryRun: run,
+        );
+      }
+    }
+
     if (_session.rateLimitedGeneration == generation) {
-      _sources.reportRateLimit();
+      final until = failedRun?.retryAt;
+      final scheduled = until != null && _session.recoverAfterQuota(until, unchanged, retry);
+      _sources.reportRateLimit(series: series != null, episode: bound != null, scheduled: scheduled);
+      return;
+    }
+    final tls = failedRun?.failureCode == 'tls_failed';
+    if (tls || (series?.isManual == true && bound == null && !canRecoverFromWarmupTimeout)) {
+      _sources.reportFetchFailure(tls: tls, series: series != null, episode: bound != null);
       return;
     }
     if (_session.bindings.get(bindingKey)?.isManual == true) {
@@ -432,8 +501,10 @@ final class ArchiveAndRecovery {
     required int? episodeNumber,
     required DanmuMatchFetchResult? matched,
     required int generation,
+    DanmuMatchRun? retryRun,
   }) async {
     bool current() =>
+        (retryRun?.active ?? true) &&
         _session.isCurrent(sessionGeneration) &&
         _session.item?.locator == item.locator &&
         generation == _session.autoLoad.currentGeneration &&

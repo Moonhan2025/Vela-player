@@ -243,7 +243,7 @@ class _DanmakuExternalServiceCardState
     await _persistAndNotify(
       nextActive,
       nextServers,
-      switchClient: wasActive,
+      switchClient: true,
       successMessage: wasActive ? '已删除外置服务并切回内置弹幕服务' : '已删除外置服务',
     );
   }

@@ -13,7 +13,12 @@ import 'session_lifecycle.dart';
 
 enum PreloadStatus { success, noMatch, startupFailed, insufficientBudget, cancelled }
 
-typedef StreamPool = ({PreloadStatus status, DanmakuEpisodeBinding? bound, DanmuMatchFetchResult? result});
+typedef StreamPool = ({
+  PreloadStatus status,
+  DanmakuEpisodeBinding? bound,
+  ({DanmakuSeriesBinding binding, int target})? series,
+  DanmuMatchFetchResult? result,
+});
 
 typedef PendingStream = ({
   DanmakuBindingKey key,
@@ -46,7 +51,7 @@ final class StreamPreload {
       pending.adopt(() => current() && _session.ownsMatch(pending.run));
       return pending;
     }
-    if (pending != null && !pending.current()) discardStreamPreload();
+    if (pending != null) discardStreamPreload();
     return null;
   }
 
@@ -72,9 +77,13 @@ final class StreamPreload {
     var owner = ownsAttempt;
     final epoch = pipeline.currentFence.archiveEpoch;
     final bindingRevision = pipeline.currentFence.bindingRevision;
+    final client = pipeline.sidecarLifecycle;
+    Object? issuingSession;
     bool current() =>
         !_session.disposed &&
         owner() &&
+        (issuingSession == null ||
+            client is DanmuApiSidecarClient && identical(issuingSession, client.sidecarSessionId)) &&
         pipeline.currentFence.bindingRevision == bindingRevision &&
         pipeline.currentFence.archiveEpoch == epoch;
 
@@ -84,12 +93,13 @@ final class StreamPreload {
     final archive = findStreamArchive(pipeline, item, identity, key, current);
     final ready = Completer<bool>();
     Future<StreamPool> fetch() async {
-      StreamPool miss(PreloadStatus status) => (status: status, bound: null, result: null);
+      DanmakuEpisodeBinding? bound;
+      ({DanmakuSeriesBinding binding, int target})? series;
+      StreamPool miss(PreloadStatus status) => (status: status, bound: bound, series: series, result: null);
       try {
         if (await archive != null || !current()) {
           return miss(PreloadStatus.cancelled);
         }
-        final client = pipeline.sidecarLifecycle;
         if (client is! DanmuApiSidecarClient || !pipeline.hasSidecarClient) {
           return miss(PreloadStatus.cancelled);
         }
@@ -101,7 +111,7 @@ final class StreamPreload {
         if (store is DiskDanmakuBindingStore) await store.load();
         if (!allowed()) return miss(PreloadStatus.cancelled);
         final entry = store is DiskDanmakuBindingStore ? store.confirmed(key) : store.get(key);
-        final bound = entry != null && !entry.isExpired(_session.clock()) ? entry : null;
+        bound = entry != null && !entry.isExpired(_session.clock()) ? entry : null;
         final budget = _session.autoLoad.budgets.totalRemoteBudget;
         if (!await client.ensureSidecarAvailable().timeout(
           _session.autoLoad.budgets.sidecarReadyBudget,
@@ -110,41 +120,44 @@ final class StreamPreload {
           return miss(PreloadStatus.startupFailed);
         }
         if (!allowed()) return miss(PreloadStatus.cancelled);
+        issuingSession = client.sidecarSessionId;
         ready.complete(true);
-        final timer = Stopwatch()..start();
-        final remaining = budget;
-        if (remaining <= Duration.zero) {
+        if (budget <= Duration.zero) {
           return miss(PreloadStatus.insufficientBudget);
         }
-        DanmuMatchFetchResult? result;
+        final context = searchTitlesFor(item, identity, null);
+        final seriesKey = key.mediaCanonicalId.toLowerCase();
+        final Future<DanmuMatchFetchResult?> request;
         if (bound != null) {
           if (!bound.isManual) {
-            DanmuMatchService.guardAutomaticLookup(run, searchTitlesFor(item, identity, null), identity.episodeNumber);
+            DanmuMatchService.guardAutomaticLookup(run, context, identity.episodeNumber);
           }
-          result = await client.fetchBinding(bound, execution: run, budget: remaining);
+          request = client.fetchBinding(bound, execution: run, budget: budget);
         } else {
-          result = await _evidence.runSeriesOrTitleDanmakuMatch(
+          series = _evidence.mappedSeries(seriesKey, context, identity.episodeNumber);
+          request = _evidence.runSeriesOrTitleDanmakuMatch(
             execution: run,
             pipeline: pipeline,
-            seriesKey: key.mediaCanonicalId.toLowerCase(),
+            seriesKey: seriesKey,
             fileName: matchName(item, identity),
             fileHash16Mb: null,
             fileSizeBytes: 0,
             mediaTitle: identity.series.title,
             episodeNumber: identity.episodeNumber,
-            context: searchTitlesFor(item, identity, null),
-            budget: remaining,
+            context: context,
+            budget: budget,
             preloadClient: client,
             preloadItem: item,
             current: allowed,
           );
         }
-        if (!allowed()) return miss(PreloadStatus.cancelled);
-        if (result == null || result.comments.isEmpty) {
-          return miss(timer.elapsed >= budget ? PreloadStatus.insufficientBudget : PreloadStatus.noMatch);
-        }
-        return (status: PreloadStatus.success, bound: bound, result: result);
+        final result = await Future.any([request, run.cancelled.then<DanmuMatchFetchResult?>((_) => null)])
+            .timeout(budget);
+        if (!run.active) return miss(PreloadStatus.cancelled);
+        if (result == null || result.comments.isEmpty) return miss(PreloadStatus.noMatch);
+        return (status: PreloadStatus.success, bound: bound, series: series, result: result);
       } on TimeoutException {
+        run.cancel();
         return miss(PreloadStatus.insufficientBudget);
       } catch (_) {
         return miss(PreloadStatus.startupFailed);

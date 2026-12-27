@@ -515,6 +515,14 @@ function Stage-DanmuSidecar {
         $utf8 = [Text.UTF8Encoding]::new($false, $true)
         $template = $utf8.GetString([IO.File]::ReadAllBytes($example))
         $generated = $template -replace '(?m)^(\uFEFF?)(?=[ \t]*(?:export[ \t]+)?SOURCE_ORDER[ \t]*=)', '$1# '
+        $rateKey = '(?m)^(\uFEFF?[ \t]*(?:export[ \t]+)?RATE_LIMIT_MAX_REQUESTS[ \t]*=[ \t]*)'
+        if ($generated -match $rateKey) {
+            $generated = $generated -replace ($rateKey + '[^#\r\n]*?(?=[ \t]*(?:#|\r?$))'), '${1}12'
+        } else {
+            $eol = if ($template.Contains("`r`n")) { "`r`n" } else { "`n" }
+            if ($generated.Trim([char]0xFEFF) -and !$generated.EndsWith("`n")) { $generated += $eol }
+            $generated += "RATE_LIMIT_MAX_REQUESTS=12$eol"
+        }
         [IO.File]::WriteAllText($stagedEnv, $generated, $utf8)
         Write-Step 'created config/.env from upstream .env.example with managed SOURCE_ORDER left unset'
     } else {

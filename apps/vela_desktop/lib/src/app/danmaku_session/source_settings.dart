@@ -30,8 +30,24 @@ final class SourceSettings {
     return reason.isEmpty ? '' : '弹幕服务启动失败，请稍后重试';
   }
 
-  void reportRateLimit() {
+  void reportRateLimit({bool series = false, bool episode = false, bool scheduled = false}) {
+    if (series || episode) {
+      final retained = episode ? '已保留本集绑定' : '已保留本季绑定';
+      _session.publishToast('已绑定的弹幕来源暂时限流',
+          subtitle: '$retained，${scheduled ? "稍后自动重试" : "请稍后重试"}', kind: VelaToastKind.warning);
+      return;
+    }
+    if (scheduled) {
+      _session.publishToast('弹幕请求过于频繁', subtitle: '稍后自动重试，无需更换片名', kind: VelaToastKind.warning);
+      return;
+    }
     _session.publishToast('弹幕请求过于频繁', subtitle: '请稍后重试，无需更换片名', kind: VelaToastKind.warning);
+  }
+
+  void reportFetchFailure({required bool tls, required bool series, required bool episode}) {
+    final retained = episode ? '已保留本集绑定，' : series ? '已保留本季绑定，' : '';
+    _session.publishToast(tls ? '弹幕上游 TLS 获取失败' : '暂时无法获取本集弹幕',
+        subtitle: '$retained请稍后重新获取', kind: VelaToastKind.warning);
   }
 
   void reportManualFetchFailure() {
@@ -199,6 +215,7 @@ final class SourceSettings {
   }
 
   Future<void> toggleSourceEnabled(String sourceId, bool enabled) async {
+    if (!enabled && sourceId == 'danmu_api') _session.cancelQuotaRecovery();
     await _session.pipeline.setSourceEnabled(sourceId, enabled);
     if (sourceId == VelaDanmakuPipeline.supplementalSourceId) {
       final pipeline = _session.pipeline;
