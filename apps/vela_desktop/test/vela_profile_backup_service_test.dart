@@ -194,4 +194,30 @@ void main() {
     expect(restored.profile!.allowSpeedWithEnhancement, isTrue);
     expect(config('export.vela-profile.tmp').existsSync(), isFalse);
   });
+
+  test('alternatePosters false survives inspect, export, decode, and import into a fresh profile', () async {
+    await config(_settings).writeAsString(jsonEncode({
+      'runtime': const AppRuntimePreferences(alternatePosters: false).toJson(),
+      'playback': PlaybackPreferences.defaults.copyWith(autoPlayNextEpisode: false).toJson(),
+    }));
+    final source = VelaProfileBackupService(directory: directory);
+    final inspection = await source.inspectExport();
+    expect(inspection.profile.runtime?.alternatePosters, isFalse);
+
+    final exported = config('alt-posters-off.vela-profile');
+    expect((await source.exportToFile(exported)).success, isTrue);
+    final raw = await exported.readAsString();
+    expect(VelaProfileBackup.scanForbiddenSecretsOrPaths(raw), isEmpty);
+    final decoded = VelaProfileBackup.decodeAndValidate(raw);
+    expect(decoded.isValid, isTrue, reason: decoded.errorMessage);
+    expect(decoded.profile!.runtime?.alternatePosters, isFalse);
+
+    final targetDir = await Directory.systemTemp.createTemp('vela-profile-target-');
+    addTearDown(() => targetDir.delete(recursive: true));
+    final imported = await VelaProfileBackupService(directory: targetDir).importFromFile(exported);
+    expect(imported.success, isTrue, reason: imported.message);
+    final settings = jsonDecode(File(p.join(targetDir.path, _settings)).readAsStringSync()) as Map;
+    expect(AppRuntimePreferences.fromJson(settings['runtime']).alternatePosters, isFalse);
+    expect(PlaybackPreferences.fromJson(settings['playback']).autoPlayNextEpisode, isFalse);
+  });
 }

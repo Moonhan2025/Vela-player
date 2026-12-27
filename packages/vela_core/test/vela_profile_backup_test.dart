@@ -404,4 +404,35 @@ void main() {
       'forbidden_content',
     );
   });
+
+  test('alternatePosters false round-trips in v1/v2 while bad types and unknown keys stay rejected', () {
+    for (final version in [1, 2]) {
+      final profile = VelaProfileBackup.sanitized(
+        schemaVersion: version,
+        exportedAtUtcIso: _timestamp,
+        appVersion: '1.2.1',
+        runtime: const AppRuntimePreferences(alternatePosters: false),
+      );
+      final encoded = profile.encodePrettyJson();
+      expect(VelaProfileBackup.scanForbiddenSecretsOrPaths(encoded), isEmpty);
+      final decoded = VelaProfileBackup.decodeAndValidate(encoded);
+      expect(decoded.isValid, isTrue, reason: decoded.errorMessage);
+      expect(decoded.profile!.runtime!.alternatePosters, isFalse);
+
+      final missing = _decode({'schemaVersion': version, 'runtime': {'lowMemoryMode': false}});
+      expect(missing.isValid, isTrue, reason: missing.errorMessage);
+      expect(missing.profile!.runtime!.alternatePosters, isTrue);
+
+      for (final bad in [
+        {'alternatePosters': 'false'},
+        {'alternatePosters': 0},
+        {'alternatePosters': 1},
+        {'unknownRuntimeKey': false},
+      ]) {
+        final rejected = _decode({'schemaVersion': version, 'runtime': bad});
+        expect(rejected.isValid, isFalse, reason: 'v$version $bad');
+        expect(rejected.errorCode, 'invalid_structure', reason: 'v$version $bad');
+      }
+    }
+  });
 }

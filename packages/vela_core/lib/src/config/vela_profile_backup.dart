@@ -1126,6 +1126,7 @@ final _profileShapeV1 = <String, Object?>{
   },),
   'runtime': ({
     ...AppRuntimePreferences.defaults.toJson(),
+    'alternatePosters': (false,),
     'downloadSource': {'mode': '', 'customMirrorPrefix': ('',)},
   },),
   'allowSpeedWithEnhancement': (false,),
