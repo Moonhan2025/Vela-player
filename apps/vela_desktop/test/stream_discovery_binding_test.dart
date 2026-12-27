@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/media/bangumi_data_fallback_client.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
@@ -168,9 +170,88 @@ void main() {
       expect(result.hasMore, isFalse);
       expect(result.calendarDays, hasLength(2));
       expect(result.calendarDays.first.label, '星期一');
+      expect(result.calendarDays.first.weekdayId, 1);
       expect(result.calendarDays.first.items.single.id, 500);
       expect(result.calendarDays[1].label, 'Tue');
+      expect(result.calendarDays[1].weekdayId, 2);
       expect(result.calendarDays[1].items, isEmpty);
+    });
+
+    test('calendar loader preserves weekdayId for sparse/reordered days, knownWeek and fallback',
+        () async {
+      final client = HttpBangumiSearchClient(
+        client: MockClient((_) async => _json(<Object?>[
+              <String, Object?>{
+                'weekday': <String, Object?>{'id': 7, 'cn': '星期日'},
+                'items': <Object?>[_subject(700)],
+              },
+              <String, Object?>{
+                'weekday': <String, Object?>{'id': 3, 'cn': '星期三'},
+                'items': <Object?>[_subject(300)],
+              },
+              <String, Object?>{
+                'weekday': <String, Object?>{'id': 1, 'cn': '星期一'},
+                'items': <Object?>[_subject(100)],
+              },
+            ])),
+      );
+      final store = BangumiDiscoveryStore(client: client);
+      final reordered = await store.calendarLoader()(
+        _request(StreamDiscoverySection.calendar),
+      );
+      expect(reordered.calendarDays.map((d) => d.weekdayId), [7, 3, 1]);
+
+      // _knownWeek path (anchor != null) preserves weekdayId.
+      final epClient = HttpBangumiSearchClient(
+        client: MockClient((_) async => _json(<String, Object?>{
+              'total': 1,
+              'data': <Object?>[
+                <String, Object?>{
+                  'id': 1,
+                  'type': 0,
+                  'sort': 1,
+                  'name': 'ep1',
+                  'airdate': '2026-12-30', // Wednesday
+                },
+              ],
+            })),
+      );
+      final epStore = BangumiDiscoveryStore(client: epClient);
+      await epStore.refreshEpisodeCatalog(300);
+      final knownWeek = await epStore.calendarLoader()(
+        StreamDiscoveryPageRequest(
+          section: StreamDiscoverySection.calendar,
+          page: 0,
+          pageSize: 20,
+          query: '',
+          refresh: false,
+          abortTrigger: Completer<void>().future,
+          anchor: DateTime(2026, 12, 31),
+          knownSubjects: [_candidate(300, nameCn: '跨年番')],
+        ),
+      );
+      expect(knownWeek.calendarDays.map((d) => d.weekdayId), [3]);
+      expect(knownWeek.calendarDays.single.label, '星期三');
+
+      // Offline bangumi-data fallback preserves weekdayId.
+      final tempDir = Directory.systemTemp.createTempSync('vela_i03_fallback_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final offlineStore = BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(
+          client: MockClient((_) async => throw http.ClientException('offline')),
+        ),
+      );
+      final fallback = BangumiDataFallbackClient(
+        cache: File('${tempDir.path}/bangumi-data.json'),
+        download: () async => utf8.encode(
+          '{"items":[{"type":"tv","begin":"2026-12-27T12:00:00","title":"Sunday Show","sites":[{"site":"bangumi","id":"707"}]}]}',
+        ),
+      );
+      final offline = await offlineStore.calendarLoader(
+        now: DateTime(2026, 12, 27),
+        fallback: fallback,
+      )(_request(StreamDiscoverySection.calendar));
+      expect(offline.calendarDays.map((d) => d.weekdayId), [7]);
     });
 
     test('search loader sends trimmed keyword and offset', () async {

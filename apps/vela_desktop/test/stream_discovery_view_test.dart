@@ -805,4 +805,201 @@ void main() {
       semantics.dispose();
     }
   });
+
+  group('S3-I-03 sparse calendar today selection', () {
+    const labels = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+
+    StreamDiscoveryCalendarDay day(int weekdayId, int id, String nameCn) =>
+        StreamDiscoveryCalendarDay(
+          label: labels[weekdayId - 1],
+          weekdayId: weekdayId,
+          items: [_subject(id, nameCn: nameCn)],
+        );
+
+    test('resolveCalendarDaySelection handles missing, reordered, Sunday, cross-year and manual selection', () {
+      // Missing today (Wed=3) -> no today badge, falls back to first day.
+      final missingToday = [day(1, 1, '周一'), day(2, 2, '周二'), day(4, 4, '周四')];
+      expect(
+        resolveCalendarDaySelection(
+          missingToday,
+          now: DateTime(2026, 12, 23), // Wed
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: -1, activeIdx: 0),
+      );
+
+      // Missing first half of week (Thu..Sun), today is Fri (5).
+      final secondHalf = [day(4, 4, '周四'), day(5, 5, '周五'), day(6, 6, '周六'), day(7, 7, '周日')];
+      expect(
+        resolveCalendarDaySelection(
+          secondHalf,
+          now: DateTime(2026, 12, 25), // Fri
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: 1, activeIdx: 1),
+      );
+
+      // Reordered [Sun, Wed, Mon] -> selects exact matching weekdayId.
+      final reordered = [day(7, 7, '周日'), day(3, 3, '周三'), day(1, 1, '周一')];
+      expect(
+        resolveCalendarDaySelection(
+          reordered,
+          now: DateTime(2026, 12, 21), // Mon
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: 2, activeIdx: 2),
+      );
+      expect(
+        resolveCalendarDaySelection(
+          reordered,
+          now: DateTime(2026, 12, 27), // Sun (weekday 7)
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: 0, activeIdx: 0),
+      );
+
+      // Year-end Dec 31 boundary: 2026-12-31 is Thu (4); 2028-12-31 is Sun (7).
+      expect(
+        resolveCalendarDaySelection(
+          reordered + [day(4, 4, '周四')],
+          now: DateTime(2026, 12, 31),
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: 3, activeIdx: 3),
+      );
+      expect(
+        resolveCalendarDaySelection(
+          reordered,
+          now: DateTime(2028, 12, 31),
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: 0, activeIdx: 0),
+      );
+
+      // Manual selection token follows weekdayId across reorder/expansion.
+      final token = calendarDaySelectionToken(day(3, 3, '周三'), 1);
+      expect(
+        resolveCalendarDaySelection(
+          [day(1, 1, '周一'), day(2, 2, '周二'), day(3, 3, '周三'), day(7, 7, '周日')],
+          now: DateTime(2026, 12, 27),
+          hasAnchor: false,
+          selected: token,
+        ),
+        (todayIdx: 3, activeIdx: 2),
+      );
+      // When manually selected weekday disappears, fall back to real today.
+      expect(
+        resolveCalendarDaySelection(
+          [day(1, 1, '周一'), day(7, 7, '周日')],
+          now: DateTime(2026, 12, 27),
+          hasAnchor: false,
+          selected: token,
+        ),
+        (todayIdx: 1, activeIdx: 1),
+      );
+
+      // Anchored week never marks today.
+      expect(
+        resolveCalendarDaySelection(
+          reordered,
+          now: DateTime(2026, 12, 27),
+          hasAnchor: true,
+          selected: null,
+        ),
+        (todayIdx: -1, activeIdx: 0),
+      );
+
+      // Missing/invalid weekdayId never falsely marks today.
+      const invalid = [
+        StreamDiscoveryCalendarDay(label: '星期一', items: []),
+        StreamDiscoveryCalendarDay(label: 'Bad0', weekdayId: 0, items: []),
+        StreamDiscoveryCalendarDay(label: 'Bad8', weekdayId: 8, items: []),
+      ];
+      expect(
+        resolveCalendarDaySelection(
+          invalid,
+          now: DateTime(2026, 12, 21),
+          hasAnchor: false,
+          selected: null,
+        ),
+        (todayIdx: -1, activeIdx: 0),
+      );
+    });
+
+    testWidgets('does not mark any day as today when today is missing from sparse list',
+        (tester) async {
+      final today = DateTime.now().weekday;
+      final others = [for (var d = 1; d <= 7; d++) if (d != today) d].take(2).toList();
+      final view = StreamDiscoveryView(
+        initialSection: StreamDiscoverySection.calendar,
+        onOpenSubject: (_) {},
+        onManageSources: () {},
+        onBack: () {},
+        loadCalendar: (_) async => _result(
+          const <BangumiSubjectCandidate>[],
+          days: [
+            day(others[0], 100 + others[0], '异日一'),
+            day(others[1], 100 + others[1], '异日二'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(_host(view));
+      await tester.pumpAndSettle();
+      expect(find.text('今天'), findsNothing);
+      expect(find.text('异日一'), findsOneWidget);
+    });
+
+    testWidgets('marks and selects real today when sparse list shifts indices, and keeps manual weekdayId across refresh',
+        (tester) async {
+      final today = DateTime.now().weekday;
+      final others = [for (var d = 1; d <= 7; d++) if (d != today) d].take(2).toList();
+      var call = 0;
+      final view = StreamDiscoveryView(
+        initialSection: StreamDiscoverySection.calendar,
+        onOpenSubject: (_) {},
+        onManageSources: () {},
+        onBack: () {},
+        loadCalendar: (_) async {
+          call++;
+          if (call == 1) {
+            // Place real today NOT at index (today - 1).clamp(0, 2).
+            final list = today == 1
+                ? [day(others[0], 1, '非今一'), day(others[1], 2, '非今二'), day(today, 3, '今日新番')]
+                : [day(today, 3, '今日新番'), day(others[0], 1, '非今一'), day(others[1], 2, '非今二')];
+            return _result(const <BangumiSubjectCandidate>[], days: list);
+          }
+          // After refresh, reorder so others[0] moves from index 1/0 to index 2.
+          return _result(
+            const <BangumiSubjectCandidate>[],
+            days: [
+              day(today, 3, '今日新番'),
+              day(others[1], 2, '非今二'),
+              day(others[0], 1, '非今一'),
+            ],
+          );
+        },
+      );
+      await tester.pumpWidget(_host(view));
+      await tester.pumpAndSettle();
+      expect(find.text('今天'), findsOneWidget);
+      expect(find.text('今日新番'), findsOneWidget);
+
+      // Manually select others[0], then refresh into reordered list.
+      await tester.tap(find.text(labels[others[0] - 1]));
+      await tester.pumpAndSettle();
+      expect(find.text('非今一'), findsOneWidget);
+
+      await tester.tap(_refreshKey(StreamDiscoverySection.calendar));
+      await tester.pumpAndSettle();
+      expect(find.text('今天'), findsOneWidget);
+      expect(find.text('非今一'), findsOneWidget);
+      expect(find.text('非今二'), findsNothing);
+    });
+  });
 }

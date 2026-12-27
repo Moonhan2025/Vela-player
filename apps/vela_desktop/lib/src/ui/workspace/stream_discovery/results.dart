@@ -93,8 +93,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     }
     final days = state.calendarDays;
     final now = state.anchor ?? DateTime.now();
-    final todayIdx = state.anchor == null ? (now.weekday - 1).clamp(0, days.length - 1) : -1;
-    final activeIdx = (selectedCalendarDayIndex ?? todayIdx).clamp(0, days.length - 1);
+    final (:todayIdx, :activeIdx) = resolveCalendarDaySelection(
+        days, now: now, hasAnchor: state.anchor != null, selected: selectedCalendarDayIndex);
     final activeDay = days[activeIdx];
     final status = tokens.statusColors(tokens.accentColor);
     final quarter = ((now.month - 1) ~/ 3) + 1;
@@ -195,7 +195,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
               isToday: i == todayIdx,
               selected: i == activeIdx,
               tokens: tokens,
-              onTap: () => setState(() => selectedCalendarDayIndex = i),
+              onTap: () => setState(() => selectedCalendarDayIndex = calendarDaySelectionToken(days[i], i)),
             ),
         ],
       ),

@@ -752,4 +752,144 @@ void main() {
       expect(store.readPopular(limit: 3, offset: 0)!.value.items.single.id, 2);
     });
   });
+
+  group('S3-I-02 search variant continuation', () {
+    test('keeps resolved variant across 10-minute TTL expiry', () async {
+      var now = DateTime.utc(2026, 12, 27, 10);
+      final requests = <(String, String?)>[];
+      final client = HttpBangumiSearchClient(
+        clock: () => now,
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, Object?>;
+          final kw = body['keyword'] as String;
+          final offset = request.url.queryParameters['offset'];
+          requests.add((kw, offset));
+          if (kw == 'Alpha') {
+            return _json(<String, Object?>{
+              'data': offset == '0'
+                  ? <Object?>[_subject(1), _subject(2)]
+                  : <Object?>[_subject(3)],
+              'total': 3,
+            });
+          }
+          return _json(<String, Object?>{'data': <Object?>[], 'total': 0});
+        }),
+      );
+
+      final first = await client.searchAnimePage('Alpha S2', limit: 2, offset: 0);
+      expect(first.items.map((e) => e.id), [1, 2]);
+      expect(requests, [('Alpha S2', '0'), ('Alpha', '0')]);
+
+      now = now.add(const Duration(minutes: 11));
+      final second = await client.searchAnimePage('Alpha S2', limit: 2, offset: 2);
+      expect(requests.last, ('Alpha', '2'));
+      expect(second.items.map((e) => e.id), [3]);
+    });
+
+    test('keeps resolved variant after page-0 cache eviction and resets on fresh page-0', () async {
+      var primaryReady = false;
+      final requests = <(String, String?)>[];
+      final client = HttpBangumiSearchClient(
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, Object?>;
+          final kw = body['keyword'] as String;
+          final offset = request.url.queryParameters['offset'];
+          requests.add((kw, offset));
+          if (kw == 'Beta' || (primaryReady && kw == 'Beta S2')) {
+            return _json(<String, Object?>{
+              'data': offset == '0'
+                  ? <Object?>[_subject(11), _subject(12)]
+                  : <Object?>[_subject(13)],
+              'total': 3,
+            });
+          }
+          if (kw.startsWith('Plain ')) {
+            return _json(<String, Object?>{'data': <Object?>[_subject(99)], 'total': 1});
+          }
+          return _json(<String, Object?>{'data': <Object?>[], 'total': 0});
+        }),
+      );
+
+      final first = await client.searchAnimeBasePage('Beta S2', limit: 2, offset: 0);
+      expect(first.items.map((e) => e.id), [11, 12]);
+      for (var i = 0; i < 65; i++) {
+        await client.searchAnimeBasePage('Plain $i', limit: 2, offset: 0);
+      }
+
+      final second = await client.searchAnimeBasePage('Beta S2', limit: 2, offset: 2);
+      expect(requests.last, ('Beta', '2'));
+      expect(second.items.map((e) => e.id), [13]);
+
+      primaryReady = true;
+      await client.searchAnimeBasePage('Beta S2', limit: 2, offset: 0, bypassCache: true);
+      await client.searchAnimeBasePage('Beta S2', limit: 2, offset: 2);
+      expect(requests.last, ('Beta S2', '2'));
+    });
+
+    test('isolates variant term across different baseUrl sources and keeps map bounded', () async {
+      final requests = <(String, String, String?)>[];
+      MockClient handler() => MockClient((request) async {
+            final body = jsonDecode(request.body) as Map<String, Object?>;
+            final kw = body['keyword'] as String;
+            final offset = request.url.queryParameters['offset'];
+            requests.add((request.url.host, kw, offset));
+            if (kw == 'Gamma' || (kw.startsWith('Var') && !kw.endsWith(' S2'))) {
+              return _json(<String, Object?>{
+                'data': <Object?>[_subject(1)],
+                'total': 3,
+              });
+            }
+            return _json(<String, Object?>{'data': <Object?>[], 'total': 0});
+          });
+
+      final clientA = HttpBangumiSearchClient(baseUrl: 'https://a.example', client: handler());
+      await clientA.searchAnimeBasePage('Gamma S2', limit: 2, offset: 0);
+      final clientB = HttpBangumiSearchClient(baseUrl: 'https://b.example', client: handler());
+      await clientB.searchAnimeBasePage('Gamma S2', limit: 2, offset: 2);
+      expect(requests.last, ('b.example', 'Gamma S2', '2'));
+
+      for (var i = 0; i < 70; i++) {
+        await clientA.searchAnimeBasePage('Var$i S2', limit: 2, offset: 0);
+      }
+      await clientA.searchAnimeBasePage('Var69 S2', limit: 2, offset: 2);
+      expect(requests.last, ('a.example', 'Var69', '2'));
+      // Oldest variant mapping was evicted to keep the map bounded at 64.
+      await clientA.searchAnimeBasePage('Var0 S2', limit: 2, offset: 2);
+      expect(requests.last, ('a.example', 'Var0 S2', '2'));
+    });
+
+    test('cancelled page-0 variant request does not pollute continuation term', () async {
+      final abort = Completer<void>();
+      final started = Completer<void>();
+      final requests = <(String, String?)>[];
+      final client = HttpBangumiSearchClient(
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, Object?>;
+          final kw = body['keyword'] as String;
+          final offset = request.url.queryParameters['offset'];
+          requests.add((kw, offset));
+          if (kw == 'Delta' && offset == '0' && !started.isCompleted) {
+            started.complete();
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            return _json(<String, Object?>{'data': <Object?>[_subject(1)], 'total': 3});
+          }
+          return _json(<String, Object?>{'data': <Object?>[], 'total': 0});
+        }),
+      );
+
+      final pending = client.searchAnimeBasePage(
+        'Delta S2',
+        limit: 2,
+        offset: 0,
+        abortTrigger: abort.future,
+      );
+      await started.future;
+      abort.complete();
+      final cancelled = await pending;
+      expect(cancelled.issue, BangumiFetchIssue.cancelled);
+
+      await client.searchAnimeBasePage('Delta S2', limit: 2, offset: 2);
+      expect(requests.last, ('Delta S2', '2'));
+    });
+  });
 }

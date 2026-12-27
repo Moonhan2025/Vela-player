@@ -72,6 +72,21 @@ final class BangumiDiscoveryFeeds {
 
   // A negative offset distinguishes the title matcher's unpaged endpoint.
   final _pages = <(String, String, int, int), (DateTime, BangumiSubjectPage, String)>{};
+  // Keep resolved page-0 variant terms past the 10-minute page TTL and cache eviction.
+  final _terms = <(String, String, int), String>{};
+
+  String? _recallTerm((String, String, int) key) {
+    final term = _terms.remove(key);
+    if (term != null) _terms[key] = term;
+    return term;
+  }
+
+  void _rememberTerm((String, String, int) key, String keyword, String term) {
+    _terms.remove(key);
+    if (term == keyword) return;
+    _terms[key] = term;
+    if (_terms.length > 64) _terms.remove(_terms.keys.first);
+  }
 
   BangumiSubjectPage? _cachedSearch((String, String, int, int) key, bool bypass) {
     final hit = _pages.remove(key);
@@ -119,8 +134,12 @@ final class BangumiDiscoveryFeeds {
     final revision = bangumiNetwork.bangumiScopeRevision;
     final scope = baseOnly ? 'base:$revision:$baseUrl' : baseUrl;
     final key = (scope, keyword, limit, offset);
+    final termKey = ('$revision:$scope', keyword, limit);
     final hit = _cachedSearch(key, bypassCache);
-    if (hit != null) return Future.value(hit);
+    if (hit != null) {
+      if (offset == 0) _rememberTerm(termKey, keyword, _pages[key]?.$3 ?? keyword);
+      return Future.value(hit);
+    }
     Future<BangumiSubjectPage> fetch(String term) => _fetchSubjectPage(
       <String, Object?>{
         'keyword': term,
@@ -133,14 +152,7 @@ final class BangumiDiscoveryFeeds {
       abortTrigger: abortTrigger,
     );
     // Subsequent pages must follow the same variant as the first page.
-    final firstPage = _pages[(scope, keyword, limit, 0)];
-    var term =
-        offset > 0 &&
-            firstPage != null &&
-            !bypassCache &&
-            _clock().difference(firstPage.$1) < const Duration(minutes: 10)
-        ? firstPage.$3
-        : keyword;
+    var term = offset > 0 ? (_recallTerm(termKey) ?? keyword) : keyword;
     return fetch(term).then((first) async {
       var page = first;
       if (offset == 0 && first.isComplete && first.items.isEmpty) {
@@ -176,6 +188,9 @@ final class BangumiDiscoveryFeeds {
             }
           }
           _pages.removeWhere((k, _) => k.$1 == key.$1 && k.$2 == keyword && k.$3 == limit && k.$4 > 0);
+          if (revision == bangumiNetwork.bangumiScopeRevision) {
+            _rememberTerm(termKey, keyword, term);
+          }
         }
         _rememberSearch(key, page, term);
       }

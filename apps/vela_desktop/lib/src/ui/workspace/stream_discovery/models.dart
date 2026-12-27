@@ -60,11 +60,36 @@ class StreamDiscoveryCalendarDay {
     required this.label,
     required this.items,
     this.subtitle,
+    this.weekdayId,
   });
 
   final String label;
   final String? subtitle;
   final List<BangumiSubjectCandidate> items;
+  final int? weekdayId;
+}
+
+int calendarDaySelectionToken(StreamDiscoveryCalendarDay day, int index) {
+  final id = day.weekdayId;
+  return id != null && id >= 1 && id <= 7 ? -id : index;
+}
+
+({int todayIdx, int activeIdx}) resolveCalendarDaySelection(
+  List<StreamDiscoveryCalendarDay> days, {
+  required DateTime now,
+  required bool hasAnchor,
+  required int? selected,
+}) {
+  final todayIdx = hasAnchor
+      ? -1
+      : days.indexWhere((d) => d.weekdayId == now.weekday);
+  final manualIdx = selected == null
+      ? -1
+      : selected < 0
+      ? days.indexWhere((d) => d.weekdayId == -selected)
+      : (selected < days.length ? selected : -1);
+  final activeIdx = manualIdx >= 0 ? manualIdx : (todayIdx >= 0 ? todayIdx : 0);
+  return (todayIdx: todayIdx, activeIdx: activeIdx);
 }
 
 class StreamDiscoveryPageResult {
