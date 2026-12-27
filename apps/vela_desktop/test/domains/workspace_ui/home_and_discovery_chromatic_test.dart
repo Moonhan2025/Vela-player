@@ -1308,6 +1308,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(_key('workspace-hero-title')).data, 'Portrait One');
       expect(find.descendant(of: _key('workspace-hero-primary-cta'), matching: find.text('播放一')), findsOneWidget);
+
+      // Changing layout must keep the keyboard on the same chip, even when
+      // a mouse click selects a different work before the next Tab.
+      final second = _key('workspace-hero-switcher-1');
+      bool focused(Finder chip) => find.descendant(
+        of: chip,
+        matching: find.byElementPredicate((e) => e == FocusManager.instance.primaryFocus?.context),
+      ).evaluate().isNotEmpty;
+      for (var i = 0; i < 6 && !focused(second); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(focused(second), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(selected, 1);
+      expect(focused(second), isTrue);
+      await tester.tap(missingChip, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(selected, 2);
+      expect(focused(second), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(selected, 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(focused(missingChip), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(selected, 2);
+      expect(focused(missingChip), isTrue);
     }
     await tester.binding.setSurfaceSize(null);
   });

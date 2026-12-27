@@ -50,6 +50,8 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
   int _index = 0;
   int _token = 0;
   Object? _pending;
+  // Reparent the same focused strip when the artwork changes the layout.
+  final _switcherKey = GlobalKey();
 
   Object _key(WorkspaceHeroItem item) => (
     item.seriesCanonicalId,
@@ -211,6 +213,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
             child: Align(
               alignment: Alignment.bottomRight,
               child: CinemaHeroSwitcherStrip(
+                key: _switcherKey,
                 items: items,
                 selectedIndex: index,
                 lightEditorial: false,
@@ -236,6 +239,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
     final posterItem = heroHasPortraitArt(art) ? art : active;
     final switcher = hasSwitcher
         ? CinemaHeroSwitcherStrip(
+            key: _switcherKey,
             items: items,
             selectedIndex: index,
             lightEditorial: editorial,
