@@ -131,9 +131,14 @@ class RecentThumbCache {
   final _requests = <Completer<void>>{};
   bool _closed = false;
   int _posterWrites = 0;
+  final _writers = {false: 0, true: 0};
+  final _pendingPrunes = <bool>{};
+  Future<void>? _pruning;
   void close() {
     if (_closed) return;
     _closed = true;
+    _pendingPrunes.clear();
+    _verifiedCovers.clear();
     for (final request in _requests) {
       if (!request.isCompleted) request.complete();
     }
@@ -146,20 +151,11 @@ class RecentThumbCache {
     _sharedClient = null;
     if (owned != null) unawaited(owned.then((c) => c.close()));
   }
-  final _verifiedCovers = <String, ({int size, int modifiedMs})>{};
+  final _verifiedCovers = <String, FileStat>{};
+  static final _validKey = RegExp(r'^[0-9a-f]{16}$');
 
-  static bool _isValidHexKey(String key) {
-    if (key.length != 16) return false;
-    for (var i = 0; i < 16; i++) {
-      final c = key.codeUnitAt(i);
-      if (!((c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66))) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  File? _fileFor(String key, {bool bangumi = false}) => _isValidHexKey(key)
+  File? _fileFor(String key, {bool bangumi = false}) =>
+      !_closed && _validKey.hasMatch(key)
       ? File('$_dirPrefix${bangumi ? 'bgm_' : heroFrames ? 'hero_' : ''}$key.jpg')
       : null;
 
@@ -169,14 +165,10 @@ class RecentThumbCache {
     final file = _fileFor(key, bangumi: bangumi);
     if (file == null) return null;
     final inFlight = _writes[file.path];
-    if (inFlight != null) {
-      return inFlight;
-    }
-    if (!await _isUsableCover(file)) {
-      return null;
-    }
+    if (inFlight != null) return inFlight;
+    if (!await _isUsableCover(file) || _closed) return null;
     await _touch(file);
-    return file;
+    return _closed ? null : file;
   }
 
   /// Calls the background encoder with a temporary path on the same volume.
@@ -211,10 +203,7 @@ class RecentThumbCache {
           opaque[i] = 0xFF;
         }
         image = await _decodeRgba(opaque, width, height);
-        final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        if (png == null || png.lengthInBytes == 0) return false;
-        final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
-        return await Isolate.run(() => _writeBytesSync(tempPath, bytes));
+        return await _writePng(tempPath, image);
       } catch (_) {
         return false;
       } finally {
@@ -383,53 +372,56 @@ class RecentThumbCache {
     File file,
     Future<bool> Function(String tempPath) encode,
   ) => _writes.putIfAbsent(file.path, () async {
+    final poster = p.basename(file.path).startsWith('bgm_');
+    _writers[poster] = _writers[poster]! + 1;
+    final File? result;
     try {
-      return await _write(file, encode);
+      result = await _write(file, encode, poster);
     } finally {
       _writes.remove(file.path);
+      // A pending download must never delay the thumbnail batch.
+      _writers[poster] = _writers[poster]! - 1;
+      if (_writers[poster] == 0 && _pendingPrunes.remove(poster)) {
+        final task = _pruning?.then((_) => _prune(poster)) ?? _prune(poster);
+        _pruning = task;
+        try {
+          await task;
+        } finally {
+          if (identical(_pruning, task)) _pruning = null;
+        }
+      }
     }
+    return _closed ? null : result;
   });
 
   Future<File?> _write(
     File file,
     Future<bool> Function(String tempPath) encode,
+    bool poster,
   ) async {
     final temp = File('${file.path}.$pid.${_tempSequence++}.tmp');
     final scaled = File('${file.path}.$pid.${_tempSequence++}.scaled.tmp');
     try {
       if (await _isUsableCover(file)) {
+        if (_closed) return null;
         // A hit refreshes the LRU access order for this file only.
         await _touch(file);
         return file;
       }
+      if (_closed) return null;
       await _directory.create(recursive: true);
-      if (!await encode(temp.path)) return null;
-      final poster = p.basename(file.path).startsWith('bgm_');
+      if (_closed || !await encode(temp.path) || _closed) return null;
       final result = await _prepareCover(
         temp.path,
         scaled.path,
         poster ? 4096 : maxImageDimension,
       );
-      if (!result.ok) return null;
-      if (result.downscaled) {
-        await scaled.rename(file.path);
-      } else {
-        await temp.rename(file.path);
+      if (_closed || !result.ok) return null;
+      await (result.downscaled ? scaled : temp).rename(file.path);
+      if (!_closed && (!poster || _posterWrites++ % 8 == 0)) {
+        _pendingPrunes.add(poster);
       }
-      try {
-        final committedStat = file.statSync();
-        if (committedStat.type == FileSystemEntityType.file &&
-            committedStat.size > 0) {
-          _rememberVerified(
-            file.path,
-            committedStat.size,
-            committedStat.modified.millisecondsSinceEpoch,
-          );
-        }
-      } on FileSystemException {
-        // Best-effort verification memoization only.
-      }
-      if (!poster || _posterWrites++ % 8 == 0) await _prune(poster);
+      await _memoize(file);
       return file;
     } catch (_) {
       return null;
@@ -439,9 +431,21 @@ class RecentThumbCache {
     }
   }
 
-  void _rememberVerified(String path, int size, int modifiedMs) {
+  Future<void> _memoize(File file) async {
+    try {
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.file && stat.size > 0) {
+        _rememberVerified(file.path, stat);
+      }
+    } on FileSystemException {
+      // Verification is optional after a successful write or touch.
+    }
+  }
+
+  void _rememberVerified(String path, FileStat stat) {
+    if (_closed) return;
     _verifiedCovers.remove(path);
-    _verifiedCovers[path] = (size: size, modifiedMs: modifiedMs);
+    _verifiedCovers[path] = stat;
     while (_verifiedCovers.length > maxEntries * 2) {
       _verifiedCovers.remove(_verifiedCovers.keys.first);
     }
@@ -450,7 +454,8 @@ class RecentThumbCache {
   Future<bool> _isUsableCover(File file) async {
     final path = file.path;
     try {
-      final stat = file.statSync();
+      final stat = await file.stat();
+      if (_closed) return false;
       if (stat.type != FileSystemEntityType.file) {
         _verifiedCovers.remove(path);
         return false;
@@ -460,19 +465,19 @@ class RecentThumbCache {
         await _deleteIfPresent(file);
         return false;
       }
-      final modifiedMs = stat.modified.millisecondsSinceEpoch;
       final verified = _verifiedCovers[path];
       if (verified != null &&
           verified.size == stat.size &&
-          verified.modifiedMs == modifiedMs) {
+          verified.modified == stat.modified) {
         return true;
       }
       final usable = await _coverIsDecodable(path);
+      if (_closed) return false;
       if (!usable) {
         _verifiedCovers.remove(path);
         await _deleteIfPresent(file);
       } else {
-        _rememberVerified(path, stat.size, modifiedMs);
+        _rememberVerified(path, stat);
       }
       return usable;
     } catch (_) {
@@ -482,18 +487,18 @@ class RecentThumbCache {
   }
 
   Future<void> _prune(bool poster) async {
+    if (_closed) return;
     final entryLimit = poster ? 256 : heroFrames ? 12 : maxEntries;
     final byteLimit = poster ? 96 * 1024 * 1024 : heroFrames ? 24 * 1024 * 1024 : maxTotalBytes;
     try {
       final covers = <({File file, DateTime accessed, int size})>[];
       await for (final entity in _directory.list(followLinks: false)) {
-        if (entity is! File || !_coverFileName.hasMatch(p.basename(entity.path))) {
-          continue;
-        }
+        if (_closed) return;
+        if (entity is! File) continue;
         final name = p.basename(entity.path);
-        if (name.startsWith('bgm_') != poster ||
+        if (!_coverFileName.hasMatch(name) || name.startsWith('bgm_') != poster ||
             (!poster && name.startsWith('hero_') != heroFrames)) { continue; }
-        final stat = entity.statSync();
+        final stat = await entity.stat();
         if (stat.type != FileSystemEntityType.file) continue;
         covers.add((file: entity, accessed: stat.modified, size: stat.size));
       }
@@ -501,6 +506,7 @@ class RecentThumbCache {
       var kept = 0;
       var keptBytes = 0;
       for (final cover in covers) {
+        if (_closed) return;
         final withinEntries = kept < entryLimit;
         // Always keep the newest entry so a single oversized cover is usable.
         final withinBytes =
@@ -509,7 +515,10 @@ class RecentThumbCache {
           kept++;
           keptBytes += cover.size;
         } else {
-          await _deleteIfPresent(cover.file);
+          final current = await cover.file.stat();
+          if (!_closed && current.modified == cover.accessed && current.size == cover.size) {
+            await _deleteIfPresent(cover.file);
+          }
         }
       }
     } on FileSystemException {
@@ -553,7 +562,8 @@ class RecentThumbCache {
     final decodes = Future.wait<void>(files.entries.map((entry) async {
       final file = entry.value;
       try {
-        final stat = file.statSync();
+        final stat = await file.stat();
+        if (_closed) return;
         if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
           await _deleteIfPresent(file);
           return;
@@ -565,12 +575,13 @@ class RecentThumbCache {
           context,
           onError: (_, _) => failed = true,
         );
+        if (_closed) return;
         if (failed) {
           await _deleteIfPresent(file);
           return;
         }
         await _touch(file);
-        ready[entry.key] = file;
+        if (!_closed) ready[entry.key] = file;
       } catch (_) {
         // Missing, unreadable or undecodable covers use the home placeholder.
       }
@@ -580,23 +591,13 @@ class RecentThumbCache {
     } else {
       await decodes.timeout(timeout, onTimeout: () => <void>[]);
     }
-    return Map<String, File>.unmodifiable(ready);
+    return _closed ? const {} : Map<String, File>.unmodifiable(ready);
   }
 
   Future<void> _touch(File file) async {
     try {
       await file.setLastModified(DateTime.now());
-      final path = file.path;
-      if (_verifiedCovers.containsKey(path)) {
-        final stat = file.statSync();
-        if (stat.type == FileSystemEntityType.file && stat.size > 0) {
-          _rememberVerified(
-            path,
-            stat.size,
-            stat.modified.millisecondsSinceEpoch,
-          );
-        }
-      }
+      if (_verifiedCovers.containsKey(file.path)) await _memoize(file);
     } on FileSystemException {
       // The cover may have been evicted after decoding.
     }
@@ -656,16 +657,7 @@ Future<_CoverPrepResult> _prepareCover(
       () => _scaleRgbaArea(source, width, height, targetWidth, targetHeight),
     );
     scaled = await _decodeRgba(pixels, targetWidth, targetHeight);
-    final png = await scaled.toByteData(format: ui.ImageByteFormat.png);
-    if (png == null || png.lengthInBytes == 0) {
-      return const _CoverPrepResult(false);
-    }
-    final written = await Isolate.run(
-      () => _writeBytesSync(
-        scaledPath,
-        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
-      ),
-    );
+    final written = await _writePng(scaledPath, scaled);
     return _CoverPrepResult(written, written);
   } catch (_) {
     return const _CoverPrepResult(false);
@@ -777,11 +769,12 @@ Uint8List _scaleRgbaArea(
   return target;
 }
 
-bool _writeBytesSync(String path, Uint8List bytes) {
-  try {
+Future<bool> _writePng(String path, ui.Image image) async {
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  if (png == null || png.lengthInBytes == 0) return false;
+  final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+  return Isolate.run(() {
     File(path).writeAsBytesSync(bytes, flush: true);
     return true;
-  } catch (_) {
-    return false;
-  }
+  });
 }

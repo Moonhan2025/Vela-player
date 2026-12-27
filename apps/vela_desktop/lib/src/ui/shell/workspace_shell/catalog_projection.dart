@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -20,13 +21,11 @@ final class WorkspaceCatalogProjection {
   WorkspaceCatalogProjection(this.isDisposed, this.onMediaChanged);
 
   final bool Function() isDisposed;
-  final void Function(String id, bool changed, bool metadataChanged, bool activity,
-      WorkspaceSeriesCardModel Function(WorkspaceSeriesCardModel) update) onMediaChanged;
-
-  List<WorkspaceContinueCardModel> _continueItems =
-      const <WorkspaceContinueCardModel>[];
-  List<WorkspaceSeriesCardModel> _libraryItems =
-      const <WorkspaceSeriesCardModel>[];
+  final void Function(Map<String, WorkspaceSeriesCardModel>, bool metadata, bool activity) onMediaChanged;
+  List<WorkspaceContinueCardModel> _continueItems = const [];
+  List<WorkspaceSeriesCardModel> _libraryItems = const [];
+  int? _frame;
+  var _artwork = <String>{};
   var _endpointsById = <String, MediaSourceEndpoint>{};
   var _seriesById = <String, LibrarySeriesRecord>{};
   var _sourcesBySeriesId = <String, List<SourceItemRef>>{};
@@ -38,9 +37,7 @@ final class WorkspaceCatalogProjection {
   final _heroPosters = <String, File>{};
   final _heroFrames = <String, File>{};
   final _matchedAliases = <String, List<String>>{};
-  int _seriesCount = 0;
-  int _endpointCount = 0;
-  int _remoteEndpointCount = 0;
+  int _seriesCount = 0, _endpointCount = 0, _remoteEndpointCount = 0;
 
   List<WorkspaceContinueCardModel> get continueItems => _continueItems;
   List<WorkspaceSeriesCardModel> get libraryItems => _libraryItems;
@@ -64,6 +61,7 @@ final class WorkspaceCatalogProjection {
   void clearSeries() => _seriesById.clear();
 
   void forgetArtwork(String id) {
+    _artwork.remove(id);
     _episodePreviews.remove(id);
     _resolvedPosters.remove(id);
     _resolvedThumbnails.remove(id);
@@ -74,6 +72,7 @@ final class WorkspaceCatalogProjection {
   }
 
   void invalidateArtwork() {
+    cancelArtwork();
     _targets.clear();
     _episodePreviews.clear();
     _resolvedPosters.clear();
@@ -102,18 +101,19 @@ final class WorkspaceCatalogProjection {
     if (poster) _heroPosters[id] = file;
     if (landscape) _heroFrames.remove(id);
     _resolvedThumbnails.remove(id);
-    applyResolvedSeriesMedia(id);
+    scheduleArtwork(id);
   }
 
   void publishFrame(String id, File file, {bool hero = false}) {
     (hero ? _heroFrames : _resolvedThumbnails)[id] = file;
-    applyResolvedSeriesMedia(id);
+    scheduleArtwork(id);
   }
 
   void publishMetadata(String id, LibrarySeriesRecord series, {List<String>? aliases}) {
     _seriesById[id] = series;
     if (aliases != null) _matchedAliases[id] = aliases;
-    applyResolvedSeriesMedia(id, metadataChanged: aliases != null);
+    if (aliases == null) return scheduleArtwork(id);
+    _publish({id}, metadataChanged: true);
   }
 
   void replaceCoverCards(List<WorkspaceSeriesCardModel> library, List<WorkspaceContinueCardModel> resume) {
@@ -159,6 +159,7 @@ final class WorkspaceCatalogProjection {
     required void Function() resetAttempts,
     required String? Function(String) backfilledCover,
   }) {
+    cancelArtwork();
     final engine = IdentityResolutionEngine(data.overrides);
     _endpointsById = {for (final ep in data.endpoints) ep.endpointId: ep};
     final disabledEndpoints = <String>{
@@ -456,69 +457,93 @@ final class WorkspaceCatalogProjection {
     return null;
   }
 
-  void applyResolvedSeriesMedia(String rootId, {bool metadataChanged = false,
+  void cancelArtwork() {
+    if (_frame case final id?) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _frame = null;
+    _artwork.clear();
+  }
+
+  void scheduleArtwork([String? id]) {
+    if (isDisposed()) return;
+    if (id != null) _artwork.add(id);
+    _frame ??= SchedulerBinding.instance.scheduleFrameCallback((_) => flushArtwork());
+  }
+
+  void flushArtwork() {
+    if (_frame == null) return;
+    final batch = _artwork;
+    _artwork = {};
+    cancelArtwork();
+    _publish(batch);
+  }
+
+  void applyResolvedSeriesMedia(String id, {required SeriesPlaybackAction activity, DateTime? watched}) =>
+      _publish({id}, activity: activity, watched: watched);
+
+  void _publish(Set<String> ids, {bool metadataChanged = false,
       SeriesPlaybackAction? activity, DateTime? watched}) {
     if (isDisposed()) return;
-    final series = _seriesById[rootId];
-    if (series == null) return;
-    final posterFile = _resolvedPosters[rootId];
-    final thumbnailFile = _resolvedThumbnails[rootId];
-
-    final matchedId = int.tryParse(series.externalIds['bangumi']?.trim() ?? '');
-    WorkspaceSeriesCardModel updateSeriesCard(WorkspaceSeriesCardModel card) =>
-        card.canonicalId != rootId
-            ? card
-            : WorkspaceSeriesCardModel(
-                canonicalId: card.canonicalId,
-                title: card.matchStatus == WorkspaceMatchStatus.manual ? card.title :
-                    WorkspaceMediaType.seriesName(series.displayTitle, card.seasonCount),
-                seasonCount: card.seasonCount,
-                mediaType: _category(series, card.isMovie, card.isPureSpecialOnly),
-                originalTitle: series.originalTitle,
-                alternateTitles: {...card.alternateTitles, ...?_matchedAliases[rootId]},
-                isPureSpecialOnly: card.isPureSpecialOnly,
-                hasCover: card.hasCover || series.coverUri != null,
-                matchStatus: metadataChanged ? WorkspaceMatchStatus.matched : card.matchStatus,
-                episodeCount: card.episodeCount,
-                isMovie: card.isMovie,
-                movieYearOrDuration: card.movieYearOrDuration,
-                action: activity ?? card.action,
-                protocols: card.protocols,
-                posterFile: posterFile ?? card.posterFile,
-                fallbackThumbnailFile:
-                    thumbnailFile ?? card.fallbackThumbnailFile,
-                discoverySubject: metadataChanged && card.matchStatus != WorkspaceMatchStatus.manual &&
-                        matchedId != null && matchedId > 0
-                    ? BangumiSubjectCandidate(
-                        id: matchedId,
-                        name: series.originalTitle ?? series.displayTitle,
-                        nameCn: series.displayTitle,
-                        coverUrl: series.coverUri,
-                      )
-                    : card.discoverySubject,
-                remoteCoverUrl: card.remoteCoverUrl,
-                isOnlineOnly: card.isOnlineOnly,
-                gradientPlaceholder: card.gradientPlaceholder,
-                originalResolutionLabel: card.originalResolutionLabel,
-                enhancementStatusLabel: card.enhancementStatusLabel,
-                lastWatchedAt: watched ?? card.lastWatchedAt,
-                addedAt: card.addedAt,
-              );
-
-    var changed = false;
-    final nextLibrary = <WorkspaceSeriesCardModel>[];
-    for (final card in _libraryItems) {
-      if (card.canonicalId == rootId) changed = true;
-      nextLibrary.add(updateSeriesCard(card));
-    }
-    if (changed) {
-      if (metadataChanged || activity != null) nextLibrary.sort(WorkspaceSeriesCardModel.compareActivity);
-      _libraryItems = List<WorkspaceSeriesCardModel>.unmodifiable(nextLibrary);
+    final updates = <String, WorkspaceSeriesCardModel>{};
+    WorkspaceSeriesCardModel update(WorkspaceSeriesCardModel card) {
+      final rootId = card.canonicalId;
+      if (!ids.contains(rootId)) return card;
+      final series = _seriesById[rootId];
+      if (series == null) return card;
+      final matchedId = int.tryParse(series.externalIds['bangumi']?.trim() ?? '');
+      return updates[rootId] = WorkspaceSeriesCardModel(
+        canonicalId: card.canonicalId,
+        title: !metadataChanged || card.matchStatus == WorkspaceMatchStatus.manual ? card.title :
+            WorkspaceMediaType.seriesName(series.displayTitle, card.seasonCount),
+        seasonCount: card.seasonCount,
+        mediaType: !metadataChanged ? card.mediaType : _category(series, card.isMovie, card.isPureSpecialOnly),
+        originalTitle: metadataChanged ? series.originalTitle : card.originalTitle,
+        alternateTitles: !metadataChanged ? card.alternateTitles : {...card.alternateTitles, ...?_matchedAliases[rootId]},
+        isPureSpecialOnly: card.isPureSpecialOnly,
+        hasCover: card.hasCover || series.coverUri != null,
+        matchStatus: metadataChanged ? WorkspaceMatchStatus.matched : card.matchStatus,
+        episodeCount: card.episodeCount,
+        isMovie: card.isMovie,
+        movieYearOrDuration: card.movieYearOrDuration,
+        action: activity ?? card.action,
+        protocols: card.protocols,
+        posterFile: poster(rootId) ?? card.posterFile,
+        fallbackThumbnailFile: thumbnail(rootId) ?? card.fallbackThumbnailFile,
+        discoverySubject: metadataChanged && card.matchStatus != WorkspaceMatchStatus.manual &&
+                matchedId != null && matchedId > 0
+            ? BangumiSubjectCandidate(
+                id: matchedId,
+                name: series.originalTitle ?? series.displayTitle,
+                nameCn: series.displayTitle,
+                coverUrl: series.coverUri,
+              )
+            : card.discoverySubject,
+        remoteCoverUrl: card.remoteCoverUrl,
+        isOnlineOnly: card.isOnlineOnly,
+        gradientPlaceholder: card.gradientPlaceholder,
+        originalResolutionLabel: card.originalResolutionLabel,
+        enhancementStatusLabel: card.enhancementStatusLabel,
+        lastWatchedAt: watched ?? card.lastWatchedAt,
+        addedAt: card.addedAt,
+      );
     }
 
-    if (activity != null) {
+    if (ids.isNotEmpty) {
+      final next = _libraryItems.map(update).toList();
+      if (metadataChanged || activity != null) next.sort(WorkspaceSeriesCardModel.compareActivity);
+      _libraryItems = List.unmodifiable(next);
       _continueItems = List.unmodifiable([
-        for (final card in nextLibrary)
+        for (final card in activity == null ? _continueItems : const <WorkspaceContinueCardModel>[])
+          if (updates[card.seriesCanonicalId] case final item?)
+            WorkspaceContinueCardModel(
+              seriesCanonicalId: card.seriesCanonicalId, title: item.title, action: card.action,
+              posterFile: item.posterFile ?? card.posterFile, thumbnailFile: card.thumbnailFile,
+              remoteCoverUrl: card.remoteCoverUrl, discoverySubject: item.discoverySubject,
+              isOnlineOnly: card.isOnlineOnly, gradientPlaceholder: card.gradientPlaceholder,
+              originalResolutionLabel: card.originalResolutionLabel,
+              enhancementStatusLabel: card.enhancementStatusLabel, sourceLabel: card.sourceLabel,
+            )
+          else card,
+        if (activity != null) for (final card in next)
           if (card.action.showInContinueWatching)
             WorkspaceContinueCardModel(seriesCanonicalId: card.canonicalId,
               title: card.title, action: card.action, posterFile: card.posterFile,
@@ -528,32 +553,6 @@ final class WorkspaceCatalogProjection {
               sourceLabel: _endpointsById[card.action.candidates.firstOrNull?.endpointId]?.displayName),
       ]);
     }
-    var continueChanged = false;
-    final nextContinue = <WorkspaceContinueCardModel>[];
-    for (final card in _continueItems) {
-      if (card.seriesCanonicalId == rootId) {
-        continueChanged = true;
-        nextContinue.add(
-          WorkspaceContinueCardModel(
-            seriesCanonicalId: card.seriesCanonicalId,
-            title: nextLibrary.firstWhere((s) => s.canonicalId == rootId).title,
-            action: card.action,
-            posterFile: posterFile ?? card.posterFile,
-            gradientPlaceholder: card.gradientPlaceholder,
-            originalResolutionLabel: card.originalResolutionLabel,
-            enhancementStatusLabel: card.enhancementStatusLabel,
-            sourceLabel: card.sourceLabel,
-          ),
-        );
-      } else {
-        nextContinue.add(card);
-      }
-    }
-    if (continueChanged) {
-      _continueItems = List<WorkspaceContinueCardModel>.unmodifiable(nextContinue);
-    }
-
-    onMediaChanged(rootId, changed || continueChanged, metadataChanged && changed,
-        activity != null, updateSeriesCard);
+    onMediaChanged(updates, metadataChanged, activity != null);
   }
 }

@@ -258,7 +258,8 @@ class LibraryCoverResolver {
 
     return _inFlight.putIfAbsent(dedupKey, () async {
       try {
-        return await runner(frameKey);
+        final result = await runner(frameKey);
+        return _disposed ? _placeholder(request) : result;
       } finally {
         _inFlight.remove(dedupKey);
       }
@@ -403,14 +404,14 @@ class LibraryCoverResolver {
     if (localPath == null) return null;
     final file = File(localPath);
     try {
-      final stat = file.statSync();
+      final stat = await file.stat();
       if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
         return null;
       }
     } on FileSystemException {
       return null;
     }
-    if (!await _localImageValidator(file)) return null;
+    if (_disposed || !await _localImageValidator(file)) return null;
     return ResolvedLibraryCover(
       source: LibraryCoverSource.manual,
       file: file,
@@ -422,6 +423,7 @@ class LibraryCoverResolver {
     String? rawPosterUrl, {
     required bool allowRemoteFetch,
   }) async {
+    if (_disposed) return null;
     final url = MediaDisplayInfo.normalizeCoverUrl(rawPosterUrl);
     if (url == null) return null;
     for (final variant in posterVariants(url)) {

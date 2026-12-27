@@ -116,7 +116,7 @@ class HeroBackdropBuilder {
     final path = file.path;
     final FileStat stat;
     try {
-      stat = file.statSync();
+      stat = await file.stat();
     } on FileSystemException {
       invalidate(path);
       return null;

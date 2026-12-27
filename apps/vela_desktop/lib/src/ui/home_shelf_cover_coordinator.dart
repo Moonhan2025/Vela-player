@@ -34,7 +34,6 @@ class HomeShelfCoverCoordinator {
   int _ambientGeneration = 0;
 
   late final RecentThumbCache _recentThumbCache = _readCache();
-  BuildContext get _context => _readContext();
   bool get _mounted => !_disposed && _isMounted();
 
   ValueListenable<Map<String, File>> get thumbnails => _homeThumbnails;
@@ -105,7 +104,7 @@ class HomeShelfCoverCoordinator {
 
   final _homeThumbnails = ValueNotifier<Map<String, File>>(const {});
   final _preparedThumbnails = <String, File>{};
-  final _diskBackedKeys = <String>{};
+  final _diskBacked = <String, Future<bool>>{};
   Completer<void>? _homeInspection;
   Future<void>? _homeBackfill;
   final _inspectedLocators = <String>{};
@@ -555,7 +554,9 @@ class HomeShelfCoverCoordinator {
     _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
 
     final key = deriveThumbnailCacheKey(coverUrl);
-    final file = _validPreparedThumbnail('bgm_$key') ??
+    final prepared = await _validPreparedThumbnail('bgm_$key');
+    if (!_canInspect(ctrl, inspection)) return;
+    final file = prepared ??
         await _recentThumbCache.ensureRemoteCover(key, coverUrl);
     if (!_canInspect(ctrl, inspection) ||
         store.findManualBangumiBindingForEntry(bound) != null) {
@@ -599,27 +600,30 @@ class HomeShelfCoverCoordinator {
     );
   }
 
-  File? _validPreparedThumbnail(String key) {
+  Future<File?> _validPreparedThumbnail(String key) async {
     final file = _preparedThumbnails[key];
     if (file == null) return null;
-    if (_diskBackedKeys.contains(key) && !file.existsSync()) {
+    final original = _diskBacked[key]!;
+    if (await original && !await file.exists()) {
+      if (!_mounted || !identical(original, _diskBacked[key])) {
+        return _preparedThumbnails[key];
+      }
       _preparedThumbnails.remove(key);
-      _diskBackedKeys.remove(key);
+      _diskBacked.remove(key);
       return null;
     }
-    return file;
+    return _preparedThumbnails[key];
   }
 
   Future<void> _prepareBangumiCover(RecentWatchEntry entry) async {
     final url = entry.bangumiCoverUrl;
     final key = entry.bangumiCoverKey;
-    if (url == null ||
-        key == null ||
-        _validPreparedThumbnail('bgm_$key') != null) {
-      return;
-    }
+    if (url == null || key == null) return;
+    final generation = _coverJobGeneration;
+    bool active() => _mounted && generation == _coverJobGeneration;
+    if (await _validPreparedThumbnail('bgm_$key') != null || !active()) return;
     final file = await _recentThumbCache.ensureRemoteCover(key, url);
-    if (!_mounted || file == null) return;
+    if (!active() || file == null) return;
     if (!isStreamRecentLocator(entry.locator) && _onlyPosterFailed(entry)) {
       final saved = await _readController().historyStore.updateRecentBangumi(
         entry,
@@ -628,7 +632,7 @@ class HomeShelfCoverCoordinator {
         coverUrl: url,
         rejectedSubjectId: entry.rejectedBangumiSubjectId,
       );
-      if (!_mounted || saved == null) return;
+      if (!active() || saved == null) return;
     }
     _rememberRecentThumbnails({'bgm_$key': file});
   }
@@ -640,16 +644,12 @@ class HomeShelfCoverCoordinator {
     if (covers.isEmpty) return;
     for (final entry in covers.entries) {
       _preparedThumbnails[entry.key] = entry.value;
-      if (entry.value.existsSync()) {
-        _diskBackedKeys.add(entry.key);
-      } else {
-        _diskBackedKeys.remove(entry.key);
-      }
+      _diskBacked[entry.key] = entry.value.exists();
     }
     while (_preparedThumbnails.length > _recentThumbCache.maxEntries * 2) {
       final oldestKey = _preparedThumbnails.keys.first;
       _preparedThumbnails.remove(oldestKey);
-      _diskBackedKeys.remove(oldestKey);
+      _diskBacked.remove(oldestKey);
     }
     if (publish && !_readController().mediaVisible) {
       _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
@@ -773,23 +773,23 @@ class HomeShelfCoverCoordinator {
   }
 
   Future<void> _prepareRecentThumbnails() async {
-    final pending = _readController().homeShelf.entries
-        .take(RecentThumbCache.homeEntryLimit)
-        .where((entry) {
-          final screenshot = entry.thumbnailKey;
-          final cover = entry.bangumiCoverKey;
-          return (screenshot != null &&
-                  _validPreparedThumbnail(screenshot) == null) ||
-              (cover != null && _validPreparedThumbnail('bgm_$cover') == null);
-        })
-        .toList(growable: false);
+    final generation = _coverJobGeneration;
+    final entries = _readController().homeShelf.entries;
+    final pending = <RecentWatchEntry>[];
+    for (final entry in entries.take(RecentThumbCache.homeEntryLimit)) {
+      final shot = entry.thumbnailKey;
+      final cover = entry.bangumiCoverKey;
+      if ((shot != null && await _validPreparedThumbnail(shot) == null) ||
+          (cover != null && await _validPreparedThumbnail('bgm_$cover') == null)) {
+        pending.add(entry);
+      }
+      if (!_mounted || generation != _coverJobGeneration) return;
+    }
     if (pending.isEmpty) return;
     final covers = await _recentThumbCache.precacheTopEntries(
-      _context,
-      pending,
-      timeout: null,
+      _readContext(), pending, timeout: null,
     );
-    if (_mounted) _rememberRecentThumbnails(covers);
+    if (_mounted && generation == _coverJobGeneration) _rememberRecentThumbnails(covers);
   }
 
   void _requestRecentCover(
