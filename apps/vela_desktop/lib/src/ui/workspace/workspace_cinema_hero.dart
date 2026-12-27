@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
@@ -9,7 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
 import '../chromatic_mist_background.dart';
-import '../vela_micro_widgets.dart';
+import 'cinema_hero_switcher.dart';
 import 'stream_cover_image.dart';
 import 'workspace_models.dart';
 import 'workspace_transition.dart';
@@ -153,7 +154,8 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
     final items = widget.items.take(4).toList(growable: false);
     final index = widget.selectedIndex.clamp(0, widget.items.length - 1);
     final art = _displayed ?? active;
-    final editorial = _isLightEditorial(active, tokens);
+    final landscape = heroHasLandscape(active);
+    final editorial = tokens.isLight && !landscape;
     const radius = VelaVisualTokensFlutterX.cardRadius;
     return Container(
       key: const ValueKey('workspace-hero-card'),
@@ -179,40 +181,12 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                 index: _index,
                 distance: 60,
                 durationMs: 380,
-                child: _HeroArtwork(art, widget.backdropBuilder, _syncAmbient, hasSwitcher: items.length > 1),
+                child: _HeroArtwork(art, widget.backdropBuilder),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(32, 28, 28, 24),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(child: _caption(active, tokens, index, editorial)),
-                    if (items.length > 1) ...[
-                      const SizedBox(width: 24),
-                      Flexible(
-                        child: Align(
-                          alignment: Alignment.bottomRight,
-                          child: Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.end,
-                            children: [
-                              for (var i = 0; i < items.length; i++)
-                                _HeroSwitcherChip(
-                                  key: ValueKey('workspace-hero-switcher-$i'),
-                                  item: items[i],
-                                  selected: i == index,
-                                  lightEditorial: editorial,
-                                  onTap: () => widget.onSelectIndex(i),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              if (landscape)
+                _buildLandscapeOverlay(active, items, tokens, index)
+              else
+                _buildPortraitLayout(active, art, items, tokens, index, editorial),
             ],
           ),
         ),
@@ -220,17 +194,170 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
     );
   }
 
-  Widget _caption(WorkspaceHeroItem item, VelaVisualTokens tokens, int index, bool editorial) {
+  Widget _buildLandscapeOverlay(
+    WorkspaceHeroItem active,
+    List<WorkspaceHeroItem> items,
+    VelaVisualTokens tokens,
+    int index,
+  ) => Padding(
+    padding: const EdgeInsets.fromLTRB(32, 28, 28, 24),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(child: _caption(active, tokens, index, editorial: false, portraitMode: false)),
+        if (items.length > 1) ...[
+          const SizedBox(width: 24),
+          Flexible(
+            child: Align(
+              alignment: Alignment.bottomRight,
+              child: CinemaHeroSwitcherStrip(
+                items: items,
+                selectedIndex: index,
+                lightEditorial: false,
+                onSelectIndex: widget.onSelectIndex,
+              ),
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _buildPortraitLayout(
+    WorkspaceHeroItem active,
+    WorkspaceHeroItem art,
+    List<WorkspaceHeroItem> items,
+    VelaVisualTokens tokens,
+    int index,
+    bool editorial,
+  ) {
+    final hasSwitcher = items.length > 1;
+    final hasPoster = heroHasPortraitArt(active);
+    final posterItem = heroHasPortraitArt(art) ? art : active;
+    final switcher = hasSwitcher
+        ? CinemaHeroSwitcherStrip(
+            items: items,
+            selectedIndex: index,
+            lightEditorial: editorial,
+            onSelectIndex: widget.onSelectIndex,
+          )
+        : null;
+    Widget contentCol({bool compact = false}) => Expanded(
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: _caption(active, tokens, index, editorial: editorial, portraitMode: true, compact: compact),
+        ),
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        if (hasSwitcher && bounds.maxWidth < 1040) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (hasPoster) ...[_buildPosterCard(posterItem, tokens, editorial), const SizedBox(width: 32)],
+                      contentCol(compact: true),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Align(alignment: Alignment.centerRight, child: switcher!),
+              ],
+            ),
+          );
+        }
+        final estPosterW = hasPoster ? (widget.height - 40) * (2 / 3) : 0.0;
+        final maxSwitcherW = math.max(180.0, math.min(440.0, bounds.maxWidth - 56 - (hasPoster ? estPosterW + 32 : 0) - 324));
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(28, 20, 28, 20),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (hasPoster) ...[_buildPosterCard(posterItem, tokens, editorial), const SizedBox(width: 32)],
+              contentCol(),
+              if (hasSwitcher) ...[
+                const SizedBox(width: 24),
+                Align(
+                  alignment: Alignment.bottomRight,
+                  child: ConstrainedBox(constraints: BoxConstraints(maxWidth: maxSwitcherW), child: switcher!),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPosterCard(WorkspaceHeroItem item, VelaVisualTokens tokens, bool editorial) {
+    final poster = item.highResPosterFile ?? item.posterOrThumbFile;
+    final remoteUrl = item.remoteCoverUrl?.trim();
+    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
+    final fallback = buildHeroGradient(item.gradientPlaceholder, tokens, lightEditorial: editorial);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: VelaVisualTokensFlutterX.posterRadius,
+        border: Border.all(color: editorial ? tokens.hairlineBorderColor : tokens.cardInnerBorderColor),
+        boxShadow: tokens.elevatedDropShadows,
+      ),
+      child: ClipRRect(
+        borderRadius: VelaVisualTokensFlutterX.posterRadius,
+        child: AspectRatio(
+          aspectRatio: 2 / 3,
+          child: poster != null
+              ? Image(
+                  image: canonicalPosterFileProvider(FileImage(poster), cacheWidth),
+                  key: const ValueKey('workspace-hero-poster'),
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
+                  alignment: Alignment.topCenter,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => fallback,
+                )
+              : StreamCoverImage(
+                  key: const ValueKey('workspace-hero-remote-cover'),
+                  url: remoteUrl,
+                  workKey: heroWorkKey(item),
+                  cacheWidth: cacheWidth,
+                  showRim: false,
+                  onResolved: (_) => _syncAmbient(),
+                  fit: BoxFit.cover,
+                  alignment: Alignment.topCenter,
+                  placeholder: fallback,
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _caption(
+    WorkspaceHeroItem item,
+    VelaVisualTokens tokens,
+    int index, {
+    required bool editorial,
+    required bool portraitMode,
+    bool compact = false,
+  }) {
     const shape = RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius);
     final label = Theme.of(context).textTheme.labelLarge
         ?.copyWith(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700);
     final ink = editorial ? tokens.textPrimaryColor : tokens.playbackForeground;
+    final titleFontSize = portraitMode ? (item.title.length <= 14 ? 30.0 : 26.0) : VelaTypographyTokens.heroDisplay;
     void open({bool play = false}) {
       final file = item.posterOrThumbFile ?? item.landscapeBackdropFile;
       final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
       StreamCoverImage.captureSource(
         context,
-        workKey: _heroWorkKey(item),
+        workKey: heroWorkKey(item),
         url: item.remoteCoverUrl,
         cacheWidth: cacheWidth,
         imageProvider: file == null ? null : canonicalPosterFileProvider(FileImage(file), cacheWidth),
@@ -238,6 +365,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
       );
       (play ? widget.onPlay : widget.onOpenDrawer)(item);
     }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -258,13 +386,13 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                 key: const ValueKey('workspace-hero-title'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: ink, fontSize: VelaTypographyTokens.heroDisplay, fontWeight: FontWeight.w700, height: 1.2),
+                style: TextStyle(color: ink, fontSize: titleFontSize, fontWeight: FontWeight.w700, height: portraitMode ? 1.15 : 1.2),
               ),
             ),
           ),
         ),
         if (item.statusText.trim().isNotEmpty) ...[
-          const SizedBox(height: 8),
+          SizedBox(height: compact ? 6 : 8),
           WorkspaceTransition(
             identity: item.seriesCanonicalId,
             index: index,
@@ -276,14 +404,11 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
               item.statusText,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: editorial ? tokens.textSecondaryColor : ink.withValues(alpha: .86),
-                fontSize: VelaTypographyTokens.body,
-              ),
+              style: TextStyle(color: editorial ? tokens.textSecondaryColor : ink.withValues(alpha: .86), fontSize: VelaTypographyTokens.body),
             ),
           ),
         ],
-        const SizedBox(height: 18),
+        SizedBox(height: compact ? 12 : 18),
         Wrap(
           spacing: 12,
           runSpacing: 8,
@@ -293,7 +418,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
               style: FilledButton.styleFrom(
                 backgroundColor: tokens.actionAccentColor,
                 foregroundColor: tokens.onActionAccentColor,
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                padding: EdgeInsets.symmetric(horizontal: 18, vertical: compact ? 10 : 12),
                 shape: shape,
                 textStyle: label,
               ),
@@ -307,7 +432,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                 foregroundColor: ink,
                 backgroundColor: editorial ? tokens.insetSurfaceColor : tokens.scrimColor,
                 side: BorderSide(color: editorial ? tokens.hairlineBorderColor : ink.withValues(alpha: .26)),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 10 : 12),
                 shape: shape,
                 textStyle: label?.copyWith(fontWeight: FontWeight.w600),
               ),
@@ -322,11 +447,9 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
 }
 
 class _HeroArtwork extends StatefulWidget {
-  const _HeroArtwork(this.item, this.backdropBuilder, this.onResolved, {required this.hasSwitcher});
-  final VoidCallback onResolved;
+  const _HeroArtwork(this.item, this.backdropBuilder);
   final WorkspaceHeroItem item;
   final HeroBackdropBuilder? backdropBuilder;
-  final bool hasSwitcher;
   @override
   State<_HeroArtwork> createState() => _HeroArtworkState();
 }
@@ -355,7 +478,7 @@ class _HeroArtworkState extends State<_HeroArtwork> {
 
   void _syncBackdrop() {
     final active = widget.item;
-    if (active.officialLandscapeBackdropFile != null || active.qualifiedVideoFrameFile != null || active.posterOrThumbFile == null) {
+    if (heroHasLandscape(active) || active.posterOrThumbFile == null) {
       _requestToken++;
       _activeImageKey = null;
       _stretchedBackdropImage?.dispose();
@@ -387,38 +510,34 @@ class _HeroArtworkState extends State<_HeroArtwork> {
     ),
   );
 
-  Widget _buildBackdropVisual(WorkspaceHeroItem active, VelaVisualTokens tokens) {
-    final editorial = _isLightEditorial(active, tokens);
-    final fallbackGradient = _heroGradient(active.gradientPlaceholder, tokens, lightEditorial: editorial);
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.item;
+    final tokens = VelaAppearanceScope.of(context);
     final official = active.officialLandscapeBackdropFile, frame = active.qualifiedVideoFrameFile;
-    final poster = active.highResPosterFile, remoteUrl = active.remoteCoverUrl?.trim();
-    final hasRemoteCover = remoteUrl != null && remoteUrl.isNotEmpty;
-    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
-    Widget posterMedia({required BoxFit fit, required Alignment alignment}) => poster != null
-        ? Image(
-            image: canonicalPosterFileProvider(FileImage(poster), cacheWidth),
-            key: const ValueKey('workspace-hero-poster'),
-            fit: fit,
-            filterQuality: FilterQuality.medium,
-            alignment: alignment,
+    final landscape = official != null || frame != null;
+    final editorial = tokens.isLight && !landscape;
+    final fallback = buildHeroGradient(active.gradientPlaceholder, tokens, lightEditorial: editorial);
+    final hasAnyArt = heroHasAnyArt(active);
+    if (landscape) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.file(
+            official ?? frame!,
+            key: ValueKey(official != null ? 'workspace-hero-official' : 'workspace-hero-frame'),
+            fit: BoxFit.cover,
+            alignment: const Alignment(0, -0.24),
+            filterQuality: FilterQuality.high,
             gaplessPlayback: true,
-            errorBuilder: (_, _, _) => fallbackGradient,
-          )
-        : StreamCoverImage(
-            key: const ValueKey('workspace-hero-remote-cover'),
-            url: remoteUrl,
-            workKey: _heroWorkKey(active),
-            cacheWidth: cacheWidth,
-            showRim: false,
-            onResolved: (_) => widget.onResolved(),
-            fit: fit,
-            alignment: alignment,
-            placeholder: fallbackGradient,
-          );
-    final baseGradient = (poster == null && !hasRemoteCover)
-        ? KeyedSubtree(key: const ValueKey('workspace-hero-gradient'), child: fallbackGradient)
-        : fallbackGradient;
-    final stretched = _stretchedBackdropImage == null
+            errorBuilder: (_, _, _) => fallback,
+          ),
+          _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.curtainColor, const [.90, .70, .22, 0], const [0, .30, .62, 1]),
+          _scrim(Alignment.bottomCenter, Alignment.topCenter, tokens.curtainColor, const [.92, .45, 0], const [0, .30, .78]),
+        ],
+      );
+    }
+    final stretched = (_stretchedBackdropImage == null || tokens.oledPureBlack)
         ? null
         : Opacity(
             opacity: editorial ? 0.08 : 0.28,
@@ -429,193 +548,72 @@ class _HeroArtworkState extends State<_HeroArtwork> {
               filterQuality: FilterQuality.medium,
             ),
           );
-    if (editorial) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          baseGradient,
-          ?stretched,
-          _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.surfaceColor, const [1, .90, .35, 0], const [0, .36, .68, 1]),
-          if (poster != null || hasRemoteCover)
-            Align(
-              alignment: Alignment.topRight,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(0, 20, 28, widget.hasSwitcher ? 90 : 20),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: VelaVisualTokensFlutterX.posterRadius,
-                    border: Border.all(color: tokens.hairlineBorderColor),
-                    boxShadow: tokens.elevatedDropShadows,
-                  ),
-                  child: ClipRRect(
-                    borderRadius: VelaVisualTokensFlutterX.posterRadius,
-                    child: AspectRatio(
-                      aspectRatio: 2 / 3,
-                      child: posterMedia(fit: BoxFit.cover, alignment: Alignment.topCenter),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      );
-    }
-    final Widget base = (official != null || frame != null)
-        ? Image.file(
-            official ?? frame!,
-            key: ValueKey(official != null ? 'workspace-hero-official' : 'workspace-hero-frame'),
-            fit: BoxFit.cover,
-            alignment: const Alignment(0, -0.24),
-            filterQuality: FilterQuality.high,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => fallbackGradient,
-          )
-        : Stack(
-            fit: StackFit.expand,
-            children: [
-              baseGradient,
-              ?stretched,
-              if (poster != null || hasRemoteCover)
-                FractionallySizedBox(
-                  alignment: Alignment.centerRight,
-                  widthFactor: 0.54,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: posterMedia(fit: BoxFit.contain, alignment: const Alignment(0, -0.25)),
-                  ),
-                ),
-            ],
-          );
     return Stack(
       fit: StackFit.expand,
       children: [
-        base,
-        _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.curtainColor, const [.90, .70, .22, 0], const [0, .30, .62, 1]),
-        _scrim(Alignment.bottomCenter, Alignment.topCenter, tokens.curtainColor, const [.92, .45, 0], const [0, .30, .78]),
+        if (!hasAnyArt) KeyedSubtree(key: const ValueKey('workspace-hero-gradient'), child: fallback) else fallback,
+        ?stretched,
+        if (!hasAnyArt)
+          RepaintBoundary(
+            child: CustomPaint(
+              key: const ValueKey('workspace-hero-brand-arc'),
+              painter: _HeroBrandArcPainter(tokens: tokens),
+            ),
+          ),
+        if (editorial)
+          _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.surfaceColor, const [.92, .72, .25, 0], const [0, .36, .70, 1])
+        else ...[
+          _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.curtainColor, const [.72, .42, .12, 0], const [0, .35, .68, 1]),
+          _scrim(Alignment.bottomCenter, Alignment.topCenter, tokens.curtainColor, const [.55, .18, 0], const [0, .32, .75]),
+        ],
       ],
     );
   }
-
-  @override
-  Widget build(BuildContext context) => _buildBackdropVisual(widget.item, VelaAppearanceScope.of(context));
 }
 
-class _HeroSwitcherChip extends StatefulWidget {
-  const _HeroSwitcherChip({super.key, required this.item, required this.selected, required this.lightEditorial, required this.onTap});
-  final WorkspaceHeroItem item;
-  final bool selected;
-  final bool lightEditorial;
-  final VoidCallback onTap;
+/// Static star-orbit brand arc shown ONLY when a hero item has zero artwork.
+class _HeroBrandArcPainter extends CustomPainter {
+  const _HeroBrandArcPainter({required this.tokens});
+  final VelaVisualTokens tokens;
 
   @override
-  State<_HeroSwitcherChip> createState() => _HeroSwitcherChipState();
-}
-
-class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final thumb = widget.item.switcherThumbFile ?? widget.item.landscapeBackdropFile ?? widget.item.posterOrThumbFile;
-    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
-    final isPoster = thumb != null && widget.item.highResPosterFile?.path == thumb.path;
-    final tokens = VelaAppearanceScope.of(context);
-    final fallback = _heroGradient(widget.item.gradientPlaceholder, tokens, lightEditorial: widget.lightEditorial);
-    final reduced = workspaceMotionDisabled(context);
-    final hoverTime = Duration(milliseconds: reduced ? 0 : 140);
-    return VelaFocusableButton(
-      onActivate: widget.onTap,
-      label: widget.item.title,
-      selected: widget.selected,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: AnimatedScale(
-          scale: _hovered && !reduced ? 1.035 : 1,
-          duration: hoverTime,
-          curve: Curves.easeOutCubic,
-          child: GestureDetector(
-            excludeFromSemantics: true,
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: AnimatedContainer(
-              width: 96,
-              height: 54,
-              duration: Duration(milliseconds: reduced ? 0 : 220),
-              decoration: BoxDecoration(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                border: Border.all(
-                  color: widget.selected
-                      ? tokens.actionAccentColor
-                      : widget.lightEditorial
-                      ? (_hovered ? tokens.textMutedColor.withValues(alpha: .5) : tokens.hairlineBorderColor)
-                      : tokens.playbackForeground.withValues(alpha: _hovered ? .54 : .21),
-                  width: widget.selected ? 2 : 1,
-                ),
-              ),
-              child: ClipRRect(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (thumb != null)
-                      Image(
-                        image: isPoster ? canonicalPosterFileProvider(FileImage(thumb), cacheWidth) : FileImage(thumb),
-                        fit: isPoster ? BoxFit.contain : BoxFit.cover,
-                        filterQuality: FilterQuality.medium,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => fallback,
-                      )
-                    else if (widget.item.remoteCoverUrl != null && widget.item.remoteCoverUrl!.trim().isNotEmpty)
-                      StreamCoverImage(
-                        url: widget.item.remoteCoverUrl,
-                        workKey: _heroWorkKey(widget.item),
-                        cacheWidth: cacheWidth,
-                        fit: BoxFit.cover,
-                        alignment: Alignment.topCenter,
-                        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                        placeholder: fallback,
-                      )
-                    else
-                      fallback,
-                    if (!widget.lightEditorial)
-                      AnimatedOpacity(
-                        duration: hoverTime,
-                        opacity: widget.selected || _hovered ? 0 : 1,
-                        child: ColoredBox(color: tokens.curtainColor.withValues(alpha: .27)),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final light = tokens.isLight, accent = tokens.accentColor, ink = tokens.textPrimaryColor;
+    final primary = Path()
+      ..moveTo(w * 0.46, h * 0.16)
+      ..cubicTo(w * 0.62, -h * 0.10, w * 0.88, h * 0.04, w * 0.98, h * 0.52);
+    final secondary = Path()
+      ..moveTo(w * 0.58, h * 0.30)
+      ..cubicTo(w * 0.72, h * 0.02, w * 0.92, h * 0.12, w * 1.03, h * 0.62);
+    canvas.drawPath(
+      primary,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = light ? 1.1 : 1.3
+        ..shader = LinearGradient(
+          colors: [accent.withValues(alpha: 0), accent.withValues(alpha: light ? .20 : .26), ink.withValues(alpha: light ? .08 : .10), accent.withValues(alpha: 0)],
+          stops: const [0.05, 0.45, 0.78, 1.0],
+        ).createShader(Offset.zero & size),
+    );
+    canvas.drawPath(
+      secondary,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 0.9
+        ..shader = LinearGradient(
+          colors: [ink.withValues(alpha: 0), ink.withValues(alpha: light ? .10 : .12), accent.withValues(alpha: light ? .08 : .12), ink.withValues(alpha: 0)],
+          stops: const [0.1, 0.5, 0.8, 1.0],
+        ).createShader(Offset.zero & size),
     );
   }
+
+  @override
+  bool shouldRepaint(_HeroBrandArcPainter oldDelegate) =>
+      oldDelegate.tokens.accentArgb != tokens.accentArgb ||
+      oldDelegate.tokens.textPrimaryArgb != tokens.textPrimaryArgb ||
+      oldDelegate.tokens.isLight != tokens.isLight ||
+      oldDelegate.tokens.oledPureBlack != tokens.oledPureBlack;
 }
-
-String _heroWorkKey(WorkspaceHeroItem item) =>
-    item.discoverySubject == null ? item.seriesCanonicalId : StreamCoverImage.workKeyFor(item.discoverySubject!);
-
-bool _isLightEditorial(WorkspaceHeroItem item, VelaVisualTokens tokens) =>
-    tokens.isLight && item.officialLandscapeBackdropFile == null && item.qualifiedVideoFrameFile == null;
-
-Widget _heroGradient(CoverGradientSpec? spec, VelaVisualTokens tokens, {bool lightEditorial = false}) => DecoratedBox(
-  decoration: BoxDecoration(
-    gradient: LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      colors: lightEditorial
-          ? [
-              tokens.surfaceColor,
-              tokens.canvasColor,
-              spec != null ? Color.lerp(tokens.surfaceColor, Color(spec.accentColorArgb), .09)! : tokens.accentHoverBgColor,
-            ]
-          : spec != null
-          ? [Color(spec.startColorArgb), Color(spec.endColorArgb)]
-          : [tokens.accentColor.withValues(alpha: .18), tokens.curtainColor],
-    ),
-  ),
-);

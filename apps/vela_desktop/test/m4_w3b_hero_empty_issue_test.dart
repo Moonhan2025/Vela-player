@@ -74,8 +74,11 @@ void main() {
       final layer = find.byKey(ValueKey('workspace-hero-$tier'));
       expect(layer, findsOneWidget);
       if (tier == 'poster') {
-        expect(tester.widget<Image>(layer).alignment, const Alignment(0, -0.25));
-        expect(tester.getSize(layer).width, closeTo(800 * 0.54, 1));
+        expect(tester.widget<Image>(layer).fit, BoxFit.cover);
+        expect(tester.widget<Image>(layer).alignment, Alignment.topCenter);
+        final rect = tester.getRect(layer);
+        expect(rect.width / rect.height, closeTo(2 / 3, 0.02));
+        expect(rect.left, lessThan(tester.getTopLeft(find.byKey(const ValueKey('workspace-hero-title'))).dx));
       }
     }
   });

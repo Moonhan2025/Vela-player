@@ -727,7 +727,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final heroPoster = tester.widget<Image>(find.byKey(const ValueKey('workspace-hero-poster')));
-    expect(heroPoster.fit, BoxFit.contain);
+    expect(heroPoster.fit, BoxFit.cover);
     final previews = tester.widgetList<Image>(find.descendant(
         of: find.byType(WorkspaceContinueCard).first, matching: find.byType(Image)));
     expect(previews.single.fit, BoxFit.cover);
@@ -763,7 +763,7 @@ void main() {
       find.byKey(const ValueKey<String>('workspace-hero-title')),
     );
     expect(heroTitleWidget.data, '第一部焦点作品');
-    expect(heroTitleWidget.style?.fontSize, 24.0);
+    expect(heroTitleWidget.style?.fontSize, 30.0);
 
     // No technical parameter line in Hero.
     expect(find.textContaining('简中字幕'), findsNothing);

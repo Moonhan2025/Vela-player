@@ -174,6 +174,7 @@ class WorkspaceHomeView extends StatelessWidget {
           child: KeyedSubtree(key: const ValueKey('workspace-sidebar-inset-stage'), child: child),
         );
         final horizontalPad = viewportWidth >= 1600 ? 36.0 : 28.0;
+        final heroHeight = viewportWidth >= 1560 ? 300.0 : 284.0;
         final columns = workspaceHomeLibraryColumns(viewportWidth);
         final gap = viewportWidth >= 960 ? 20.0 : 14.0;
 
@@ -234,7 +235,7 @@ class WorkspaceHomeView extends StatelessWidget {
                       onPlay: onPlayHero ?? (_) {},
                       onOpenDrawer: onOpenHeroDrawer ?? (_) {},
                       backdropBuilder: heroBackdropBuilder,
-                      height: viewportWidth >= 1560 ? 400 : 340,
+                      height: heroHeight,
                       ambientTintEnabled: ambientTintEnabled,
                     ),
                   ),
@@ -343,7 +344,7 @@ class WorkspaceHomeView extends StatelessWidget {
               hero?.qualifiedVideoFrameFile ??
               hero?.highResPosterFile,
           cinemaHeroEdge: cinema
-              ? (viewportWidth >= 1560 ? 400 : 340) +
+              ? heroHeight +
                     (immersive ? WorkspaceWindowChromeStrip.barHeight : 0)
               : null,
           sampleAmbientTint: sampleAmbientTint,

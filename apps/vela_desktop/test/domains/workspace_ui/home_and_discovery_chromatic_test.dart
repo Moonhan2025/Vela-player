@@ -1084,7 +1084,361 @@ void main() {
       flight.cancelActiveFlight();
       await tester.pumpAndSettle();
     }
-    await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  testWidgets('portrait hero uses cohesive left-poster lockup with fixed 32px gap across themes and widths', (
+    tester,
+  ) async {
+    final poster = File('lockup-poster.png');
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const Color(0xff334455), ui.BlendMode.src);
+    final pic = recorder.endRecording();
+    final img = pic.toImageSync(20, 30);
+    pic.dispose();
+    addTearDown(img.dispose);
+    final cacheKey = await FileImage(poster).obtainKey(ImageConfiguration.empty);
+    imageCache.putIfAbsent(cacheKey, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: img.clone()))));
+    addTearDown(() => imageCache.evict(cacheKey));
+
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    final items = [
+      WorkspaceHeroItem(
+        seriesCanonicalId: 'p1',
+        title: '短标题作品',
+        statusText: 'EP 03 · 继续观看',
+        primaryButtonLabel: '继续播放',
+        action: done,
+        highResPosterFile: poster,
+      ),
+      WorkspaceHeroItem(
+        seriesCanonicalId: 'p2',
+        title: '这是一部标题特别特别长需要换行显示的番剧作品名称',
+        statusText: 'EP 01',
+        primaryButtonLabel: '继续播放',
+        action: done,
+        highResPosterFile: poster,
+      ),
+    ];
+
+    for (final size in [const Size(1280, 720), const Size(1920, 1080)]) {
+      await tester.binding.setSurfaceSize(size);
+      final heroHeight = size.width >= 1560 ? 300.0 : 284.0;
+      for (final theme in [
+        VelaSurfaceTheme.chromaticLight,
+        VelaSurfaceTheme.chromaticDark,
+        VelaSurfaceTheme.oledBlack,
+      ]) {
+        await tester.pumpWidget(
+          _host(
+            WorkspaceCinemaHero(
+              items: items,
+              selectedIndex: 0,
+              height: heroHeight,
+              onSelectIndex: (_) {},
+              onPlay: (_) {},
+              onOpenDrawer: (_) {},
+            ),
+            AppearancePreferences(surfaceTheme: theme),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final posterRect = tester.getRect(_key('workspace-hero-poster'));
+        final titleRect = tester.getRect(_key('workspace-hero-title'));
+        expect(posterRect.right, lessThan(titleRect.left), reason: '$size $theme');
+        expect(titleRect.left - posterRect.right, inInclusiveRange(20, 48), reason: '$size $theme');
+        expect(posterRect.width / posterRect.height, closeTo(2 / 3, 0.02), reason: '$size $theme');
+        expect(tester.widget<Text>(_key('workspace-hero-title')).style?.fontSize, 30.0);
+        if (theme == VelaSurfaceTheme.oledBlack) {
+          expect(_key('workspace-hero-32px-backdrop'), findsNothing);
+        }
+      }
+
+      // Long title steps down gracefully to 26.0 px.
+      await tester.pumpWidget(
+        _host(
+          WorkspaceCinemaHero(
+            items: items,
+            selectedIndex: 1,
+            height: heroHeight,
+            onSelectIndex: (_) {},
+            onPlay: (_) {},
+            onOpenDrawer: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(_key('workspace-hero-title')).style?.fontSize, 26.0);
+    }
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('switcher is non-overlapping, orientation-aware, handles missing art and rapid switching', (
+    tester,
+  ) async {
+    Future<void> seedImage(File file, int w, int h, Color color) async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(color, ui.BlendMode.src);
+      final pic = recorder.endRecording();
+      final img = pic.toImageSync(w, h);
+      pic.dispose();
+      addTearDown(img.dispose);
+      final key = await FileImage(file).obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: img.clone()))));
+      addTearDown(() => imageCache.evict(key));
+    }
+
+    final landscapeFile = File('sw-landscape.png');
+    final portraitFile = File('sw-portrait.png');
+    await seedImage(landscapeFile, 32, 18, const Color(0xff224466));
+    await seedImage(portraitFile, 20, 30, const Color(0xff664422));
+
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    final allFour = [
+      WorkspaceHeroItem(
+        seriesCanonicalId: 's0',
+        title: 'Portrait One',
+        statusText: 'EP 01',
+        primaryButtonLabel: '播放一',
+        action: done,
+        highResPosterFile: portraitFile,
+      ),
+      WorkspaceHeroItem(
+        seriesCanonicalId: 's1',
+        title: 'Landscape Two',
+        statusText: 'EP 02',
+        primaryButtonLabel: '播放二',
+        action: done,
+        officialLandscapeBackdropFile: landscapeFile,
+      ),
+      const WorkspaceHeroItem(
+        seriesCanonicalId: 's2',
+        title: '无图识别标题',
+        statusText: 'EP 03',
+        primaryButtonLabel: '播放三',
+        action: done,
+      ),
+      WorkspaceHeroItem(
+        seriesCanonicalId: 's3',
+        title: 'Portrait Four',
+        statusText: 'EP 04',
+        primaryButtonLabel: '播放四',
+        action: done,
+        highResPosterFile: portraitFile,
+      ),
+    ];
+
+    // 1 item -> 0 switcher chips; 2 items -> 2 chips.
+    for (final count in [1, 2]) {
+      await tester.pumpWidget(
+        _host(
+          WorkspaceCinemaHero(
+            items: allFour.take(count).toList(),
+            selectedIndex: 0,
+            height: 284,
+            onSelectIndex: (_) {},
+            onPlay: (_) {},
+            onOpenDrawer: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        expect(_key('workspace-hero-switcher-$i'), i < count && count > 1 ? findsOneWidget : findsNothing);
+      }
+    }
+
+    // 4 items at 1280x720 AND 960x540 -> ZERO overlap with poster, title, or buttons.
+    for (final size in [const Size(1280, 720), const Size(960, 540)]) {
+      await tester.binding.setSurfaceSize(size);
+      var selected = 0;
+      await tester.pumpWidget(
+        _host(
+          StatefulBuilder(
+            builder: (context, setState) => WorkspaceCinemaHero(
+              items: allFour,
+              selectedIndex: selected,
+              height: 284,
+              onSelectIndex: (i) => setState(() => selected = i),
+              onPlay: (_) {},
+              onOpenDrawer: (_) {},
+            ),
+          ),
+          const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticDark),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final posterRect = tester.getRect(_key('workspace-hero-poster'));
+      final titleRect = tester.getRect(_key('workspace-hero-title'));
+      final ctaRect = tester.getRect(_key('workspace-hero-primary-cta'));
+      final drawerRect = tester.getRect(_key('workspace-hero-drawer-button'));
+
+      for (var i = 0; i < 4; i++) {
+        final chip = _key('workspace-hero-switcher-$i');
+        expect(chip, findsOneWidget);
+        expect(find.descendant(of: chip, matching: find.byType(Tooltip)), findsNothing);
+        final rect = tester.getRect(chip);
+        expect(rect.overlaps(posterRect), isFalse, reason: '$size chip $i overlaps poster');
+        expect(rect.overlaps(titleRect), isFalse, reason: '$size chip $i overlaps title');
+        expect(rect.overlaps(ctaRect), isFalse, reason: '$size chip $i overlaps cta');
+        expect(rect.overlaps(drawerRect), isFalse, reason: '$size chip $i overlaps drawer');
+      }
+
+      // Orientation-aware chip sizes & recognizable missing-art chip text.
+      final portraitChipSize = tester.getSize(_key('workspace-hero-switcher-0'));
+      expect(portraitChipSize.height, greaterThan(portraitChipSize.width));
+      expect(portraitChipSize, const Size(40, 60));
+      final landscapeChipSize = tester.getSize(_key('workspace-hero-switcher-1'));
+      expect(landscapeChipSize.width, greaterThan(landscapeChipSize.height));
+      expect(landscapeChipSize, const Size(84, 48));
+      final missingChip = _key('workspace-hero-switcher-2');
+      expect(find.descendant(of: missingChip, matching: find.text('无图识别标题')), findsOneWidget);
+
+      // Rapid switching 0 <-> 3 updates title & CTA accurately.
+      await tester.tap(_key('workspace-hero-switcher-3'));
+      await tester.pump();
+      await tester.tap(_key('workspace-hero-switcher-0'));
+      await tester.pump();
+      await tester.tap(_key('workspace-hero-switcher-3'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(_key('workspace-hero-title')).data, 'Portrait Four');
+      expect(find.descendant(of: _key('workspace-hero-primary-cta'), matching: find.text('播放四')), findsOneWidget);
+      await tester.tap(_key('workspace-hero-switcher-0'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(_key('workspace-hero-title')).data, 'Portrait One');
+      expect(find.descendant(of: _key('workspace-hero-primary-cta'), matching: find.text('播放一')), findsOneWidget);
+    }
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('missing-art hero shows static brand arc with zero tickers and keeps steady height', (
+    tester,
+  ) async {
+    final poster = File('arc-poster.png');
+    final landscape = File('arc-landscape.png');
+    for (final (file, w, h) in [(poster, 20, 30), (landscape, 32, 18)]) {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(const Color(0xff334455), ui.BlendMode.src);
+      final pic = recorder.endRecording();
+      final img = pic.toImageSync(w, h);
+      pic.dispose();
+      addTearDown(img.dispose);
+      final key = await FileImage(file).obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: img.clone()))));
+      addTearDown(() => imageCache.evict(key));
+    }
+
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    final missing = const WorkspaceHeroItem(
+      seriesCanonicalId: 'm0',
+      title: '纯无图焦点',
+      statusText: '共 12 集',
+      primaryButtonLabel: '继续播放',
+      action: done,
+    );
+    final withPoster = WorkspaceHeroItem(
+      seriesCanonicalId: 'm1',
+      title: '有海报焦点',
+      statusText: '共 12 集',
+      primaryButtonLabel: '继续播放',
+      action: done,
+      highResPosterFile: poster,
+    );
+    final withLandscape = WorkspaceHeroItem(
+      seriesCanonicalId: 'm2',
+      title: '有横图焦点',
+      statusText: '共 12 集',
+      primaryButtonLabel: '继续播放',
+      action: done,
+      officialLandscapeBackdropFile: landscape,
+    );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    var selected = 0;
+    await tester.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (context, setState) => WorkspaceHomeView(
+            layoutMode: HomeLayoutMode.cinemaFocus,
+            continueItems: const [],
+            libraryItems: const [],
+            heroItems: [missing, withPoster, withLandscape],
+            selectedHeroIndex: selected,
+            onSelectHeroIndex: (i) => setState(() => selected = i),
+            onPlayContinue: (_) {},
+            onOpenContinueDrawer: (_) {},
+            onPlaySeries: (_) {},
+            onOpenSeriesDrawer: (_) {},
+          ),
+        ),
+        const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticDark),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_key('workspace-hero-brand-arc'), findsOneWidget);
+    expect(find.byKey(const ValueKey('workspace-hero-brand-arc')), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 0);
+    final h0 = tester.getSize(_key('workspace-hero-card')).height;
+    expect(h0, 284);
+
+    // Switching to portrait removes the arc and keeps exact height.
+    await tester.tap(_key('workspace-hero-switcher-1'));
+    await tester.pumpAndSettle();
+    expect(_key('workspace-hero-brand-arc'), findsNothing);
+    expect(tester.getSize(_key('workspace-hero-card')).height, h0);
+
+    // Switching to landscape keeps exact height and no arc.
+    await tester.tap(_key('workspace-hero-switcher-2'));
+    await tester.pumpAndSettle();
+    expect(_key('workspace-hero-brand-arc'), findsNothing);
+    expect(tester.getSize(_key('workspace-hero-card')).height, h0);
+
+    // At 1920x1080 hero height is 300.
+    await tester.binding.setSurfaceSize(const Size(1920, 1080));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(_key('workspace-hero-card')).height, 300);
+  });
+
+  testWidgets('missing-art switcher fallback activates when remote cover fails', (tester) async {
+    addTearDown(() => StreamCoverImage.resolveForTesting = null);
+    StreamCoverImage.resolveForTesting = (_, _) async => null;
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    await tester.pumpWidget(
+      _host(
+        WorkspaceCinemaHero(
+          items: const [
+            WorkspaceHeroItem(
+              seriesCanonicalId: 'f0',
+              title: '主项',
+              statusText: '',
+              primaryButtonLabel: '播放',
+              action: done,
+            ),
+            WorkspaceHeroItem(
+              seriesCanonicalId: 'f1',
+              title: '加载失败回退',
+              statusText: '',
+              primaryButtonLabel: '播放',
+              action: done,
+              remoteCoverUrl: 'https://example.org/broken-cover.jpg',
+            ),
+          ],
+          selectedIndex: 0,
+          height: 284,
+          onSelectIndex: (_) {},
+          onPlay: (_) {},
+          onOpenDrawer: (_) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+    final failedChip = _key('workspace-hero-switcher-1');
+    expect(find.descendant(of: failedChip, matching: find.text('加载失败回退')), findsOneWidget);
+    expect(tester.getSize(failedChip), const Size(96, 52));
   });
 }
