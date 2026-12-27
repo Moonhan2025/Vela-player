@@ -144,7 +144,11 @@ typedef ExternalSubtitleMountCallback = Future<bool> Function({
 });
 
 const cancelledOpen = MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
-typedef CandidateFailures = ({bool Function(SourceItemKey) contains, void Function(SourceItemKey) record});
+typedef CandidateFailures = ({
+  bool Function(SourceItemKey) contains,
+  void Function(SourceItemKey) record,
+  void Function(SourceItemKey) forget,
+});
 
 typedef OnlineCandidate = ({
   EpisodePlaybackPlan plan,
@@ -223,6 +227,7 @@ final class SourceAdmission {
     SourceItemKey? legacySourceKey,
     bool showToast = true,
     bool retainTrackerOnSameEpisode = false,
+    bool manualRetry = false,
     SeriesPlaybackAction? action,
     bool explicitNearbyAttempt = false,
     PlaybackQueue? localCatalogue,
@@ -235,20 +240,35 @@ final class SourceAdmission {
     final strictAdmission = providedIdentity != null || resolver != null;
     final legacyIdentityMode = !strictAdmission;
     final previousFailures = _previousFailures(episode);
-    final plan =
-        online?.plan ??
-        await _workspaceLibrary.resolveEpisodePlaybackPlan(
+    Future<EpisodePlaybackPlan?> resolve(Set<SourceItemKey> failed) =>
+        _workspaceLibrary.resolveEpisodePlaybackPlan(
           episode.resolvedSeriesId,
           episode.episodeKey,
-          failedSources: previousFailures,
+          failedSources: failed,
           previousSource: _active.activeLogicalEpisode?.resolvedSeriesId == episode.resolvedSeriesId
               ? _active.activeSource
               : null,
           preferQuality: _preferences?.call().preferQualitySource ?? false,
           preferredSource: preferredSource,
         );
-    if (!current()) {
-      return cancelledOpen;
+    final initial = online?.plan ?? await resolve(previousFailures);
+    if (!current()) return cancelledOpen;
+
+    // Prefer healthy candidates unless the user picked a specific version.
+    // Re-run the normal policy with one exception local to this operation.
+    SourceItemKey? retry;
+    var plan = initial;
+    if (manualRetry && initial != null && initial.logicalKey == episode &&
+        (preferredSource != null || initial.candidates.isEmpty)) {
+      for (final key in previousFailures) {
+        if (preferredSource != null && key != preferredSource.key) continue;
+        final endpoint = initial.endpointsById[key.endpointId];
+        if (endpoint == null || !endpoint.enabled || endpoint.protocol != MediaSourceProtocol.webdav) continue;
+        retry = key;
+        plan = await resolve(previousFailures.difference({key}));
+        if (!current() || plan?.logicalKey != episode) return cancelledOpen;
+        break;
+      }
     }
     if (plan == null ||
         plan.candidates.isEmpty ||
@@ -322,7 +342,7 @@ final class SourceAdmission {
         return cancelledOpen;
       }
       if (localCatalogue != null && candidate.kind != MediaSourceKind.localFile) continue;
-      if (failedSet.contains(candidate.key)) continue;
+      if (failedSet.contains(candidate.key) && candidate.key != retry) continue;
 
       StreamIdentity? resolvedIdentity;
       if (!legacyIdentityMode) {
@@ -492,7 +512,11 @@ final class SourceAdmission {
       final outcome = await _opener.open(
         target,
         current: current,
-        onAssigned: onAssigned,
+        onAssigned: () {
+          // A cancelled preflight must leave the original quarantine intact.
+          if (candidate.key == retry && current()) failedSet.forget(candidate.key);
+          onAssigned();
+        },
         showToast: showToast,
         siblings: siblings,
         localCatalogue: localCatalogue,

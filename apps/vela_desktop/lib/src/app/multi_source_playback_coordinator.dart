@@ -154,12 +154,17 @@ class MultiSourcePlaybackCoordinator {
   // suspended attempt repopulate the new episode's failure set.
   CandidateFailures _failures(LogicalEpisodeKey episode) {
     final failed = _failedByEpisode.putIfAbsent(episode, () => <SourceItemKey>{});
-    return (contains: failed.contains, record: failed.add);
+    return (contains: failed.contains, record: failed.add, forget: failed.remove);
   }
 
   Future<void> _failover(LogicalEpisodeKey episode, SourceItemKey key, int position) {
     _failures(episode).record(key);
-    return openLogicalEpisode(episode, startPositionMs: position, retainTrackerOnSameEpisode: true);
+    return openLogicalEpisode(
+      episode,
+      startPositionMs: position,
+      retainTrackerOnSameEpisode: true,
+      automatic: true,
+    );
   }
 
   Future<bool> _mountSubtitle({
@@ -335,6 +340,7 @@ class MultiSourcePlaybackCoordinator {
       onAssigned: _generationAssigned,
       startPositionMs: resume.start,
       preferredSource: preferredSource,
+      manualRetry: !automatic,
       showToast: showToast,
       legacyBookmark: resume.bookmark,
       legacySourceKey: resume.key,
@@ -364,6 +370,8 @@ class MultiSourcePlaybackCoordinator {
       startPositionMs: startPositionMs,
       preferredSource: preferredSource,
       localCatalogue: localCatalogue,
+      // Tracker-preserving failover and local-only projections are not drawer taps.
+      manualRetry: !automatic && !retainTrackerOnSameEpisode && localCatalogue == null,
       legacyBookmark: legacyBookmark,
       legacySourceKey: legacySourceKey,
       showToast: showToast,
@@ -382,7 +390,7 @@ class MultiSourcePlaybackCoordinator {
     if (_disposed || episode == null) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.unavailable, message: '当前未在播放剧集');
     }
-    _failedByEpisode[episode]?.remove(nextSource.key);
+    _failures(episode).forget(nextSource.key);
     return openLogicalEpisode(
       episode,
       startPositionMs: _active.positionMs,
