@@ -101,7 +101,7 @@ final class BangumiEpisodeStills {
           : snapshot.finishedCount == airDates.length
           ? snapshot.finishedCount
           : null;
-      return alignStills(
+      final projected = alignStills(
         snapshot.rows,
         airDates,
         finished,
@@ -116,6 +116,17 @@ final class BangumiEpisodeStills {
         sameSeason: targetSeason != null && targetSeason == mapping.season,
         expected: episodeCount ?? snapshot.finishedCount ?? airDates.length,
       );
+      if (targetSeason == null || targetSeason != mapping.season || projected.isEmpty) return projected;
+      final confirmed = <int>{};
+      for (final entry in projected.entries) {
+        final row = snapshot.rows[entry.key];
+        if (row != null && row.seasonNumber == targetSeason &&
+            row.episodeNumber == entry.key && row.url == entry.value &&
+            EpisodeStillCache.validUrl(row.url)) {
+          confirmed.add(entry.key);
+        }
+      }
+      return AlignedEpisodeStills(projected, subjectId, targetSeason, Set.unmodifiable(confirmed));
     }
 
     final cached = _episodeStillsCache[subjectId];

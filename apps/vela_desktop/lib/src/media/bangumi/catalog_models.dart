@@ -17,6 +17,14 @@ final class EpisodeStillTargets extends UnmodifiableMapView<int, DateTime?> {
 
 typedef BangumiSubjectLookup = ({BangumiSubjectCandidate? subject, String? failureReason, bool invalid});
 
+/// Preserve the identity behind an existing detail projection. Callers that
+/// copy or merge the map lose proof and fall back to the subject cover.
+final class AlignedEpisodeStills extends UnmodifiableMapView<int, String> {
+  AlignedEpisodeStills(super.map, this.subjectId, this.season, this.confirmed);
+  final int subjectId, season;
+  final Set<int> confirmed;
+}
+
 enum BangumiFetchStatus { complete, partial, failed }
 
 enum BangumiFetchIssue {
@@ -84,6 +92,20 @@ class BangumiEpisodeCatalog {
     this.expectedTotal,
     this.fromLegacy = false,
   });
+
+  /// An empty projection says nothing about missing episodes or unknown works.
+  List<BangumiEpisodeEntry> episodesInWeek(DateTime anchor) {
+    final start = DateTime.utc(anchor.year, anchor.month, anchor.day + 1 - anchor.weekday);
+    final end = start.add(const Duration(days: 7));
+    final rows = episodes.where((row) {
+      final date = row.airDate;
+      return date != null && !date.isBefore(start) && date.isBefore(end);
+    }).toList()..sort((a, b) {
+      final order = a.airDate!.compareTo(b.airDate!);
+      return order == 0 ? a.order.compareTo(b.order) : order;
+    });
+    return List.unmodifiable(rows);
+  }
 
   bool weakerThan(BangumiEpisodeCatalog previous) =>
       fromLegacy &&
@@ -171,7 +193,7 @@ class BangumiCalendarResult {
 /// Search-only metadata stays on the desktop side of the title contract.
 /// Keeping it separate prevents tags from becoming identity/search aliases.
 final class _TaggedSubject extends BangumiSubjectCandidate {
-  _TaggedSubject(BangumiSubjectCandidate item, this.seriesTags, [this.airDate])
+  _TaggedSubject(BangumiSubjectCandidate item, this.seriesTags, this.airDate, this.tags, this.platform, this.endDate)
     : super(
         id: item.id,
         name: item.name,
@@ -186,9 +208,49 @@ final class _TaggedSubject extends BangumiSubjectCandidate {
 
   final DateTime? airDate;
   final Set<String> seriesTags;
+  final Set<String> tags;
+  final String? platform;
+  final DateTime? endDate;
 }
 
 extension BangumiSearchMetadata on BangumiSubjectCandidate {
+  Set<String> get discoveryTags => switch (this) {
+    _TaggedSubject(:final tags) => tags,
+    _ => const {},
+  };
+  String? get discoveryPlatform => switch (this) {
+    _TaggedSubject(:final platform) => platform,
+    _ => null,
+  };
+  DateTime? get discoveryEndDate => switch (this) {
+    _TaggedSubject(:final endDate) => endDate,
+    _ => null,
+  };
+  int? get discoveryRank => (rank ?? 0) > 0 ? rank : null;
+  String? get discoveryImage => coverUrl;
+
+  String? discoveryImageFor({
+    required int season,
+    required int episode,
+    required Map<int, String>? aligned,
+  }) {
+    if (aligned is! AlignedEpisodeStills || aligned.subjectId != id || id <= 0 ||
+        season <= 0 || episode <= 0 || aligned.season != season ||
+        !aligned.confirmed.contains(episode)) {
+      return discoveryImage;
+    }
+    return aligned[episode] ?? discoveryImage;
+  }
+
+  bool? overlapsQuarter(DateTime anchor) {
+    final first = seriesAirDate;
+    final last = discoveryEndDate;
+    if (first == null || last == null || last.isBefore(first)) return null;
+    final month = ((anchor.month - 1) ~/ 3) * 3 + 1;
+    return first.isBefore(DateTime.utc(anchor.year, month + 3)) &&
+        !last.isBefore(DateTime.utc(anchor.year, month));
+  }
+
   DateTime? get seriesAirDate => switch (this) {
     _TaggedSubject(:final airDate) => airDate,
     _ => null,
@@ -217,8 +279,12 @@ class BangumiConnectivityResult {
   final String? errorMessage;
 }
 
-BangumiSubjectCandidate withSearchMetadata(BangumiSubjectCandidate item, Set<String> tags, DateTime? date) =>
-    tags.isEmpty && date == null ? item : _TaggedSubject(item, Set.unmodifiable(tags), date);
+BangumiSubjectCandidate withSearchMetadata(
+  BangumiSubjectCandidate item, Set<String> tags, DateTime? date, {
+  Set<String> discoveryTags = const {}, String? platform, DateTime? endDate,
+}) => tags.isEmpty && date == null && discoveryTags.isEmpty && platform == null && endDate == null
+    ? item
+    : _TaggedSubject(item, Set.unmodifiable(tags), date, Set.unmodifiable(discoveryTags), platform, endDate);
 
 BangumiEpisodeEntry? parseEpisodeEntry(Object? raw, int order) {
   if (raw is! Map<Object?, Object?>) return null;

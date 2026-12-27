@@ -56,7 +56,13 @@ BangumiSubjectCandidate mergeSearchItem(BangumiSubjectCandidate item, BangumiSub
   final merged = mergeBangumiAliases(item, previous);
   final tags = {...item.seriesTags, ...previous.seriesTags};
   final date = item.seriesAirDate ?? previous.seriesAirDate;
-  return withSearchMetadata(merged, tags, date);
+  // Never infer an interval by combining dates from different snapshots.
+  final dated = item.seriesAirDate == null ? previous : item;
+  return withSearchMetadata(merged, tags, date,
+    discoveryTags: {...item.discoveryTags, ...previous.discoveryTags},
+    platform: item.discoveryPlatform ?? previous.discoveryPlatform,
+    endDate: dated.discoveryEndDate,
+  );
 }
 
 /// Collection statistics from Bangumi `/v0/subjects/{id}`.
@@ -342,6 +348,7 @@ BangumiSubjectCandidate? parseCandidate(Object? raw) {
     rank: rank,
   );
   final series = <String>{};
+  final tags = <String>{};
   for (final key in const ['tags', 'meta_tags', 'metaTags']) {
     final values = raw[key];
     if (values is! List) continue;
@@ -349,11 +356,17 @@ BangumiSubjectCandidate? parseCandidate(Object? raw) {
       final value = entry is Map ? entry['name'] : entry;
       if (value is! String) continue;
       final tag = value.trim();
+      if (tag.isNotEmpty) tags.add(tag.toLowerCase());
       if (tag.length > 2 && tag.endsWith('系列')) series.add(tag);
     }
   }
   final date = parseBangumiDate(raw['date'] ?? raw['air_date']);
-  return withSearchMetadata(candidate, series, date);
+  final platform = raw['platform'];
+  return withSearchMetadata(candidate, series, date,
+    discoveryTags: tags,
+    platform: platform is String ? platform.trim().toLowerCase() : null,
+    endDate: parseBangumiDate(raw['end_date']),
+  );
 }
 
 /// Rich subject requests and the identities established by their responses.

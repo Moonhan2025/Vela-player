@@ -376,13 +376,17 @@ final class BangumiDiscoveryFeeds {
       }
     }
     final ordered = <BangumiSubjectCandidate>[...clean, ...coverlessUnknown];
+    // A genuinely empty first response still uses the schedule fallback.
+    // Raw rows that disappeared during cleaning are valid page progress.
+    final emptyFirst = offset == 0 && page.searchRowCount == 0;
     return BangumiSubjectPage(
       items: List<BangumiSubjectCandidate>.unmodifiable(ordered),
       total: page.total,
       offset: page.offset,
       limit: page.limit,
-      status: offset == 0 && ordered.isEmpty ? BangumiFetchStatus.failed : page.status,
-      issue: offset == 0 && ordered.isEmpty ? BangumiFetchIssue.invalidPayload : page.issue,
+      searchRowCount: page.searchRowCount,
+      status: emptyFirst ? BangumiFetchStatus.failed : page.status,
+      issue: emptyFirst ? BangumiFetchIssue.invalidPayload : page.issue,
       httpStatus: page.httpStatus,
     );
   }

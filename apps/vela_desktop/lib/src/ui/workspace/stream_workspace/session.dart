@@ -246,28 +246,75 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     }
   }
 
+  bool _localReady = false;
+  int favoriteRevision = 0;
+  int _favoriteRead = 0;
+  int _favoritePage = 0;
+  final _savingFavorites = <int>{};
+
+  BangumiSubjectCandidate? _favoriteSubject(StreamFavorite row) {
+    final subject = streamFavoriteSubject(row);
+    return subject != null && streamSubjectTitle(subject) != null ? subject : null;
+  }
+
+  Future<LibraryM4Repository?> _cursorRepository() async {
+    if (!_usesSharedSnapshot) return null;
+    // Expose memoryChanges before the first resolver await, so even the
+    // initial favorites request is retired when the discovery scope clears.
+    final discovery = store;
+    final repo = await resolveRepo();
+    return mounted && repo != null && discovery.supportsFavoritesPage(repo) ? repo : null;
+  }
+
   Future<void> loadLocalState() async {
+    _localReady = false;
+    final read = ++_favoriteRead;
     try {
-      final favorites = await workspaceStore.listFavorites(limit: 500);
+      final repo = await _cursorRepository();
+      if (!mounted || read != _favoriteRead) return;
       final ids = <int>{};
       final subjects = <int, BangumiSubjectCandidate>{};
-      for (final favorite in favorites) {
-        if (favorite.chapterKey.isNotEmpty) continue;
-        final subject = streamFavoriteSubject(favorite);
-        if (subject == null) continue;
-        ids.add(subject.id);
-        subjects[subject.id] = subject;
+      if (repo == null) {
+        for (final row in await workspaceStore.listFavorites()) {
+          final subject = _favoriteSubject(row);
+          if (subject != null && ids.add(subject.id)) subjects[subject.id] = subject;
+        }
+      } else {
+        // Other tabs need membership beyond the first display page. Retain only
+        // IDs and discard each bounded batch before reading the next one.
+        String? cursor;
+        var restarted = false;
+        do {
+          if (!mounted || read != _favoriteRead) return;
+          final page = await store.queryFavoritesPage(
+            repository: repo, cursor: cursor, limit: 100,
+          );
+          if (page.invalidated) {
+            if (restarted) throw StateError('Unstable favorite snapshot');
+            restarted = true;
+            ids.clear();
+            cursor = null;
+            continue;
+          }
+          for (final row in page.items) {
+            final subject = _favoriteSubject(row);
+            if (subject != null) ids.add(subject.id);
+          }
+          cursor = page.nextCursor;
+          if (cursor == null) break;
+        } while (true);
       }
-      final rawRules = await readRuleSnapshotString();
-      final hasRules = hasConfiguredSourcesIn(rawRules);
-      if (!mounted) return;
+      if (!mounted || read != _favoriteRead) return;
+      final hasRules = hasConfiguredSourcesIn(await readRuleSnapshotString());
+      if (!mounted || read != _favoriteRead) return;
       setState(() {
+        _localReady = true;
         favoriteIds = ids;
         _favoriteSubjects = subjects;
         hasConfiguredSources = hasRules;
       });
     } catch (_) {
-      if (mounted) setState(() => notice = '读取本地收藏与规则失败');
+      if (mounted && read == _favoriteRead) setState(() => notice = '读取本地收藏与规则失败');
     }
   }
 
@@ -337,17 +384,43 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   Future<StreamDiscoveryPageResult> loadFavorites(
     StreamDiscoveryPageRequest request,
   ) async {
-    if (request.page != 0) {
-      return const StreamDiscoveryPageResult(
-        items: <BangumiSubjectCandidate>[],
+    final generation = ++_favoritePage;
+    var aborted = false;
+    request.abortTrigger.then((_) => aborted = true);
+    bool current() => mounted && !aborted && generation == _favoritePage;
+    const cancelled = StreamDiscoveryPageResult(
+      items: [], status: StreamDiscoveryPageStatus.cancelled,
+    );
+    final repo = await _cursorRepository();
+    if (!current()) return cancelled;
+    if (repo == null) {
+      return StreamDiscoveryPageResult(
+        items: request.page == 0 ? List.unmodifiable(_favoriteSubjects.values) : const [],
         status: StreamDiscoveryPageStatus.complete,
       );
     }
+    final page = await store.queryFavoritesPage(
+      repository: repo, cursor: request.cursor, limit: request.pageSize,
+    );
+    if (!current()) return cancelled;
+    final subjects = <int, BangumiSubjectCandidate>{};
+    if (page.invalidated) {
+      unawaited(loadLocalState());
+    } else {
+      for (final row in page.items) {
+        final subject = _favoriteSubject(row);
+        if (subject != null) subjects.putIfAbsent(subject.id, () => subject);
+      }
+    }
+    if (!favoriteIds.containsAll(subjects.keys)) {
+      setState(() => favoriteIds = {...favoriteIds, ...subjects.keys});
+    }
     return StreamDiscoveryPageResult(
-      items: List<BangumiSubjectCandidate>.unmodifiable(
-        _favoriteSubjects.values,
-      ),
+      items: List.unmodifiable(subjects.values),
       status: StreamDiscoveryPageStatus.complete,
+      invalidated: page.invalidated,
+      nextCursor: page.nextCursor,
+      hasMore: page.nextCursor != null,
     );
   }
 
@@ -362,28 +435,15 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
       return;
     }
     final wasFavorite = favoriteIds.contains(subject.id);
-    if (wasFavorite == add) return;
-    void apply(bool value) {
-      if (value) {
-        favoriteIds.add(subject.id);
-        _favoriteSubjects[subject.id] = subject;
-      } else {
-        favoriteIds.remove(subject.id);
-        _favoriteSubjects.remove(subject.id);
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        apply(add);
-        notice = null;
-      });
-    }
+    if (wasFavorite == add || !_savingFavorites.add(subject.id)) return;
+    // Commit the ordered collection only after persistence succeeds. On failure
+    // publish the original IDs again to undo the card's optimistic toggle.
     final ok = await _persistFavorite(subject, add);
+    _savingFavorites.remove(subject.id);
     if (!mounted) return;
     if (!ok) {
       setState(() {
-        apply(!add);
+        favoriteIds = {...favoriteIds};
         notice = '收藏保存失败，请重试';
         if (activeSubject?.id == subject.id && workModel != null) {
           workModel = copyWorkModel(workModel!, isFavorite: wasFavorite);
@@ -391,6 +451,21 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
       });
       return;
     }
+    setState(() {
+      _favoritePage++;
+      _favoriteRead++;
+      favoriteRevision++;
+      notice = null;
+      favoriteIds = {...favoriteIds};
+      if (add) {
+        favoriteIds.add(subject.id);
+        _favoriteSubjects[subject.id] = subject;
+      } else {
+        favoriteIds.remove(subject.id);
+        _favoriteSubjects.remove(subject.id);
+      }
+    });
+    if (!_localReady) unawaited(loadLocalState());
     widget.onFavoritesChanged?.call();
     if (pane == StreamPane.work &&
         activeSubject?.id == subject.id &&
