@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/index.dart';
+import '../storage/index.dart' show SqliteLibraryRepository;
 
 /// Recent watch entry stored locally for resume playback and empty-home cards.
 class RecentWatchEntry {
@@ -746,7 +747,7 @@ class LocalWatchHistoryStore
           if (currentLocator != null && locator == currentLocator) return false;
           final strongMatch = strongKey != null &&
               entry.normalizedStrongVersionKey == strongKey;
-          final confirmed = queryToken != null &&
+          final confirmed = queryToken != null && _versionConfirmations.isNotEmpty &&
               _versionConfirmations.contains(
                 _versionConfirmationDigest(
                   firstToken: queryToken,
@@ -840,22 +841,20 @@ class LocalWatchHistoryStore
     return derived.isEmpty ? null : derived;
   }
 
-  bool _validConfirmationSide({
-    required String locator,
-    required String? fileRevision,
-    required String? partialHash16Mb,
-    required String? chapterScope,
-  }) {
-    if (!_isLocalConfirmationLocator(locator)) return false;
-    if (!LibraryWatchRecord.isValidLocalFileRevision(fileRevision?.trim())) {
-      return false;
+  ({String token, String scope})? _confirmationSide(
+    String locator, String? revision, String? hash, String? explicit,
+  ) {
+    if (!_isLocalConfirmationLocator(locator) ||
+        !LibraryWatchRecord.isValidLocalFileRevision(revision?.trim()) ||
+        (hash != null && hash.trim().isNotEmpty && _normalizedPartialHash(hash) == null)) {
+      return null;
     }
-    if (partialHash16Mb != null &&
-        partialHash16Mb.trim().isNotEmpty &&
-        _normalizedPartialHash(partialHash16Mb) == null) {
-      return false;
-    }
-    return chapterScope != null && chapterScope.isNotEmpty;
+    final scope = _confirmationChapterScope(
+      explicit: explicit, locator: locator, fileRevision: revision?.trim(), partialHash16Mb: hash,
+    );
+    if (scope == null || scope.isEmpty) return null;
+    final token = versionTokenFor(locator: locator, fileRevision: revision, partialHash16Mb: hash);
+    return (token: token, scope: scope);
   }
 
   String? _resolvedConfirmationDigest({
@@ -868,51 +867,14 @@ class LocalWatchHistoryStore
     String? secondPartialHash16Mb,
     String? secondChapterScope,
   }) {
-    final firstRev = firstFileRevision?.trim();
-    final secondRev = secondFileRevision?.trim();
-    final firstScope = _confirmationChapterScope(
-      explicit: firstChapterScope,
-      locator: firstLocator,
-      fileRevision: firstRev,
-      partialHash16Mb: firstPartialHash16Mb,
-    );
-    final secondScope = _confirmationChapterScope(
-      explicit: secondChapterScope,
-      locator: secondLocator,
-      fileRevision: secondRev,
-      partialHash16Mb: secondPartialHash16Mb,
-    );
-    if (!_validConfirmationSide(
-          locator: firstLocator,
-          fileRevision: firstRev,
-          partialHash16Mb: firstPartialHash16Mb,
-          chapterScope: firstScope,
-        ) ||
-        !_validConfirmationSide(
-          locator: secondLocator,
-          fileRevision: secondRev,
-          partialHash16Mb: secondPartialHash16Mb,
-          chapterScope: secondScope,
-        )) {
-      return null;
-    }
-    if (firstScope != secondScope) return null;
-    final firstToken = versionTokenFor(
-      locator: firstLocator,
-      fileRevision: firstRev,
-      partialHash16Mb: firstPartialHash16Mb,
-    );
-    final secondToken = versionTokenFor(
-      locator: secondLocator,
-      fileRevision: secondRev,
-      partialHash16Mb: secondPartialHash16Mb,
-    );
-    if (firstToken == secondToken) return null;
+    final a = _confirmationSide(firstLocator, firstFileRevision, firstPartialHash16Mb, firstChapterScope);
+    final b = _confirmationSide(secondLocator, secondFileRevision, secondPartialHash16Mb, secondChapterScope);
+    if (a == null || b == null || a.scope != b.scope || a.token == b.token) return null;
     return _versionConfirmationDigest(
-      firstToken: firstToken,
-      firstScope: firstScope!,
-      secondToken: secondToken,
-      secondScope: secondScope!,
+      firstToken: a.token,
+      firstScope: a.scope,
+      secondToken: b.token,
+      secondScope: b.scope,
     );
   }
 
@@ -1007,20 +969,19 @@ class LocalWatchHistoryStore
     return digest != null && _versionConfirmations.contains(digest);
   }
 
-  Set<String> _confirmationDigestsForEntry(RecentWatchEntry entry) {
-    final digests = <String>{
-      ...?_confirmationDigestsByToken[entry.versionToken],
-    };
-    for (final other in _entries) {
-      if (other.versionToken == entry.versionToken) continue;
+  Set<String> _confirmationDigestsForEntry(RecentWatchEntry entry, List<RecentWatchEntry> peers) {
+    final token = entry.versionToken;
+    final digests = <String>{...?_confirmationDigestsByToken[token]};
+    if (_versionConfirmations.isEmpty || peers.isEmpty) return digests;
+    for (final peer in peers) {
+      if (peer.versionToken == token) continue;
       final digest = _versionConfirmationDigest(
-        firstToken: entry.versionToken,
-        firstScope: chapterScopeFor(entry.episodeIdentity),
-        secondToken: other.versionToken,
-        secondScope: chapterScopeFor(other.episodeIdentity),
+        firstToken: token, firstScope: chapterScopeFor(entry.episodeIdentity),
+        secondToken: peer.versionToken, secondScope: chapterScopeFor(peer.episodeIdentity),
       );
       if (_versionConfirmations.contains(digest)) digests.add(digest);
     }
+    if (digests.isNotEmpty) _confirmationDigestsByToken[token] = digests;
     return digests;
   }
 
@@ -1264,10 +1225,22 @@ class LocalWatchHistoryStore
   // unrelated rows committed by another instance or a profile import.
   Future<void> _saveLibrary(LibraryRepository repo) async {
     final entries = _byPartition();
+    // Only a legacy digest stored on one side needs its partner reconstructed.
+    final single = <String>{};
+    for (final values in _confirmationDigestsByToken.values) {
+      for (final digest in values) {
+        if (!single.add(digest)) single.remove(digest);
+      }
+    }
+    final peers = [
+      if (single.isNotEmpty)
+        for (final e in _entries)
+          if (_confirmationDigestsByToken[e.versionToken]?.any(single.contains) == true) e,
+    ];
     final digestsByKey = <String, String>{
-      for (final entry in entries.entries)
-        entry.key: (_confirmationDigestsForEntry(entry.value).toList()..sort())
-            .join(','),
+      if (_versionConfirmations.isNotEmpty)
+        for (final e in entries.entries)
+          e.key: (_confirmationDigestsForEntry(e.value, peers).toList()..sort()).join(','),
     };
     final recordIds = <String, String>{};
     final consumedSavedKeys = <String>{};
@@ -1304,9 +1277,10 @@ class LocalWatchHistoryStore
       usedRecordIds.add(allocated);
       recordIds[key] = allocated;
     }
-    final removedKeys = _savedEntries.keys
-        .where((key) => !entries.containsKey(key) && !consumedSavedKeys.contains(key))
-        .toList();
+    final removedIds = <String>{
+      for (final e in _savedRecordIds.entries)
+        if (!entries.containsKey(e.key) && !usedRecordIds.contains(e.value)) e.value,
+    };
     final titles = displayOverrides;
     final manual = manualBangumiBindings;
     final changedKeys = <String>[
@@ -1317,53 +1291,47 @@ class LocalWatchHistoryStore
           key,
     ];
     await repo.transaction((tx) async {
-      final existing = await tx.watchHistory();
-      final existingById = {for (final row in existing) row.recordId: row};
-      for (final key in removedKeys) {
-        final id = _savedRecordIds[key];
-        if (id == null || usedRecordIds.contains(id)) continue;
+      final existingById = await SqliteLibraryRepository.watchHistoryByIds(tx, {
+        ...removedIds,
+        for (final key in changedKeys) recordIds[key]!,
+      });
+      for (final id in removedIds) {
         if (existingById.containsKey(id)) await tx.removeWatch(id);
       }
       for (final key in changedKeys) {
         final entry = entries[key]!;
         final recordId = recordIds[key]!;
         final old = existingById[recordId];
-        final row = Map<String, Object?>.of(entry.toJson());
-        final digests = digestsByKey[key] ?? '';
-        if (digests.isNotEmpty) {
-          row['versionConfirmationDigests'] = digests;
-        } else {
-          row.remove('versionConfirmationDigests');
-        }
-        if (old != null) {
-          if (old.metadata['md5'] != null) {
-            row['md5'] = old.metadata['md5'];
-          }
-          if (old.lastOpenedAt.isAfter(entry.lastOpenedAt)) {
-            row.addAll({
-              'lastOpenedAt': old.lastOpenedAt.toIso8601String(),
-              'lastPositionMs': old.lastPositionMs,
-              'durationMs': old.durationMs,
-              'lastSlot': old.metadata['lastSlot'],
-            });
+        final newer = old != null && old.lastOpenedAt.isAfter(entry.lastOpenedAt) ? old : null;
+        final row = entry.toJson();
+        var digests = digestsByKey[key] ?? '';
+        // Apply only local confirmation changes to the latest committed partition.
+        if (old != null && _savedRecordIds[key] == recordId) {
+          final prior = _savedEntryDigests[key] ?? '';
+          final current = old.metadata['versionConfirmationDigests'] as String? ?? '';
+          if (prior != current) {
+            final before = prior.split(',').toSet();
+            final after = digests.split(',').toSet();
+            final merged = current.split(',').toSet()
+              ..removeAll(before.difference(after))
+              ..addAll(after.difference(before))
+              ..remove('');
+            digests = (merged.toList()..sort()).join(',');
           }
         }
+        if (digests.isNotEmpty) row['versionConfirmationDigests'] = digests;
+        if (old?.metadata['md5'] != null) row['md5'] = old!.metadata['md5'];
+        if (newer != null) row['lastSlot'] = newer.metadata['lastSlot'];
         await tx.putWatch(LibraryWatchRecord(
           recordId: recordId,
           sourceKey: old?.sourceKey,
           seriesCanonicalId: old?.seriesCanonicalId,
           locator: entry.locator,
-          episodeKey: row['episodeKey'] as String?,
-          displayTitle: row['displayTitle'] as String? ?? entry.displayTitle,
-          lastOpenedAt:
-              DateTime.tryParse(row['lastOpenedAt'] as String? ?? '') ??
-                  entry.lastOpenedAt,
-          lastPositionMs:
-              (row['lastPositionMs'] as num?)?.toInt() ??
-                  entry.lastPosition.inMilliseconds,
-          durationMs:
-              (row['durationMs'] as num?)?.toInt() ??
-                  entry.duration.inMilliseconds,
+          episodeKey: entry.episodeKey,
+          displayTitle: entry.displayTitle,
+          lastOpenedAt: newer?.lastOpenedAt ?? entry.lastOpenedAt,
+          lastPositionMs: newer?.lastPositionMs ?? entry.lastPosition.inMilliseconds,
+          durationMs: newer?.durationMs ?? entry.duration.inMilliseconds,
           metadata: row,
         ));
       }
@@ -1540,12 +1508,17 @@ String _localVersionToken({
     '|${fileRevision?.trim() ?? ''}'
     '|${_normalizedPartialHash(partialHash16Mb) ?? ''}';
 
+// Test diagnostic. The increment is compiled out in release builds.
+int _digestCalls = 0;
+int get debugVersionConfirmationDigestCalls => _digestCalls;
+
 String _versionConfirmationDigest({
   required String firstToken,
   required String firstScope,
   required String secondToken,
   required String secondScope,
 }) {
+  assert(++_digestCalls > 0);
   final sides = <String>[
     '$firstToken\u0000$firstScope',
     '$secondToken\u0000$secondScope',
@@ -1765,7 +1738,22 @@ class LocalFileMediaSourceProvider
     String? strongVersionKey,
   }) {
     final normalized = filePath.trim().replaceAll('\\', '/');
-    final revision = localFileRevisionFor(normalized);
+    return _localItem(normalized, localFileRevisionFor(normalized), identity, strongVersionKey);
+  }
+
+  Future<MediaItem> createLocalPlaybackItemAsync(
+    String filePath, {
+    MediaEpisodeIdentity? identity,
+    String? strongVersionKey,
+  }) async {
+    final normalized = filePath.trim().replaceAll('\\', '/');
+    final revision = await localFileRevisionForAsync(normalized);
+    return _localItem(normalized, revision, identity, strongVersionKey);
+  }
+
+  MediaItem _localItem(
+    String normalized, String? revision, MediaEpisodeIdentity? identity, String? strongVersionKey,
+  ) {
     final strongKey = _normalizeStrongVersionKey(strongVersionKey);
     final recent = _recentForLocator(
       normalized,
@@ -1931,13 +1919,22 @@ class LocalFileMediaSourceProvider
 
   static String? localFileRevisionFor(String filePath) {
     try {
-      final stat = File(filePath).statSync();
-      if (stat.type != FileSystemEntityType.file) return null;
-      return 'size:${stat.size}:modified:${stat.modified.microsecondsSinceEpoch}:changed:${stat.changed.microsecondsSinceEpoch}';
+      return _revision(File(filePath).statSync());
     } catch (_) {
       return null;
     }
   }
+
+  static Future<String?> localFileRevisionForAsync(String filePath) async {
+    try {
+      return _revision(await File(filePath).stat());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _revision(FileStat stat) => stat.type != FileSystemEntityType.file ? null
+      : 'size:${stat.size}:modified:${stat.modified.microsecondsSinceEpoch}:changed:${stat.changed.microsecondsSinceEpoch}';
 
   /// Discovers external subtitle tracks in the same folder matching the video basename.
   Future<List<String>> findSiblingSubtitles(String videoPath) async {
