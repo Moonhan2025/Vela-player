@@ -12,7 +12,8 @@ import '../media/local_library/local_media_classifier.dart';
 import 'legacy_library_migration.dart';
 import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
-import 'stream_repository.dart' show StreamQueries;
+import 'sqlite_library_cursor_queries.dart';
+import 'stream_repository.dart' show StreamFavorite, StreamQueries;
 import 'stream_repository/database.dart';
 import 'vela_sqlite_schema.dart';
 
@@ -41,6 +42,22 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   final SqliteDatabaseIsolate _db;
   Future<void> _tail = Future.value();
   Future<void>? _closing;
+  final _pages = LibraryPageCursor();
+  Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})> queryFavoritesPage({String? cursor, int limit = 20}) =>
+      _run(_View(_db), (v) => _pages.favorites(v._query, _time, cursor, limit));
+  Future<EpisodesPage> queryUpdatedEpisodesPage({String? cursor, int limit = 20}) =>
+      _run(_View(_db), (v) => _pages.episodes(v._query, _episode, cursor, limit));
+
+  Future<List<ContinueEntry>> queryContinueWatchingIndexed({
+    required MergeEpisodes projectMergedEpisodes, ResumeEpisodes? resumeProjection,
+    Set<String>? resumeSeriesIds, int limit = 20,
+  }) => _run(_View(_db), (v) => indexedContinue(
+    v, v._query, _series, _episode, _source, projectMergedEpisodes, resumeProjection, resumeSeriesIds, limit,
+  ));
+
+  static Future<Map<String, LibraryWatchRecord>> watchHistoryByIds(
+    LibraryTransaction tx, Set<String> ids,
+  ) => historyByIds(tx, ids, tx is _Transaction ? tx._query : null, _watch);
 
   late final streamQueries = StreamQueries(StreamDatabase(
     read: <T>(action) => _run<T, _View>(_View(_db), (view) => action(view._streamSession)),
@@ -150,6 +167,7 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
 
   Future<void> _upgradeSchemaWorker() async {
     final result = await _db.upgradeSchema();
+    if (result.version != _schemaVersion) _pages.committed();
     _schemaVersion = result.version;
     _deferredUpgradeReasons = List.unmodifiable(result.deferredReasons);
     _preUpgradeSnapshotPath = result.snapshotPath ?? _preUpgradeSnapshotPath;
@@ -170,6 +188,7 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
           final result = await action(view);
           view._active = false;
           await _db.query('COMMIT');
+          if (view is _Transaction) _pages.committed();
           return result;
         } catch (_) {
           view._active = false;
@@ -179,29 +198,17 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
       });
 
   @override
-  Future<T> readSnapshot<T>(Future<T> Function(LibrarySnapshot) read) =>
-      _run<T, _View>(_View(_db), read);
-
+  Future<T> readSnapshot<T>(Future<T> Function(LibrarySnapshot) read) => readM4Snapshot(read);
   @override
-  Future<T> transaction<T>(Future<T> Function(LibraryTransaction) write) =>
-      _run<T, _Transaction>(_Transaction(_db), write);
-
+  Future<T> transaction<T>(Future<T> Function(LibraryTransaction) write) => m4Transaction(write);
   @override
-  Future<T> readCatalogSnapshot<T>(Future<T> Function(LibraryCatalogSnapshot) read) =>
-      _run<T, _View>(_View(_db), read);
-
+  Future<T> readCatalogSnapshot<T>(Future<T> Function(LibraryCatalogSnapshot) read) => readM4Snapshot(read);
   @override
-  Future<T> catalogTransaction<T>(Future<T> Function(LibraryCatalogTransaction) write) =>
-      _run<T, _Transaction>(_Transaction(_db), write);
-
+  Future<T> catalogTransaction<T>(Future<T> Function(LibraryCatalogTransaction) write) => m4Transaction(write);
   @override
-  Future<T> readM3Snapshot<T>(Future<T> Function(LibraryM3Snapshot) read) =>
-      _run<T, _View>(_View(_db), read);
-
+  Future<T> readM3Snapshot<T>(Future<T> Function(LibraryM3Snapshot) read) => readM4Snapshot(read);
   @override
-  Future<T> m3Transaction<T>(Future<T> Function(LibraryM3Transaction) write) =>
-      _run<T, _Transaction>(_Transaction(_db), write);
-
+  Future<T> m3Transaction<T>(Future<T> Function(LibraryM3Transaction) write) => m4Transaction(write);
   @override
   Future<T> readM4Snapshot<T>(Future<T> Function(LibraryM4Snapshot) read) =>
       _run<T, _View>(_View(_db), read);
@@ -304,17 +311,10 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
     bool overwriteCover = false,
     DateTime? updatedAt,
   }) {
-    final trimmedCover = coverUri?.trim();
-    final nextCover =
-        trimmedCover != null && trimmedCover.isNotEmpty ? trimmedCover : null;
-    final trimmedBangumi = bangumiId?.trim();
-    final nextBangumi =
-        trimmedBangumi != null && trimmedBangumi.isNotEmpty
-            ? trimmedBangumi
-            : null;
-    if (nextCover == null && nextBangumi == null) {
-      return Future<bool>.value(false);
-    }
+    String? nonBlank(String? value) => value == null || value.trim().isEmpty ? null : value.trim();
+    final nextCover = nonBlank(coverUri);
+    final nextBangumi = nonBlank(bangumiId);
+    if (nextCover == null && nextBangumi == null) return Future.value(false);
     return catalogTransaction((tx) async {
       final t = tx as _Transaction;
       final guard = await t._matchGuard(onlySeries: canonicalId);

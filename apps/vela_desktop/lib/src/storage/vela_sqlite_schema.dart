@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
-const int currentLibrarySchemaVersion = 4;
+const int currentLibrarySchemaVersion = 5;
 const int preStreamLibrarySchemaVersion = 3;
 
 const String profileImportJournalReason = 'profile_import_journal';
@@ -159,7 +159,7 @@ LibrarySchemaStatus initializeLibrarySchema(
             deferredReasons: List.unmodifiable(blockers),
           );
         }
-        _applyUpgradeToV4(db, faults, freshDatabase: true);
+        _upgrade(db, faults, freshDatabase: true);
         db.execute('COMMIT');
         return const LibrarySchemaStatus(version: currentLibrarySchemaVersion);
       } catch (_) {
@@ -225,7 +225,7 @@ LibrarySchemaStatus initializeLibrarySchema(
         }
         continue;
       }
-      _applyUpgradeToV4(db, faults, freshDatabase: false);
+      _upgrade(db, faults, freshDatabase: false);
       db.execute('COMMIT');
       return LibrarySchemaStatus(
         version: currentLibrarySchemaVersion,
@@ -322,8 +322,9 @@ String? _createPreMigrationSnapshot(
   final directory = p.dirname(dbPath);
   final base = p.basename(dbPath);
   final stamp = DateTime.now().microsecondsSinceEpoch;
-  final tempPath = p.join(directory, '.$base.pre-v4-$stamp.tmp');
-  final finalPath = p.join(directory, '$base.pre-v4-$stamp.snapshot');
+  final name = '$base.pre-v${sourceVersion < 4 ? 4 : 5}-$stamp';
+  final tempPath = p.join(directory, '.$name.tmp');
+  final finalPath = p.join(directory, '$name.snapshot');
   try {
     Directory(directory).createSync(recursive: true);
     final escaped = tempPath.replaceAll("'", "''");
@@ -425,37 +426,35 @@ List<String> _userTables(Database db) => db
     .map((row) => row['name'] as String)
     .toList();
 
-void _applyUpgradeToV4(
+void _upgrade(
   Database db,
   LibrarySchemaFaultPlan? faults, {
   required bool freshDatabase,
 }) {
-  final now = DateTime.now().toUtc().toIso8601String();
-  db.execute(_upgradeToV4);
+  final installStream = _userVersion(db) < 4;
+  if (installStream) db.execute(_upgradeToV4);
+  db.execute('''
+    CREATE INDEX idx_library_episodes_resume ON library_episodes(
+      last_watched_at DESC, series_id, episode_key
+    ) WHERE completed = 0 AND position_ms > 0 AND last_watched_at IS NOT NULL;
+    CREATE INDEX idx_library_episodes_updated_cursor
+      ON library_episodes(updated_at, series_id, episode_key);
+  ''');
   if (faults?.schema == LibrarySchemaFault.upgradeInterrupted) {
-    throw LibraryMigrationFault(
-      'upgrade_after_ddl',
-      resultCode: faults!.resultCode,
-    );
+    throw LibraryMigrationFault('upgrade_after_ddl', resultCode: faults!.resultCode);
   }
-  _insertLegacyMap(db, now);
+  if (installStream) _insertLegacyMap(db, DateTime.now().toUtc().toIso8601String());
   if (faults?.schema == LibrarySchemaFault.upgradeAfterMapInterrupted) {
-    throw LibraryMigrationFault(
-      'upgrade_after_map',
-      resultCode: faults!.resultCode,
-    );
+    throw LibraryMigrationFault('upgrade_after_map', resultCode: faults!.resultCode);
   }
   if (faults?.schema == LibrarySchemaFault.firstLaunchInterrupted &&
       freshDatabase) {
-    throw LibraryMigrationFault(
-      'first_launch_after_ddl',
-      resultCode: faults!.resultCode,
-    );
+    throw LibraryMigrationFault('first_launch_after_ddl', resultCode: faults!.resultCode);
   }
   if (faults?.schema == LibrarySchemaFault.upgradeDiskFull) {
     throw const LibraryMigrationFault('upgrade_disk_full', resultCode: 13);
   }
-  db.execute('PRAGMA user_version = 4');
+  db.execute('PRAGMA user_version = $currentLibrarySchemaVersion');
 }
 
 void _insertLegacyMap(Database db, String mappedAt) {
