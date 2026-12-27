@@ -31,7 +31,12 @@ class EpisodeQueueDrawer extends StatelessWidget {
   static const double _panelWidth = 348;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => VelaDarkroomOverride(
+    active: true,
+    child: Builder(builder: _buildDrawer),
+  );
+
+  Widget _buildDrawer(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final queue = controller.localQueueSnapshot();
 
@@ -330,12 +335,12 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: current
-                ? tokens.isLight ? badge.bg : tokens.accentColor.withValues(alpha: 0.14)
+                ? tokens.accentColor.withValues(alpha: 0.14)
                 : (_hovered ? tokens.controlHoverFillColor : Colors.transparent),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: current
-                  ? tokens.isLight ? badge.border : tokens.accentColor.withValues(alpha: 0.53)
+                  ? tokens.accentColor.withValues(alpha: 0.53)
                   : (_hovered ? tokens.hairlineBorderColor : Colors.transparent),
             ),
           ),

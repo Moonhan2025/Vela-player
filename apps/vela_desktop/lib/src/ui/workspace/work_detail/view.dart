@@ -549,7 +549,7 @@ class WorkDetailViewState extends WorkChaptersState {
         decoration: BoxDecoration(
           color: tokens.insetSurfaceColor.withValues(alpha: 0.96),
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: tokens.accentColor.withValues(alpha: 0.55)),
+          border: Border.all(color: tokens.isLight ? tokens.accentSubtleBorderColor : tokens.accentColor.withValues(alpha: 0.55)),
           boxShadow: tokens.elevatedDropShadows,
         ),
         child: Row(
@@ -562,7 +562,7 @@ class WorkDetailViewState extends WorkChaptersState {
                 child: CircularProgressIndicator(
                   value: .75,
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+                  valueColor: AlwaysStoppedAnimation<Color>(tokens.actionAccentColor),
                 ),
               ),
             ),

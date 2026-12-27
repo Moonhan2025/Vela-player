@@ -40,7 +40,12 @@ class DanmakuInlineActionBar extends StatelessWidget {
   final VoidCallback onCopy;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => VelaDarkroomOverride(
+    active: true,
+    child: Builder(builder: _buildBar),
+  );
+
+  Widget _buildBar(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final trimmedSource = sourceLabel?.trim();
     final hasCredibleSource = trimmedSource != null && trimmedSource.isNotEmpty;

@@ -122,11 +122,15 @@ class WorkspaceSidebar extends StatelessWidget {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: tokens.controlActiveFillColor,
+                          color: tokens.isLight
+                              ? tokens.accentSelectedBgColor
+                              : tokens.controlActiveFillColor,
                           borderRadius: VelaVisualTokensFlutterX.cardRadius,
-                          border: Border.all(
-                            color: tokens.accentColor.withValues(alpha: .34),
-                          ),
+                          border: tokens.isLight
+                              ? null
+                              : Border.all(
+                                  color: tokens.accentColor.withValues(alpha: .34),
+                                ),
                         ),
                       ),
                     ),
@@ -287,7 +291,9 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
         ? Colors.transparent
         : (_hovered ? tokens.controlHoverFillColor : Colors.transparent);
     final fgColor = active
-        ? tokens.statusFg(tokens.accentColor)
+        ? (tokens.isLight
+              ? tokens.accentTextColor
+              : tokens.statusFg(tokens.accentColor))
         : (_hovered ? tokens.iconPrimaryColor : tokens.iconSecondaryColor);
 
     return Semantics(
@@ -319,9 +325,15 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                   maxLines: 1,
                   overflow: TextOverflow.clip,
                   style: TextStyle(
-                    color: active ? tokens.textPrimaryColor : fgColor,
+                    color: active
+                        ? (tokens.isLight
+                              ? tokens.accentTextColor
+                              : tokens.textPrimaryColor)
+                        : fgColor,
                     fontSize: 10.5,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    fontWeight: active
+                        ? (tokens.isLight ? FontWeight.w600 : FontWeight.w700)
+                        : FontWeight.w500,
                     height: 1.1,
                   ),
                 ),

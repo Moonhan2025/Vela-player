@@ -66,7 +66,9 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       padding: const EdgeInsets.symmetric(horizontal: 2),
       decoration: tokens.glassRimDecoration(VelaVisualTokensFlutterX.controlRadius).copyWith(
         color: tokens.cardSurfaceColor,
-        border: Border.all(color: tokens.focusRingColor.withValues(alpha: .48)),
+        border: Border.all(
+          color: tokens.isLight ? tokens.hairlineBorderColor : tokens.focusRingColor.withValues(alpha: .48),
+        ),
       ),
     );
   }

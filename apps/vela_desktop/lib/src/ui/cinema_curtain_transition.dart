@@ -10,7 +10,6 @@ import 'package:vela_core/vela_core.dart'
 
 import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
-import 'control_center/control_center_widgets.dart' show controlCenterTheme;
 import 'motion/vela_spring_motion.dart';
 import 'vela_loading_indicator.dart';
 
@@ -448,17 +447,7 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
         key: _playbackSlotKey,
         builder: widget.playbackBuilder,
       );
-      if (!tokens.isLight) return stage;
-      return Theme(
-        data: controlCenterTheme(context, tokens),
-        child: DefaultTextStyle.merge(
-          style: TextStyle(color: tokens.textPrimaryColor),
-          child: IconTheme.merge(
-            data: IconThemeData(color: tokens.iconPrimaryColor),
-            child: stage,
-          ),
-        ),
-      );
+      return VelaDarkroomOverride(active: true, child: stage);
     }
 
     final scrim = ColoredBox(

@@ -318,8 +318,11 @@ void main() {
     expect(tester.getTopLeft(hero).dy, 42);
     expect(
       tester.widget<Text>(_key('workspace-hero-title')).style!.color,
-      _tokens.playbackForeground,
+      _tokens.textPrimaryColor,
     );
+    final cta = tester.widget<FilledButton>(_key('workspace-hero-primary-cta'));
+    expect(cta.style?.backgroundColor?.resolve({}), _tokens.actionAccentColor);
+    expect(cta.style?.foregroundColor?.resolve({}), _tokens.onActionAccentColor);
     final first = ambient.coverSourceId;
     expect(first, isNotNull);
     ws.selectHeroIndex(1);
@@ -528,7 +531,7 @@ void main() {
               child: StreamCoverImage(
                 url: null,
                 borderRadius: radius,
-                placeholder: ColoredBox(color: _tokens.curtainColor),
+                placeholder: ColoredBox(color: _tokens.surfaceColor),
               ),
             ),
           ),
@@ -548,9 +551,9 @@ void main() {
     int channel(int x, int y, int c) => pixels!.getUint8(4 * (image.width * y + x) + c);
     expect(channel(0, 0, 3), 0);
     expect(channel(120, 0, 3), 255);
-    // A 1 logical pixel rim at 1.5x spans a full row and a blended row.
-    expect(channel(120, 0, 0), greaterThan(channel(120, 1, 0)));
-    expect(channel(120, 1, 0), greaterThan(channel(120, 2, 0)));
+    // A 1 logical pixel dark hairline rim on light surface at 1.5x spans a full row and a blended row.
+    expect(channel(120, 0, 0), lessThan(channel(120, 1, 0)));
+    expect(channel(120, 1, 0), lessThan(channel(120, 2, 0)));
     expect(channel(120, 2, 0), channel(120, 180, 0));
     final curve = [
       for (var y = 0; y < 20; y++)
@@ -701,5 +704,69 @@ void main() {
         .color!;
     expect(bg.computeLuminance(), greaterThan(fg.computeLuminance()));
     expect(wcagContrastRatio(bg.toARGB32(), fg.toARGB32()), greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('light hero uses editorial light surface for portrait fallback and cinema banner for landscape still', (tester) async {
+    await _size(tester, const Size(1280, 720));
+    final action = SeriesPlaybackActionResolver.resolve(
+      resolvedSeriesId: 'hero-a',
+      episodes: const [],
+      sources: const [],
+      selection: SourceSelectionPolicy(identity: IdentityResolutionEngine(const [])),
+    );
+    final landscape = File('hero-landscape.png');
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const Color(0xff223344), ui.BlendMode.src);
+    final pic = recorder.endRecording();
+    final img = pic.toImageSync(32, 18);
+    pic.dispose();
+    addTearDown(img.dispose);
+    final key = await FileImage(landscape).obtainKey(ImageConfiguration.empty);
+    imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: img.clone()))));
+    addTearDown(() => imageCache.evict(key));
+
+    // Route A: Light editorial hero without landscape backdrop.
+    await tester.pumpWidget(_host(WorkspaceCinemaHero(
+      items: [
+        WorkspaceHeroItem(
+          seriesCanonicalId: 'hero-a',
+          title: 'Portrait Hero',
+          statusText: 'EP 01',
+          primaryButtonLabel: '继续播放',
+          action: action,
+        ),
+      ],
+      selectedIndex: 0,
+      onSelectIndex: (_) {},
+      onPlay: (_) {},
+      onOpenDrawer: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    final cardA = tester.widget<Container>(_key('workspace-hero-card'));
+    expect((cardA.decoration! as BoxDecoration).color, _tokens.surfaceColor);
+    expect(tester.widget<Text>(_key('workspace-hero-title')).style!.color, _tokens.textPrimaryColor);
+    final ctaA = tester.widget<FilledButton>(_key('workspace-hero-primary-cta'));
+    expect(ctaA.style?.backgroundColor?.resolve({}), _tokens.actionAccentColor);
+    expect(ctaA.style?.foregroundColor?.resolve({}), _tokens.onActionAccentColor);
+
+    // Route B: True landscape still keeps dark cinema scrim + light ink.
+    await tester.pumpWidget(_host(WorkspaceCinemaHero(
+      items: [
+        WorkspaceHeroItem(
+          seriesCanonicalId: 'hero-b',
+          title: 'Landscape Hero',
+          statusText: 'EP 02',
+          primaryButtonLabel: '继续播放',
+          action: action,
+          officialLandscapeBackdropFile: landscape,
+        ),
+      ],
+      selectedIndex: 0,
+      onSelectIndex: (_) {},
+      onPlay: (_) {},
+      onOpenDrawer: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(_key('workspace-hero-title')).style!.color, _tokens.playbackForeground);
   });
 }

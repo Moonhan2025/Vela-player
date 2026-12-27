@@ -147,7 +147,7 @@ abstract class WorkHeroState extends WorkControlsState {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: BoxDecoration(
             color: tokens.cardSurfaceColor,
-            boxShadow: tokens.cardDropShadows,
+            boxShadow: tokens.isLight ? const [] : tokens.cardDropShadows,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(color: tokens.hairlineBorderColor),
           ),
@@ -180,12 +180,11 @@ abstract class WorkHeroState extends WorkControlsState {
     WorkDetailViewModel model, {
     bool compact = false,
   }) {
-    final collection = model.subjectDetail?.collection;
-    final hasStats =
-        collection != null &&
-        (collection.collect > 0 || collection.doing > 0 || collection.wish > 0);
     final probeCount = widget.enabledOnlineSourceCount;
     final probeLabel = probeCount != null ? '来源 $probeCount' : '来源';
+    final secondaryBg = tokens.isLight
+        ? tokens.surfaceColor
+        : tokens.controlFillColor;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -207,8 +206,8 @@ abstract class WorkHeroState extends WorkControlsState {
         FilledButton.icon(
           key: const ValueKey<String>('work-detail-continue'),
           style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.onAccentColor,
+            backgroundColor: tokens.actionAccentColor,
+            foregroundColor: tokens.onActionAccentColor,
             disabledBackgroundColor: tokens.controlFillColor,
             disabledForegroundColor: tokens.textDisabledColor,
             minimumSize: Size.fromHeight(compact ? 38 : 42),
@@ -237,11 +236,15 @@ abstract class WorkHeroState extends WorkControlsState {
                       ? tokens.focusRingColor
                       : tokens.textPrimaryColor,
                   backgroundColor: model.isFavorite
-                      ? tokens.accentColor.withValues(alpha: 0.14)
-                      : tokens.controlFillColor,
+                      ? (tokens.isLight
+                            ? tokens.accentSelectedBgColor
+                            : tokens.accentColor.withValues(alpha: 0.14))
+                      : secondaryBg,
                   side: BorderSide(
                     color: model.isFavorite
-                        ? tokens.accentColor.withValues(alpha: 0.65)
+                        ? (tokens.isLight
+                              ? tokens.accentSubtleBorderColor
+                              : tokens.accentColor.withValues(alpha: 0.65))
                         : tokens.hairlineBorderColor,
                   ),
                   minimumSize: const Size(0, 34),
@@ -277,7 +280,7 @@ abstract class WorkHeroState extends WorkControlsState {
                 key: const ValueKey<String>('work-detail-open-source-probe'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: tokens.textPrimaryColor,
-                  backgroundColor: tokens.controlFillColor,
+                  backgroundColor: secondaryBg,
                   side: BorderSide(color: tokens.hairlineBorderColor),
                   minimumSize: const Size(0, 34),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -300,50 +303,6 @@ abstract class WorkHeroState extends WorkControlsState {
             _buildHeroOverflowMenu(tokens),
           ],
         ),
-        if (hasStats) ...<Widget>[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-            decoration: BoxDecoration(
-              color: tokens.cardSurfaceColor,
-              boxShadow: tokens.cardDropShadows,
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              border: Border.all(color: tokens.hairlineBorderColor),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: CollectionStatCell(
-                    label: '看过',
-                    value: formatCount(collection.collect),
-                  ),
-                ),
-                Container(
-                  width: 1,
-                  height: 22,
-                  color: tokens.hairlineBorderColor,
-                ),
-                Expanded(
-                  child: CollectionStatCell(
-                    label: '在看',
-                    value: formatCount(collection.doing),
-                  ),
-                ),
-                Container(
-                  width: 1,
-                  height: 22,
-                  color: tokens.hairlineBorderColor,
-                ),
-                Expanded(
-                  child: CollectionStatCell(
-                    label: '想看',
-                    value: formatCount(collection.wish),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -424,7 +383,7 @@ abstract class WorkHeroState extends WorkControlsState {
         width: 34,
         height: 34,
         decoration: BoxDecoration(
-          color: tokens.controlFillColor,
+          color: tokens.isLight ? tokens.surfaceColor : tokens.controlFillColor,
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
           border: Border.all(color: tokens.hairlineBorderColor),
         ),
@@ -478,6 +437,10 @@ abstract class WorkHeroState extends WorkControlsState {
         detail?.tags.take(8).toList(growable: false) ??
         const <BangumiSubjectTag>[];
 
+    final collection = detail?.collection;
+    final hasStats =
+        collection != null &&
+        (collection.collect > 0 || collection.doing > 0 || collection.wish > 0);
     final resumeChapter = widget.model.chapterByKey(model.resume.chapterKey);
     final showUnknownCut =
         model.resume.unknownCutWithProgress && resumeChapter != null;
@@ -490,6 +453,7 @@ abstract class WorkHeroState extends WorkControlsState {
         resolveSelection(resumeChapter) != null;
 
     return Column(
+      key: const ValueKey<String>('work-detail-hero-right-column'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
@@ -531,21 +495,33 @@ abstract class WorkHeroState extends WorkControlsState {
           ),
         ],
         if (detail?.rating != null) ...<Widget>[
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           buildRatingPanel(tokens, detail!.rating!, model.workId),
         ],
+        if (hasStats) ...<Widget>[
+          const SizedBox(height: 10),
+          CollectionStatsStrip(
+            key: const ValueKey<String>('work-detail-watch-stats'),
+            collect: collection.collect,
+            doing: collection.doing,
+            wish: collection.wish,
+          ),
+        ],
         if (synopsis.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 14),
-          Text(
-            synopsis,
-            maxLines: synopsisExpanded ? null : 3,
-            overflow: synopsisExpanded
-                ? TextOverflow.visible
-                : TextOverflow.ellipsis,
-            style: TextStyle(
-              color: tokens.textPrimaryColor,
-              fontSize: VelaTypographyTokens.body,
-              height: 1.55,
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Text(
+              synopsis,
+              maxLines: synopsisExpanded ? null : 3,
+              overflow: synopsisExpanded
+                  ? TextOverflow.visible
+                  : TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
+                fontSize: VelaTypographyTokens.body,
+                height: 1.55,
+              ),
             ),
           ),
           if (canExpandSynopsis) ...<Widget>[
@@ -565,8 +541,9 @@ abstract class WorkHeroState extends WorkControlsState {
           ],
         ],
         if (topTags.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Wrap(
+            key: const ValueKey<String>('work-detail-top-tags'),
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
@@ -577,15 +554,20 @@ abstract class WorkHeroState extends WorkControlsState {
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: tokens.cardSurfaceColor,
-                    boxShadow: tokens.cardDropShadows,
+                    color: tokens.isLight
+                        ? tokens.insetSurfaceColor
+                        : tokens.cardSurfaceColor,
                     borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                    border: Border.all(color: tokens.hairlineBorderColor),
+                    border: tokens.isLight
+                        ? null
+                        : Border.all(color: tokens.hairlineBorderColor),
                   ),
                   child: Text(
                     tag.name,
                     style: TextStyle(
-                      color: tokens.textPrimaryColor,
+                      color: tokens.isLight
+                          ? tokens.textSecondaryColor
+                          : tokens.textPrimaryColor,
                       fontSize: VelaTypographyTokens.caption,
                       fontWeight: FontWeight.w500,
                     ),

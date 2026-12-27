@@ -25,7 +25,12 @@ class PlaybackEndOverlay extends StatelessWidget {
   final VoidCallback onHome;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => VelaDarkroomOverride(
+    active: true,
+    child: Builder(builder: _buildOverlay),
+  );
+
+  Widget _buildOverlay(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final accent = tokens.accentColor;
     return Stack(
@@ -69,7 +74,7 @@ class PlaybackEndOverlay extends StatelessWidget {
                             child: Icon(
                               Icons.flag_rounded,
                               size: 18,
-                              color: tokens.isLight ? tokens.focusRingColor : accent,
+                              color: accent,
                             ),
                           ),
                           const SizedBox(width: 10),

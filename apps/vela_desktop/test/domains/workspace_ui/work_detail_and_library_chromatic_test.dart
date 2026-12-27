@@ -380,6 +380,8 @@ void main() {
         expect(t.getRect(artwork), const Rect.fromLTWH(0, 0, 1440, 540));
         final mask = find.descendant(of: artwork, matching: find.byType(ShaderMask));
         expect(t.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+        final op = t.widget<Opacity>(find.descendant(of: mask, matching: find.byType(Opacity)));
+        expect(op.opacity, tokens.isLight ? lessThanOrEqualTo(.10) : closeTo(.44, .01));
         final blur = find.descendant(of: mask, matching: find.byType(ImageFiltered));
         final raw = find.descendant(of: blur, matching: find.byType(RawImage));
         expect(t.widget<RawImage>(raw).image?.width, 160);
@@ -400,7 +402,12 @@ void main() {
         if (key == overlay) {
           expect(alpha(539), lessThanOrEqualTo(1));
           expect(alpha(540), 0);
-          if (!tokens.oledPureBlack) {
+          if (tokens.isLight) {
+            // Light backdrop stays <= 10% tint and fades cleanly before episode tabs.
+            expect(alpha(40), inInclusiveRange(1, 45));
+            expect(alpha(40), greaterThan(alpha(300)));
+            expect(alpha(455), lessThanOrEqualTo(6));
+          } else if (!tokens.oledPureBlack) {
             expect(alpha(40), greaterThan(alpha(455)));
             expect(alpha(455), greaterThan(alpha(465)));
             expect(alpha(465), greaterThan(0));
@@ -899,11 +906,53 @@ void main() {
       final chips = t.widgetList<ChoiceChip>(find.byType(ChoiceChip)).toList();
       expect(chips, isNotEmpty);
       for (final chip in chips) {
+        expect(chip.showCheckmark, isFalse);
         final bg = chip.selected ? chip.selectedColor! : chip.backgroundColor!;
         expect(bg.a, 1.0);
         final fg = chip.labelStyle!.color!;
         expect(wcagContrastRatio(fg.toARGB32(), bg.toARGB32()), greaterThanOrEqualTo(4.5));
       }
     }
+  });
+
+  testWidgets('light work detail de-dyes empty cover, flattens info tags, and moves watch stats right', (t) async {
+    await _desktop(t);
+    final tokens = _tokens(_light);
+    final model = WorkDetailViewModel(
+      workId: 'bangumi:99',
+      title: 'Work 99',
+      subjectDetail: BangumiSubjectDetail(
+        subjectId: 99,
+        summary: 'A synopsis that should stay constrained for comfortable wide-screen reading.',
+        tags: const [BangumiSubjectTag(name: '科幻', count: 120), BangumiSubjectTag(name: '原创', count: 90)],
+        collection: const BangumiSubjectCollectionStats(collect: 12000, doing: 340, wish: 560),
+      ),
+      seasons: _model(99).seasons,
+    );
+    await t.pumpWidget(_host(WorkDetailView(model: model, onBack: () {}, onPlayChapter: (_) {})));
+    await t.pumpAndSettle();
+    // Missing cover renders nothing in light mode (no ShaderMask wash).
+    expect(
+      find.descendant(of: find.byType(AtmosphericBackdrop), matching: find.byType(ShaderMask)),
+      findsNothing,
+    );
+    // Watch stats live cleanly inside the right column.
+    final rightCol = _key('work-detail-hero-right-column');
+    expect(find.descendant(of: rightCol, matching: _key('work-detail-watch-stats')), findsOneWidget);
+    expect(find.descendant(of: rightCol, matching: find.text('看过')), findsOneWidget);
+    // Info tags are flat quiet pills with zero drop shadow.
+    final tagBoxes = t.widgetList<Container>(
+      find.descendant(of: _key('work-detail-top-tags'), matching: find.byType(Container)),
+    );
+    expect(tagBoxes, hasLength(2));
+    for (final box in tagBoxes) {
+      final dec = box.decoration! as BoxDecoration;
+      expect(dec.color, tokens.insetSurfaceColor);
+      expect(dec.boxShadow, isNull);
+    }
+    // Primary CTA uses accessible action accent ramp.
+    final cta = t.widget<FilledButton>(_key('work-detail-continue'));
+    expect(cta.style?.backgroundColor?.resolve({}), tokens.actionAccentColor);
+    expect(cta.style?.foregroundColor?.resolve({}), tokens.onActionAccentColor);
   });
 }

@@ -529,7 +529,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      color: tokens.isLight ? accent : tokens.accentSoftColor,
+                                      color: tokens.accentSoftColor,
                                       fontSize: VelaTypographyTokens.caption,
                                     ),
                                   ),
@@ -585,11 +585,25 @@ class _SeekBarPainter extends CustomPainter {
         railY: railY,
         heatmapHeight: heatmapHeight,
       );
+      final heatmapRect = Rect.fromLTWH(
+        0,
+        railY - heatmapHeight,
+        size.width,
+        heatmapHeight,
+      );
 
-      // Keep the unplayed wave subtle and tint the played region.
+      // Soft airy vertical fade for the unplayed density wave.
       canvas.drawPath(
         path,
-        Paint()..color = ink.withAlpha(tokens.isLight ? 0x5C : 0x36),
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [
+              ink.withValues(alpha: 0.03),
+              ink.withValues(alpha: 0.18),
+            ],
+          ).createShader(heatmapRect),
       );
       if (playedWidth > 1.0) {
         canvas.save();
@@ -603,19 +617,12 @@ class _SeekBarPainter extends CustomPainter {
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
               colors: [
-                accent.withAlpha(0x24),
-                accent.withAlpha(0x9E),
+                accent.withValues(alpha: 0.06),
+                accent.withValues(alpha: 0.42),
               ],
-            ).createShader(
-              Rect.fromLTWH(0, railY - heatmapHeight, size.width, heatmapHeight),
-            ),
+            ).createShader(heatmapRect),
         );
         canvas.restore();
-      }
-      if (tokens.isLight) {
-        canvas.drawPath(path, Paint()
-          ..style = PaintingStyle.stroke
-          ..color = ink.withValues(alpha: .85));
       }
     }
 
@@ -628,7 +635,7 @@ class _SeekBarPainter extends CustomPainter {
       Rect.fromLTWH(0, railY - halfTrack, size.width, trackThickness),
       trackRadius,
     );
-    final track = ink.withValues(alpha: tokens.isLight ? .52 : .24);
+    final track = ink.withValues(alpha: .24);
     canvas.drawRRect(baseRect, Paint()..color = track);
 
     // Buffered bar
@@ -659,10 +666,6 @@ class _SeekBarPainter extends CustomPainter {
         }
         final fraction = chapter.start.inMicroseconds / duration.inMicroseconds;
         final x = (size.width * fraction).clamp(0.5, size.width - 0.5);
-        if (tokens.isLight) {
-          final filled = x <= math.max(playedWidth, size.width * buffered);
-          paint.color = filled ? tokens.cardSurfaceColor : ink;
-        }
         canvas.drawLine(
           Offset(x, railY - halfTrack),
           Offset(x, railY + halfTrack),
@@ -692,7 +695,7 @@ class _SeekBarPainter extends CustomPainter {
     canvas.drawCircle(
       Offset(playedWidth, railY),
       2.2,
-      Paint()..color = tokens.isLight ? tokens.cardSurfaceColor : ink,
+      Paint()..color = ink,
     );
   }
 

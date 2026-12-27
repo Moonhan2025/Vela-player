@@ -506,7 +506,7 @@ class SourcesSegmentStrip extends StatelessWidget {
             ),
         ],
       ),
-      builder: (position, child) => _SegmentBackground(position, tokens.accentColor, child),
+      builder: (position, child) => _SegmentBackground(position, tokens.actionAccentColor, child),
     );
   }
 }
@@ -574,7 +574,7 @@ class _SegmentPillButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? tokens.onAccentColor : tokens.textSecondaryColor,
+              color: selected ? tokens.onActionAccentColor : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),

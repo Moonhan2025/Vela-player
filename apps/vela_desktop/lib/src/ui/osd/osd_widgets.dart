@@ -1,8 +1,8 @@
 part of '../playback_osd_overlay.dart';
 
 extension _OsdColors on VelaVisualTokens {
-  Color get osdAccent => isLight ? focusRingColor : accentColor;
-  Color get osdWarning => isLight ? statusFg(Colors.orange.shade300) : Colors.amberAccent;
+  Color get osdAccent => accentColor;
+  Color get osdWarning => Colors.amberAccent;
 }
 
 class _VolumeControl extends StatelessWidget {

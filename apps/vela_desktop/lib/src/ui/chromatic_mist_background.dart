@@ -24,11 +24,11 @@ List<int> projectCinemaMistColors({
   final drift = const [0.0, 9.0, -8.0, 15.0][tabIndex % 4];
   final h = detail ? hue : hue + drift;
   if (isLight) {
-    // Keep headroom for clipping and the final 8-bit round trip.
+    // Keep headroom for clipping and the final 8-bit round trip: ultra-airy pastel hint.
     return [
-      OklchColor(.885, .034, h).toArgb(),
-      OklchColor(.875, .033, detail ? h + 15 : accent - 55 + drift).toArgb(),
-      OklchColor(.880, .032, h - (detail ? 18 : 115)).toArgb(),
+      OklchColor(.964, .018, h).toArgb(),
+      OklchColor(.960, .017, detail ? h + 15 : accent - 55 + drift).toArgb(),
+      OklchColor(.962, .016, h - (detail ? 18 : 115)).toArgb(),
     ];
   }
   if (detail) {
@@ -285,7 +285,12 @@ class ChromaticMistBackground extends StatelessWidget {
       fallback: allowCoverTint ? fallbackAmbientTintArgb : null,
     );
     if (!balanced) return mist;
-    final base = _MistSurface(tokens.canvasColor, tokens.ambientBlobColors, 0);
+    final base = _MistSurface(
+      tokens.canvasColor,
+      tokens.ambientBlobColors,
+      0,
+      isLight: tokens.isLight,
+    );
     if (!allowCoverTint || source == null) return base;
     if (controller == null) return source._isDetail ? mist : base;
     return ListenableBuilder(
@@ -393,44 +398,67 @@ class _CoverMistState extends State<_CoverMist>
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _progress,
-    builder: (_, _) =>
-        _MistSurface(widget.tokens.canvasColor, _colors, _offset),
+    builder: (_, _) => _MistSurface(
+      widget.tokens.canvasColor,
+      _colors,
+      _offset,
+      isLight: widget.tokens.isLight,
+    ),
   );
 }
 
 class _MistSurface extends StatelessWidget {
-  const _MistSurface(this.base, this.colors, this.shift);
+  const _MistSurface(
+    this.base,
+    this.colors,
+    this.shift, {
+    required this.isLight,
+  });
   final Color base;
   final List<int> colors;
   final double shift;
+  final bool isLight;
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: Stack(
-      alignment: Alignment.center,
-      fit: StackFit.expand,
-      children: [
-        ColoredBox(color: base),
-        for (var i = 0; i < 3; i++)
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: [
-                  Alignment(-.86 + shift, -.75),
-                  Alignment(.85, .1 - shift),
-                  Alignment(shift, .96),
-                ][i],
-                radius: 1.22,
-                colors: [
-                  Color(colors[i]).withValues(alpha: .84),
-                  Color(colors[i]).withValues(alpha: 0),
-                ],
+  Widget build(BuildContext context) {
+    final centers = isLight
+        ? [
+            Alignment(-.88 + shift, -.82),
+            Alignment(.65, -.58 - shift * .5),
+            Alignment(-.15 + shift * .5, -.18),
+          ]
+        : [
+            Alignment(-.86 + shift, -.75),
+            Alignment(.85, .1 - shift),
+            Alignment(shift, .96),
+          ];
+    final alphas = isLight ? const [.30, .26, .22] : const [.84, .84, .84];
+    final stops = isLight ? const [0.0, 0.62] : null;
+    final radius = isLight ? 0.95 : 1.22;
+    return RepaintBoundary(
+      child: Stack(
+        alignment: Alignment.center,
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(color: base),
+          for (var i = 0; i < 3; i++)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: centers[i],
+                  radius: radius,
+                  stops: stops,
+                  colors: [
+                    Color(colors[i]).withValues(alpha: alphas[i]),
+                    Color(colors[i]).withValues(alpha: 0),
+                  ],
+                ),
               ),
             ),
-          ),
-        const RepaintBoundary(child: _GrainTile()),
-      ],
-    ),
-  );
+          if (!isLight) const RepaintBoundary(child: _GrainTile()),
+        ],
+      ),
+    );
+  }
 }
 
 // Record one tile per surface, independent of window size. Repeating it in

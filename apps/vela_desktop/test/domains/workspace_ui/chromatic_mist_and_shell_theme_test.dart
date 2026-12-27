@@ -86,8 +86,8 @@ void main() {
             final color = OklchColor.fromArgb(argb);
             expect(color.alpha, 255);
             if (light) {
-              expect(color.l, inInclusiveRange(.85, .90));
-              expect(color.c, inInclusiveRange(.025, .045));
+              expect(color.l, inInclusiveRange(.950, .975));
+              expect(color.c, inInclusiveRange(.011, .022));
             } else {
               expect(color.l, lessThan(.4));
               expect(color.c, lessThan(.12));
@@ -108,11 +108,13 @@ void main() {
         if (t.isLight) {
           expect(t.overlaySurfaceColor.a, lessThan(1));
           expect(t.overlaySurfaceColor.computeLuminance(), greaterThan(.8));
-          expect(t.sidebarSurfaceColor, const Color(0xffdfe3eb));
-          expect(t.surfaceColor, const Color(0xffe6e9ef));
-          expect(t.overlaySurfaceColor, t.surfaceColor.withValues(alpha: .94));
-          expect(t.cardSurfaceColor, const Color(0xfff3f4f7));
-          expect(t.insetSurfaceColor, const Color(0xffdde1e9));
+          expect(t.canvasColor, const Color(0xfff7f8fa));
+          expect(t.sidebarSurfaceColor, const Color(0xfffcfcfd));
+          expect(t.surfaceColor, const Color(0xffffffff));
+          expect(t.overlaySurfaceColor, t.surfaceColor.withValues(alpha: .96));
+          expect(t.cardSurfaceColor, const Color(0xffffffff));
+          expect(t.insetSurfaceColor, const Color(0xfff2f3f6));
+          expect(t.navigationHighlight, isNull);
         } else {
           expect(
             t.sidebarSurfaceColor,
@@ -243,6 +245,8 @@ void main() {
     }
     await mount(_light);
     await tester.pumpAndSettle();
+    // Light mist skips grain speckles completely; dark mist retains subtle grain.
+    expect(find.byType(CustomPaint), findsNothing);
     controller.setActiveTab(1);
     await tester.pump();
     await tester.pump(_ms(80));
@@ -312,8 +316,8 @@ void main() {
         final color = OklchColor.fromArgb(argb);
         expect(((color.h - hue + 180) % 360 - 180).abs(), lessThan(22));
         if (theme == VelaSurfaceTheme.chromaticLight) {
-          expect(color.l, inInclusiveRange(.85, .90));
-          expect(color.c, inInclusiveRange(.025, .045));
+          expect(color.l, inInclusiveRange(.950, .975));
+          expect(color.c, inInclusiveRange(.011, .022));
         }
       }
       source.setCoverSource(sourceId: 'detail:next', fallbackColor: Colors.orange);
@@ -658,13 +662,13 @@ void main() {
       await tester.pump();
       await tester.pump(_ms(120));
       await tester.pump(_ms(150));
-      expect(themeOf(VelaLeftSlideToast).isLight, isTrue);
+      expect(themeOf(VelaLeftSlideToast).isLight, isFalse);
       expect(themeOf(CinemaCurtainTransition).isLight, isTrue);
       final close = find.descendant(
         of: find.byType(CustomTitleBar),
         matching: find.byIcon(Icons.close),
       );
-      expect(tester.widget<Icon>(close).color, _tokens(_light).textPrimaryColor);
+      expect(tester.widget<Icon>(close).color, _tokens(_light).playbackForeground);
       final caption = tester.getRect(
         find.ancestor(of: close, matching: find.byType(AnimatedContainer)),
       );
@@ -673,7 +677,7 @@ void main() {
       player.openManualDanmakuSearch();
       await tester.pump();
       await tester.pump(_ms(240));
-      expect(themeOf(DanmakuSearchDialog).isLight, isTrue);
+      expect(themeOf(DanmakuSearchDialog).isLight, isFalse);
       expect(themeOf(DanmakuSearchDialog).accentArgb, _light.accent.primaryArgb);
       Navigator.of(element(DanmakuSearchDialog)).pop();
       await tester.pump();
@@ -692,4 +696,33 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     },
   );
+
+  testWidgets('light sidebar uses borderless selected pill with accent ramp', (tester) async {
+    final lightTokens = _tokens(_light);
+    await tester.pumpWidget(
+      _surface(
+        WorkspaceSidebar(
+          activeTab: WorkspaceTab.home,
+          onTabSelected: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final sidebar = tester.widget<Container>(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('workspace-sidebar')),
+        matching: find.byType(Container),
+      ).first,
+    );
+    expect(sidebar.foregroundDecoration, isNull);
+    final pill = find.descendant(
+      of: find.byKey(const ValueKey<String>('workspace-sidebar')),
+      matching: find.byWidgetPredicate(
+        (w) => w is DecoratedBox && w.decoration is BoxDecoration && (w.decoration as BoxDecoration).color == lightTokens.accentSelectedBgColor,
+      ),
+    );
+    expect(pill, findsOneWidget);
+    final dec = tester.widget<DecoratedBox>(pill).decoration as BoxDecoration;
+    expect(dec.border, isNull);
+  });
 }

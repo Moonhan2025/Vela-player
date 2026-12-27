@@ -85,6 +85,7 @@ abstract class WorkControlsState extends WorkSelectionState {
                     label: mode.label,
                     fontSize: 12,
                     selected: model.sourceMode == mode,
+                    showCheckmark: false,
                     visualDensity: VisualDensity.compact,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     animationStyle: controlCenterChipAnimation(tokens),
@@ -282,6 +283,10 @@ abstract class WorkControlsState extends WorkSelectionState {
                       key: const ValueKey<String>(
                         'work-detail-open-challenge-window',
                       ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: tokens.actionAccentColor,
+                        foregroundColor: tokens.onActionAccentColor,
+                      ),
                       onPressed: widget.onOpenChallengeWindow,
                       child: const Text('打开验证窗口'),
                     ),
@@ -327,7 +332,7 @@ abstract class WorkControlsState extends WorkSelectionState {
               value: model.loadingProgress,
               minHeight: 4,
               backgroundColor: tokens.controlFillColor,
-              valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+              valueColor: AlwaysStoppedAnimation<Color>(tokens.actionAccentColor),
             ),
           ),
         ],
@@ -339,7 +344,7 @@ abstract class WorkControlsState extends WorkSelectionState {
     final temporary = model.allChapters.any(
       (c) => c.chapterKey.startsWith('provisional:'),
     );
-    final color = temporary ? tokens.accentColor : kControlCenterDanger;
+    final color = temporary ? tokens.accentTextColor : kControlCenterDanger;
     return Container(
       key: const ValueKey<String>('work-detail-failure'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

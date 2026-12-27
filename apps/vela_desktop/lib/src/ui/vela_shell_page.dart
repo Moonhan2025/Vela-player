@@ -1097,17 +1097,20 @@ class _VelaShellPageState extends State<VelaShellPage>
         // capable of darkening the whole window if their transition froze.
         barrierColor: Colors.transparent,
         builder: (ctx) => _liveAppearance(
-          DanmakuSearchDialog(
-            controller: widget.controller,
-            initialKeyword: widget.controller.suggestedSearchKeyword,
-            guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
-            triggeredAutomatically: widget.controller.lastSearchPromptAuto,
-            onFetchByDirectUrl: (rawUrl) => widget
-                .controller
-                .danmakuSessionCoordinator
-                .loadCommentsByDirectUrl(rawUrl),
-            sourceStatusSnapshots: danmakuStatusSnapshotsFromSources(
-              widget.controller.danmakuSources,
+          VelaDarkroomOverride(
+            active: widget.controller.mediaVisible,
+            child: DanmakuSearchDialog(
+              controller: widget.controller,
+              initialKeyword: widget.controller.suggestedSearchKeyword,
+              guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
+              triggeredAutomatically: widget.controller.lastSearchPromptAuto,
+              onFetchByDirectUrl: (rawUrl) => widget
+                  .controller
+                  .danmakuSessionCoordinator
+                  .loadCommentsByDirectUrl(rawUrl),
+              sourceStatusSnapshots: danmakuStatusSnapshotsFromSources(
+                widget.controller.danmakuSources,
+              ),
             ),
           ),
         ),
@@ -1957,8 +1960,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                 ValueListenableBuilder<VelaToastMessage?>(
                   key: const ValueKey('shell-toast'),
                   valueListenable: ctrl.toastListenable,
-                  builder: (context, toast, _) => VelaLeftSlideToast(
-                    toast: toast, positionInShell: true,
+                  builder: (context, toast, _) => VelaDarkroomOverride(
+                    active: ctrl.mediaVisible,
+                    child: VelaLeftSlideToast(
+                      toast: toast, positionInShell: true,
+                    ),
                   ),
                 ),
                 if (_splashDone)

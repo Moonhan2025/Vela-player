@@ -119,12 +119,20 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
 
   @override
   Widget build(BuildContext context) {
+    final playing = widget.controller.mediaVisible;
+    return VelaDarkroomOverride(
+      active: playing,
+      child: Builder(builder: (context) => _buildBar(context, playing)),
+    );
+  }
+
+  Widget _buildBar(BuildContext context, bool playing) {
     final controller = widget.controller;
     final release = _release;
-    final playing = controller.mediaVisible;
     final tokens = VelaAppearanceScope.of(context);
-    final foreground = playing && !tokens.isLight
-        ? tokens.playbackForeground : tokens.textPrimaryColor;
+    final foreground = playing
+        ? tokens.playbackForeground
+        : tokens.textPrimaryColor;
     final fullscreen = controller.windowState.isFullscreen;
     return SizedBox(
       height: playing ? CustomTitleBar.playbackScrimHeight : _barHeight,
@@ -136,13 +144,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                 key: const ValueKey<String>('custom-title-bar-scrim'),
                 decoration: BoxDecoration(
                   gradient: playing
-                      ? tokens.isLight
-                          ? LinearGradient(
-                              begin: Alignment.topCenter, end: Alignment.bottomCenter,
-                              colors: [for (final a in [.94, .64, .0]) tokens.surfaceColor.withValues(alpha: a)],
-                              stops: const [0, .62, 1],
-                            )
-                          : _playbackScrimGradient
+                      ? _playbackScrimGradient
                       : tokens.isLight
                       ? null
                       : _idleScrimGradient,
@@ -166,7 +168,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                         tooltip: '返回主页',
                         icon: Icons.arrow_back_ios_new_rounded,
                         iconSize: 17,
-                        hoverColor: tokens.isLight ? tokens.controlHoverFillColor : foreground.withAlpha(20),
+                        hoverColor: foreground.withAlpha(20),
                         hoverRadius: VelaVisualTokensFlutterX.controlRadius,
                         onTap: () => unawaited(controller.closeCurrentMedia()),
                       ),
@@ -231,7 +233,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                                             color: foreground,
                                             fontSize: 15,
                                             fontWeight: FontWeight.w500,
-                                            shadows: tokens.isLight ? null : _titleShadows,
+                                            shadows: _titleShadows,
                                           ),
                                         ),
                                         if (subtitle != null)
@@ -240,9 +242,9 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              color: tokens.isLight ? foreground : foreground.withAlpha(184),
+                                              color: foreground.withAlpha(184),
                                               fontSize: 10,
-                                              shadows: tokens.isLight ? null : _titleShadows,
+                                              shadows: _titleShadows,
                                             ),
                                           ),
                                       ],
@@ -270,7 +272,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                           child: TextButton.icon(
                             style: TextButton.styleFrom(
                               foregroundColor: foreground,
-                              backgroundColor: tokens.isLight ? tokens.cardSurfaceColor : tokens.scrimColor.withAlpha(179),
+                              backgroundColor: tokens.scrimColor.withAlpha(179),
                               overlayColor: tokens.accentColor,
                               side: BorderSide(
                                 color: foreground.withAlpha(61),

@@ -38,26 +38,23 @@ class _OsdBottomControls extends StatelessWidget {
   final bool settingsDrawerOpen;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => VelaDarkroomOverride(
+    active: true,
+    child: Builder(builder: _buildControls),
+  );
+
+  Widget _buildControls(BuildContext context) {
     final ctrl = controller;
     final state = ctrl.playbackState;
     final tokens = VelaAppearanceScope.of(context);
     final accent = tokens.accentColor;
     return Container(
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: tokens.isLight ? [
-            tokens.canvasColor.withAlpha(0),
-            tokens.surfaceColor.withValues(alpha: .88),
-            tokens.surfaceColor.withValues(alpha: .96),
-          ] : const [
-            Color(0x00000000),
-            Color(0x99000000),
-            Color(0xE0000000),
-          ],
-          stops: tokens.isLight ? const [0, .26, 1] : const [0, .45, 1],
+          colors: <Color>[Color(0x00000000), Color(0x8C000000), Color(0xD8000000)],
+          stops: <double>[0.0, 0.45, 1.0],
         ),
       ),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
@@ -157,7 +154,8 @@ class _OsdBottomControls extends StatelessWidget {
                 timeReadout,
               ];
 
-              final danmakuToggleButton = _OsdIconButton(
+              final danmakuToggleButton = _OsdGlassIconButton(
+                key: const ValueKey<String>('osd-danmaku-toggle'),
                 tooltip: ctrl.danmakuVisible
                     ? '关闭弹幕 (D)'
                     : '显示弹幕 (D)',
@@ -172,7 +170,8 @@ class _OsdBottomControls extends StatelessWidget {
               );
               final danmakuSettingsButton = KeyedSubtree(
                 key: anchorKeys[_OsdPopover.danmaku],
-                child: _OsdIconButton(
+                child: _OsdGlassIconButton(
+                  key: const ValueKey<String>('osd-danmaku-settings'),
                   tooltip: '弹幕设置',
                   icon: Icons.tune_rounded,
                   active: openPopover == _OsdPopover.danmaku,
@@ -228,10 +227,10 @@ class _OsdBottomControls extends StatelessWidget {
                                     width: 7,
                                     height: 7,
                                     decoration: BoxDecoration(
-                                      color: tokens.isLight ? tokens.statusFg(badgeColor) : badgeColor,
+                                      color: badgeColor,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                        color: tokens.isLight ? tokens.surfaceColor : const Color(0xFF151821),
+                                        color: const Color(0xFF151821),
                                         width: 1,
                                       ),
                                     ),
@@ -408,6 +407,7 @@ class _OsdBottomControls extends StatelessWidget {
                                     MainAxisAlignment.end,
                                 children: <Widget>[
                                   danmakuToggleButton,
+                                  const SizedBox(width: 4),
                                   danmakuSettingsButton,
                                   const SizedBox(width: 8),
                                 ],
@@ -437,7 +437,7 @@ class _OsdBottomControls extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         danmakuToggleButton,
-                        if (!compact) danmakuSettingsButton,
+                        if (!compact) ...[const SizedBox(width: 4), danmakuSettingsButton],
                         const SizedBox(width: 8),
                         Flexible(
                           child: ConstrainedBox(
@@ -463,7 +463,7 @@ class _OsdBottomControls extends StatelessWidget {
                   const SizedBox(width: 8),
                   if (maxWidth >= 460) ...<Widget>[
                     danmakuToggleButton,
-                    if (!compact) danmakuSettingsButton,
+                    if (!compact) ...[const SizedBox(width: 4), danmakuSettingsButton],
                     const SizedBox(width: 6),
                     Expanded(
                       child: Align(

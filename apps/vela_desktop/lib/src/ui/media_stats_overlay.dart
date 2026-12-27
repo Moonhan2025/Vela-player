@@ -316,12 +316,14 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     return buffer.toString();
   }
 
-  VelaVisualTokens get tokens => VelaAppearanceScope.of(context);
+  late VelaVisualTokens tokens;
 
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height - 150;
-    return VelaOverlayTransition(
+    return VelaDarkroomOverride(active: true, child: Builder(builder: (context) {
+      tokens = VelaAppearanceScope.of(context);
+      return VelaOverlayTransition(
       visible: widget.mode != MediaStatsOverlayMode.hidden,
       beginOffset: const Offset(-0.015, 0),
       child: MouseRegion(
@@ -419,6 +421,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         ),
       ),
     );
+    }));
   }
 
   Widget _buildTab(int index, String label) {

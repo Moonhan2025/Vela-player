@@ -1,15 +1,20 @@
 import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center_overlay.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_inline_action_bar.dart';
+import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_end_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
 
 import '../../control_center_ui_test.dart'
     show createControlCenterTestController;
@@ -49,6 +54,7 @@ void _checkPanel(
   VelaVisualTokens tokens,
   List<String> labels,
 ) {
+  expect(tokens.isLight, isFalse, reason: 'playback surfaces must lock dark');
   final panel = tester.element(root);
   final frame = tester.widget<Container>(
     find
@@ -58,14 +64,8 @@ void _checkPanel(
   final surface = (frame.decoration! as BoxDecoration).color!;
   expect(surface, tokens.overlaySurfaceColor);
   expect(surface.toARGB32() & 0xffffff, isNot(0xffffff));
-  final base = Color.alphaBlend(
-    surface,
-    tokens.isLight ? Colors.black : Colors.white,
-  );
-  expect(
-    base.computeLuminance(),
-    tokens.isLight ? greaterThan(.65) : lessThan(.08),
-  );
+  final base = Color.alphaBlend(surface, Colors.white);
+  expect(base.computeLuminance(), lessThan(.08));
   for (final label in labels) {
     expect(_in(root, find.text(label)), findsWidgets, reason: label);
   }
@@ -109,10 +109,7 @@ void _checkPanel(
     final painted = (ink.decoration! as ShapeDecoration).color!;
     expect(painted, chip.selected ? chip.selectedColor : chip.backgroundColor);
     final fill = Color.alphaBlend(painted, base);
-    expect(
-      fill.computeLuminance(),
-      tokens.isLight ? greaterThan(.5) : lessThan(.15),
-    );
+    expect(fill.computeLuminance(), lessThan(.15));
     if (chip.selected) _contrast(chip.checkmarkColor!, fill, 3, 'checkmark');
   }
   for (final element in _in(root, find.byType(Slider)).evaluate()) {
@@ -123,76 +120,137 @@ void _checkPanel(
   }
 }
 
+VelaVisualTokens _darkTokensFor(VelaVisualTokens light) => VelaVisualTokens(
+  accentArgb: light.accentArgb,
+  accentSoftArgb: light.accentSoftArgb,
+  stageMaskArgb: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).stageMaskArgb,
+  surfaceArgb: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).surfaceArgb,
+  insetSurfaceArgb: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).insetSurfaceArgb,
+  hairlineBorderArgb: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).hairlineBorderArgb,
+  oledPureBlack: false,
+  reduceMotion: light.reduceMotion,
+  qualityTier: light.qualityTier,
+);
+
 void main() {
-  testWidgets('open speed card survives live theme and accent changes', (
-    tester,
-  ) async {
-    final app = await mountChromaticShell(tester);
-    await tester.runAsync(
-      () => app.player.openMediaItem(_item, showToast: false),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 110));
-    await tester.pump(const Duration(milliseconds: 150));
-    final osd = find.byType(PlaybackOsdOverlay);
-    final state = tester.state(osd);
-    await tester.tap(_key('osd-speed-pill'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 220));
-    for (final prefs in [
-      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticDark),
-      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.oledBlack),
-      for (final accent in VelaAccentPalette.values)
-        AppearancePreferences(
-          surfaceTheme: VelaSurfaceTheme.chromaticLight,
-          accent: accent,
-        ),
-    ]) {
-      await tester.runAsync(() => app.store.update(prefs));
+  testWidgets(
+    'open speed card survives live theme/accent changes and stays darkroom',
+    (tester) async {
+      final app = await mountChromaticShell(tester);
+      await tester.runAsync(
+        () => app.player.openMediaItem(_item, showToast: false),
+      );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(tester.state(osd), same(state));
-      final tokens = VelaAppearanceScope.of(tester.element(osd));
-      expect(
-        tokens.isLight,
-        prefs.surfaceTheme == VelaSurfaceTheme.chromaticLight,
+      await tester.pump(const Duration(milliseconds: 110));
+      await tester.pump(const Duration(milliseconds: 150));
+      final osd = find.byType(PlaybackOsdOverlay);
+      final state = tester.state(osd);
+      await tester.tap(_key('osd-speed-pill'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      for (final prefs in [
+        const AppearancePreferences(
+          surfaceTheme: VelaSurfaceTheme.chromaticDark,
+        ),
+        const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.oledBlack),
+        for (final accent in VelaAccentPalette.values)
+          AppearancePreferences(
+            surfaceTheme: VelaSurfaceTheme.chromaticLight,
+            accent: accent,
+          ),
+      ]) {
+        await tester.runAsync(() => app.store.update(prefs));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.state(osd), same(state));
+        final tokens = VelaAppearanceScope.of(tester.element(osd));
+        expect(tokens.isLight, isFalse);
+        expect(
+          tokens.oledPureBlack,
+          prefs.surfaceTheme == VelaSurfaceTheme.oledBlack,
+        );
+        expect(tokens.accentArgb, prefs.accent.primaryArgb);
+        _checkPanel(tester, _key('popover-speed'), tokens, [
+          '倍速',
+          '观影辅助 · 睡眠定时',
+        ]);
+
+        // Unified dark glass danmaku capsule & restrained send button.
+        final capsule = tester.widget<Container>(
+          _key('osd-danmaku-capsule-surface'),
+        );
+        final capsuleBox = capsule.decoration! as BoxDecoration;
+        expect(capsuleBox.color, const Color(0x5212151E));
+        expect(capsuleBox.border!.top.color, const Color(0x1FFFFFFF));
+
+        final sendBox =
+            tester
+                    .widget<AnimatedContainer>(
+                      _in(
+                        _key('osd-danmaku-send-button'),
+                        find.byType(AnimatedContainer),
+                      ),
+                    )
+                    .decoration!
+                as BoxDecoration;
+        expect(sendBox.color, tokens.accentColor.withValues(alpha: 0.22));
+        expect(sendBox.color!.a, lessThan(0.5));
+        expect(
+          sendBox.border!.top.color,
+          tokens.accentColor.withValues(alpha: 0.42),
+        );
+        final sendLabel = tester.widget<Text>(
+          _in(_key('osd-danmaku-send-button'), find.text('发送')),
+        );
+        final sendBg = Color.alphaBlend(
+          sendBox.color!,
+          Color.alphaBlend(const Color(0x5212151E), Colors.black),
+        );
+        _contrast(sendLabel.style!.color!, sendBg, 4.5, 'send-${prefs.accent}');
+      }
+
+      // Typing into the danmaku capsule elevates send tint while staying restrained.
+      await tester.enterText(
+        _in(_key('osd-danmaku-capsule-surface'), find.byType(TextField)),
+        '前方高能',
       );
-      expect(tokens.accentArgb, prefs.accent.primaryArgb);
-      _checkPanel(tester, _key('popover-speed'), tokens, ['倍速', '观影辅助 · 睡眠定时']);
-      if (!tokens.isLight) continue;
-      final button = _key('osd-speed-pill');
-      final container = tester.widget<AnimatedContainer>(
-        _in(button, find.byType(AnimatedContainer)).first,
-      );
-      final badge = tokens.statusColors(tokens.accentColor);
-      final box = container.decoration! as BoxDecoration;
-      expect(box.color, badge.bg);
-      expect(box.border!.top.color, badge.border);
-      final label = tester.widget<Text>(_in(button, find.byType(Text)));
-      expect(label.style!.color, badge.fg);
-      _contrast(label.style!.color!, box.color!, 4.5, label.data!);
-    }
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump(const Duration(seconds: 3));
-  });
+      await tester.pump();
+      final activeTokens = VelaAppearanceScope.of(tester.element(osd));
+      final typedBox =
+          tester
+                  .widget<AnimatedContainer>(
+                    _in(
+                      _key('osd-danmaku-send-button'),
+                      find.byType(AnimatedContainer),
+                    ),
+                  )
+                  .decoration!
+              as BoxDecoration;
+      expect(typedBox.color, activeTokens.accentColor.withValues(alpha: 0.34));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+    },
+  );
 
   testWidgets(
-    'light action bar, end card and all stats pages use cloud surfaces',
+    'standalone playback overlays lock darkroom even under light scope',
     (tester) async {
       final player = createControlCenterTestController();
       addTearDown(player.dispose);
-      final tokens = VelaVisualTokens.fromPreferences(
+      final lightTokens = VelaVisualTokens.fromPreferences(
         const AppearancePreferences(
           surfaceTheme: VelaSurfaceTheme.chromaticLight,
         ),
       );
+      final darkTokens = _darkTokensFor(lightTokens);
       final fps = ValueNotifier(60.0);
       addTearDown(fps.dispose);
       Future<void> mount(Widget child) async {
         await tester.pumpWidget(
           MaterialApp(
+            theme: ThemeData.dark(useMaterial3: true),
             home: VelaAppearanceScope(
-              tokens: tokens,
+              tokens: lightTokens,
               child: Scaffold(body: Center(child: child)),
             ),
           ),
@@ -209,7 +267,7 @@ void main() {
           onCopy: () {},
         ),
       );
-      _checkPanel(tester, _key('danmaku-inline-action-bar'), tokens, [
+      _checkPanel(tester, _key('danmaku-inline-action-bar'), darkTokens, [
         '屏蔽词',
         '屏蔽相似',
         '复制',
@@ -222,7 +280,7 @@ void main() {
           onHome: () {},
         ),
       );
-      _checkPanel(tester, _key('playback-end-overlay'), tokens, [
+      _checkPanel(tester, _key('playback-end-overlay'), darkTokens, [
         '本集播放结束',
         'One',
         '回主页',
@@ -238,14 +296,40 @@ void main() {
       for (final (index, label) in ['文件名', '播放进度', '置信度'].indexed) {
         await tester.tap(_key('media-stats-tab-$index'));
         await tester.pump();
-        _checkPanel(tester, _key('media-stats-overlay'), tokens, [label]);
+        _checkPanel(tester, _key('media-stats-overlay'), darkTokens, [label]);
       }
+
+      // Workspace CustomTitleBar (!playing) stays light under light scope.
+      await mount(CustomTitleBar(controller: player));
+      final idleScrim = tester.widget<DecoratedBox>(
+        _key('custom-title-bar-scrim'),
+      );
+      final idleBox = idleScrim.decoration as BoxDecoration;
+      expect(idleBox.gradient, isNull);
+      expect(idleBox.color, lightTokens.canvasColor);
+      final idleClose = tester.widget<Icon>(
+        _in(find.byType(CustomTitleBar), find.byIcon(Icons.close)),
+      );
+      expect(idleClose.color, lightTokens.textPrimaryColor);
+
+      // Workspace DanmakuSearchDialog (!mediaVisible) stays light under light scope.
+      await mount(
+        DanmakuSearchDialog(controller: player, initialKeyword: 'One'),
+      );
+      expect(
+        VelaAppearanceScope.of(
+          tester.element(find.byType(DanmakuSearchDialog)),
+        ).isLight,
+        isTrue,
+      );
+
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 3));
     },
   );
+
   for (final theme in VelaSurfaceTheme.values) {
-    testWidgets('playback chrome and every popover follow ${theme.name}', (
+    testWidgets('playback chrome and every popover lock darkroom for ${theme.name}', (
       tester,
     ) async {
       final app = await mountChromaticShell(tester);
@@ -279,31 +363,28 @@ void main() {
       await settle();
       final osd = find.byType(PlaybackOsdOverlay);
       final tokens = VelaAppearanceScope.of(tester.element(osd));
-      expect(tokens.isLight, theme == VelaSurfaceTheme.chromaticLight);
+      expect(tokens.isLight, isFalse);
       expect(tokens.oledPureBlack, theme == VelaSurfaceTheme.oledBlack);
+      expect(Theme.of(tester.element(osd)).brightness, Brightness.dark);
+
+      // Top playback title bar always locks to darkroom gradient & white chrome.
       final title = find.byType(CustomTitleBar);
       final scrim = tester.widget<DecoratedBox>(_key('custom-title-bar-scrim'));
       final gradient = (scrim.decoration as BoxDecoration).gradient!;
       final heading = tester.widget<Text>(_in(title, find.text('One')));
-      if (tokens.isLight) {
-        expect(Theme.of(tester.element(osd)).brightness, Brightness.light);
-        expect(
-          gradient.colors.first,
-          tokens.surfaceColor.withValues(alpha: .94),
-        );
-        expect(heading.style!.shadows, isNull);
-        expect(heading.style!.color, tokens.textPrimaryColor);
-      } else {
-        expect(gradient.colors.first, const Color(0x8C000000));
-        expect(heading.style!.shadows, isNotEmpty);
-      }
+      expect(gradient.colors.first, const Color(0x8C000000));
+      expect(heading.style!.shadows, isNotEmpty);
+      expect(heading.style!.color, tokens.playbackForeground);
       final headerBase = Color.alphaBlend(gradient.colors.first, Colors.black);
       _contrast(heading.style!.color!, headerBase, 4.5, 'episode');
       for (final icon in tester.widgetList<Icon>(
         _in(title, find.byType(Icon)),
       )) {
+        expect(icon.color, tokens.playbackForeground);
         _contrast(icon.color!, headerBase, 3, icon.icon!);
       }
+
+      // Bottom OSD scrim always uses dark cinema gradient (never milky white).
       final bar = tester
           .widgetList<Container>(_in(osd, find.byType(Container)))
           .map((e) => e.decoration)
@@ -311,19 +392,42 @@ void main() {
           .map((e) => e.gradient)
           .whereType<LinearGradient>()
           .first;
-      if (tokens.isLight) {
-        expect(bar.colors, [
-          tokens.canvasColor.withAlpha(0),
-          tokens.surfaceColor.withValues(alpha: .88),
-          tokens.surfaceColor.withValues(alpha: .96),
-        ]);
-      }
+      expect(bar.colors, const [
+        Color(0x00000000),
+        Color(0x8C000000),
+        Color(0xD8000000),
+      ]);
       final bottom = Color.alphaBlend(bar.colors.last, Colors.black);
       for (final icon in tester.widgetList<Icon>(_in(osd, find.byType(Icon)))) {
         if (icon.icon != null) _contrast(icon.color!, bottom, 3, icon.icon!);
       }
       final clock = _in(osd, find.textContaining(RegExp(r'\d+:\d+ / ')));
       _contrast(tester.widget<Text>(clock).style!.color!, bottom, 4.5, 'time');
+
+      // Danmaku toggles share unified dark glass pill language.
+      final toggleBox =
+          tester
+                  .widget<AnimatedContainer>(
+                    _in(
+                      _key('osd-danmaku-toggle'),
+                      find.byType(AnimatedContainer),
+                    ),
+                  )
+                  .decoration!
+              as BoxDecoration;
+      expect(toggleBox.color, tokens.accentColor.withValues(alpha: 0.20));
+      final settingsBox =
+          tester
+                  .widget<AnimatedContainer>(
+                    _in(
+                      _key('osd-danmaku-settings'),
+                      find.byType(AnimatedContainer),
+                    ),
+                  )
+                  .decoration!
+              as BoxDecoration;
+      expect(settingsBox.color, const Color(0x5212151E));
+      expect(settingsBox.border!.top.color, const Color(0x1FFFFFFF));
 
       Future<void> open(
         String name,
@@ -402,4 +506,69 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     });
   }
+
+  testWidgets(
+    'toast & danmaku search lock darkroom in playback while overlays stay light',
+    (tester) async {
+      final app = await mountChromaticShell(tester);
+      const lightPrefs = AppearancePreferences(
+        surfaceTheme: VelaSurfaceTheme.chromaticLight,
+        accent: VelaAccentPalette.emeraldMint,
+      );
+      await tester.runAsync(() => app.store.update(lightPrefs));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      VelaVisualTokens scopeOf(Type type) =>
+          VelaAppearanceScope.of(tester.element(find.byType(type)));
+
+      // Workspace (!mediaVisible): toast follows global light theme.
+      expect(app.player.mediaVisible, isFalse);
+      expect(scopeOf(VelaLeftSlideToast).isLight, isTrue);
+
+      // Standalone DanmakuSearchDialog in workspace context stays light.
+      await tester.runAsync(
+        () => app.player.openMediaItem(_item, showToast: false),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(app.player.mediaVisible, isTrue);
+
+      // Playback (mediaVisible): toast and DanmakuSearchDialog lock darkroom.
+      expect(scopeOf(VelaLeftSlideToast).isLight, isFalse);
+      expect(
+        scopeOf(VelaLeftSlideToast).accentArgb,
+        lightPrefs.accent.primaryArgb,
+      );
+
+      app.player.openManualDanmakuSearch();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(scopeOf(DanmakuSearchDialog).isLight, isFalse);
+      expect(
+        scopeOf(DanmakuSearchDialog).accentArgb,
+        lightPrefs.accent.primaryArgb,
+      );
+      Navigator.of(tester.element(find.byType(DanmakuSearchDialog))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+
+      // CommandPaletteOverlay and ControlCenterOverlay stay light even in playback!
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(scopeOf(CommandPaletteOverlay).isLight, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+
+      await tester.tap(_key('osd-settings'));
+      await tester.pump();
+      expect(scopeOf(ControlCenterOverlay).isLight, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+    },
+  );
 }

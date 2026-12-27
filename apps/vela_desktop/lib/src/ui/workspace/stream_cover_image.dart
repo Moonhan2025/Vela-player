@@ -441,8 +441,24 @@ class _CoverSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     return DecoratedBox(
-      decoration: BoxDecoration(color: tokens.controlFillColor, borderRadius: borderRadius),
-      child: Center(child: Icon(Icons.image_outlined, color: tokens.iconMutedColor, size: 26)),
+      decoration: BoxDecoration(
+        color: tokens.isLight ? tokens.insetSurfaceColor : tokens.controlFillColor,
+        gradient: tokens.isLight
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [tokens.insetSurfaceColor, tokens.canvasColor],
+              )
+            : null,
+        borderRadius: borderRadius,
+      ),
+      child: Center(
+        child: Icon(
+          Icons.image_outlined,
+          color: tokens.iconMutedColor.withValues(alpha: tokens.isLight ? .52 : 1),
+          size: 24,
+        ),
+      ),
     );
   }
 }

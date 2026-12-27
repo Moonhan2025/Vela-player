@@ -263,6 +263,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                           ),
                                           label: route.displayLabel,
                                           selected: _routeId == route.routeId,
+                                          showCheckmark: false,
                                           animationStyle:
                                               controlCenterChipAnimation(
                                                 tokens,
@@ -298,6 +299,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                       selected:
                                           _scope ==
                                           WorkSourcePickScope.thisTime,
+                                      showCheckmark: false,
                                       animationStyle:
                                           controlCenterChipAnimation(tokens),
                                       onSelected: (_) => setState(
@@ -315,6 +317,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                       selected:
                                           _scope ==
                                           WorkSourcePickScope.workPreference,
+                                      showCheckmark: false,
                                       animationStyle:
                                           controlCenterChipAnimation(tokens),
                                       onSelected: (_) => setState(
@@ -357,8 +360,8 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                           'work-detail-source-confirm',
                         ),
                         style: FilledButton.styleFrom(
-                          backgroundColor: tokens.accentColor,
-                          foregroundColor: tokens.onAccentColor,
+                          backgroundColor: tokens.actionAccentColor,
+                          foregroundColor: tokens.onActionAccentColor,
                           shape: const RoundedRectangleBorder(
                             borderRadius:
                                 VelaVisualTokensFlutterX.controlRadius,
@@ -406,11 +409,17 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: selected
-              ? tokens.accentColor.withValues(alpha: 0.14)
+              ? (tokens.isLight
+                    ? tokens.accentSelectedBgColor
+                    : tokens.accentColor.withValues(alpha: 0.14))
               : tokens.insetSurfaceColor,
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
           border: Border.all(
-            color: selected ? tokens.accentColor : tokens.hairlineBorderColor,
+            color: selected
+                ? (tokens.isLight
+                      ? tokens.accentSubtleBorderColor
+                      : tokens.accentColor)
+                : tokens.hairlineBorderColor,
           ),
         ),
         child: Row(
@@ -420,7 +429,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_unchecked_rounded,
               size: 16,
-              color: selected ? tokens.accentColor : tokens.textMutedColor,
+              color: selected ? tokens.accentTextColor : tokens.textMutedColor,
             ),
             const SizedBox(width: 8),
             Expanded(

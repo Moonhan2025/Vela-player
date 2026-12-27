@@ -180,6 +180,7 @@ abstract class WorkChaptersState extends WorkHeroState {
             key: ValueKey<String>('work-detail-season-${season.seasonKey}'),
             label: season.label,
             selected: selectedSeason?.seasonKey == season.seasonKey,
+            showCheckmark: false,
             animationStyle: controlCenterChipAnimation(tokens),
             onSelected: (_) => selectSeason(season),
           ),
@@ -386,7 +387,7 @@ abstract class WorkChaptersState extends WorkHeroState {
             curve: Curves.easeOutCubic,
             transform: Matrix4.translationValues(0, isHovered && !disabled ? -2 : 0, 0),
             decoration: highlight
-                ? rim.copyWith(border: Border.all(color: tokens.accentColor))
+                ? rim.copyWith(border: Border.all(color: tokens.actionAccentColor))
                 : rim,
             clipBehavior: Clip.antiAlias,
             child: Stack(
@@ -483,7 +484,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                               ),
                               decoration: BoxDecoration(
                                 color: isLoadingPhase || selected
-                                    ? tokens.accentColor.withValues(alpha: 0.90)
+                                    ? tokens.actionAccentColor.withValues(alpha: 0.92)
                                     : tokens.curtainColor.withValues(alpha: .72),
                                 borderRadius:
                                     VelaVisualTokensFlutterX.badgeRadius,
@@ -495,7 +496,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                                 ),
                                 style: TextStyle(
                                   color: isLoadingPhase || selected
-                                      ? tokens.onAccentColor
+                                      ? tokens.onActionAccentColor
                                       : tokens.playbackForeground,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w800,
@@ -588,13 +589,17 @@ abstract class WorkChaptersState extends WorkHeroState {
         padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
         decoration: BoxDecoration(
           color: isLoadingPhase
-              ? tokens.accentColor.withValues(alpha: 0.16)
+              ? (tokens.isLight
+                    ? tokens.accentSelectedBgColor
+                    : tokens.accentColor.withValues(alpha: 0.16))
               : (selected
-                    ? tokens.accentColor.withValues(alpha: 0.11)
+                    ? (tokens.isLight
+                          ? tokens.accentHoverBgColor
+                          : tokens.accentColor.withValues(alpha: 0.11))
                     : tokens.controlFillColor),
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
           border: isLoadingPhase
-              ? Border.all(color: tokens.accentColor, width: 1.3)
+              ? Border.all(color: tokens.actionAccentColor, width: 1.3)
               : null,
         ),
         child: Column(
@@ -660,7 +665,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                     child: Icon(
                       Icons.check_rounded,
                       size: 14,
-                      color: tokens.accentColor,
+                      color: tokens.accentTextColor,
                     ),
                   ),
                 if (chapter.durationLabel != null)
@@ -690,7 +695,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                   value: progress,
                   minHeight: 2.5,
                   backgroundColor: tokens.controlFillColor,
-                  valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+                  valueColor: AlwaysStoppedAnimation<Color>(tokens.actionAccentColor),
                 ),
               ),
             ],

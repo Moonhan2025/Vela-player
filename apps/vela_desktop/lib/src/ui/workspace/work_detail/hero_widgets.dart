@@ -16,6 +16,54 @@ import 'package:vela_core/vela_core.dart';
 
 import '../workspace_transition.dart';
 
+class CollectionStatsStrip extends StatelessWidget {
+  const CollectionStatsStrip({
+    super.key,
+    required this.collect,
+    required this.doing,
+    required this.wish,
+  });
+
+  final int collect;
+  final int doing;
+  final int wish;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    Widget pair(String label, int value) => Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: <Widget>[
+        Text(
+          formatCount(value),
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(color: tokens.textMutedColor, fontSize: 11.5),
+        ),
+      ],
+    );
+    return Wrap(
+      spacing: 16,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        pair('看过', collect),
+        pair('在看', doing),
+        pair('想看', wish),
+      ],
+    );
+  }
+}
+
 class CollectionStatCell extends StatelessWidget {
   const CollectionStatCell({
     super.key,
@@ -122,6 +170,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
     });
     final spec = widget.gradientPlaceholder;
     final tokens = VelaAppearanceScope.of(context);
+    if (file == null && tokens.isLight) return const SizedBox.shrink();
     final canvas = tokens.canvasColor;
     final artwork = file != null
         ? RepaintBoundary(
@@ -152,32 +201,47 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
               ),
             ),
           );
+    final maskGradient = tokens.isLight
+        ? const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: [0.0, 0.25, 0.56, 0.86, 1.0],
+            // Only alpha participates in dstIn; fades cleanly before episode tabs.
+            colors: [
+              Color(0xff000000),
+              Color(0xc8000000),
+              Color(0x38000000),
+              Color(0x08000000),
+              Color(0x00000000),
+            ],
+          )
+        : const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: [0, .36, .72, 1],
+            // Only alpha participates in dstIn.
+            colors: [
+              Color(0xff000000),
+              Color(0xe0000000),
+              Color(0x52000000),
+              Color(0x00000000),
+            ],
+          );
     return ClipRect(
       child: ShaderMask(
         blendMode: BlendMode.dstIn,
-        shaderCallback: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: [0, .36, .72, 1],
-          // Only alpha participates in dstIn.
-          colors: [
-            Color(0xff000000),
-            Color(0xe0000000),
-            Color(0x52000000),
-            Color(0x00000000),
-          ],
-        ).createShader,
+        shaderCallback: maskGradient.createShader,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Opacity(opacity: tokens.isLight ? .24 : .44, child: artwork),
+            Opacity(opacity: tokens.isLight ? .08 : .44, child: artwork),
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    canvas.withValues(alpha: tokens.isLight ? .20 : .16),
+                    canvas.withValues(alpha: tokens.isLight ? .08 : .16),
                     canvas.withAlpha(0),
                   ],
                 ),
@@ -305,19 +369,21 @@ class WorkTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final status = color == null ? null : tokens.statusColors(color!);
+    final flatLight = status == null && tokens.isLight;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: status?.bg ?? tokens.cardSurfaceColor,
+        color: status?.bg ?? (flatLight ? tokens.insetSurfaceColor : tokens.cardSurfaceColor),
         borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-        border: Border.all(color: status?.border ?? tokens.hairlineBorderColor),
-        boxShadow: tokens.cardDropShadows,
+        border: flatLight
+            ? null
+            : Border.all(color: status?.border ?? tokens.hairlineBorderColor),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
           style: TextStyle(
-            color: status?.fg ?? tokens.textPrimaryColor,
+            color: status?.fg ?? (flatLight ? tokens.textSecondaryColor : tokens.textPrimaryColor),
             fontSize: 10,
             fontWeight: FontWeight.w600,
           ),
@@ -438,7 +504,7 @@ Widget buildRatingPanel(
                             child: RatingHistogram(
                               workId: workId,
                               counts: rating.counts,
-                              barColor: tokens.accentColor,
+                              barColor: tokens.actionAccentColor,
                             ),
                           ),
                         ),

@@ -182,9 +182,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
     return SliderTheme(
       data: SliderTheme.of(context).copyWith(
         valueIndicatorColor: tokens.osdAccent,
-        valueIndicatorTextStyle: TextStyle(
-          color: tokens.isLight ? tokens.cardSurfaceColor : tokens.onAccentColor,
-        ),
+        valueIndicatorTextStyle: TextStyle(color: tokens.onAccentColor),
       ),
       child: menu,
     );

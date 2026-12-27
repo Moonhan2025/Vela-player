@@ -82,75 +82,135 @@ InputDecoration _danmakuFieldDecoration(VelaVisualTokens tokens, {String? hint})
   );
 }
 
-class _DanmakuSendCapsule extends StatelessWidget {
+const _kOsdGlassFill = Color(0x5212151E), _kOsdGlassBorder = Color(0x1FFFFFFF), _kOsdGlassHover = Color(0x22FFFFFF);
+
+class _OsdGlassIconButton extends StatefulWidget {
+  const _OsdGlassIconButton({
+    super.key, required this.tooltip, required this.icon, required this.onTap,
+    this.iconSize = 18, this.active = false, this.embedded = false,
+  });
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final double iconSize;
+  final bool active, embedded;
+  @override
+  State<_OsdGlassIconButton> createState() => _OsdGlassIconButtonState();
+}
+
+class _OsdGlassIconButtonState extends State<_OsdGlassIconButton> {
+  bool _hovered = false;
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context), accent = tokens.osdAccent;
+    final fill = widget.active
+        ? accent.withValues(alpha: _hovered ? 0.28 : 0.20)
+        : (_hovered ? _kOsdGlassHover : (widget.embedded ? Colors.transparent : _kOsdGlassFill));
+    final color = widget.active
+        ? tokens.statusFg(accent)
+        : (widget.embedded ? tokens.iconSecondaryColor : tokens.iconPrimaryColor);
+    return VelaTooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+            width: widget.embedded ? 30 : 34, height: widget.embedded ? 28 : 34,
+            margin: widget.embedded ? const EdgeInsets.only(left: 3, right: 2) : null,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: fill,
+              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl - (widget.embedded ? 2 : 0)),
+              border: widget.embedded ? null : Border.all(color: widget.active ? accent.withValues(alpha: 0.42) : _kOsdGlassBorder),
+            ),
+            child: Icon(widget.icon, size: widget.iconSize, color: color),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DanmakuSendCapsule extends StatefulWidget {
   const _DanmakuSendCapsule({
-    required this.focusNode,
-    required this.textController,
-    required this.styleActive,
-    required this.onOpenStyle,
-    required this.onSubmit,
+    required this.focusNode, required this.textController, required this.styleActive,
+    required this.onOpenStyle, required this.onSubmit,
   });
   final FocusNode focusNode;
   final TextEditingController textController;
   final bool styleActive;
-  final VoidCallback onOpenStyle;
-  final VoidCallback onSubmit;
+  final VoidCallback onOpenStyle, onSubmit;
+  @override
+  State<_DanmakuSendCapsule> createState() => _DanmakuSendCapsuleState();
+}
+
+class _DanmakuSendCapsuleState extends State<_DanmakuSendCapsule> {
+  bool _sendHovered = false;
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return Container(
-      height: 34,
-      decoration: BoxDecoration(
-        color: tokens.isLight ? tokens.cardSurfaceColor : const Color(0x660B0D12),
-        borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-        border: Border.all(color: focusNode.hasFocus ? tokens.osdAccent : tokens.hairlineBorderColor),
-      ),
-      child: Row(
-        children: <Widget>[
-          VelaInteractiveIconButton(
-            tooltip: '弹幕样式',
-            icon: Icons.format_color_text,
-            iconSize: 16,
-            active: styleActive,
-            activeColor: tokens.osdAccent,
-            padding: const EdgeInsets.all(8),
-            onTap: onOpenStyle,
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.focusNode, widget.textController]),
+      builder: (context, _) {
+        final accent = tokens.osdAccent, hasText = widget.textController.text.trim().isNotEmpty;
+        final sendAlpha = hasText ? (_sendHovered ? 0.42 : 0.34) : (_sendHovered ? 0.28 : 0.22);
+        return Container(
+          key: const ValueKey<String>('osd-danmaku-capsule-surface'),
+          height: 34,
+          decoration: BoxDecoration(
+            color: _kOsdGlassFill,
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
+            border: Border.all(color: widget.focusNode.hasFocus ? accent.withValues(alpha: 0.55) : _kOsdGlassBorder),
           ),
-          Expanded(
-            child: TextField(
-              focusNode: focusNode,
-              controller: textController,
-              cursorColor: tokens.osdAccent,
-              style: TextStyle(color: tokens.textPrimaryColor, fontSize: 12.5),
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => onSubmit(),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: '发条弹幕一起吐槽吧…',
-                hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12),
-                contentPadding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(children: <Widget>[
+            _OsdGlassIconButton(
+              key: const ValueKey<String>('osd-danmaku-style-toggle'),
+              tooltip: '弹幕样式', icon: Icons.format_color_text, iconSize: 16,
+              active: widget.styleActive, embedded: true, onTap: widget.onOpenStyle,
+            ),
+            Expanded(
+              child: TextField(
+                focusNode: widget.focusNode, controller: widget.textController, cursorColor: accent,
+                style: TextStyle(color: tokens.textPrimaryColor, fontSize: 12.5),
+                textInputAction: TextInputAction.send, onSubmitted: (_) => widget.onSubmit(),
+                decoration: InputDecoration(
+                  isDense: true, border: InputBorder.none, hintText: '发条弹幕一起吐槽吧…',
+                  hintStyle: TextStyle(color: tokens.textMutedColor, fontSize: 12),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                ),
               ),
             ),
-          ),
-          GestureDetector(
-            onTap: onSubmit,
-            child: Container(
-              height: 34,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: tokens.accentColor,
-                borderRadius: BorderRadius.horizontal(right: Radius.circular(VelaVisualTokens.radiusControl)),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                '发送',
-                style: TextStyle(color: tokens.onAccentColor, fontSize: 12, fontWeight: FontWeight.w600),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => _sendHovered = true),
+              onExit: (_) => setState(() => _sendHovered = false),
+              child: GestureDetector(
+                key: const ValueKey<String>('osd-danmaku-send-button'),
+                behavior: HitTestBehavior.opaque, onTap: widget.onSubmit,
+                child: AnimatedContainer(
+                  duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+                  height: 29, margin: const EdgeInsets.all(2.5), padding: const EdgeInsets.symmetric(horizontal: 11),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: sendAlpha),
+                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl - 2),
+                    border: Border.all(color: accent.withValues(alpha: hasText || _sendHovered ? 0.52 : 0.42)),
+                  ),
+                  child: Text('发送', style: TextStyle(
+                    color: hasText || _sendHovered ? tokens.playbackForeground : tokens.textPrimaryColor,
+                    fontSize: 12, fontWeight: FontWeight.w600,
+                  )),
+                ),
               ),
             ),
-          ),
-        ],
-      ),
+          ]),
+        );
+      },
     );
   }
 }
@@ -285,7 +345,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               overlayShape: SliderComponentShape.noOverlay,
               activeTrackColor: accent,
               inactiveTrackColor: _tokens.hairlineBorderColor,
-              thumbColor: _tokens.isLight ? accent : _tokens.textPrimaryColor,
+              thumbColor: _tokens.textPrimaryColor,
             ),
             child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
           ),
@@ -349,7 +409,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             scale: 0.72,
             child: Switch(
               value: value,
-              activeThumbColor: _tokens.isLight ? null : _tokens.accentColor,
+              activeThumbColor: _tokens.accentColor,
               onChanged: onChanged,
             ),
           ),
@@ -571,7 +631,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             Checkbox(
               value: _ctrl.danmakuBold,
               activeColor: _tokens.osdAccent,
-              checkColor: _tokens.isLight ? _tokens.cardSurfaceColor : _tokens.onAccentColor,
+              checkColor: _tokens.onAccentColor,
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               onChanged: (value) {
@@ -667,7 +727,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: _tokens.isLight ? _tokens.insetSurfaceColor : _tokens.controlFillColor,
+                color: _tokens.controlFillColor,
                 borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
               ),
               child: Row(
@@ -675,7 +735,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                   Checkbox(
                     value: source.enabled,
                     activeColor: _tokens.osdAccent,
-                    checkColor: _tokens.isLight ? _tokens.cardSurfaceColor : _tokens.onAccentColor,
+                    checkColor: _tokens.onAccentColor,
                     onChanged: (v) => unawaited(_ctrl.toggleSourceEnabled(source.sourceId, v ?? true)),
                   ),
                   Expanded(
@@ -780,22 +840,8 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
   late final TextEditingController _hexCtrl = TextEditingController(text: _hex(widget.colorArgb));
   final FocusNode _hexFocus = FocusNode();
   static const List<int> _palette = <int>[
-    0xFFFF5D5D,
-    0xFFFF9F43,
-    0xFFFFD93D,
-    0xFFFFF066,
-    0xFFB8E986,
-    0xFF7ED321,
-    0xFF50E3C2,
-    0xFF00AEEC,
-    0xFF4A90E2,
-    0xFF9013FE,
-    0xFFFF69B4,
-    0xFFFB7299,
-    0xFFFFFFFF,
-    0xFFBFBFBF,
-    0xFF7F7F7F,
-    0xFF000000,
+    0xFFFF5D5D, 0xFFFF9F43, 0xFFFFD93D, 0xFFFFF066, 0xFFB8E986, 0xFF7ED321, 0xFF50E3C2, 0xFF00AEEC,
+    0xFF4A90E2, 0xFF9013FE, 0xFFFF69B4, 0xFFFB7299, 0xFFFFFFFF, 0xFFBFBFBF, 0xFF7F7F7F, 0xFF000000,
   ];
   static String _hex(int argb) => '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
   @override

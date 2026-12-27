@@ -196,15 +196,16 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
               x: -0.39,
               upper: false,
             ),
-            RepaintBoundary(
-              key: const ValueKey('cinema-film-grain'),
-              child: RawImage(
-                image: _grain ??= _filmTile(tokens),
-                repeat: ImageRepeat.repeat,
-                fit: BoxFit.none,
-                filterQuality: FilterQuality.none,
+            if (!_light)
+              RepaintBoundary(
+                key: const ValueKey('cinema-film-grain'),
+                child: RawImage(
+                  image: _grain ??= _filmTile(tokens),
+                  repeat: ImageRepeat.repeat,
+                  fit: BoxFit.none,
+                  filterQuality: FilterQuality.none,
+                ),
               ),
-            ),
             RepaintBoundary(
               child: CustomPaint(
                 key: const ValueKey('cinema-ripple'),
@@ -224,7 +225,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
                 child: CustomPaint(
                   painter: _HomeMatrixPainter(
                     cache: _staticCache,
-                    ink: tokens.textPrimaryColor.withValues(alpha: _light ? .035 : intensity ?? 1),
+                    ink: tokens.textPrimaryColor.withValues(alpha: _light ? .009 : intensity ?? 1),
                     light: _light,
                     accentColor: tokens.accentColor,
                     palette: palette,
@@ -302,7 +303,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
           if (argb == null) return const SizedBox.shrink();
           final target = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(
             alpha: _light
-                ? .065
+                ? .028
                 : upper
                 ? .38
                 : .27,
@@ -670,8 +671,7 @@ class _MatrixStaticCache {
         fontFamilyFallback: const <String>['Microsoft YaHei UI', 'monospace'],
       );
 
-      // The light theme paints directly at 3.5%, without a second alpha mask.
-      if (!light) canvas.saveLayer(rect, Paint());
+      canvas.saveLayer(rect, Paint());
       final rowBuffer = StringBuffer();
       for (var row = 0; row < rows; row++) {
         rowBuffer.clear();
@@ -688,8 +688,8 @@ class _MatrixStaticCache {
         rowPainter.dispose();
       }
 
+      canvas.saveLayer(rect, Paint()..blendMode = BlendMode.dstIn);
       if (!light) {
-        canvas.saveLayer(rect, Paint()..blendMode = BlendMode.dstIn);
         canvas.drawRect(rect, Paint()..color = ink.withValues(alpha: .022));
         for (final cloud in _softCloudLayers) {
           final gradient = RadialGradient(
@@ -704,9 +704,23 @@ class _MatrixStaticCache {
           );
           canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
         }
-        canvas.restore();
-        canvas.restore();
+      } else {
+        // Gentle top & edge fade so light precision grid reads as subtle tactile shimmer.
+        final fade = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const <double>[0.0, 0.24, 0.78, 1.0],
+          colors: <Color>[
+            ink.withValues(alpha: 0),
+            ink.withValues(alpha: .85),
+            ink.withValues(alpha: .72),
+            ink.withValues(alpha: .15),
+          ],
+        );
+        canvas.drawRect(rect, Paint()..shader = fade.createShader(rect));
       }
+      canvas.restore();
+      canvas.restore();
     }
 
     _picture = recorder.endRecording();
