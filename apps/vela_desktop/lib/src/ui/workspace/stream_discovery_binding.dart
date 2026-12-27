@@ -183,6 +183,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
           StreamDiscoveryCalendarDay(
             label: '星期${'一二三四五六日'[day - 1]}',
             items: days[day]!.values.toList(),
+            weekdayId: day,
           ),
       ],
     );
@@ -314,6 +315,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
                   for (final row in rows)
                     if (row.weekday == day) row.subject,
                 ],
+                weekdayId: day,
               ),
       ],
     );
@@ -391,6 +393,7 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
         StreamDiscoveryCalendarDay(
           label: _calendarDayLabel(day),
           items: List<BangumiSubjectCandidate>.unmodifiable(day.items),
+          weekdayId: day.weekdayId,
         ),
   ];
   return StreamDiscoveryPageResult(
