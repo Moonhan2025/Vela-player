@@ -88,7 +88,7 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
   try {
     const hash = git('rev-parse','--verify','--end-of-options', ref + '^{commit}').trim();
     if (hash !== budget.baseline.commit || (root === defaultRoot &&
-        hash !== '3d128063a3856cddd085f8e7c0b12df809b5bd07')) {
+        hash !== '3c9e91c869f62d445bd1eff789813bdf5e6be58b')) {
       reject('', 'Unexpected baseline commit');
       return;
     }
