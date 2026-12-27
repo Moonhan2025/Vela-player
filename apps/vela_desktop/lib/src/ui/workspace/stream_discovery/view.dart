@@ -76,82 +76,114 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 600;
     final horizontalPad = width >= 1600 ? 36.0 : (compact ? 16.0 : 28.0);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildHeader(tokens, compact: compact, horizontalPad: horizontalPad),
-        if (sections.values.any((state) => state.offline))
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: horizontalPad),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    sections.values.any(
-                          (state) =>
-                              state.offline &&
-                              !state.stale &&
-                              (state.items.isNotEmpty ||
-                                  state.calendarDays.isNotEmpty),
-                        )
-                        ? '${sections.values.where((s) => s.offline).firstOrNull?.outage ?? '暂时无法连接 Bangumi'}，已切换到离线放送表 · bangumi-data'
-                        : sections.values
-                                  .where((s) => s.offline)
-                                  .firstOrNull
-                                  ?.outage ??
-                              '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
-                    style: TextStyle(color: tokens.textPrimaryColor),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (ctx) => Dialog(
-                      child: SizedBox(
-                        width: 680,
-                        child: Column(
-                          children: [
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: CloseButton(
-                                onPressed: () => Navigator.pop(ctx),
-                              ),
-                            ),
-                            const Expanded(child: NetworkSettingsPane()),
-                          ],
-                        ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final inlineUtility = constraints.maxWidth >= 900;
+        final activeState = sections[active]!;
+        final showInlineUtility =
+            inlineUtility && active != StreamDiscoverySection.search;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _buildHeader(tokens, compact: compact, horizontalPad: horizontalPad),
+            if (sections.values.any((state) => state.offline))
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        sections.values.any(
+                              (state) =>
+                                  state.offline &&
+                                  !state.stale &&
+                                  (state.items.isNotEmpty ||
+                                      state.calendarDays.isNotEmpty),
+                            )
+                            ? '${sections.values.where((s) => s.offline).firstOrNull?.outage ?? '暂时无法连接 Bangumi'}，已切换到离线放送表 · bangumi-data'
+                            : sections.values
+                                      .where((s) => s.offline)
+                                      .firstOrNull
+                                      ?.outage ??
+                                  '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
+                        style: TextStyle(color: tokens.textPrimaryColor),
                       ),
                     ),
-                  ),
-                  child: const Text('前往网络设置'),
+                    TextButton(
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (ctx) => Dialog(
+                          child: SizedBox(
+                            width: 680,
+                            child: Column(
+                              children: [
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: CloseButton(
+                                    onPressed: () => Navigator.pop(ctx),
+                                  ),
+                                ),
+                                const Expanded(child: NetworkSettingsPane()),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      child: const Text('前往网络设置'),
+                    ),
+                  ],
                 ),
-              ],
+              ),
+            if (!widget.hasConfiguredSources)
+              _buildNoSourcesBanner(tokens, horizontalPad),
+            Padding(
+              padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 6),
+              child: showInlineUtility
+                  ? Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: DiscoveryPillBar(
+                            active: active,
+                            onSelected: selectSection,
+                            onManageSources: widget.onManageSources,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        _buildUtilityStrip(
+                          active,
+                          activeState,
+                          tokens,
+                          inline: true,
+                        ),
+                      ],
+                    )
+                  : DiscoveryPillBar(
+                      active: active,
+                      onSelected: selectSection,
+                      onManageSources: widget.onManageSources,
+                    ),
             ),
-          ),
-        if (!widget.hasConfiguredSources)
-          _buildNoSourcesBanner(tokens, horizontalPad),
-        Padding(
-          padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 6),
-          child: DiscoveryPillBar(
-            active: active,
-            onSelected: selectSection,
-            onManageSources: widget.onManageSources,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Expanded(
-          child: IndexedStack(
-            index: active.index,
-            children: <Widget>[
-              for (final section in StreamDiscoverySection.values)
-                TickerMode(
-                  enabled: section == active,
-                  child: _buildSection(section, tokens, horizontalPad),
-                ),
-            ],
-          ),
-        ),
-      ],
+            const SizedBox(height: 2),
+            Expanded(
+              child: IndexedStack(
+                index: active.index,
+                children: <Widget>[
+                  for (final section in StreamDiscoverySection.values)
+                    TickerMode(
+                      enabled: section == active,
+                      child: _buildSection(
+                        section,
+                        tokens,
+                        horizontalPad,
+                        inlineUtility: inlineUtility,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -191,37 +223,20 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
               ),
             ),
           );
-    final titleBlock = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          '发现',
-          style: TextStyle(
-            color: tokens.textPrimaryColor,
-            fontSize: VelaTypographyTokens.display,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          '按需浏览当季、日历与热门，搜索并收藏作品',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: tokens.textMutedColor,
-            fontSize: VelaTypographyTokens.label,
-            height: 1.35,
-          ),
-        ),
-      ],
+    final titleBlock = Text(
+      '发现',
+      style: TextStyle(
+        color: tokens.textPrimaryColor,
+        fontSize: VelaTypographyTokens.display,
+        fontWeight: FontWeight.w700,
+      ),
     );
     return Padding(
       padding: EdgeInsets.fromLTRB(
         horizontalPad,
-        compact ? 12 : 20,
+        compact ? 10 : 14,
         horizontalPad,
-        compact ? 10 : 12,
+        compact ? 6 : 8,
       ),
       child: Row(
         children: <Widget>[
@@ -271,23 +286,89 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
   Widget _buildSection(
     StreamDiscoverySection section,
     VelaVisualTokens tokens,
-    double horizontalPad,
-  ) {
+    double horizontalPad, {
+    required bool inlineUtility,
+  }) {
     final state = sections[section]!;
     if (!state.visited) return const SizedBox.shrink();
     if (section == StreamDiscoverySection.search) {
       return buildSearchPage(tokens, horizontalPad);
     }
-    return _buildStandardPage(section, state, tokens, horizontalPad);
+    return _buildStandardPage(
+      section,
+      state,
+      tokens,
+      horizontalPad,
+      inlineUtility: inlineUtility,
+    );
+  }
+
+  Widget _buildUtilityStrip(
+    StreamDiscoverySection section,
+    SectionState state,
+    VelaVisualTokens tokens, {
+    bool inline = false,
+  }) {
+    final showCount =
+        !inline &&
+        section == StreamDiscoverySection.favorites &&
+        state.items.isNotEmpty;
+    final controls = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (state.busy)
+          OutlinedButton.icon(
+            key: ValueKey<String>('stream-discovery-cancel-${section.name}'),
+            style: compactButtonStyle(tokens),
+            onPressed: () => cancel(section),
+            icon: const Icon(Icons.stop_circle_outlined, size: 15),
+            label: const Text('取消'),
+          ),
+        OutlinedButton.icon(
+          key: ValueKey<String>('stream-discovery-refresh-${section.name}'),
+          style: compactButtonStyle(tokens),
+          onPressed: () => refresh(section),
+          icon: const Icon(Icons.refresh_rounded, size: 15),
+          label: const Text('刷新'),
+        ),
+      ],
+    );
+    if (inline) return controls;
+    if (!showCount) {
+      return Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: controls,
+      );
+    }
+    return Row(
+      children: <Widget>[
+        Text(
+          '共 ${state.items.length} 部',
+          style: TextStyle(
+            color: tokens.textMutedColor,
+            fontSize: VelaTypographyTokens.caption,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(child: controls),
+      ],
+    );
   }
 
   Widget _buildStandardPage(
     StreamDiscoverySection section,
     SectionState state,
     VelaVisualTokens tokens,
-    double horizontalPad,
-  ) {
-    final children = <Widget>[buildToolbar(section, state, tokens)];
+    double horizontalPad, {
+    required bool inlineUtility,
+  }) {
+    final children = <Widget>[
+      if (!inlineUtility) _buildUtilityStrip(section, state, tokens),
+    ];
     final hasPayload = state.items.isNotEmpty || state.calendarDays.isNotEmpty;
     children.addAll(buildMessages(section, state, tokens));
     if (state.loading && !hasPayload) {
@@ -308,7 +389,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
       } else {
         children.add(
           Padding(
-            padding: const EdgeInsets.only(top: 12),
+            padding: EdgeInsets.only(top: inlineUtility ? 6 : 8),
             child: buildSubjectGrid(section, state.items, tokens),
           ),
         );

@@ -209,85 +209,15 @@ Widget buildDetailPane(
             ],
           ),
           if (report != null) ...<Widget>[
-            const SizedBox(height: 14),
-            ConnectionReportBanner(report: report, tokens: tokens),
+            const SizedBox(height: 12),
+            _buildConnectionReport(report, tokens),
           ],
           if (scan != null) ...<Widget>[
             const SizedBox(height: 14),
-            ControlCenterCard(
-              color: tokens.insetSurfaceColor,
-              borderColor: tokens.hairlineBorderColor,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          scan.statusLabel,
-                          style: TextStyle(
-                            color: tokens.textPrimaryColor,
-                            fontSize: VelaTypographyTokens.label,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      if (scan.totalCount != null)
-                        Text(
-                          '${scan.processedCount} / ${scan.totalCount}',
-                          style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: scan.fraction,
-                      minHeight: 4,
-                      backgroundColor: tokens.controlHoverFillColor,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        tokens.accentColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            _buildActiveScanCard(scan, tokens),
           ],
-          const SizedBox(height: 16),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: StatCard(
-                  icon: Icons.layers_outlined,
-                  label: '已索引',
-                  value: '${selected.seriesCount} 部 / ${selected.episodeCount} 集',
-                  tokens: tokens,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: StatCard(
-                  icon: Icons.verified_user_outlined,
-                  label: '凭据保护',
-                  value: protocol.isNetwork
-                      ? (selected.credentialProtected ? '系统加密存储' : '匿名访问')
-                      : '本地只读访问',
-                  tokens: tokens,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: StatCard(
-                  icon: Icons.schedule_rounded,
-                  label: '上次扫描',
-                  value: formatLastScanned(ep.lastScannedAt),
-                  tokens: tokens,
-                ),
-              ),
-            ],
-          ),
+          const SizedBox(height: 14),
+          _buildStatsStrip(selected, ep, protocol, tokens),
           if (selected.views.isNotEmpty) ...<Widget>[
             const SizedBox(height: 18),
             const ControlCenterSectionTitle(title: '同步到番剧库'),
@@ -378,5 +308,216 @@ Widget buildDetailPane(
         ],
       ),
     ),
+  );
+}
+
+Widget _buildConnectionReport(ConnectionReport report, VelaVisualTokens tokens) {
+  if (!report.ok) {
+    return ConnectionReportBanner(report: report, tokens: tokens);
+  }
+  final parts = <String>[
+    report.safeMessage,
+    if (report.serverName != null) report.serverName!,
+    if (report.serverVersion != null) report.serverVersion!,
+    if (report.latencyMs != null) '${report.latencyMs} ms',
+  ];
+  final mutedSuccess = Color.lerp(
+    tokens.statusFg(Color(VelaAccentPalette.emeraldMint.primaryArgb)),
+    tokens.textMutedColor,
+    tokens.isLight ? 0.35 : 0.45,
+  )!;
+  return Padding(
+    key: const ValueKey<String>('workspace-sources-connection-report'),
+    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+    child: Row(
+      children: <Widget>[
+        Icon(Icons.check_circle_outline_rounded, size: 15, color: mutedSuccess),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            parts.join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: tokens.textSecondaryColor,
+              fontSize: VelaTypographyTokens.caption,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _buildActiveScanCard(
+  WorkspaceSourceScanProgress scan,
+  VelaVisualTokens tokens,
+) {
+  final bg = tokens.isLight
+      ? tokens.accentSelectedBgColor
+      : Color.alphaBlend(
+          tokens.accentColor.withValues(alpha: .10),
+          tokens.elevatedSurfaceColor,
+        );
+  final border = tokens.isLight
+      ? tokens.accentSubtleBorderColor
+      : tokens.accentColor.withValues(alpha: .42);
+  final readout = <String>[
+    if (scan.totalCount != null) '${scan.processedCount} / ${scan.totalCount}',
+    if (scan.fraction != null) '${(scan.fraction! * 100).round()}%',
+  ].join(' · ');
+  return ControlCenterCard(
+    key: const ValueKey<String>('workspace-sources-active-scan-card'),
+    color: bg,
+    borderColor: border,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(Icons.sync_rounded, size: 16, color: tokens.focusRingColor),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                scan.statusLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
+                  fontSize: VelaTypographyTokens.body,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (readout.isNotEmpty) ...<Widget>[
+              const SizedBox(width: 8),
+              Text(
+                readout,
+                style: TextStyle(
+                  color: tokens.focusRingColor,
+                  fontSize: VelaTypographyTokens.label,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: LinearProgressIndicator(
+            value: scan.fraction,
+            minHeight: 6,
+            backgroundColor: tokens.isLight
+                ? tokens.surfaceColor.withValues(alpha: .78)
+                : tokens.controlHoverFillColor,
+            valueColor: AlwaysStoppedAnimation<Color>(tokens.actionAccentColor),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _buildStatsStrip(
+  WorkspaceSourceEndpointModel selected,
+  MediaSourceEndpoint ep,
+  MediaSourceProtocol protocol,
+  VelaVisualTokens tokens,
+) {
+  final divider = Container(
+    width: 1,
+    height: 28,
+    margin: const EdgeInsets.symmetric(horizontal: 14),
+    color: tokens.subtleDividerColor,
+  );
+  return Container(
+    key: const ValueKey<String>('workspace-sources-stats-strip'),
+    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+    decoration: BoxDecoration(
+      border: Border(
+        top: BorderSide(color: tokens.subtleDividerColor),
+        bottom: BorderSide(color: tokens.subtleDividerColor),
+      ),
+    ),
+    child: Row(
+      children: <Widget>[
+        Expanded(
+          child: _buildFlatStat(
+            icon: Icons.layers_outlined,
+            label: '已索引',
+            value: '${selected.seriesCount} 部 / ${selected.episodeCount} 集',
+            tokens: tokens,
+          ),
+        ),
+        divider,
+        Expanded(
+          child: _buildFlatStat(
+            icon: Icons.verified_user_outlined,
+            label: '凭据保护',
+            value: protocol.isNetwork
+                ? (selected.credentialProtected ? '系统加密存储' : '匿名访问')
+                : '本地只读访问',
+            tokens: tokens,
+          ),
+        ),
+        divider,
+        Expanded(
+          child: _buildFlatStat(
+            icon: Icons.schedule_rounded,
+            label: '上次扫描',
+            value: formatLastScanned(ep.lastScannedAt),
+            tokens: tokens,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _buildFlatStat({
+  required IconData icon,
+  required String label,
+  required String value,
+  required VelaVisualTokens tokens,
+}) {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      Row(
+        children: <Widget>[
+          Icon(icon, size: 13, color: tokens.iconMutedColor),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.textMutedColor,
+                fontSize: VelaTypographyTokens.caption,
+              ),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: tokens.textPrimaryColor,
+          fontSize: VelaTypographyTokens.body,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+        ),
+      ),
+    ],
   );
 }
