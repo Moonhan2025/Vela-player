@@ -380,6 +380,8 @@ void main() {
         expect(t.getRect(artwork), const Rect.fromLTWH(0, 0, 1440, 540));
         final mask = find.descendant(of: artwork, matching: find.byType(ShaderMask));
         expect(t.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+        // A fractional scroll must not expose the GPU mask's last pixel row.
+        expect(t.getRect(mask).bottom, greaterThan(t.getRect(artwork).bottom));
         // Opacity saveLayer is folded into dstIn stops; outer RepaintBoundary wraps ShaderMask.
         expect(find.descendant(of: mask, matching: find.byType(Opacity)), findsNothing);
         expect(find.descendant(of: mask, matching: find.byType(RepaintBoundary)), findsNothing);
@@ -391,6 +393,7 @@ void main() {
           findsOneWidget,
         );
         final blur = find.descendant(of: mask, matching: find.byType(ImageFiltered));
+        expect(t.getRect(blur), t.getRect(artwork));
         final raw = find.descendant(of: blur, matching: find.byType(RawImage));
         expect(t.widget<RawImage>(raw).image?.width, 160);
       }

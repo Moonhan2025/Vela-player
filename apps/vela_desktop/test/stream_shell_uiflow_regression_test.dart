@@ -242,12 +242,16 @@ http.Response _json(Object body) => http.Response.bytes(
   headers: const <String, String>{'content-type': 'application/json'},
 );
 
+// Keep multiple episode rows for scroll restoration at 1280x720 even when
+// the single-season selector is hidden.
+const _episodeCount = 12;
+
 Map<String, Object?> _subjectJson(int id) => <String, Object?>{
   'id': id,
   'type': 2,
   'name': 'Target Work',
   'name_cn': 'Target Work 第二季',
-  'eps': 2,
+  'eps': _episodeCount,
   'images': <String, Object?>{'common': 'https://lain.bgm.tv/cover/$id.jpg'},
 };
 
@@ -260,7 +264,7 @@ MockClient _discoveryClient() => MockClient((request) async {
   }
   if (request.url.path == '/v0/episodes') {
     return _json(<String, Object?>{
-      'total': 2,
+      'total': _episodeCount,
       'data': <Object?>[
         <String, Object?>{
           'id': 801,
@@ -276,6 +280,8 @@ MockClient _discoveryClient() => MockClient((request) async {
           'name': 'Episode 2',
           'name_cn': '第2集',
         },
+        for (var n = 3; n <= _episodeCount; n++)
+          <String, Object?>{'id': 800 + n, 'type': 0, 'sort': n, 'name': 'Ep$n'},
       ],
     });
   }

@@ -942,6 +942,15 @@ void main() {
         ),
       );
       await tester.pump();
+      expect(find.text('完整条目'), findsNothing);
+      expect(find.text('从 00:20 附近继续'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('work-detail-hero-actions')),
+          matching: find.byKey(const ValueKey('work-detail-nearby')),
+        ),
+        findsOneWidget,
+      );
       await _tapVisible(
         tester,
         find.byKey(const ValueKey<String>('work-detail-nearby')),

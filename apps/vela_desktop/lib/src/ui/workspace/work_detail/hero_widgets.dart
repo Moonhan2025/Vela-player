@@ -263,19 +263,20 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
               ),
             ),
           );
+    // Keep the antialiased dstIn edge outside the clip during fractional scrolling.
+    const bleed = EdgeInsets.only(bottom: 2);
+    // Fold light (8%) and dark (44%) intensity into alpha to avoid an Opacity layer.
     final maskGradient = tokens.isLight
         ? const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             stops: [0.0, 0.25, 0.56, 0.86, 1.0],
-            // Fold 8% light intensity into dstIn alpha to eliminate Opacity saveLayer.
             colors: [Color(0x14000000), Color(0x10000000), Color(0x05000000), Color(0x01000000), Color(0x00000000)],
           )
         : const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             stops: [0, .36, .72, 1],
-            // Fold 44% dark intensity into dstIn alpha to eliminate Opacity saveLayer.
             colors: [Color(0x70000000), Color(0x62000000), Color(0x24000000), Color(0x00000000)],
           );
     return FadeTransition(
@@ -285,10 +286,13 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: maskGradient.createShader,
-                child: artwork,
+              Positioned.fill(
+                bottom: -bleed.bottom,
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (rect) => maskGradient.createShader(bleed.deflateRect(rect)),
+                  child: Padding(padding: bleed, child: artwork),
+                ),
               ),
               if (!tokens.isLight)
                 DecoratedBox(

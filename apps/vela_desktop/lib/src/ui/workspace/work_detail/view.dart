@@ -276,7 +276,7 @@ class WorkDetailViewState extends WorkChaptersState {
                           buildMiddleControlBar(tokens, model),
                           const SizedBox(height: 14),
                           if (sectionTab == WorkDetailSectionTab.episodes) ...[
-                            if (model.seasons.isNotEmpty) ...[
+                            if (model.seasons.length > 1) ...[
                               buildSeasonSection(tokens, model, selectedSeason),
                               const SizedBox(height: 14),
                             ],

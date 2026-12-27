@@ -9,7 +9,6 @@ import '../../appearance_tokens_ext.dart';
 import '../../chromatic_mist_background.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../vela_shell_page.dart' show VelaShellPage;
-import '../../control_center/control_center_widgets.dart';
 import '../offline_metadata_notice.dart';
 import 'controls.dart';
 import 'hero_widgets.dart';
@@ -238,6 +237,28 @@ abstract class WorkHeroState extends WorkControlsState {
       icon: const Icon(Icons.play_arrow_rounded, size: 19),
       label: Text(continueLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
     );
+    final resume = model.resume;
+    final nearby = resume.unknownCutWithProgress && model.chapterByKey(resume.chapterKey) != null
+        ? resume.nearbyPositionMs
+        : null;
+    final nearbyBtn = nearby == null
+        ? null
+        : Tooltip(
+            message: '片源版本可能不同，续播位置可能有偏差。',
+            child: TextButton.icon(
+              key: const ValueKey<String>('work-detail-nearby'),
+              style: TextButton.styleFrom(
+                foregroundColor: tokens.textSecondaryColor,
+                minimumSize: const Size(0, 34),
+                padding: btnPad,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
+              ),
+              onPressed: canContinue ? handleNearby : null,
+              icon: const Icon(Icons.history_rounded, size: 16),
+              label: Text('从 ${formatWorkTime(nearby)} 附近继续'),
+            ),
+          );
     final favoriteBtn = OutlinedButton.icon(
       key: const ValueKey<String>('work-detail-favorite'),
       style: OutlinedButton.styleFrom(
@@ -290,13 +311,14 @@ abstract class WorkHeroState extends WorkControlsState {
         spacing: 10,
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[continueBtn, favoriteBtn, ?probeBtn, overflow],
+        children: <Widget>[continueBtn, ?nearbyBtn, favoriteBtn, ?probeBtn, overflow],
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         continueBtn,
+        ?nearbyBtn,
         const SizedBox(height: 10),
         Row(
           children: <Widget>[
@@ -448,17 +470,6 @@ abstract class WorkHeroState extends WorkControlsState {
     final hasStats =
         collection != null &&
         (collection.collect > 0 || collection.doing > 0 || collection.wish > 0);
-    final resumeChapter = widget.model.chapterByKey(model.resume.chapterKey);
-    final showUnknownCut =
-        model.resume.unknownCutWithProgress && resumeChapter != null;
-    final nearby = model.resume.nearbyPositionMs;
-    final canNearby =
-        resumeChapter != null &&
-        showUnknownCut &&
-        nearby != null &&
-        widget.onPlayChapter != null &&
-        resolveSelection(resumeChapter) != null;
-
     return Column(
       key: const ValueKey<String>('work-detail-hero-right-column'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -592,51 +603,6 @@ abstract class WorkHeroState extends WorkControlsState {
         if (showActions) ...<Widget>[
           SizedBox(height: lowHeight ? 10 : 14),
           _buildHeroActions(tokens, model, inline: true),
-        ],
-        if (showUnknownCut) ...<Widget>[
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            decoration: BoxDecoration(
-              color: kControlCenterWarning.withValues(alpha: 0.10),
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              border: Border.all(
-                color: kControlCenterWarning.withValues(alpha: 0.32),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '缺少剪辑信息，默认从头播放；也可从上次附近位置显式继续。',
-                  style: TextStyle(
-                    color: tokens.textSecondaryColor,
-                    fontSize: VelaTypographyTokens.caption,
-                    height: 1.4,
-                  ),
-                ),
-                if (nearby != null) ...<Widget>[
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('work-detail-nearby'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: tokens.textPrimaryColor,
-                      side: BorderSide(color: tokens.hairlineBorderColor),
-                      minimumSize: const Size(0, 30),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                      ),
-                    ),
-                    onPressed: canNearby ? handleNearby : null,
-                    icon: const Icon(Icons.history_rounded, size: 15),
-                    label: Text('从附近 ${formatWorkTime(nearby)} 继续'),
-                  ),
-                ],
-              ],
-            ),
-          ),
         ],
       ],
     );

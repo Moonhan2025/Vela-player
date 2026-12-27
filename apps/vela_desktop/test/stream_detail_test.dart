@@ -534,8 +534,9 @@ void main() {
           ),
         );
 
-        expect(find.textContaining('缺少剪辑信息'), findsOneWidget);
-        expect(find.text('从附近 03:00 继续'), findsOneWidget);
+        expect(find.textContaining('缺少剪辑信息'), findsNothing);
+        expect(find.byTooltip('片源版本可能不同，续播位置可能有偏差。'), findsOneWidget);
+        expect(find.text('从 03:00 附近继续'), findsOneWidget);
 
         await _tapVisible(
           tester,

@@ -1256,7 +1256,10 @@ void main() {
       try {
         await _mountApp(tester, h);
         expect((await _openWithVideoOutputWidget(tester, h, _intent())).opened, isTrue);
-        await tester.pump(const Duration(milliseconds: 350));
+        // Let the light-theme curtain dim and lift within the same 350 ms.
+        for (var frame = 0; frame < 10; frame++) {
+          await tester.pump(const Duration(milliseconds: 35));
+        }
         final uri = h.backend.openRequests.single.uri;
         if (action == 'eof failure') {
           _server.failRules = true;
