@@ -12,24 +12,94 @@ enum VelaSurfaceTheme { chromaticDark, chromaticLight, oledBlack }
 enum VisualQualityTier { balanced, cinema, lite }
 
 enum VelaAccentPalette {
-  sakuraPink('sakura_pink', '樱粉（默认）', 0xFFFB7299, 0xFFFF9DB8),
-  skyCyan('sky_cyan', '晴空青', 0xFF00AEEC, 0xFF56CCF2),
-  indigoViolet('indigo_violet', '星夜紫', 0xFF7C8CFF, 0xFFA5B4FC),
-  emeraldMint('emerald_mint', '翡翠青', 0xFF2DD4BF, 0xFF5EEAD4),
-  amberGold('amber_gold', '琥珀金', 0xFFF59E0B, 0xFFFBBF24),
-  coralOrange('coral_orange', '珊瑚橙', 0xFFFF6B57, 0xFFFF9687);
+  sakuraPink(
+    'sakura_pink',
+    '樱粉（默认）',
+    0xFFFB7299,
+    0xFFFF9DB8,
+    lightActionArgb: 0xFFD63168,
+    lightTextArgb: 0xFFB52355,
+    lightSelectedBgArgb: 0xFFFDE8EF,
+    lightHoverBgArgb: 0xFFFFF1F5,
+    lightSubtleBorderArgb: 0xFFF5BED0,
+  ),
+  skyCyan(
+    'sky_cyan',
+    '晴空青',
+    0xFF00AEEC,
+    0xFF56CCF2,
+    lightActionArgb: 0xFF0076B6,
+    lightTextArgb: 0xFF005D91,
+    lightSelectedBgArgb: 0xFFE8F5FD,
+    lightHoverBgArgb: 0xFFF2FAFE,
+    lightSubtleBorderArgb: 0xFFB6E0F7,
+  ),
+  indigoViolet(
+    'indigo_violet',
+    '星夜紫',
+    0xFF7C8CFF,
+    0xFFA5B4FC,
+    lightActionArgb: 0xFF4F56D9,
+    lightTextArgb: 0xFF3E44B8,
+    lightSelectedBgArgb: 0xFFEEF0FF,
+    lightHoverBgArgb: 0xFFF6F7FF,
+    lightSubtleBorderArgb: 0xFFC9CFFA,
+  ),
+  emeraldMint(
+    'emerald_mint',
+    '翡翠青',
+    0xFF2DD4BF,
+    0xFF5EEAD4,
+    lightActionArgb: 0xFF0D7A6E,
+    lightTextArgb: 0xFF096157,
+    lightSelectedBgArgb: 0xFFE6F7F4,
+    lightHoverBgArgb: 0xFFF2FBF9,
+    lightSubtleBorderArgb: 0xFFB0E4DC,
+  ),
+  amberGold(
+    'amber_gold',
+    '琥珀金',
+    0xFFF59E0B,
+    0xFFFBBF24,
+    lightActionArgb: 0xFFB45309,
+    lightTextArgb: 0xFF92400E,
+    lightSelectedBgArgb: 0xFFFEF3E2,
+    lightHoverBgArgb: 0xFFFFF9F0,
+    lightSubtleBorderArgb: 0xFFF6D5A3,
+  ),
+  coralOrange(
+    'coral_orange',
+    '珊瑚橙',
+    0xFFFF6B57,
+    0xFFFF9687,
+    lightActionArgb: 0xFFC93B2B,
+    lightTextArgb: 0xFFA82D1F,
+    lightSelectedBgArgb: 0xFFFDECE9,
+    lightHoverBgArgb: 0xFFFFF5F3,
+    lightSubtleBorderArgb: 0xFFF5C2BA,
+  );
 
   const VelaAccentPalette(
     this.storageKey,
     this.displayLabel,
     this.primaryArgb,
-    this.softArgb,
-  );
+    this.softArgb, {
+    required this.lightActionArgb,
+    required this.lightTextArgb,
+    required this.lightSelectedBgArgb,
+    required this.lightHoverBgArgb,
+    required this.lightSubtleBorderArgb,
+  });
 
   final String storageKey;
   final String displayLabel;
   final int primaryArgb;
   final int softArgb;
+  final int lightActionArgb;
+  final int lightTextArgb;
+  final int lightSelectedBgArgb;
+  final int lightHoverBgArgb;
+  final int lightSubtleBorderArgb;
 
   static VelaAccentPalette fromStorage(Object? raw) {
     for (final palette in values) {
@@ -282,32 +352,128 @@ final class VelaVisualTokens {
   int get canvasArgb => oledPureBlack
       ? 0xFF000000
       : isLight
-      ? 0xFFECEEF2
+      ? 0xFFF7F8FA
       : 0xFF0D0D0D;
-  int get sidebarSurfaceArgb => isLight ? 0xFFDFE3EB : insetSurfaceArgb;
+  int get sidebarSurfaceArgb => isLight ? 0xFFFCFCFD : insetSurfaceArgb;
   int get elevatedSurfaceArgb => isLight
-      ? 0xFFF3F4F7
+      ? 0xFFFFFFFF
       : oledPureBlack
       ? 0xFF151517
       : 0xFF20232C;
   int get textPrimaryArgb => isLight ? 0xFF191B26 : 0xFFF8F8FC;
-  int get textSecondaryArgb => isLight ? 0xFF3E4354 : 0xFFCED2DE;
-  int get textMutedArgb => isLight ? 0xFF565C6E : 0xFFA2A9BC;
-  int get specularHighlightArgb => isLight ? 0xB8FFFFFF : 0x40FFFFFF;
-  int get cardInnerBorderArgb => isLight ? 0x8CFFFFFF : 0x26FFFFFF;
-  int get shadowTintArgb => isLight ? 0x292B3351 : 0x66000000;
+  int get textSecondaryArgb => isLight ? 0xFF525866 : 0xFFCED2DE;
+  // Slightly darker than #697080 (4.47:1 on #F2F3F6) to keep WCAG AA >= 4.5:1
+  // across insetSurfaceArgb and all light ambient blobs.
+  int get textMutedArgb => isLight ? 0xFF666D7D : 0xFFA2A9BC;
+  int get specularHighlightArgb => isLight ? 0x80FFFFFF : 0x40FFFFFF;
+  int get cardInnerBorderArgb => isLight ? 0x12191B26 : 0x26FFFFFF;
+  int get shadowTintArgb => isLight ? 0x0F000000 : 0x66000000;
 
-  /// Three opaque stops in paint order. Light stops leave room for 8-bit
-  /// rounding inside L 0.85–0.91 and C 0.025–0.045 across all six accents.
+  VelaAccentPalette? get _matchedAccentPalette {
+    final opaque = 0xFF000000 | (accentArgb & 0x00FFFFFF);
+    for (final palette in VelaAccentPalette.values) {
+      if (palette.primaryArgb == opaque) return palette;
+    }
+    return null;
+  }
+
+  /// Primary CTA fill: accessible saturated ramp in light mode (white text
+  /// WCAG AA >= 4.5:1), raw [accentArgb] in dark/OLED modes.
+  int get actionAccentArgb {
+    if (!isLight) return accentArgb;
+    final palette = _matchedAccentPalette;
+    if (palette != null) return palette.lightActionArgb;
+    return _deriveLightActionArgb(accentArgb);
+  }
+
+  /// Foreground ink on [actionAccentArgb]. Always `0xFFFFFFFF` for all 6 light
+  /// palettes; matches [onAccentArgb] in dark/OLED modes.
+  int get onActionAccentArgb =>
+      isLight ? computeAccessibleOnAccentArgb(actionAccentArgb) : onAccentArgb;
+
+  /// Readable accent ink on light surfaces, inset fills, and [accentSelectedBgArgb].
+  int get accentTextArgb {
+    if (!isLight) return accentArgb;
+    final palette = _matchedAccentPalette;
+    if (palette != null) return palette.lightTextArgb;
+    return _deriveLightTextArgb(
+      accentArgb,
+      selectedBgArgb: accentSelectedBgArgb,
+      insetBgArgb: insetSurfaceArgb,
+    );
+  }
+
+  /// Selected / active pastel wash in light mode; ~16% accent tint in dark/OLED.
+  int get accentSelectedBgArgb {
+    if (!isLight) return (0x29 << 24) | (accentArgb & 0x00FFFFFF);
+    final palette = _matchedAccentPalette;
+    if (palette != null) return palette.lightSelectedBgArgb;
+    final o = OklchColor.fromArgb(accentArgb);
+    return OklchColor(0.950, math.min(o.c * 0.25, 0.028), o.h).toArgb();
+  }
+
+  /// Ultra-light hover tint in light mode; ~10% accent tint in dark/OLED.
+  int get accentHoverBgArgb {
+    if (!isLight) return (0x1A << 24) | (accentArgb & 0x00FFFFFF);
+    final palette = _matchedAccentPalette;
+    if (palette != null) return palette.lightHoverBgArgb;
+    final o = OklchColor.fromArgb(accentArgb);
+    return OklchColor(0.974, math.min(o.c * 0.16, 0.018), o.h).toArgb();
+  }
+
+  /// Delicate pastel border in light mode; ~32% accent border in dark/OLED.
+  int get accentSubtleBorderArgb {
+    if (!isLight) return (0x52 << 24) | (accentArgb & 0x00FFFFFF);
+    final palette = _matchedAccentPalette;
+    if (palette != null) return palette.lightSubtleBorderArgb;
+    final o = OklchColor.fromArgb(accentArgb);
+    return OklchColor(0.845, math.min(o.c * 0.45, 0.062), o.h).toArgb();
+  }
+
+  static int _deriveLightActionArgb(int argb) {
+    final o = OklchColor.fromArgb(argb);
+    final maxChroma = math.min(o.c, 0.18);
+    for (var l = math.min(o.l, 0.54); l >= 0.20; l -= 0.02) {
+      final candidate = OklchColor(l, math.min(maxChroma, l * 0.45), o.h)
+          .toArgb();
+      if (wcagContrastRatio(candidate, 0xFFFFFFFF) >= 4.7 &&
+          computeAccessibleOnAccentArgb(candidate) == 0xFFFFFFFF) {
+        return candidate;
+      }
+    }
+    return 0xFF191B26;
+  }
+
+  static int _deriveLightTextArgb(
+    int argb, {
+    required int selectedBgArgb,
+    required int insetBgArgb,
+  }) {
+    final o = OklchColor.fromArgb(argb);
+    final maxChroma = math.min(o.c, 0.18);
+    for (var l = math.min(o.l, 0.46); l >= 0.18; l -= 0.02) {
+      final candidate = OklchColor(l, math.min(maxChroma, l * 0.42), o.h)
+          .toArgb();
+      if (wcagContrastRatio(candidate, 0xFFFFFFFF) >= 5.5 &&
+          wcagContrastRatio(candidate, selectedBgArgb) >= 4.8 &&
+          wcagContrastRatio(candidate, insetBgArgb) >= 4.8) {
+        return candidate;
+      }
+    }
+    return 0xFF191B26;
+  }
+
+  /// Three opaque stops in paint order. Light stops stay airy (L 0.95–0.97,
+  /// C 0.015–0.022 after 8-bit sRGB rounding) to whisper rather than dye.
   List<int> get ambientBlobColors {
     if (oledPureBlack) return const [];
     final h = OklchColor.fromArgb(accentArgb).h;
     return List.unmodifiable(
       isLight
           ? [
-              OklchColor(0.885, 0.034, h).toArgb(),
-              OklchColor(0.875, 0.033, h - 55).toArgb(),
-              OklchColor(0.880, 0.032, h - 115).toArgb(),
+              OklchColor(0.964, 0.019, h).toArgb(),
+              OklchColor(0.960, 0.018, h - 55).toArgb(),
+              OklchColor(0.962, 0.017, h - 115).toArgb(),
             ]
           : [
               OklchColor(0.300, 0.078, h - 12).toArgb(),
@@ -332,19 +498,19 @@ final class VelaVisualTokens {
       qualityTier: prefs.qualityTier,
       accentArgb: prefs.accent.primaryArgb,
       accentSoftArgb: prefs.accent.softArgb,
-      stageMaskArgb: light ? 0xFFECEEF2 : 0xFF0D0D0D,
+      stageMaskArgb: light ? 0xFFF7F8FA : 0xFF0D0D0D,
       surfaceArgb: light
-          ? 0xFFE6E9EF
+          ? 0xFFFFFFFF
           : oled
           ? 0xFF0B0B0C
           : 0xFF14161D,
       insetSurfaceArgb: light
-          ? 0xFFDDE1E9
+          ? 0xFFF2F3F6
           : oled
           ? 0xFF050506
           : 0xFF0F1117,
       hairlineBorderArgb: light
-          ? 0x24202438
+          ? 0x14191B26
           : oled
           ? 0x24FFFFFF
           : 0x1FFFFFFF,

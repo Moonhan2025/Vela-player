@@ -51,22 +51,23 @@ void main() {
           expect(blobs.toSet(), hasLength(3));
           expect(() => blobs.clear(), throwsUnsupportedError);
           if (tokens.isLight) {
-            expect(tokens.canvasArgb, 0xFFECEEF2);
+            expect(tokens.canvasArgb, 0xFFF7F8FA);
             expect(tokens.stageMaskArgb, tokens.canvasArgb);
-            expect(tokens.surfaceArgb, 0xFFE6E9EF);
-            expect(tokens.elevatedSurfaceArgb, 0xFFF3F4F7);
-            expect(tokens.insetSurfaceArgb, 0xFFDDE1E9);
-            expect(tokens.sidebarSurfaceArgb, 0xFFDFE3EB);
-            expect(tokens.hairlineBorderArgb, 0x24202438);
-            expect(tokens.specularHighlightArgb, 0xB8FFFFFF);
-            expect(tokens.cardInnerBorderArgb, 0x8CFFFFFF);
+            expect(tokens.surfaceArgb, 0xFFFFFFFF);
+            expect(tokens.elevatedSurfaceArgb, 0xFFFFFFFF);
+            expect(tokens.insetSurfaceArgb, 0xFFF2F3F6);
+            expect(tokens.sidebarSurfaceArgb, 0xFFFCFCFD);
+            expect(tokens.hairlineBorderArgb, 0x14191B26);
+            expect(tokens.shadowTintArgb, 0x0F000000);
+            expect(tokens.specularHighlightArgb, 0x80FFFFFF);
+            expect(tokens.cardInnerBorderArgb, 0x12191B26);
             expect(tokens.textPrimaryArgb, 0xFF191B26);
-            expect(tokens.textSecondaryArgb, 0xFF3E4354);
-            expect(tokens.textMutedArgb, 0xFF565C6E);
+            expect(tokens.textSecondaryArgb, 0xFF525866);
+            expect(tokens.textMutedArgb, 0xFF666D7D);
             for (final blob in blobs) {
               final color = OklchColor.fromArgb(blob);
-              expect(color.l, inInclusiveRange(0.85, 0.91));
-              expect(color.c, inInclusiveRange(0.025, 0.045));
+              expect(color.l, inInclusiveRange(0.95, 0.975));
+              expect(color.c, inInclusiveRange(0.014, 0.023));
             }
           }
         }
@@ -84,7 +85,99 @@ void main() {
       ),
     );
     expect(dark.ambientBlobColors, [0xFF4A1A32, 0xFF1E1A47, 0xFF052F30]);
-    expect(light.ambientBlobColors, [0xFFEED0D6, 0xFFDCD0E7, 0xFFC8DAEC]);
+    expect(light.ambientBlobColors, [0xFFFFEEF1, 0xFFF5EFFB, 0xFFEAF4FE]);
+  });
+
+  test('light accent ramp meets WCAG AA across all 6 palettes and custom fallback', () {
+    for (final accent in VelaAccentPalette.values) {
+      final light = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(
+          accent: accent,
+          surfaceTheme: VelaSurfaceTheme.chromaticLight,
+        ),
+      );
+      expect(light.actionAccentArgb, accent.lightActionArgb);
+      expect(light.onActionAccentArgb, 0xFFFFFFFF);
+      expect(light.accentTextArgb, accent.lightTextArgb);
+      expect(light.accentSelectedBgArgb, accent.lightSelectedBgArgb);
+      expect(light.accentHoverBgArgb, accent.lightHoverBgArgb);
+      expect(light.accentSubtleBorderArgb, accent.lightSubtleBorderArgb);
+
+      expect(
+        wcagContrastRatio(light.onActionAccentArgb, light.actionAccentArgb),
+        greaterThanOrEqualTo(4.5),
+        reason: '${accent.name} action CTA contrast with white',
+      );
+      for (final bg in [
+        0xFFFFFFFF,
+        light.canvasArgb,
+        light.insetSurfaceArgb,
+        light.accentSelectedBgArgb,
+        light.accentHoverBgArgb,
+      ]) {
+        expect(bg >> 24, 255);
+        expect(
+          wcagContrastRatio(light.accentTextArgb, bg),
+          greaterThanOrEqualTo(4.5),
+          reason:
+              '${accent.name} accentText ${light.accentTextArgb.toRadixString(16)} '
+              'on ${bg.toRadixString(16)}',
+        );
+      }
+
+      for (final darkTheme in [
+        VelaSurfaceTheme.chromaticDark,
+        VelaSurfaceTheme.oledBlack,
+      ]) {
+        final dark = VelaVisualTokens.fromPreferences(
+          AppearancePreferences(accent: accent, surfaceTheme: darkTheme),
+        );
+        expect(dark.actionAccentArgb, dark.accentArgb);
+        expect(dark.onActionAccentArgb, dark.onAccentArgb);
+        expect(dark.accentTextArgb, dark.accentArgb);
+        expect(dark.accentSelectedBgArgb & 0x00FFFFFF, dark.accentArgb & 0x00FFFFFF);
+        expect(dark.accentHoverBgArgb & 0x00FFFFFF, dark.accentArgb & 0x00FFFFFF);
+        expect(dark.accentSubtleBorderArgb & 0x00FFFFFF, dark.accentArgb & 0x00FFFFFF);
+      }
+    }
+
+    for (final customArgb in [
+      0xFFFFFF00,
+      0xFF00FF00,
+      0xFF00FFFF,
+      0xFFFF00FF,
+      0xFFFFFFFF,
+      0xFF000000,
+      0xFFE91E63,
+    ]) {
+      final custom = VelaVisualTokens(
+        accentArgb: customArgb,
+        accentSoftArgb: customArgb,
+        stageMaskArgb: 0xFFF7F8FA,
+        surfaceArgb: 0xFFFFFFFF,
+        insetSurfaceArgb: 0xFFF2F3F6,
+        hairlineBorderArgb: 0x14191B26,
+        oledPureBlack: false,
+        reduceMotion: false,
+        isLight: true,
+      );
+      expect(custom.onActionAccentArgb, 0xFFFFFFFF);
+      expect(
+        wcagContrastRatio(custom.onActionAccentArgb, custom.actionAccentArgb),
+        greaterThanOrEqualTo(4.5),
+      );
+      for (final bg in [
+        0xFFFFFFFF,
+        custom.canvasArgb,
+        custom.insetSurfaceArgb,
+        custom.accentSelectedBgArgb,
+      ]) {
+        expect(
+          wcagContrastRatio(custom.accentTextArgb, bg),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    }
   });
 
   test('cinema keeps light fog in gamut throughout every accent switch', () {
@@ -106,8 +199,8 @@ void main() {
           for (final argb in frame) {
             final color = OklchColor.fromArgb(argb);
             expect(color.alpha, 255);
-            expect(color.l, inInclusiveRange(0.85, 0.91));
-            expect(color.c, inInclusiveRange(0.025, 0.045));
+            expect(color.l, inInclusiveRange(0.95, 0.975));
+            expect(color.c, inInclusiveRange(0.014, 0.023));
           }
         }
       }

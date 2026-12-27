@@ -6,12 +6,18 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get accentColor => Color(accentArgb);
   Color get onAccentColor => Color(onAccentArgb);
   Color get accentSoftColor => Color(accentSoftArgb);
+  Color get actionAccentColor => Color(actionAccentArgb);
+  Color get onActionAccentColor => Color(onActionAccentArgb);
+  Color get accentTextColor => Color(accentTextArgb);
+  Color get accentSelectedBgColor => Color(accentSelectedBgArgb);
+  Color get accentHoverBgColor => Color(accentHoverBgArgb);
+  Color get accentSubtleBorderColor => Color(accentSubtleBorderArgb);
   Color get stageMaskColor => Color(stageMaskArgb);
   Color get surfaceColor => Color(surfaceArgb);
   Color get insetSurfaceColor => Color(insetSurfaceArgb);
   Color get overlaySurfaceColor => oledPureBlack
       ? const Color(0xF0000000)
-      : surfaceColor.withValues(alpha: 0.94);
+      : surfaceColor.withValues(alpha: isLight ? 0.96 : 0.94);
 
   Color get canvasColor => Color(canvasArgb);
   Color get sidebarSurfaceColor => oledPureBlack
@@ -20,11 +26,15 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
       ? Color(sidebarSurfaceArgb)
       : const Color(0xFF151821);
   Color get elevatedSurfaceColor => Color(elevatedSurfaceArgb);
-  Color get cardSurfaceColor => isLight ? elevatedSurfaceColor : surfaceColor;
+  Color get cardSurfaceColor => surfaceColor;
   Color get pillSurfaceColor => sidebarSurfaceColor;
-  Color get controlFillColor => textPrimaryColor.withValues(alpha: .06);
-  Color get controlHoverFillColor => textPrimaryColor.withValues(alpha: .11);
-  Color get controlActiveFillColor => accentColor.withValues(alpha: .16);
+  Color get controlFillColor =>
+      isLight ? insetSurfaceColor : textPrimaryColor.withValues(alpha: .06);
+  Color get controlHoverFillColor => isLight
+      ? const Color(0xFFEAECEF)
+      : textPrimaryColor.withValues(alpha: .11);
+  Color get controlActiveFillColor =>
+      isLight ? accentSelectedBgColor : accentColor.withValues(alpha: .16);
   Color get subtleDividerColor => hairlineBorderColor;
   Color get scrimColor => const Color(0x87000000);
   Color get curtainColor =>
@@ -48,15 +58,13 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get iconPrimaryColor => textPrimaryColor;
   Color get iconSecondaryColor => textSecondaryColor;
   Color get iconMutedColor => textMutedColor;
-  Color get focusRingColor => statusFg(accentColor);
+  Color get focusRingColor => isLight ? accentTextColor : statusFg(accentColor);
 
   ButtonStyle get workspaceActionStyle => TextButton.styleFrom(
-    // Leave contrast headroom for hover over the translucent probe sheet.
-    foregroundColor: isLight
-        ? Color.lerp(focusRingColor, textPrimaryColor, .18)
-        : accentColor,
+    // Accent ink already clears WCAG AA on solid and translucent light sheets.
+    foregroundColor: isLight ? accentTextColor : accentColor,
     disabledForegroundColor: textDisabledColor,
-    overlayColor: accentColor,
+    overlayColor: isLight ? actionAccentColor : accentColor,
   );
 
   Widget workspaceActions(Widget child) {
@@ -81,16 +89,16 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
       : [
           BoxShadow(
             color: shadowTintColor,
-            blurRadius: 12,
-            offset: const Offset(0, 3),
+            blurRadius: isLight ? 10 : 12,
+            offset: Offset(0, isLight ? 2 : 3),
           ),
         ];
   List<BoxShadow> get elevatedDropShadows => oledPureBlack
       ? const []
       : [
           BoxShadow(
-            color: shadowTintColor,
-            blurRadius: 22,
+            color: isLight ? const Color(0x12000000) : shadowTintColor,
+            blurRadius: isLight ? 20 : 22,
             offset: const Offset(0, 6),
           ),
         ];
@@ -100,20 +108,28 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
     borderRadius: radius,
     border: oledPureBlack
         ? overlayBorder
-        : Border.all(color: cardInnerBorderColor),
+        : Border.all(
+            color: isLight ? hairlineBorderColor : cardInnerBorderColor,
+          ),
     boxShadow: cardDropShadows,
   );
 
-  BoxDecoration? get navigationHighlight => oledPureBlack
+  BoxDecoration? get navigationHighlight => (oledPureBlack || isLight)
       ? null
       : BoxDecoration(
           borderRadius: BorderRadius.circular(18),
           border: Border(top: BorderSide(color: specularHighlightColor)),
         );
 
-  Color statusBg(Color seed) =>
-      Color.alphaBlend(seed.withValues(alpha: .12), cardSurfaceColor);
+  bool _isAccentSeed(Color seed) =>
+      (seed.toARGB32() & 0x00FFFFFF) == (accentArgb & 0x00FFFFFF);
+
+  Color statusBg(Color seed) => isLight && _isAccentSeed(seed)
+      ? accentSelectedBgColor
+      : Color.alphaBlend(seed.withValues(alpha: .12), cardSurfaceColor);
+
   Color statusFg(Color seed) {
+    if (isLight && _isAccentSeed(seed)) return accentTextColor;
     final background = statusBg(seed).toARGB32();
     // The same ink is used on solid badges and on translucent video popovers.
     final dimmest = isLight
@@ -131,8 +147,9 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
     return textPrimaryColor;
   }
 
-  Color statusBorder(Color seed) =>
-      Color.lerp(statusFg(seed), statusBg(seed), .13)!;
+  Color statusBorder(Color seed) => isLight && _isAccentSeed(seed)
+      ? accentSubtleBorderColor
+      : Color.lerp(statusFg(seed), statusBg(seed), isLight ? .65 : .13)!;
   ({Color fg, Color bg, Color border}) statusColors(Color seed) =>
       (fg: statusFg(seed), bg: statusBg(seed), border: statusBorder(seed));
   ChipThemeData controlChipTheme(TextTheme text) {
@@ -182,6 +199,7 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
       labelStyle: TextStyle(
         fontSize: fontSize,
         color: selected ? badge.fg : textPrimaryColor,
+        fontWeight: selected && isLight ? FontWeight.w600 : null,
       ),
       onSelected: onSelected,
     );
@@ -228,7 +246,8 @@ Widget workspaceSimpleDialog(BuildContext context, SimpleDialog dialog) {
         surfaceContainerLow: tokens.controlFillColor,
         onSurface: text,
         onSurfaceVariant: tokens.textSecondaryColor,
-        primary: tokens.accentColor,
+        primary: tokens.actionAccentColor,
+        onPrimary: tokens.onActionAccentColor,
       ),
       chipTheme: tokens.controlChipTheme(base.textTheme),
       iconTheme: base.iconTheme.copyWith(color: tokens.iconSecondaryColor),
