@@ -749,4 +749,117 @@ void main() {
     expect(key.currentState!.isAnimating, isFalse);
     expect(find.byType(FadeTransition), findsNothing);
   });
+
+  for (final theme in [VelaSurfaceTheme.chromaticLight, VelaSurfaceTheme.chromaticDark]) {
+    testWidgets('$theme playback dropdown rows align with switches without double padding', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = createControlCenterTestController();
+      final status = ValueNotifier(testEnhancementStatus());
+      addTearDown(controller.dispose);
+      addTearDown(status.dispose);
+      await tester.runAsync(
+        () => controller.setPlaybackPreferences(
+          controller.playbackPreferencesNotifier.value.copyWith(
+            autoResumeLastPosition: true,
+            resumeRewindSeconds: 5,
+          ),
+        ),
+      );
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(surfaceTheme: theme),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VelaAppearanceScope(
+            tokens: tokens,
+            child: Scaffold(
+              body: ControlCenterOverlay(
+                controller: controller,
+                enhancementStatus: status,
+                initialSection: ControlCenterSection.playback,
+                onClose: () {},
+                onImportRuntime: () async {},
+                onRemoveRuntime: () async {},
+                onSetEnhancementEnabled: (_) async {},
+                onSelectEnhancementPreset: (_) async {},
+                onRefreshPreflight: () async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final switchLabel = find.text('自动续播上次位置');
+      final card = find
+          .ancestor(of: switchLabel, matching: find.byType(ControlCenterGroupedCard))
+          .first;
+      final cardRect = tester.getRect(card);
+      final switchDx = tester.getTopLeft(switchLabel).dx;
+      expect(switchDx - cardRect.left, inInclusiveRange(15.5, 17.5));
+
+      final isDropdown = find.byWidgetPredicate((w) => w is ControlCenterDropdown);
+      for (final label in ['续播回退', '多版本选源']) {
+        final text = find.descendant(of: card, matching: find.text(label));
+        expect(text, findsOneWidget);
+        expect(tester.getTopLeft(text).dx, closeTo(switchDx, 0.5));
+        final row = find.ancestor(of: text, matching: find.byType(VelaSettingRow)).first;
+        final dropdown = find.descendant(of: row, matching: isDropdown).first;
+        expect(cardRect.right - tester.getRect(dropdown).right, inInclusiveRange(15.5, 17.5));
+      }
+
+      // Expand custom rewind and confirm 回退秒数 aligns with switch label & dropdown edge.
+      final rewindRow = find.ancestor(
+        of: find.text('续播回退'),
+        matching: find.byType(VelaSettingRow),
+      ).first;
+      final rewindRight = tester
+          .getRect(find.descendant(of: rewindRow, matching: isDropdown).first)
+          .right;
+      await tester.tap(
+        find.descendant(of: rewindRow, matching: isDropdown).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('自定义').last);
+      await tester.pumpAndSettle();
+
+      final customLabel = find.descendant(of: card, matching: find.text('回退秒数'));
+      expect(customLabel, findsOneWidget);
+      expect(tester.getTopLeft(customLabel).dx, closeTo(switchDx, 0.5));
+      final customRow = find.ancestor(of: customLabel, matching: find.byType(VelaSettingRow)).first;
+      final field = find.descendant(of: customRow, matching: find.byType(ControlCenterTextField)).first;
+      expect(tester.getRect(field).right, closeTo(rewindRight, 0.5));
+      expect(cardRect.right - tester.getRect(field).right, inInclusiveRange(15.5, 17.5));
+
+      // Verify Audio and Video panes do NOT get double horizontal padding.
+      await tester.tap(find.byKey(const ValueKey('control-center-nav-audio')));
+      await tester.pumpAndSettle();
+      final audioLabel = find.text('默认音轨语言');
+      await tester.ensureVisible(audioLabel);
+      await tester.pumpAndSettle();
+      final audioCard = find
+          .ancestor(of: audioLabel, matching: find.byType(ControlCenterGroupedCard))
+          .first;
+      expect(tester.getTopLeft(audioLabel).dx - tester.getRect(audioCard).left, inInclusiveRange(15.5, 17.5));
+
+      await tester.tap(find.byKey(const ValueKey('control-center-nav-video')));
+      await tester.pumpAndSettle();
+      final videoSwitch = find.text('硬件解码');
+      await tester.ensureVisible(videoSwitch);
+      await tester.pumpAndSettle();
+      final videoCard = find
+          .ancestor(of: videoSwitch, matching: find.byType(ControlCenterGroupedCard))
+          .first;
+      final videoSwitchDx = tester.getTopLeft(videoSwitch).dx;
+      for (final label in ['解码器', '默认视频画面比例']) {
+        final target = find.descendant(of: videoCard, matching: find.text(label));
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(target).dx, closeTo(videoSwitchDx, 0.5));
+      }
+    });
+  }
 }

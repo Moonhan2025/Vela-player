@@ -48,38 +48,45 @@ abstract class WorkHeroState extends WorkControlsState {
     if (ambient != _ambient || !active) releaseCoverSource();
     _ambient = ambient;
     _ambientOwner = context.findAncestorStateOfType<State<VelaShellPage>>();
+    final lowHeight = MediaQuery.sizeOf(context).height <= 780;
+    final posterWidth = lowHeight ? 168.0 : 204.0;
     return Stack(
+      clipBehavior: Clip.none,
       children: <Widget>[
         // A compact hero must still reach the transparent end of the mask.
         if (!tokens.oledPureBlack)
-          Positioned.fill(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: SizedBox(
-                width: double.infinity,
-                height: 540,
-                child: AtmosphericBackdrop(
-                  file: backdropFile,
-                  url: backdropUrl,
-                  gradientPlaceholder: model.gradientPlaceholder,
-                  onCoverReady: (file) {
-                    if (!mounted || !active || ambient == null) return;
-                    final seed = model.gradientPlaceholder?.startColorArgb;
-                    final source =
-                        'detail:${model.workId}:${file?.path ?? backdropUrl ?? seed}';
-                    _coverSource = source;
-                    ambient.setCoverSource(
-                      sourceId: source,
-                      imageProvider: file == null ? null : FileImage(file),
-                      fallbackColor: seed == null ? tokens.accentColor : Color(seed),
-                    );
-                  },
-                ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 540,
+            child: IgnorePointer(
+              child: AtmosphericBackdrop(
+                file: backdropFile,
+                url: backdropUrl,
+                gradientPlaceholder: model.gradientPlaceholder,
+                onCoverReady: (file) {
+                  if (!mounted || !active || ambient == null) return;
+                  final seed = model.gradientPlaceholder?.startColorArgb;
+                  final source =
+                      'detail:${model.workId}:${file?.path ?? backdropUrl ?? seed}';
+                  _coverSource = source;
+                  ambient.setCoverSource(
+                    sourceId: source,
+                    imageProvider: file == null ? null : FileImage(file),
+                    fallbackColor: seed == null ? tokens.accentColor : Color(seed),
+                  );
+                },
               ),
             ),
           ),
         Padding(
-          padding: EdgeInsets.fromLTRB(widget.leftSafeInset + 28, 40, 28, 16),
+          padding: EdgeInsets.fromLTRB(
+            widget.leftSafeInset + 28,
+            lowHeight ? 34 : 40,
+            28,
+            lowHeight ? 10 : 16,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
@@ -90,7 +97,7 @@ abstract class WorkHeroState extends WorkControlsState {
                 )
               else
                 const SizedBox(height: 6),
-              const SizedBox(height: 16),
+              SizedBox(height: lowHeight ? 10 : 16),
               LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 720;
@@ -99,11 +106,13 @@ abstract class WorkHeroState extends WorkControlsState {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         SizedBox(
-                          width: 220,
-                          child: _buildHeroLeftColumn(tokens, model),
+                          width: posterWidth,
+                          child: _buildHeroLeftColumn(tokens, model, showActions: false),
                         ),
                         const SizedBox(width: 28),
-                        Expanded(child: _buildHeroRightColumn(tokens, model)),
+                        Expanded(
+                          child: _buildHeroRightColumn(tokens, model, showActions: true, lowHeight: lowHeight),
+                        ),
                       ],
                     );
                   }
@@ -179,128 +188,122 @@ abstract class WorkHeroState extends WorkControlsState {
     VelaVisualTokens tokens,
     WorkDetailViewModel model, {
     bool compact = false,
+    bool showActions = true,
   }) {
-    final probeCount = widget.enabledOnlineSourceCount;
-    final probeLabel = probeCount != null ? '来源 $probeCount' : '来源';
-    final secondaryBg = tokens.isLight
-        ? tokens.surfaceColor
-        : tokens.controlFillColor;
-
+    final poster = VelaPosterFlightTarget(
+      workKey: model.workId,
+      child: Container(
+        decoration: tokens.glassRimDecoration(VelaVisualTokensFlutterX.posterRadius),
+        clipBehavior: Clip.antiAlias,
+        child: AspectRatio(
+          aspectRatio: 2 / 3,
+          child: buildPoster(model.posterModel(context), tokens),
+        ),
+      ),
+    );
+    if (!showActions) return poster;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        VelaPosterFlightTarget(
-          workKey: model.workId,
-          child: Container(
-            decoration: tokens.glassRimDecoration(
-              VelaVisualTokensFlutterX.posterRadius,
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: AspectRatio(
-              aspectRatio: 2 / 3,
-              child: buildPoster(model.posterModel(context), tokens),
-            ),
-          ),
-        ),
+        poster,
         const SizedBox(height: 14),
-        FilledButton.icon(
-          key: const ValueKey<String>('work-detail-continue'),
-          style: FilledButton.styleFrom(
-            backgroundColor: tokens.actionAccentColor,
-            foregroundColor: tokens.onActionAccentColor,
-            disabledBackgroundColor: tokens.controlFillColor,
-            disabledForegroundColor: tokens.textDisabledColor,
-            minimumSize: Size.fromHeight(compact ? 38 : 42),
-            shape: const StadiumBorder(),
-            textStyle: const TextStyle(
-              fontSize: VelaTypographyTokens.body,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          onPressed: canContinue ? handleContinue : null,
-          icon: const Icon(Icons.play_arrow_rounded, size: 19),
-          label: Text(
-            continueLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+        _buildHeroActions(tokens, model, compact: compact),
+      ],
+    );
+  }
+
+  Widget _buildHeroActions(
+    VelaVisualTokens tokens,
+    WorkDetailViewModel model, {
+    bool compact = false,
+    bool inline = false,
+  }) {
+    final probeCount = widget.enabledOnlineSourceCount;
+    final secondaryBg = tokens.isLight ? tokens.surfaceColor : tokens.controlFillColor;
+    final btnPad = EdgeInsets.symmetric(horizontal: compact ? 7 : 10);
+    final continueBtn = FilledButton.icon(
+      key: const ValueKey<String>('work-detail-continue'),
+      style: FilledButton.styleFrom(
+        backgroundColor: tokens.actionAccentColor,
+        foregroundColor: tokens.onActionAccentColor,
+        disabledBackgroundColor: tokens.controlFillColor,
+        disabledForegroundColor: tokens.textDisabledColor,
+        minimumSize: inline ? const Size(136, 36) : Size.fromHeight(compact ? 38 : 42),
+        padding: inline ? const EdgeInsets.symmetric(horizontal: 18) : null,
+        tapTargetSize: inline ? MaterialTapTargetSize.shrinkWrap : null,
+        shape: const StadiumBorder(),
+        textStyle: const TextStyle(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700),
+      ),
+      onPressed: canContinue ? handleContinue : null,
+      icon: const Icon(Icons.play_arrow_rounded, size: 19),
+      label: Text(continueLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+    final favoriteBtn = OutlinedButton.icon(
+      key: const ValueKey<String>('work-detail-favorite'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: model.isFavorite ? tokens.focusRingColor : tokens.textPrimaryColor,
+        backgroundColor: model.isFavorite
+            ? (tokens.isLight ? tokens.accentSelectedBgColor : tokens.accentColor.withValues(alpha: 0.14))
+            : secondaryBg,
+        side: BorderSide(
+          color: model.isFavorite
+              ? (tokens.isLight ? tokens.accentSubtleBorderColor : tokens.accentColor.withValues(alpha: 0.65))
+              : tokens.hairlineBorderColor,
         ),
+        minimumSize: const Size(0, 34),
+        padding: btnPad,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+      ),
+      onPressed: widget.onFavoriteChanged == null ? null : () => widget.onFavoriteChanged!(!model.isFavorite),
+      icon: Icon(model.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded, size: 15),
+      label: Text(
+        model.isFavorite ? '已追番' : '追番',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: VelaTypographyTokens.label, fontWeight: FontWeight.w600),
+      ),
+    );
+    final probeBtn = widget.onOpenSourceProbeSheet == null
+        ? null
+        : OutlinedButton(
+            key: const ValueKey<String>('work-detail-open-source-probe'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.textPrimaryColor,
+              backgroundColor: secondaryBg,
+              side: BorderSide(color: tokens.hairlineBorderColor),
+              minimumSize: const Size(0, 34),
+              padding: btnPad,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+            ),
+            onPressed: widget.onOpenSourceProbeSheet,
+            child: Text(
+              probeCount != null ? '来源 $probeCount' : '来源',
+              style: const TextStyle(fontSize: VelaTypographyTokens.label, fontWeight: FontWeight.w600),
+            ),
+          );
+    final overflow = _buildHeroOverflowMenu(tokens);
+    if (inline) {
+      return Wrap(
+        key: const ValueKey<String>('work-detail-hero-actions'),
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[continueBtn, favoriteBtn, ?probeBtn, overflow],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        continueBtn,
         const SizedBox(height: 10),
         Row(
           children: <Widget>[
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const ValueKey<String>('work-detail-favorite'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: model.isFavorite
-                      ? tokens.focusRingColor
-                      : tokens.textPrimaryColor,
-                  backgroundColor: model.isFavorite
-                      ? (tokens.isLight
-                            ? tokens.accentSelectedBgColor
-                            : tokens.accentColor.withValues(alpha: 0.14))
-                      : secondaryBg,
-                  side: BorderSide(
-                    color: model.isFavorite
-                        ? (tokens.isLight
-                              ? tokens.accentSubtleBorderColor
-                              : tokens.accentColor.withValues(alpha: 0.65))
-                        : tokens.hairlineBorderColor,
-                  ),
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  ),
-                ),
-                onPressed: widget.onFavoriteChanged == null
-                    ? null
-                    : () => widget.onFavoriteChanged!(!model.isFavorite),
-                icon: Icon(
-                  model.isFavorite
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                  size: 15,
-                ),
-                label: Text(
-                  model.isFavorite ? '已追番' : '追番',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: VelaTypographyTokens.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-            if (widget.onOpenSourceProbeSheet != null) ...<Widget>[
-              const SizedBox(width: 6),
-              OutlinedButton(
-                key: const ValueKey<String>('work-detail-open-source-probe'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: tokens.textPrimaryColor,
-                  backgroundColor: secondaryBg,
-                  side: BorderSide(color: tokens.hairlineBorderColor),
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  ),
-                ),
-                onPressed: widget.onOpenSourceProbeSheet,
-                child: Text(
-                  probeLabel,
-                  style: const TextStyle(
-                    fontSize: VelaTypographyTokens.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
+            Expanded(child: favoriteBtn),
+            if (probeBtn != null) ...<Widget>[const SizedBox(width: 6), probeBtn],
             const SizedBox(width: 6),
-            _buildHeroOverflowMenu(tokens),
+            overflow,
           ],
         ),
       ],
@@ -398,8 +401,12 @@ abstract class WorkHeroState extends WorkControlsState {
 
   Widget _buildHeroRightColumn(
     VelaVisualTokens tokens,
-    WorkDetailViewModel model,
-  ) {
+    WorkDetailViewModel model, {
+    bool showActions = false,
+    bool lowHeight = false,
+  }) {
+    final gap = lowHeight ? 8.0 : 12.0;
+    final tight = lowHeight ? 6.0 : 10.0;
     final detail = model.subjectDetail;
     final originalTitle = (model.originalTitle?.trim().isNotEmpty ?? false)
         ? model.originalTitle!.trim()
@@ -482,7 +489,7 @@ abstract class WorkHeroState extends WorkControlsState {
           ),
         ],
         if (metaParts.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 10),
+          SizedBox(height: tight),
           Text(
             metaParts.join(' · '),
             maxLines: 1,
@@ -495,11 +502,11 @@ abstract class WorkHeroState extends WorkControlsState {
           ),
         ],
         if (detail?.rating != null) ...<Widget>[
-          const SizedBox(height: 12),
+          SizedBox(height: gap),
           buildRatingPanel(tokens, detail!.rating!, model.workId),
         ],
         if (hasStats) ...<Widget>[
-          const SizedBox(height: 10),
+          SizedBox(height: tight),
           CollectionStatsStrip(
             key: const ValueKey<String>('work-detail-watch-stats'),
             collect: collection.collect,
@@ -508,7 +515,7 @@ abstract class WorkHeroState extends WorkControlsState {
           ),
         ],
         if (synopsis.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
+          SizedBox(height: gap),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: Text(
@@ -541,7 +548,7 @@ abstract class WorkHeroState extends WorkControlsState {
           ],
         ],
         if (topTags.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
+          SizedBox(height: gap),
           Wrap(
             key: const ValueKey<String>('work-detail-top-tags'),
             spacing: 8,
@@ -582,6 +589,10 @@ abstract class WorkHeroState extends WorkControlsState {
             showMeta: metaParts.isEmpty,
             showSynopsis: synopsis.isEmpty,
           ),
+        if (showActions) ...<Widget>[
+          SizedBox(height: lowHeight ? 10 : 14),
+          _buildHeroActions(tokens, model, inline: true),
+        ],
         if (showUnknownCut) ...<Widget>[
           const SizedBox(height: 14),
           Container(

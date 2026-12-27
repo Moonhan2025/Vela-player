@@ -1170,4 +1170,137 @@ void main() {
     );
     expect(epCover.cacheWidth, canonicalPosterCacheWidth(2.0));
   });
+
+  testWidgets('1280x720 work detail exposes episode 1 cleanly above fold and keeps invariants', (t) async {
+    t.view.devicePixelRatio = 1.0;
+    t.view.physicalSize = const Size(1280, 720);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+
+    WorkDetailViewModel detailModel({
+      required String summary,
+      BangumiSubjectRating? rating,
+      BangumiSubjectCollectionStats? collection,
+      List<BangumiSubjectTag> tags = const [],
+    }) => WorkDetailViewModel(
+      workId: 'bangumi:104',
+      title: 'First Screen Episode Test',
+      originalTitle: 'Original Title',
+      subjectDetail: BangumiSubjectDetail(
+        subjectId: 104,
+        date: '2026-04-01',
+        eps: 12,
+        studio: 'Studio Vela',
+        summary: summary,
+        rating: rating,
+        collection: collection ?? const BangumiSubjectCollectionStats(),
+        tags: tags,
+      ),
+      seasons: [
+        for (var s = 1; s <= 2; s++)
+          WorkSeasonViewData(
+            seasonKey: 's$s',
+            label: '第 $s 季',
+            chapters: [
+              for (var i = 1; i <= 6; i++)
+                WorkChapterViewData(
+                  chapterKey: 'ep$i',
+                  episodeNumber: i,
+                  title: 'Episode Title $i',
+                  sources: const [
+                    WorkPlaySourceViewData(sourceId: 'local', displayName: 'Local', isLocal: true),
+                  ],
+                ),
+            ],
+          ),
+      ],
+    );
+
+    Widget wrapDetail(WorkDetailViewModel model) => _host(
+      WorkDetailView(
+        model: model,
+        leftSafeInset: WorkspaceSidebar.barWidth,
+        enabledOnlineSourceCount: 3,
+        onBack: () {},
+        onPlayChapter: (_) {},
+        onFavoriteChanged: (_) {},
+        onOpenSourceProbeSheet: () {},
+        onSourceModeChanged: (_) {},
+      ),
+    );
+
+    // 1. Short synopsis + multi-season at 1280x720
+    await t.pumpWidget(wrapDetail(detailModel(summary: 'A concise two-line synopsis for first-screen clarity.')));
+    await t.pumpAndSettle();
+
+    expect(t.takeException(), isNull);
+    expect(t.getTopLeft(find.byType(VelaPosterFlightTarget)).dx, WorkspaceSidebar.barWidth + 28);
+    expect(t.getSize(find.byType(VelaPosterFlightTarget)).width, 168.0);
+    expect(t.getSize(find.byType(AtmosphericBackdrop)).height, 540.0);
+
+    final rightCol = _key('work-detail-hero-right-column');
+    final actions = _key('work-detail-hero-actions');
+    expect(find.descendant(of: rightCol, matching: actions), findsOneWidget);
+    for (final k in [
+      'work-detail-continue',
+      'work-detail-favorite',
+      'work-detail-open-source-probe',
+      'work-detail-hero-overflow',
+    ]) {
+      expect(find.descendant(of: actions, matching: _key(k)), findsOneWidget);
+    }
+
+    final ep1 = _key('work-detail-chapter-ep1');
+    final ep1Rect = t.getRect(ep1);
+    expect(ep1Rect.top, lessThan(540));
+    expect(ep1Rect.bottom, lessThanOrEqualTo(720));
+    expect(ep1.hitTestable(), findsOneWidget);
+    final ep1Num = find.descendant(of: ep1, matching: find.text('01'));
+    expect(ep1Num, findsOneWidget);
+    expect(t.getRect(ep1Num).bottom, lessThan(720));
+
+    // 2. With rating histogram + stats + tags + multi-season at 1280x720
+    await t.pumpWidget(
+      wrapDetail(
+        detailModel(
+          summary: 'Line one synopsis.\nLine two synopsis.\nLine three synopsis.',
+          rating: const BangumiSubjectRating(score: 8.7, total: 2400, counts: {8: 900, 9: 1100}),
+          collection: const BangumiSubjectCollectionStats(collect: 1200, doing: 340, wish: 560),
+          tags: const [BangumiSubjectTag(name: '科幻', count: 50), BangumiSubjectTag(name: '原创', count: 40)],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final ratedEp1Rect = t.getRect(_key('work-detail-chapter-ep1'));
+    expect(ratedEp1Rect.bottom, lessThanOrEqualTo(720));
+    expect(_key('work-detail-chapter-ep1').hitTestable(), findsOneWidget);
+
+    // 3. Long synopsis collapsed & expanded at 1280x720
+    await t.pumpWidget(
+      wrapDetail(
+        detailModel(summary: List.filled(8, 'Long synopsis sentence providing plenty of vertical height.').join(' ')),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await t.tap(_key('work-detail-synopsis-toggle'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+
+    // 4. Full HD 1920x1080 uses larger 204px poster cleanly
+    t.view.physicalSize = const Size(1920, 1080);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(t.getSize(find.byType(VelaPosterFlightTarget)).width, 204.0);
+    expect(t.getSize(find.byType(AtmosphericBackdrop)).height, 540.0);
+
+    // 5. Narrow layout (< 720px) keeps actions under poster in left column
+    t.view.physicalSize = const Size(600, 900);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(_key('work-detail-hero-actions'), findsNothing);
+    expect(_key('work-detail-continue'), findsOneWidget);
+    expect(_key('work-detail-favorite'), findsOneWidget);
+  });
 }
