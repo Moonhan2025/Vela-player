@@ -150,14 +150,14 @@ class VelaRuntimeConfig {
     }
 
     final runtimeRoot = _firstNonEmpty(<String?>[
-          json['ajiRuntimeRoot'] as String?,
+          _optionalString(json['ajiRuntimeRoot']),
           Platform.environment['VELA_AJI_ROOT'],
         ]) ??
         '';
 
     final confBaseDir = source != null ? File(source).parent.path : null;
     final rawConf = _firstNonEmpty(<String?>[
-      json['animejanaiConfPath'] as String?,
+      _optionalString(json['animejanaiConfPath']),
       Platform.environment['VELA_AJI_CONF'],
     ]);
 
@@ -180,7 +180,7 @@ class VelaRuntimeConfig {
     }
 
     final rawLauncher = _firstNonEmpty(<String?>[
-          json['danmuApiLauncherPath'] as String?,
+          _optionalString(json['danmuApiLauncherPath']),
           Platform.environment['VELA_DANMU_API_LAUNCHER'],
         ]) ??
         '';
@@ -192,7 +192,7 @@ class VelaRuntimeConfig {
             : '');
 
     final resolvedEndpoint = _firstNonEmpty(<String?>[
-          json['danmuApiEndpoint'] as String?,
+          _optionalString(json['danmuApiEndpoint']),
           Platform.environment['VELA_DANMU_API_ENDPOINT'],
         ]) ??
         localSidecar.endpointUrl;
@@ -201,25 +201,25 @@ class VelaRuntimeConfig {
       ajiRuntimeRoot: normalizePath(runtimeRoot),
       animejanaiConfPath: resolvedConf,
       defaultHwdec: _firstNonEmpty(<String?>[
-            json['defaultHwdec'] as String?,
+            _optionalString(json['defaultHwdec']),
             Platform.environment['VELA_HWDEC'],
           ]) ??
           'nvdec',
       defaultMediaDir:
-          _firstNonEmpty(<String?>[json['defaultMediaDir'] as String?]) ?? '',
+          _firstNonEmpty(<String?>[_optionalString(json['defaultMediaDir'])]) ?? '',
       danmuApiEndpoint: resolvedEndpoint,
       danmakuSourcePresets: _parsePresets(json['danmuApiServers']),
       danmuApiLauncherPath: resolvedLauncher,
       mpvTargetPeak: json['mpvTargetPeak'] is int ? json['mpvTargetPeak'] as int : null,
       mpvLogFile: _resolveOptionalPath(
         _firstNonEmpty(<String?>[
-          json['mpvLogFile'] as String?,
+          _optionalString(json['mpvLogFile']),
           Platform.environment['VELA_MPV_LOG_FILE'],
         ]),
         confBaseDir,
       ),
       mpvLogLevel: parseMpvLogLevelValue(_firstNonEmpty(<String?>[
-        json['mpvLogLevel'] as String?,
+        _optionalString(json['mpvLogLevel']),
         Platform.environment['VELA_MPV_LOG_LEVEL'],
       ])),
       sourcePath: source,
@@ -322,6 +322,8 @@ class VelaRuntimeConfig {
     }
     return DanmakuSourcePreset.parse(rows);
   }
+
+  static String? _optionalString(Object? v) => v is String ? v : null;
 
   static String? _firstNonEmpty(List<String?> values) {
     for (final v in values) {

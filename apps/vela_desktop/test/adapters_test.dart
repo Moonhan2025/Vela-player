@@ -50,6 +50,53 @@ void main() {
     expect(load().defaultHwdec, 'portable');
   });
 
+  test('VelaRuntimeConfig.load tolerates wrong-typed text fields without dropping valid neighbors', () async {
+    final sandbox = await Directory.systemTemp.createTemp('vela-runtime-types-');
+    addTearDown(() => sandbox.delete(recursive: true));
+    final exe = p.join(sandbox.path, 'vela_desktop.exe');
+    final cfgFile = File(p.join(sandbox.path, VelaRuntimeConfig.fileName));
+    final relConf = await File(p.join(sandbox.path, 'rel.conf')).writeAsString('[global]\n');
+    final relLog = await File(p.join(sandbox.path, 'rel.log')).writeAsString('');
+    VelaRuntimeConfig load() => VelaRuntimeConfig.load(resolvedExecutable: exe, workingDirectory: sandbox.path);
+    Future<List<int>> write(Object payload) async {
+      final bytes = utf8.encode(payload is String ? payload : jsonEncode(payload));
+      await cfgFile.writeAsBytes(bytes);
+      return bytes;
+    }
+
+    final reproBytes = await write({'ajiRuntimeRoot': 42, 'defaultHwdec': 'nvdec'});
+    expect(load().defaultHwdec, 'nvdec');
+    expect(cfgFile.readAsBytesSync(), reproBytes);
+
+    await write(<String, Object?>{});
+    final base = load();
+    const fields = ['ajiRuntimeRoot', 'animejanaiConfPath', 'danmuApiLauncherPath', 'danmuApiEndpoint', 'defaultHwdec', 'defaultMediaDir', 'mpvLogFile', 'mpvLogLevel'];
+    String read(VelaRuntimeConfig c, String k) => switch (k) {
+      'ajiRuntimeRoot' => c.ajiRuntimeRoot, 'animejanaiConfPath' => c.animejanaiConfPath,
+      'danmuApiLauncherPath' => c.danmuApiLauncherPath, 'danmuApiEndpoint' => c.danmuApiEndpoint,
+      'defaultHwdec' => c.defaultHwdec, 'defaultMediaDir' => c.defaultMediaDir,
+      'mpvLogFile' => c.mpvLogFile, _ => c.mpvLogLevel.name,
+    };
+    for (final field in fields) {
+      final nk = field == 'defaultHwdec' ? 'defaultMediaDir' : 'defaultHwdec';
+      final nv = field == 'defaultHwdec' ? 'neighbor-media' : 'custom-hwdec';
+      for (final bad in <Object?>[42, true, <Object?>[], <String, Object?>{}, null, '']) {
+        final raw = await write(<String, Object?>{field: bad, nk: nv});
+        final cfg = load();
+        expect(read(cfg, field), read(base, field), reason: '$field=$bad');
+        expect(read(cfg, nk), nv, reason: '$field=$bad neighbor');
+        expect(cfgFile.readAsBytesSync(), raw);
+      }
+    }
+    await write({'animejanaiConfPath': 'rel.conf', 'mpvLogFile': 'rel.log', 'defaultHwdec': 'd3d11va', 'mpvLogLevel': 'debug'});
+    final ok = load();
+    expect(ok.animejanaiConfPath, VelaRuntimeConfig.normalizePath(relConf.path));
+    expect(ok.mpvLogFile, VelaRuntimeConfig.normalizePath(relLog.path));
+    expect([ok.defaultHwdec, ok.mpvLogLevel], ['d3d11va', BackendLogLevel.debug]);
+    await write('{invalid');
+    expect(load().defaultHwdec, base.defaultHwdec);
+  });
+
   group('AnimeJaNaiQualityEngine', () {
     test('parses slots, RIFE flags, and skips unconfigured profiles', () {
       const conf = '''
