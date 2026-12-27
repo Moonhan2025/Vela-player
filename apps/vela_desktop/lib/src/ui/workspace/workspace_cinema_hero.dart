@@ -78,9 +78,12 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
       return;
     }
     _pending = _key(next);
+    final provider = next.landscapeBackdropFile != null
+        ? FileImage(file)
+        : canonicalPosterFileProvider(FileImage(file), canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context)));
     // Keep the previous artwork mounted until the incoming image is decoded.
     unawaited(
-      precacheImage(FileImage(file), context, onError: (_, _) {}).then((_) {
+      precacheImage(provider, context, onError: (_, _) {}).then((_) {
         if (!mounted || token != _token) return;
         setState(() {
           _pending = null;
@@ -223,13 +226,14 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
         ?.copyWith(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700);
     final ink = editorial ? tokens.textPrimaryColor : tokens.playbackForeground;
     void open({bool play = false}) {
-      final subject = item.discoverySubject;
       final file = item.posterOrThumbFile ?? item.landscapeBackdropFile;
+      final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
       StreamCoverImage.captureSource(
         context,
-        workKey: subject == null ? item.seriesCanonicalId : StreamCoverImage.workKeyFor(subject),
+        workKey: _heroWorkKey(item),
         url: item.remoteCoverUrl,
-        imageProvider: file == null ? null : FileImage(file),
+        cacheWidth: cacheWidth,
+        imageProvider: file == null ? null : canonicalPosterFileProvider(FileImage(file), cacheWidth),
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
       );
       (play ? widget.onPlay : widget.onOpenDrawer)(item);
@@ -389,12 +393,13 @@ class _HeroArtworkState extends State<_HeroArtwork> {
     final official = active.officialLandscapeBackdropFile, frame = active.qualifiedVideoFrameFile;
     final poster = active.highResPosterFile, remoteUrl = active.remoteCoverUrl?.trim();
     final hasRemoteCover = remoteUrl != null && remoteUrl.isNotEmpty;
+    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
     Widget posterMedia({required BoxFit fit, required Alignment alignment}) => poster != null
-        ? Image.file(
-            poster,
+        ? Image(
+            image: canonicalPosterFileProvider(FileImage(poster), cacheWidth),
             key: const ValueKey('workspace-hero-poster'),
             fit: fit,
-            filterQuality: FilterQuality.high,
+            filterQuality: FilterQuality.medium,
             alignment: alignment,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => fallbackGradient,
@@ -402,6 +407,8 @@ class _HeroArtworkState extends State<_HeroArtwork> {
         : StreamCoverImage(
             key: const ValueKey('workspace-hero-remote-cover'),
             url: remoteUrl,
+            workKey: _heroWorkKey(active),
+            cacheWidth: cacheWidth,
             showRim: false,
             onResolved: (_) => widget.onResolved(),
             fit: fit,
@@ -510,6 +517,8 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
   @override
   Widget build(BuildContext context) {
     final thumb = widget.item.switcherThumbFile ?? widget.item.landscapeBackdropFile ?? widget.item.posterOrThumbFile;
+    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
+    final isPoster = thumb != null && widget.item.highResPosterFile?.path == thumb.path;
     final tokens = VelaAppearanceScope.of(context);
     final fallback = _heroGradient(widget.item.gradientPlaceholder, tokens, lightEditorial: widget.lightEditorial);
     final reduced = workspaceMotionDisabled(context);
@@ -551,16 +560,18 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
                   fit: StackFit.expand,
                   children: [
                     if (thumb != null)
-                      Image.file(
-                        thumb,
-                        fit: widget.item.highResPosterFile?.path == thumb.path ? BoxFit.contain : BoxFit.cover,
-                        filterQuality: FilterQuality.high,
+                      Image(
+                        image: isPoster ? canonicalPosterFileProvider(FileImage(thumb), cacheWidth) : FileImage(thumb),
+                        fit: isPoster ? BoxFit.contain : BoxFit.cover,
+                        filterQuality: FilterQuality.medium,
                         gaplessPlayback: true,
                         errorBuilder: (_, _, _) => fallback,
                       )
                     else if (widget.item.remoteCoverUrl != null && widget.item.remoteCoverUrl!.trim().isNotEmpty)
                       StreamCoverImage(
                         url: widget.item.remoteCoverUrl,
+                        workKey: _heroWorkKey(widget.item),
+                        cacheWidth: cacheWidth,
                         fit: BoxFit.cover,
                         alignment: Alignment.topCenter,
                         borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -584,6 +595,9 @@ class _HeroSwitcherChipState extends State<_HeroSwitcherChip> {
     );
   }
 }
+
+String _heroWorkKey(WorkspaceHeroItem item) =>
+    item.discoverySubject == null ? item.seriesCanonicalId : StreamCoverImage.workKeyFor(item.discoverySubject!);
 
 bool _isLightEditorial(WorkspaceHeroItem item, VelaVisualTokens tokens) =>
     tokens.isLight && item.officialLandscapeBackdropFile == null && item.qualifiedVideoFrameFile == null;

@@ -318,15 +318,16 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
       void capture() {
         final source = thumbnail.currentContext;
         if (source == null || !source.mounted) return;
-        final file = item.posterFile;
-        final fallback = item.fallbackThumbnailFile;
+        final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(source));
+        final file = item.posterFile, fallback = item.fallbackThumbnailFile;
         StreamCoverImage.captureSource(
           source,
           workKey: workKey,
           url: item.remoteCoverUrl,
+          cacheWidth: cacheWidth,
           borderRadius: list ? VelaVisualTokensFlutterX.badgeRadius : VelaVisualTokensFlutterX.cardRadius,
-          imageProvider: file == null ? null : FileImage(file),
-          fallback: fallback == null ? null : FileImage(fallback),
+          imageProvider: file == null ? null : canonicalPosterFileProvider(FileImage(file), cacheWidth),
+          fallback: fallback == null ? null : canonicalPosterFileProvider(FileImage(fallback), cacheWidth),
         );
       }
 
@@ -515,32 +516,19 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       if (onPackageReview != null) ...<Widget>[
                         const SizedBox(width: 8),
                         OutlinedButton.icon(
-                          key: const ValueKey<String>(
-                            'workspace-library-package-review',
-                          ),
+                          key: const ValueKey<String>('workspace-library-package-review'),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: tokens.textPrimaryColor,
                             side: BorderSide(color: tokens.hairlineBorderColor),
                             minimumSize: const Size(0, 36),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             fixedSize: const Size.fromHeight(36),
-                            shape: const RoundedRectangleBorder(
-                              borderRadius:
-                                  VelaVisualTokensFlutterX.controlRadius,
-                            ),
+                            shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
                           ),
                           onPressed: filteredItems.isEmpty
                               ? null
-                              : () => _triggerPackageReview(
-                                  context,
-                                  filteredItems,
-                                  onPackageReview,
-                                  tokens,
-                                ),
-                          icon: const Icon(
-                            Icons.inventory_2_outlined,
-                            size: 16,
-                          ),
+                              : () => _triggerPackageReview(context, filteredItems, onPackageReview, tokens),
+                          icon: const Icon(Icons.inventory_2_outlined, size: 16),
                           label: const Text('整理资源包'),
                         ),
                       ],
@@ -774,6 +762,7 @@ class _LibraryListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
     final placeholder = ColoredBox(
       color: tokens.insetSurfaceColor,
       child: Icon(Icons.movie_outlined, size: 18, color: tokens.iconMutedColor),
@@ -801,14 +790,19 @@ class _LibraryListRow extends StatelessWidget {
                   width: 42,
                   height: 58,
                   child: item.posterFile != null
-                      ? Image.file(
-                          item.posterFile!,
+                      ? Image(
+                          image: canonicalPosterFileProvider(FileImage(item.posterFile!), cacheWidth),
                           fit: BoxFit.cover,
+                          filterQuality: FilterQuality.medium,
                           gaplessPlayback: true,
                         )
                       : (item.remoteCoverUrl?.trim().isNotEmpty == true
                             ? StreamCoverImage(
                                 url: item.remoteCoverUrl,
+                                workKey: item.discoverySubject == null
+                                    ? item.canonicalId
+                                    : StreamCoverImage.workKeyFor(item.discoverySubject!),
+                                cacheWidth: cacheWidth,
                                 borderRadius: BorderRadius.zero,
                                 alignment: Alignment.center,
                                 placeholder: placeholder,

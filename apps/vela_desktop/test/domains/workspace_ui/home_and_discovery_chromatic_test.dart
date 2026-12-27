@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/main.dart' show velaDesktopTheme;
 import 'package:vela_desktop/src/app/appearance_store.dart';
+import 'package:vela_desktop/src/config/index.dart' show VelaDataDir;
 import 'package:vela_desktop/src/media/bangumi/index.dart' show StreamCoverCache;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/chromatic_mist_background.dart';
@@ -27,6 +28,7 @@ import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/offline_metadata_notice.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/discovery_pill_bar.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
 
@@ -768,5 +770,321 @@ void main() {
     )));
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(_key('workspace-hero-title')).style!.color, _tokens.playbackForeground);
+  });
+
+  testWidgets('relations, cinema hero, library list/grid, and home shelves share canonical poster cache keys', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1280, 900));
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final localPoster = File('all-entry-canonical-poster.jpg');
+    const remoteUrl = 'https://lain.bgm.tv/all-entry-canonical.jpg';
+    const relatedSubject = BangumiSubjectCandidate(
+      id: 204,
+      name: 'Related Series',
+      nameCn: '关联系列作品',
+      coverUrl: remoteUrl,
+    );
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    final localSeries = WorkspaceSeriesCardModel(
+      canonicalId: 'local:204',
+      title: 'Local Canonical',
+      episodeCount: 12,
+      action: done,
+      posterFile: localPoster,
+    );
+    final remoteSeries = WorkspaceSeriesCardModel(
+      canonicalId: 'remote:204',
+      title: 'Remote Canonical',
+      episodeCount: 12,
+      action: done,
+      remoteCoverUrl: remoteUrl,
+      discoverySubject: relatedSubject,
+      isOnlineOnly: true,
+    );
+
+    for (final (dpr, expectedWidth) in [(1.0, 480), (1.5, 480), (2.0, 640)]) {
+      tester.view.devicePixelRatio = dpr;
+      final expectedProvider = ResizeImage(FileImage(localPoster), width: expectedWidth);
+
+      // 1. WorkDetail Relations (_RelatedCard) uses canonical cacheWidth, never 144.
+      await tester.pumpWidget(
+        _host(
+          WorkDetailView(
+            model: WorkDetailViewModel(
+              workId: 'bangumi:204',
+              title: 'Parent',
+              posterFile: localPoster,
+              relatedGroups: const {'续集': [relatedSubject]},
+            ),
+            onOpenRelatedSubject: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final detailPoster = tester.widget<Image>(
+        find.descendant(
+          of: find.byType(VelaPosterFlightTarget),
+          matching: find.byType(Image),
+        ).first,
+      );
+      expect(detailPoster.image, expectedProvider, reason: 'detail dpr=$dpr');
+      await tester.tap(_key('work-detail-tab-relations'));
+      await tester.pumpAndSettle();
+      final relatedCover = tester.widget<StreamCoverImage>(find.byType(StreamCoverImage).last);
+      expect(relatedCover.cacheWidth, expectedWidth, reason: 'relations dpr=$dpr');
+
+      // 2. WorkspaceCinemaHero portrait poster & remote cover share canonical cache keys.
+      await tester.pumpWidget(
+        _host(
+          Column(
+            children: [
+              SizedBox(
+                key: const ValueKey('hero-local-box'),
+                height: 360,
+                child: WorkspaceCinemaHero(
+                  items: [
+                    WorkspaceHeroItem(
+                      seriesCanonicalId: 'local:204',
+                      title: 'Hero Local',
+                      statusText: 'EP 01',
+                      primaryButtonLabel: '继续播放',
+                      action: done,
+                      highResPosterFile: localPoster,
+                    ),
+                    WorkspaceHeroItem(
+                      seriesCanonicalId: 'remote:204',
+                      title: 'Hero Remote',
+                      statusText: 'EP 02',
+                      primaryButtonLabel: '继续播放',
+                      action: done,
+                      remoteCoverUrl: remoteUrl,
+                      discoverySubject: relatedSubject,
+                    ),
+                  ],
+                  selectedIndex: 0,
+                  onSelectIndex: (_) {},
+                  onPlay: (_) {},
+                  onOpenDrawer: (_) {},
+                ),
+              ),
+              SizedBox(
+                key: const ValueKey('hero-remote-box'),
+                height: 360,
+                child: WorkspaceCinemaHero(
+                  items: [
+                    WorkspaceHeroItem(
+                      seriesCanonicalId: 'remote:204',
+                      title: 'Hero Remote',
+                      statusText: 'EP 02',
+                      primaryButtonLabel: '继续播放',
+                      action: done,
+                      remoteCoverUrl: remoteUrl,
+                      discoverySubject: relatedSubject,
+                    ),
+                  ],
+                  selectedIndex: 0,
+                  onSelectIndex: (_) {},
+                  onPlay: (_) {},
+                  onOpenDrawer: (_) {},
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final heroLocalPoster = tester.widget<Image>(_key('workspace-hero-poster'));
+      expect(heroLocalPoster.image, expectedProvider, reason: 'hero local dpr=$dpr');
+      final heroRemoteCover = tester.widget<StreamCoverImage>(_key('workspace-hero-remote-cover'));
+      expect(heroRemoteCover.cacheWidth, expectedWidth, reason: 'hero remote dpr=$dpr');
+
+      // 3. WorkspaceLibraryView List View (_LibraryListRow) local + remote rows.
+      await tester.pumpWidget(
+        _host(
+          WorkspaceLibraryView(
+            items: [localSeries, remoteSeries],
+            hasNetworkSources: false,
+            activeFilter: WorkspaceSourceFilter.all,
+            onFilterChanged: (_) {},
+            sort: WorkspaceLibrarySort.title,
+            onSortChanged: (_) {},
+            viewMode: WorkspaceLibraryViewMode.list,
+            onViewModeChanged: (_) {},
+            onPlaySeries: (_) {},
+            onOpenDrawer: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final listLocalImage = tester.widget<Image>(
+        find.descendant(
+          of: _key('workspace-library-row-local:204'),
+          matching: find.byType(Image),
+        ),
+      );
+      expect(listLocalImage.image, expectedProvider, reason: 'library list local dpr=$dpr');
+      final listRemoteCover = tester.widget<StreamCoverImage>(
+        find.descendant(
+          of: _key('workspace-library-row-remote:204'),
+          matching: find.byType(StreamCoverImage),
+        ),
+      );
+      expect(listRemoteCover.cacheWidth, expectedWidth, reason: 'library list remote dpr=$dpr');
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('relations, cinema hero, and library list/grid capture canonical ImageProvider on flight', (
+    tester,
+  ) async {
+    await _size(tester, const Size(1280, 900));
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const expectedWidth = 640;
+
+    final tempDir = Directory.systemTemp.createTempSync('vela-flight-sweep-');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
+    final localPoster = File('${tempDir.path}${Platform.pathSeparator}poster.jpg')..writeAsBytesSync(const [1, 2, 3]);
+    const remoteUrl = 'https://lain.bgm.tv/flight-sweep-related.jpg';
+    final dataDir = VelaDataDir.resolve({'LOCALAPPDATA': tempDir.path});
+    final cacheDir = Directory(dataDir.child('stream_covers'))..createSync(recursive: true);
+    final cachedRemoteFile = File('${cacheDir.path}${Platform.pathSeparator}${deriveThumbnailCacheKey(remoteUrl)}.jpg')
+      ..writeAsBytesSync(const [1, 2, 3]);
+    final previousCache = StreamCoverCache.instance;
+    StreamCoverCache.instance = StreamCoverCache(dataDir: dataDir);
+    addTearDown(() => StreamCoverCache.instance = previousCache);
+    await tester.runAsync(() => StreamCoverCache.instance.resolve(remoteUrl));
+    expect(StreamCoverCache.instance.peek(remoteUrl)?.path, cachedRemoteFile.path);
+
+    const done = SeriesPlaybackAction.online(state: SeriesPlaybackState.completed);
+    const relatedSubject = BangumiSubjectCandidate(
+      id: 305,
+      name: 'Related Flight',
+      nameCn: '关联飞入',
+      coverUrl: remoteUrl,
+    );
+    final localSeries = WorkspaceSeriesCardModel(
+      canonicalId: 'local:305',
+      title: 'Local Flight',
+      episodeCount: 6,
+      action: done,
+      posterFile: localPoster,
+    );
+
+    ImageProvider? frozenOverlayProvider() {
+      final overlayImages = tester.widgetList<Image>(
+        find.descendant(
+          of: find.byWidgetPredicate((w) => w is RepaintBoundary && w.child is ClipRRect),
+          matching: find.byType(Image),
+        ),
+      );
+      return overlayImages.isEmpty ? null : overlayImages.last.image;
+    }
+
+    // A. Relations card flight captures canonical ResizeImage(cachedFile, 640).
+    {
+      final flight = VelaPosterFlightController();
+      addTearDown(flight.dispose);
+      await tester.pumpWidget(
+        _host(
+          VelaPosterFlightScope(
+            controller: flight,
+            child: WorkDetailView(
+              model: WorkDetailViewModel(
+                workId: 'bangumi:1',
+                title: 'Parent',
+                relatedGroups: const {'续集': [relatedSubject]},
+              ),
+              onOpenRelatedSubject: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(_key('work-detail-tab-relations'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关联飞入'));
+      await tester.pump();
+      expect(flight.hasActiveOverlay, isTrue);
+      expect(frozenOverlayProvider(), ResizeImage(FileImage(cachedRemoteFile), width: expectedWidth));
+      flight.cancelActiveFlight();
+      await tester.pumpAndSettle();
+    }
+
+    // B. Cinema Hero capture uses canonical ResizeImage(localPoster, 640).
+    {
+      final flight = VelaPosterFlightController();
+      addTearDown(flight.dispose);
+      await tester.pumpWidget(
+        _host(
+          VelaPosterFlightScope(
+            controller: flight,
+            child: WorkspaceCinemaHero(
+              items: [
+                WorkspaceHeroItem(
+                  seriesCanonicalId: 'local:305',
+                  title: 'Hero Flight',
+                  statusText: 'EP 01',
+                  primaryButtonLabel: '继续播放',
+                  action: done,
+                  highResPosterFile: localPoster,
+                ),
+              ],
+              selectedIndex: 0,
+              onSelectIndex: (_) {},
+              onPlay: (_) {},
+              onOpenDrawer: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(_key('workspace-hero-drawer-button'));
+      await tester.pump();
+      expect(flight.hasActiveOverlay, isTrue);
+      expect(frozenOverlayProvider(), ResizeImage(FileImage(localPoster), width: expectedWidth));
+      flight.cancelActiveFlight();
+      await tester.pumpAndSettle();
+    }
+
+    // C. Library List row & Grid drawer capture use canonical ResizeImage(localPoster, 640).
+    for (final mode in WorkspaceLibraryViewMode.values) {
+      final flight = VelaPosterFlightController();
+      addTearDown(flight.dispose);
+      await tester.pumpWidget(
+        _host(
+          VelaPosterFlightScope(
+            controller: flight,
+            child: WorkspaceLibraryView(
+              items: [localSeries],
+              hasNetworkSources: false,
+              activeFilter: WorkspaceSourceFilter.all,
+              onFilterChanged: (_) {},
+              sort: WorkspaceLibrarySort.title,
+              onSortChanged: (_) {},
+              viewMode: mode,
+              onViewModeChanged: (_) {},
+              onPlaySeries: (_) {},
+              onOpenDrawer: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        mode == WorkspaceLibraryViewMode.list
+            ? _key('workspace-library-row-local:305')
+            : _key('workspace-library-poster-local:305'),
+      );
+      await tester.pump();
+      expect(flight.hasActiveOverlay, isTrue, reason: 'mode=$mode');
+      expect(frozenOverlayProvider(), ResizeImage(FileImage(localPoster), width: expectedWidth), reason: 'mode=$mode');
+      flight.cancelActiveFlight();
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

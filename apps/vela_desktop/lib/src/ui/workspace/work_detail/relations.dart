@@ -63,6 +63,10 @@ class _RelatedCardState extends State<_RelatedCard> {
     final subject = widget.subject;
     final open = widget.open;
     final cover = subject.coverUrl?.trim();
+    final workKey = StreamCoverImage.workKeyFor(subject);
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
     return Container(
       width: 220,
       decoration: tokens.glassRimDecoration(
@@ -79,9 +83,11 @@ class _RelatedCardState extends State<_RelatedCard> {
                   if (source != null) {
                     StreamCoverImage.captureSource(
                       source,
-                      workKey: StreamCoverImage.workKeyFor(subject),
+                      workKey: workKey,
                       url: cover,
-                      cacheWidth: 144,
+                      cacheWidth: canonicalPosterCacheWidth(
+                        MediaQuery.devicePixelRatioOf(source),
+                      ),
                     );
                   }
                   open(subject);
@@ -99,7 +105,8 @@ class _RelatedCardState extends State<_RelatedCard> {
                       ? Icon(Icons.movie_outlined, color: tokens.iconMutedColor)
                       : StreamCoverImage(
                           url: cover,
-                          cacheWidth: 144,
+                          workKey: workKey,
+                          cacheWidth: cacheWidth,
                           borderRadius: VelaVisualTokensFlutterX.controlRadius,
                         ),
                 ),

@@ -731,8 +731,14 @@ void main() {
     final previews = tester.widgetList<Image>(find.descendant(
         of: find.byType(WorkspaceContinueCard).first, matching: find.byType(Image)));
     expect(previews.single.fit, BoxFit.cover);
-    expect(previews.map((image) => (image.image as FileImage).file.path),
-        everyElement(posterFile.path));
+    expect(previews.map((image) {
+      final provider = image.image;
+      return (provider is ResizeImage
+              ? provider.imageProvider as FileImage
+              : provider as FileImage)
+          .file
+          .path;
+    }), everyElement(posterFile.path));
     for (var i = 0; i < 20; i++) {
       if (find
           .byKey(const ValueKey<String>('workspace-hero-32px-backdrop'))
