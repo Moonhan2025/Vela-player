@@ -1312,7 +1312,7 @@ void main() {
     await tester.binding.setSurfaceSize(null);
   });
 
-  testWidgets('missing-art hero shows static brand arc with zero tickers and keeps steady height', (
+  testWidgets('missing-art hero keeps zero tickers, steady height, and legible mixed-mode missing chip', (
     tester,
   ) async {
     final poster = File('arc-poster.png');
@@ -1379,26 +1379,90 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(_key('workspace-hero-brand-arc'), findsOneWidget);
-    expect(find.byKey(const ValueKey('workspace-hero-brand-arc')), findsOneWidget);
+    expect(_key('workspace-hero-gradient'), findsOneWidget);
     expect(tester.binding.transientCallbackCount, 0);
     final h0 = tester.getSize(_key('workspace-hero-card')).height;
     expect(h0, 284);
 
-    // Switching to portrait removes the arc and keeps exact height.
+    // Switching to portrait keeps exact height.
     await tester.tap(_key('workspace-hero-switcher-1'));
     await tester.pumpAndSettle();
-    expect(_key('workspace-hero-brand-arc'), findsNothing);
     expect(tester.getSize(_key('workspace-hero-card')).height, h0);
 
-    // Switching to landscape keeps exact height and no arc.
+    // Switching to landscape keeps exact height.
     await tester.tap(_key('workspace-hero-switcher-2'));
     await tester.pumpAndSettle();
-    expect(_key('workspace-hero-brand-arc'), findsNothing);
     expect(tester.getSize(_key('workspace-hero-card')).height, h0);
+
+    // In light mode with an active wide landscape backdrop, a missing-art
+    // switcher chip must use a dark surface with >= 4.5:1 text contrast.
+    await tester.pumpWidget(
+      _host(
+        WorkspaceCinemaHero(
+          items: [
+            WorkspaceHeroItem(
+              seriesCanonicalId: 'mix-wide',
+              title: '横图主项',
+              statusText: '',
+              primaryButtonLabel: '播放',
+              action: done,
+              officialLandscapeBackdropFile: landscape,
+            ),
+            const WorkspaceHeroItem(
+              seriesCanonicalId: 'mix-miss',
+              title: '我推的孩子',
+              statusText: '',
+              primaryButtonLabel: '播放',
+              action: done,
+            ),
+          ],
+          selectedIndex: 0,
+          height: 284,
+          onSelectIndex: (_) {},
+          onPlay: (_) {},
+          onOpenDrawer: (_) {},
+        ),
+        _light,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final missChip = _key('workspace-hero-switcher-1');
+    final chipBox = tester.widget<AnimatedContainer>(
+      find.descendant(of: missChip, matching: find.byType(AnimatedContainer)),
+    );
+    final chipBg = (chipBox.decoration! as BoxDecoration).color!;
+    final chipText = tester.widget<Text>(
+      find.descendant(of: missChip, matching: find.text('我推的孩子')),
+    );
+    final compositedBg = Color.alphaBlend(chipBg, const Color(0xFF0A0B0F));
+    expect(
+      wcagContrastRatio(chipText.style!.color!.toARGB32(), compositedBg.toARGB32()),
+      greaterThanOrEqualTo(4.5),
+    );
 
     // At 1920x1080 hero height is 300.
     await tester.binding.setSurfaceSize(const Size(1920, 1080));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _host(
+        WorkspaceHomeView(
+          layoutMode: HomeLayoutMode.cinemaFocus,
+          backgroundTexture: HomeBackgroundTexture.precisionGrid,
+          continueItems: const [],
+          libraryItems: const [],
+          heroItems: [
+            const WorkspaceHeroItem(seriesCanonicalId: 'a0', title: '无图番剧', statusText: '', primaryButtonLabel: '播放', action: done),
+            WorkspaceHeroItem(seriesCanonicalId: 'a1', title: '竖图番剧', statusText: '', primaryButtonLabel: '播放', action: done, highResPosterFile: poster),
+            WorkspaceHeroItem(seriesCanonicalId: 'a2', title: '横图番剧', statusText: '', primaryButtonLabel: '播放', action: done, officialLandscapeBackdropFile: landscape),
+          ],
+          onPlayContinue: (_) {},
+          onOpenContinueDrawer: (_) {},
+          onPlaySeries: (_) {},
+          onOpenSeriesDrawer: (_) {},
+        ),
+        const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticDark),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(tester.getSize(_key('workspace-hero-card')).height, 300);
   });
@@ -1439,6 +1503,6 @@ void main() {
     await tester.pumpAndSettle();
     final failedChip = _key('workspace-hero-switcher-1');
     expect(find.descendant(of: failedChip, matching: find.text('加载失败回退')), findsOneWidget);
-    expect(tester.getSize(failedChip), const Size(96, 52));
+    expect(tester.getSize(failedChip), const Size(104, 52));
   });
 }

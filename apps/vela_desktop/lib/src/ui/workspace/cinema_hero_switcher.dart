@@ -142,7 +142,7 @@ class _CinemaHeroSwitcherChipState extends State<CinemaHeroSwitcherChip> {
     final isPoster = thumb != null &&
         (item.highResPosterFile?.path == thumb.path ||
             (!hasLandscape && thumb.path == item.posterOrThumbFile?.path));
-    final width = !hasArt ? 96.0 : (hasLandscape ? 84.0 : 40.0);
+    final width = !hasArt ? 104.0 : (hasLandscape ? 84.0 : 40.0);
     final height = !hasArt ? 52.0 : (hasLandscape ? 48.0 : 60.0);
     final tokens = VelaAppearanceScope.of(context);
     final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
@@ -153,15 +153,16 @@ class _CinemaHeroSwitcherChipState extends State<CinemaHeroSwitcherChip> {
         : widget.lightEditorial
         ? (_hovered ? tokens.textMutedColor.withValues(alpha: .5) : tokens.hairlineBorderColor)
         : tokens.playbackForeground.withValues(alpha: _hovered ? .55 : .24);
+    final darkBase = tokens.isLight ? tokens.curtainColor : tokens.surfaceColor;
     final missingBg = widget.lightEditorial
         ? (widget.selected
               ? tokens.accentSelectedBgColor
               : (_hovered ? tokens.controlHoverFillColor : tokens.insetSurfaceColor))
         : (widget.selected
-              ? Color.alphaBlend(tokens.accentColor.withValues(alpha: .22), tokens.surfaceColor)
+              ? Color.alphaBlend(tokens.accentColor.withValues(alpha: .28), darkBase)
               : (_hovered
-                    ? Color.alphaBlend(tokens.playbackForeground.withValues(alpha: .12), tokens.surfaceColor)
-                    : tokens.surfaceColor.withValues(alpha: .90)));
+                    ? Color.alphaBlend(tokens.playbackForeground.withValues(alpha: .14), darkBase)
+                    : darkBase.withValues(alpha: .86)));
     final missingInk = widget.lightEditorial
         ? (widget.selected ? tokens.accentTextColor : tokens.textPrimaryColor)
         : tokens.playbackForeground;
@@ -232,11 +233,11 @@ class _CinemaHeroSwitcherChipState extends State<CinemaHeroSwitcherChip> {
                         ],
                       )
                     : Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                        child: Center(
                           child: Text(
                             item.title,
+                            textAlign: TextAlign.center,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

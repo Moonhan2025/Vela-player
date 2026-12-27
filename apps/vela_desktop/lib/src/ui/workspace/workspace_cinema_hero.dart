@@ -553,13 +553,6 @@ class _HeroArtworkState extends State<_HeroArtwork> {
       children: [
         if (!hasAnyArt) KeyedSubtree(key: const ValueKey('workspace-hero-gradient'), child: fallback) else fallback,
         ?stretched,
-        if (!hasAnyArt)
-          RepaintBoundary(
-            child: CustomPaint(
-              key: const ValueKey('workspace-hero-brand-arc'),
-              painter: _HeroBrandArcPainter(tokens: tokens),
-            ),
-          ),
         if (editorial)
           _scrim(Alignment.centerLeft, Alignment.centerRight, tokens.surfaceColor, const [.92, .72, .25, 0], const [0, .36, .70, 1])
         else ...[
@@ -569,51 +562,4 @@ class _HeroArtworkState extends State<_HeroArtwork> {
       ],
     );
   }
-}
-
-/// Static star-orbit brand arc shown ONLY when a hero item has zero artwork.
-class _HeroBrandArcPainter extends CustomPainter {
-  const _HeroBrandArcPainter({required this.tokens});
-  final VelaVisualTokens tokens;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    final light = tokens.isLight, accent = tokens.accentColor, ink = tokens.textPrimaryColor;
-    final primary = Path()
-      ..moveTo(w * 0.46, h * 0.16)
-      ..cubicTo(w * 0.62, -h * 0.10, w * 0.88, h * 0.04, w * 0.98, h * 0.52);
-    final secondary = Path()
-      ..moveTo(w * 0.58, h * 0.30)
-      ..cubicTo(w * 0.72, h * 0.02, w * 0.92, h * 0.12, w * 1.03, h * 0.62);
-    canvas.drawPath(
-      primary,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = light ? 1.1 : 1.3
-        ..shader = LinearGradient(
-          colors: [accent.withValues(alpha: 0), accent.withValues(alpha: light ? .20 : .26), ink.withValues(alpha: light ? .08 : .10), accent.withValues(alpha: 0)],
-          stops: const [0.05, 0.45, 0.78, 1.0],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      secondary,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 0.9
-        ..shader = LinearGradient(
-          colors: [ink.withValues(alpha: 0), ink.withValues(alpha: light ? .10 : .12), accent.withValues(alpha: light ? .08 : .12), ink.withValues(alpha: 0)],
-          stops: const [0.1, 0.5, 0.8, 1.0],
-        ).createShader(Offset.zero & size),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_HeroBrandArcPainter oldDelegate) =>
-      oldDelegate.tokens.accentArgb != tokens.accentArgb ||
-      oldDelegate.tokens.textPrimaryArgb != tokens.textPrimaryArgb ||
-      oldDelegate.tokens.isLight != tokens.isLight ||
-      oldDelegate.tokens.oledPureBlack != tokens.oledPureBlack;
 }
