@@ -220,6 +220,22 @@ void main() {
         findsOneWidget,
       );
 
+      bool focusedWithin(String key) {
+        final primary = FocusManager.instance.primaryFocus?.context;
+        return find.descendant(
+          of: find.byKey(ValueKey<String>(key)),
+          matching: find.byElementPredicate((element) => element == primary),
+        ).evaluate().isNotEmpty;
+      }
+
+      // Tab through the window controls before mixing keyboard and mouse.
+      const drawer = 'workspace-hero-drawer-button';
+      for (var i = 0; i < 20 && !focusedWithin(drawer); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(focusedWithin(drawer), isTrue);
+
       // Clicking 查看与播放 switches to 发现 tab and opens WorkDetailView directly.
       await tester.tap(
         find.byKey(const ValueKey<String>('workspace-hero-primary-cta')),
@@ -242,6 +258,7 @@ void main() {
       expect(find.byType(WorkDetailView), findsOneWidget);
 
       // Clicking ← 返回 immediately after opening from 首页 restores 首页 (not 发现).
+      expect(focusedWithin('workspace-window-close'), isFalse);
       await tester.tap(
         find.byKey(const ValueKey<String>('stream-workspace-back-work')),
       );
@@ -251,6 +268,18 @@ void main() {
         find.byKey(const ValueKey<String>('workspace-hero-primary-cta')),
         findsOneWidget,
       );
+
+      expect(focusedWithin(drawer), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(focusedWithin('workspace-window-close'), isFalse);
+      final primary = FocusManager.instance.primaryFocus?.context;
+      expect(primary, isNotNull);
+      primary!.visitAncestorElements((element) {
+        final widget = element.widget;
+        if (widget is Offstage) expect(widget.offstage, isFalse);
+        return true;
+      });
 
       // Re-open WorkDetailView from 首页, then verify manual sidebar tab switch clears return tab.
       await tester.tap(

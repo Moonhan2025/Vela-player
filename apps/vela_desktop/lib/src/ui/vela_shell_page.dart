@@ -1754,12 +1754,15 @@ class _VelaShellPageState extends State<VelaShellPage>
                         offstage: !discoveryActive,
                         child: TickerMode(
                           enabled: discoveryActive,
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              top: isSidebar || prefs.minimalHideTopBar
-                                  ? 0 : WorkspaceTopBar.barHeight,
+                          child: ExcludeFocus(
+                            excluding: !discoveryActive,
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                top: isSidebar || prefs.minimalHideTopBar
+                                    ? 0 : WorkspaceTopBar.barHeight,
+                              ),
+                              child: streamWidget,
                             ),
-                            child: streamWidget,
                           ),
                         ),
                       );

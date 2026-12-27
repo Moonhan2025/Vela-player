@@ -624,61 +624,52 @@ class _StreamWorkspaceState extends StreamNavigationState {
         fit: StackFit.expand,
         children: <Widget>[
           if (discoveryBuilt)
-            Offstage(
-              offstage: pane != StreamPane.discovery,
-              child: TickerMode(
-                enabled: pane == StreamPane.discovery,
-                child: WorkspaceEntrance(
-                  identity: StreamPane.discovery,
-                  child: Padding(
-                    padding: insets,
-                    child: StreamDiscoveryView(
-                      key: const ValueKey<String>('stream-discovery-view'),
-                      onOpenSubject: openSubject,
-                      onManageSources:
-                          widget.onOpenOnlineSources ??
-                          () => openRules(
-                            returnTo: StreamPane.discovery,
-                            tab: SourcesTab.discover,
-                          ),
-                      onBack: widget.embedded ? null : widget.onClose,
-                      loadCurrentSeason: loadCurrentSeason,
-                      loadCalendar: loadCalendar,
-                      loadPopular: loadPopular,
-                      loadFavorites: loadFavorites,
-                      loadSearch: loadSearch,
-                      favoriteIds: favoriteIds,
-                      onToggleFavorite: onDiscoveryToggleFavorite,
-                      hasConfiguredSources: hasConfiguredSources,
-                      initialSection: widget.initialDiscoverySection,
-                      initialSearchQuery: widget.initialSearchQuery,
-                    ),
+            _retain(
+              pane == StreamPane.discovery,
+              WorkspaceEntrance(
+                identity: StreamPane.discovery,
+                child: Padding(
+                  padding: insets,
+                  child: StreamDiscoveryView(
+                    key: const ValueKey<String>('stream-discovery-view'),
+                    onOpenSubject: openSubject,
+                    onManageSources:
+                        widget.onOpenOnlineSources ??
+                        () => openRules(
+                          returnTo: StreamPane.discovery,
+                          tab: SourcesTab.discover,
+                        ),
+                    onBack: widget.embedded ? null : widget.onClose,
+                    loadCurrentSeason: loadCurrentSeason,
+                    loadCalendar: loadCalendar,
+                    loadPopular: loadPopular,
+                    loadFavorites: loadFavorites,
+                    loadSearch: loadSearch,
+                    favoriteIds: favoriteIds,
+                    onToggleFavorite: onDiscoveryToggleFavorite,
+                    hasConfiguredSources: hasConfiguredSources,
+                    initialSection: widget.initialDiscoverySection,
+                    initialSearchQuery: widget.initialSearchQuery,
                   ),
                 ),
               ),
             ),
           if (workBuilt && workModel != null)
-            Offstage(
-              offstage: pane != StreamPane.work,
-              child: TickerMode(
-                enabled: pane == StreamPane.work,
-                child: WorkspaceEntrance(
-                  identity: workModel!.workId,
-                  child: _buildWorkPane(),
-                ),
+            _retain(
+              pane == StreamPane.work,
+              WorkspaceEntrance(
+                identity: workModel!.workId,
+                child: _buildWorkPane(),
               ),
             ),
           if (rulesBuilt)
-            Offstage(
-              offstage: pane != StreamPane.rules,
-              child: TickerMode(
-                enabled: pane == StreamPane.rules,
-                child: WorkspaceEntrance(
-                  identity: StreamPane.rules,
-                  child: Padding(
-                    padding: insets,
-                    child: _buildRulesPane(),
-                  ),
+            _retain(
+              pane == StreamPane.rules,
+              WorkspaceEntrance(
+                identity: StreamPane.rules,
+                child: Padding(
+                  padding: insets,
+                  child: _buildRulesPane(),
                 ),
               ),
             ),

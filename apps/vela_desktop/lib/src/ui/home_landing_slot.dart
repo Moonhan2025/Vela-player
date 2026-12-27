@@ -345,15 +345,18 @@ class HomeLandingSlot extends StatelessWidget {
                       top: isImmersiveHome ? 0.0 : topInset,
                       left: isSidebar && !isImmersiveHome ? WorkspaceSidebar.barWidth : 0.0,
                     ),
-                    child: _TabStage(
-                      key: ObjectKey(ws),
-                      tab: ws.activeTab,
-                      content: isSidebar && !isImmersiveHome
-                          ? KeyedSubtree(
-                              key: const ValueKey('workspace-sidebar-inset-stage'),
-                              child: content,
-                            )
-                          : content,
+                    child: Focus(
+                      skipTraversal: true,
+                      child: _TabStage(
+                        key: ObjectKey(ws),
+                        tab: ws.activeTab,
+                        content: isSidebar && !isImmersiveHome
+                            ? KeyedSubtree(
+                                key: const ValueKey('workspace-sidebar-inset-stage'),
+                                child: content,
+                              )
+                            : content,
+                      ),
                     ),
                   ),
                 ],
@@ -595,6 +598,40 @@ class _TabStage extends StatefulWidget {
 
 class _TabStageState extends State<_TabStage> {
   Widget? sources;
+  Key? _returnControl;
+
+  Key? _heroControl(FocusNode? node) {
+    Key? key;
+    node?.context?.visitAncestorElements((element) {
+      final candidate = element.widget.key;
+      if (candidate is ValueKey<String> && candidate.value.startsWith('workspace-hero-')) {
+        key = candidate;
+      }
+      return key == null && element.widget is! _TabStage;
+    });
+    return key;
+  }
+
+  @override
+  void didUpdateWidget(_TabStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab == widget.tab) return;
+    final page = Focus.of(context, createDependency: false);
+    final target = _returnControl;
+    _returnControl = null;
+    final fromLanding = oldWidget.tab == WorkspaceTab.home || oldWidget.tab == WorkspaceTab.library;
+    if (fromLanding && widget.tab == WorkspaceTab.discovery && page.hasFocus) {
+      // Hold focus while the source detaches, before Flutter falls back to window chrome.
+      _returnControl = _heroControl(FocusManager.instance.primaryFocus);
+      page.requestFocus();
+    } else if (target != null && widget.tab == WorkspaceTab.home) {
+      WidgetsBinding.instance.endOfFrame.then((_) {
+        if (!mounted || !page.hasPrimaryFocus || widget.tab != WorkspaceTab.home) return;
+        page.traversalDescendants.where((n) => _heroControl(n) == target).firstOrNull?.requestFocus();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = widget.tab == WorkspaceTab.sources;
