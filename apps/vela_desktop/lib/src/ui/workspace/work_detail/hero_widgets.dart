@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart'
     show kControlCenterWarning;
@@ -119,14 +120,80 @@ class AtmosphericBackdrop extends StatefulWidget {
   State<AtmosphericBackdrop> createState() => _AtmosphericBackdropState();
 }
 
-class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
+class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
+    with SingleTickerProviderStateMixin {
   File? _resolvedFile;
   int _generation = 0;
+  VelaPosterFlightController? _flight;
+  bool _didInitFlight = false;
+  bool _waitingForFlight = false;
+  bool _reduceMotion = false;
+  late final AnimationController _reveal = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+  );
+  late final CurvedAnimation _revealCurve = CurvedAnimation(
+    parent: _reveal,
+    curve: Curves.easeOut,
+  );
 
   @override
   void initState() {
     super.initState();
     _syncSource();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = VelaAppearanceScope.of(context).reduceMotion || workspaceMotionDisabled(context);
+    final flight = VelaPosterFlightScope.readOf(context);
+    if (!_didInitFlight) {
+      _didInitFlight = true;
+      if (flight != null && flight.isTransitioning) {
+        _waitingForFlight = true;
+        _reveal.value = 0.0;
+        _attachFlight(flight);
+      } else {
+        _reveal.value = 1.0;
+      }
+    } else if (flight != _flight && _waitingForFlight) {
+      _detachFlight();
+      if (flight != null && flight.isTransitioning) {
+        _attachFlight(flight);
+      } else {
+        _waitingForFlight = false;
+        _startReveal();
+      }
+    }
+  }
+
+  void _attachFlight(VelaPosterFlightController flight) {
+    _flight = flight;
+    flight.transitioningListenable.addListener(_onFlightChanged);
+  }
+
+  void _detachFlight() {
+    _flight?.transitioningListenable.removeListener(_onFlightChanged);
+    _flight = null;
+  }
+
+  void _onFlightChanged() {
+    if (!mounted || !_waitingForFlight || (_flight?.isTransitioning ?? false)) return;
+    _waitingForFlight = false;
+    _detachFlight();
+    _startReveal();
+    setState(() {});
+  }
+
+  void _startReveal() => _reduceMotion ? _reveal.value = 1.0 : _reveal.forward(from: 0.0);
+
+  @override
+  void dispose() {
+    _detachFlight();
+    _revealCurve.dispose();
+    _reveal.dispose();
+    super.dispose();
   }
 
   @override
@@ -163,6 +230,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
 
   @override
   Widget build(BuildContext context) {
+    if (_waitingForFlight) return const SizedBox.shrink();
     final file = _resolvedFile;
     final generation = _generation;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -173,21 +241,15 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
     if (file == null && tokens.isLight) return const SizedBox.shrink();
     final canvas = tokens.canvasColor;
     final artwork = file != null
-        ? RepaintBoundary(
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(
-                sigmaX: 22,
-                sigmaY: 22,
-                tileMode: ui.TileMode.clamp,
-              ),
-              child: Image(
-                image: ResizeImage(FileImage(file), width: 160),
-                fit: BoxFit.cover,
-                alignment: const Alignment(0, -0.25),
-                filterQuality: FilterQuality.medium,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              ),
+        ? ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22, tileMode: ui.TileMode.clamp),
+            child: Image(
+              image: ResizeImage(FileImage(file), width: 160),
+              fit: BoxFit.cover,
+              alignment: const Alignment(0, -0.25),
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
             ),
           )
         : DecoratedBox(
@@ -206,48 +268,39 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             stops: [0.0, 0.25, 0.56, 0.86, 1.0],
-            // Only alpha participates in dstIn; fades cleanly before episode tabs.
-            colors: [
-              Color(0xff000000),
-              Color(0xc8000000),
-              Color(0x38000000),
-              Color(0x08000000),
-              Color(0x00000000),
-            ],
+            // Fold 8% light intensity into dstIn alpha to eliminate Opacity saveLayer.
+            colors: [Color(0x14000000), Color(0x10000000), Color(0x05000000), Color(0x01000000), Color(0x00000000)],
           )
         : const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             stops: [0, .36, .72, 1],
-            // Only alpha participates in dstIn.
-            colors: [
-              Color(0xff000000),
-              Color(0xe0000000),
-              Color(0x52000000),
-              Color(0x00000000),
-            ],
+            // Fold 44% dark intensity into dstIn alpha to eliminate Opacity saveLayer.
+            colors: [Color(0x70000000), Color(0x62000000), Color(0x24000000), Color(0x00000000)],
           );
-    return ClipRect(
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: maskGradient.createShader,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Opacity(opacity: tokens.isLight ? .08 : .44, child: artwork),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    canvas.withValues(alpha: tokens.isLight ? .08 : .16),
-                    canvas.withAlpha(0),
-                  ],
+    return FadeTransition(
+      opacity: _revealCurve,
+      child: RepaintBoundary(
+        child: ClipRect(
+          child: ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: maskGradient.createShader,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                artwork,
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [canvas.withValues(alpha: tokens.isLight ? .08 : .16), canvas.withAlpha(0)],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

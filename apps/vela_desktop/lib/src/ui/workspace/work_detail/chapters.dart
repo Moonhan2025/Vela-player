@@ -10,6 +10,7 @@ import '../../../app/playback_orchestrator/index.dart';
 import '../stream_cover_image.dart';
 import '../stream_workspace/session.dart';
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
 
@@ -27,18 +28,28 @@ abstract class WorkChaptersState extends WorkHeroState {
   bool _scheduled = false;
   bool _busy = false;
   bool _viewportChanged = false;
+  VelaPosterFlightController? _flight;
+  bool _awaitingFlight = false;
 
   @override
-  void initState() {
-    super.initState();
-    scrollController.addListener(_scheduleFrames);
+  void initState() { super.initState(); scrollController.addListener(_scheduleFrames); }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final flight = VelaPosterFlightScope.readOf(context);
+    if (flight != _flight) { _flight = flight; _awaitingFlight = false; }
+    if ((flight?.isTransitioning ?? false) && !_awaitingFlight) {
+      _awaitingFlight = true;
+      flight!.whenSettled(() {
+        _awaitingFlight = false;
+        if (mounted) { setState(() {}); _scheduleFrames(); }
+      });
+    }
   }
 
   @override
-  void dispose() {
-    scrollController.removeListener(_scheduleFrames);
-    super.dispose();
-  }
+  void dispose() { scrollController.removeListener(_scheduleFrames); super.dispose(); }
 
   void syncFrameViewport(bool visible) {
     final generation = (widget.model.workId, widget.model.generation);
@@ -91,13 +102,7 @@ abstract class WorkChaptersState extends WorkHeroState {
   }
 
   Future<void> _loadVisibleFrames() async {
-    if (_cards.isEmpty ||
-        _busy ||
-        !_visible ||
-        widget.model.isLoading ||
-        !episodeGridView) {
-      return;
-    }
+    if (_cards.isEmpty || _busy || !_visible || widget.model.isLoading || !episodeGridView || (_flight?.isTransitioning ?? false)) return;
     final session = context.findAncestorStateOfType<StreamSessionState>();
     if (session != null && !session.framesReady) return;
     final resolve = widget.resolveLocalFrame ?? session?.resolveChapterFrame;
@@ -347,17 +352,17 @@ abstract class WorkChaptersState extends WorkHeroState {
         ),
       ),
     );
-    final hasRemoteStill = stillUrl != null && stillUrl.isNotEmpty;
-    final localThumb = fallback
-        ? model.posterFile ?? model.fallbackThumbnailFile
-        : thumbnailFile;
+    final flying = _flight?.isTransitioning ?? false;
+    final thumbWidth = fallback ? canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context)) : 400;
+    final hasRemoteStill = !flying && stillUrl != null && stillUrl.isNotEmpty;
+    final localThumb = flying ? null : (fallback ? model.posterFile ?? model.fallbackThumbnailFile : thumbnailFile);
 
     final imageKey = ValueKey('work-detail-chapter-still-${chapter.chapterKey}');
     Widget localStill(File file) => Image.file(
       file,
       key: hasRemoteStill ? null : imageKey,
       fit: BoxFit.cover,
-      cacheWidth: 400,
+      cacheWidth: thumbWidth,
       gaplessPlayback: true,
       frameBuilder: (context, child, frame, sync) => frame == null
           ? const _StillPlaceholder()
@@ -397,7 +402,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                   StreamCoverImage(
                     key: imageKey,
                     url: stillUrl,
-                    cacheWidth: 400,
+                    cacheWidth: thumbWidth,
                     onFailure: fallback
                         ? null
                         : () {
@@ -412,7 +417,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                   )
                 else if (localThumb != null)
                   localStill(localThumb)
-                else if (state.loading)
+                else if (state.loading && !flying)
                   const _StillPlaceholder()
                 else
                   placeholder,

@@ -576,6 +576,12 @@ abstract class WorkHeroState extends WorkControlsState {
             ],
           ),
         ],
+        if (detail == null && model.isLoading)
+          _buildHeroLoadingSkeleton(
+            tokens,
+            showMeta: metaParts.isEmpty,
+            showSynopsis: synopsis.isEmpty,
+          ),
         if (showUnknownCut) ...<Widget>[
           const SizedBox(height: 14),
           Container(
@@ -621,6 +627,50 @@ abstract class WorkHeroState extends WorkControlsState {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildHeroLoadingSkeleton(
+    VelaVisualTokens tokens, {
+    required bool showMeta,
+    required bool showSynopsis,
+  }) {
+    final tint = tokens.insetSurfaceColor.withValues(alpha: tokens.isLight ? 0.92 : 0.72);
+    final radius = BorderRadius.circular(6);
+    Widget bar(double height, {double? width, double widthFactor = 1}) {
+      final box = DecoratedBox(
+        decoration: BoxDecoration(color: tint, borderRadius: radius),
+        child: SizedBox(width: width, height: height),
+      );
+      return width != null ? box : FractionallySizedBox(widthFactor: widthFactor, child: box);
+    }
+
+    return Column(
+      key: const ValueKey<String>('work-detail-hero-skeleton'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (showMeta) ...<Widget>[const SizedBox(height: 12), bar(14, widthFactor: 0.46)],
+        const SizedBox(height: 16),
+        Row(
+          children: <Widget>[
+            bar(58, width: 112),
+            const SizedBox(width: 24),
+            Flexible(child: bar(58, width: 220)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        bar(14, widthFactor: 0.34),
+        if (showSynopsis) ...<Widget>[
+          const SizedBox(height: 14),
+          bar(13, widthFactor: 0.92),
+          const SizedBox(height: 8),
+          bar(13, widthFactor: 0.86),
+          const SizedBox(height: 8),
+          bar(13, widthFactor: 0.60),
+        ],
+        const SizedBox(height: 16),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[for (var i = 0; i < 4; i++) bar(24, width: 58)]),
       ],
     );
   }

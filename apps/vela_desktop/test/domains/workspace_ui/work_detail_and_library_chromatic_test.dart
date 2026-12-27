@@ -380,8 +380,16 @@ void main() {
         expect(t.getRect(artwork), const Rect.fromLTWH(0, 0, 1440, 540));
         final mask = find.descendant(of: artwork, matching: find.byType(ShaderMask));
         expect(t.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
-        final op = t.widget<Opacity>(find.descendant(of: mask, matching: find.byType(Opacity)));
-        expect(op.opacity, tokens.isLight ? lessThanOrEqualTo(.10) : closeTo(.44, .01));
+        // Opacity saveLayer is folded into dstIn stops; outer RepaintBoundary wraps ShaderMask.
+        expect(find.descendant(of: mask, matching: find.byType(Opacity)), findsNothing);
+        expect(find.descendant(of: mask, matching: find.byType(RepaintBoundary)), findsNothing);
+        expect(
+          find.descendant(
+            of: artwork,
+            matching: find.ancestor(of: mask, matching: find.byType(RepaintBoundary)),
+          ),
+          findsOneWidget,
+        );
         final blur = find.descendant(of: mask, matching: find.byType(ImageFiltered));
         final raw = find.descendant(of: blur, matching: find.byType(RawImage));
         expect(t.widget<RawImage>(raw).image?.width, 160);
@@ -404,7 +412,7 @@ void main() {
           expect(alpha(540), 0);
           if (tokens.isLight) {
             // Light backdrop stays <= 10% tint and fades cleanly before episode tabs.
-            expect(alpha(40), inInclusiveRange(1, 45));
+            expect(alpha(40), inInclusiveRange(1, 26));
             expect(alpha(40), greaterThan(alpha(300)));
             expect(alpha(455), lessThanOrEqualTo(6));
           } else if (!tokens.oledPureBlack) {
@@ -679,11 +687,13 @@ void main() {
       await t.pump();
       expect(flight.hiddenTargetWorkKey, 'bangumi:2');
       expect(flight.hasActiveOverlay, isTrue);
-      expect(ambient.coverSourceId, isNotNull);
-      expect(ambient.coverSourceId, isNot(first));
+      // Cover sampling is deferred until after the poster flight settles.
+      expect(ambient.coverSourceId, isNull);
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       expect(flight.hasActiveOverlay, isFalse);
       await t.pumpAndSettle();
+      expect(ambient.coverSourceId, isNotNull);
+      expect(ambient.coverSourceId, isNot(first));
       flight.captureSource(
         workKey: model.workId,
         sourceContext: t.element(find.text('Work 2')),
@@ -954,5 +964,210 @@ void main() {
     final cta = t.widget<FilledButton>(_key('work-detail-continue'));
     expect(cta.style?.backgroundColor?.resolve({}), tokens.actionAccentColor);
     expect(cta.style?.foregroundColor?.resolve({}), tokens.onActionAccentColor);
+  });
+
+  testWidgets('AtmosphericBackdrop gates blur and cover callback behind active flight', (t) async {
+    await _desktop(t);
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final poster = File('fixture-flight-backdrop.png');
+    final recorder = PictureRecorder();
+    Canvas(recorder).drawColor(const Color(0xff445566), BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(160, 240);
+    picture.dispose();
+    addTearDown(image.dispose);
+    final provider = ResizeImage(FileImage(poster), width: 160);
+    final key = await provider.obtainKey(ImageConfiguration.empty);
+    imageCache.putIfAbsent(
+      key,
+      () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image.clone()))),
+    );
+    addTearDown(() => imageCache.evict(key));
+
+    var readyCalls = 0;
+    await t.pumpWidget(_host(const Text('source'), theme: VelaSurfaceTheme.chromaticDark));
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: Builder(
+            builder: (context) => Stack(
+              children: [
+                const Text('origin'),
+                SizedBox(
+                  width: 1440,
+                  height: 540,
+                  child: AtmosphericBackdrop(
+                    file: poster,
+                    url: null,
+                    gradientPlaceholder: null,
+                    onCoverReady: (_) => readyCalls++,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        theme: VelaSurfaceTheme.chromaticDark,
+      ),
+    );
+    await t.pump();
+    // Direct mount without active flight renders immediately at full opacity.
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.byType(ShaderMask), findsOneWidget);
+    final initialFade = find.descendant(
+      of: find.byType(AtmosphericBackdrop),
+      matching: find.byType(FadeTransition),
+    );
+    expect(t.widget<FadeTransition>(initialFade).opacity.value, 1.0);
+    expect(readyCalls, 1);
+    expect(t.binding.transientCallbackCount, 0);
+
+    // Mount a fresh backdrop while a flight is actively transitioning.
+    readyCalls = 0;
+    final origin = t.element(find.text('origin'));
+    flight.captureSource(workKey: 'w1', sourceContext: origin);
+    expect(flight.isTransitioning, isTrue);
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: SizedBox(
+            key: const ValueKey('second-backdrop'),
+            width: 1440,
+            height: 540,
+            child: AtmosphericBackdrop(
+              key: const ValueKey('gated-backdrop'),
+              file: poster,
+              url: null,
+              gradientPlaceholder: null,
+              onCoverReady: (_) => readyCalls++,
+            ),
+          ),
+        ),
+        theme: VelaSurfaceTheme.chromaticDark,
+      ),
+    );
+    await t.pump();
+    expect(find.byType(ImageFiltered), findsNothing);
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(readyCalls, 0);
+
+    // Settle the flight and confirm 160ms fade-in + outer RepaintBoundary + post-flight callback.
+    flight.cancelActiveFlight();
+    await t.pump();
+    expect(find.byType(ShaderMask), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.descendant(of: find.byType(ShaderMask), matching: find.byType(Opacity)), findsNothing);
+    expect(
+      find.ancestor(of: find.byType(ShaderMask), matching: find.byType(RepaintBoundary)),
+      findsWidgets,
+    );
+    final fade = find.descendant(of: _key('gated-backdrop'), matching: find.byType(FadeTransition));
+    await t.pump(const Duration(milliseconds: 80));
+    expect(t.widget<FadeTransition>(fade).opacity.value, inExclusiveRange(0.0, 1.0));
+    expect(readyCalls, 1);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(t.widget<FadeTransition>(fade).opacity.value, 1.0);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('loading hero right column holds static skeleton height without tickers', (t) async {
+    await _desktop(t);
+    final loadingModel = WorkDetailViewModel(
+      workId: 'bangumi:77',
+      title: 'Loading Work',
+      isLoading: true,
+    );
+    await t.pumpWidget(_host(WorkDetailView(model: loadingModel)));
+    await t.pump();
+    final rightCol = _key('work-detail-hero-right-column');
+    expect(_key('work-detail-hero-skeleton'), findsOneWidget);
+    expect(find.descendant(of: rightCol, matching: find.byType(VelaSkeletonShimmer)), findsNothing);
+    expect(find.descendant(of: rightCol, matching: find.byType(CircularProgressIndicator)), findsNothing);
+    final loadingHeight = t.getSize(rightCol).height;
+    expect(loadingHeight, greaterThanOrEqualTo(220));
+
+    final resolvedModel = WorkDetailViewModel(
+      workId: 'bangumi:77',
+      title: 'Loading Work',
+      subjectDetail: BangumiSubjectDetail(
+        subjectId: 77,
+        date: '2026-04-01',
+        eps: 12,
+        studio: 'Studio Vela',
+        summary: 'Line one synopsis.\nLine two synopsis.\nLine three synopsis.',
+        rating: const BangumiSubjectRating(score: 8.4, total: 1200, counts: {8: 500, 9: 400}),
+        collection: const BangumiSubjectCollectionStats(collect: 900, doing: 300, wish: 200),
+        tags: const [BangumiSubjectTag(name: '科幻', count: 50), BangumiSubjectTag(name: '原创', count: 40)],
+      ),
+    );
+    await t.pumpWidget(_host(WorkDetailView(model: resolvedModel)));
+    await t.pumpAndSettle();
+    expect(_key('work-detail-hero-skeleton'), findsNothing);
+    final resolvedHeight = t.getSize(_key('work-detail-hero-right-column')).height;
+    expect((resolvedHeight - loadingHeight).abs(), lessThanOrEqualTo(90));
+    expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('chapters suppress shimmer and use canonical cacheWidth for fallback covers during flight', (t) async {
+    await _desktop(t);
+    t.view.devicePixelRatio = 2.0;
+    addTearDown(t.view.resetDevicePixelRatio);
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    const coverUrl = 'https://lain.bgm.tv/pic/cover/l/aa/bb/55.jpg';
+    final model = WorkDetailViewModel(
+      workId: 'bangumi:55',
+      title: 'Fallback Grid',
+      posterUrl: coverUrl,
+      seasons: [
+        WorkSeasonViewData(
+          seasonKey: 's',
+          label: 'Season',
+          chapters: [
+            for (var i = 1; i <= 4; i++)
+              WorkChapterViewData(chapterKey: 'ep$i', episodeNumber: i, title: 'EP $i'),
+          ],
+        ),
+      ],
+    );
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: const Text('src'),
+        ),
+      ),
+    );
+    // Start a flight while origin is still mounted, then swap to WorkDetailView.
+    flight.captureSource(workKey: 'bangumi:55', sourceContext: t.element(find.text('src')));
+    expect(flight.isTransitioning, isTrue);
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: WorkDetailView(key: const ValueKey('detail-flying'), model: model),
+        ),
+      ),
+    );
+    await t.pump();
+    for (var i = 1; i <= 4; i++) {
+      final card = _key('work-detail-chapter-ep$i');
+      expect(find.descendant(of: card, matching: find.byType(VelaSkeletonShimmer)), findsNothing);
+      expect(find.descendant(of: card, matching: find.byType(StreamCoverImage)), findsNothing);
+    }
+    flight.cancelActiveFlight();
+    await t.pump();
+    await t.pump();
+    final epCover = t.widget<StreamCoverImage>(
+      find.descendant(
+        of: _key('work-detail-chapter-ep1'),
+        matching: find.byType(StreamCoverImage),
+      ),
+    );
+    expect(epCover.cacheWidth, canonicalPosterCacheWidth(2.0));
   });
 }
