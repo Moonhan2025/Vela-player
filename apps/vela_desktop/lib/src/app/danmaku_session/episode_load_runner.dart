@@ -43,6 +43,7 @@ final class EpisodeLoadRunner {
     bool current() => _session.isCurrent(generation);
     final preload = _streams.takeFor(item, bindingKey, current);
     StreamPool? prefetched;
+    DanmuMatchRun? failedRun;
     final previousLoad = _session.autoLoad.currentGeneration;
     bool canStart() => current() && previousLoad == _session.autoLoad.currentGeneration;
     final episodeKey = bindingKey.episodeKey;
@@ -128,14 +129,9 @@ final class EpisodeLoadRunner {
 
     // A later calibration supersedes earlier automatic choices for the
     // covered episodes only. Explicit single-episode choices still win.
-    final calibrated = _evidence.seriesFor(seriesKey, context);
-    final number = context.absolute ?? context.seasonEpisode ?? episodeNumber;
-    final hasMappedSeries =
-        calibrated != null &&
-        !calibrated.isExpired(_session.clock()) &&
-        number != null &&
-        context.mapped(calibrated, number) != null;
-    final calibratedAt = hasMappedSeries && calibrated.isManual ? calibrated.updatedAt : null;
+    final mapped = _evidence.mappedSeries(seriesKey, context, episodeNumber);
+    final calibrated = mapped?.binding;
+    final calibratedAt = calibrated?.isManual == true ? calibrated!.updatedAt : null;
     if (calibratedAt != null) {
       final existing = bindingStore.get(bindingKey);
       if (existing != null && !existing.isManual && existing.updatedAt.isBefore(calibratedAt)) {
@@ -279,6 +275,8 @@ final class EpisodeLoadRunner {
                 generation: update.generation,
                 sessionGeneration: generation,
                 originalManual: originalManual,
+                failedRun: failedRun,
+                mapped: mapped,
                 canRecoverFromWarmupTimeout: starvedByWarmup,
                 seriesKey: seriesKey,
                 bindingKey: bindingKey,
@@ -382,15 +380,19 @@ final class EpisodeLoadRunner {
       joinPreload: preload == null
           ? null
           : () async {
-              // Avoid reissuing a verified catalogue + comment pair just because
-              // it outlasts the short join used for speculative title searches.
-              final wait = hasMappedSeries ? const Duration(seconds: 2) : const Duration(milliseconds: 750);
-              prefetched = await preload.work.then<StreamPool?>((v) => v).timeout(wait, onTimeout: () => null);
-              if (prefetched == null) {
-                _streams.retire(preload);
+              // The speculative lookup owns its original remote deadline.
+              // A changed binding needs a new lookup, never the old result.
+              final pool = await preload.work;
+              if (!preload.current() ||
+                  pool.status == PreloadStatus.cancelled ||
+                  pool.status == PreloadStatus.startupFailed) {
+                return;
               }
+              if (pool.bound == null && pool.series != mapped) return;
+              prefetched = pool;
             },
-      allowBoundFallback: () => _session.rateLimitedGeneration != handle.generation,
+      allowBoundFallback: () => _session.rateLimitedGeneration != handle.generation &&
+          (prefetched?.bound == null || prefetched?.status == PreloadStatus.success),
       fetchBoundRemote: (binding, remainingBudget) async {
         final elapsed = Stopwatch()..start();
         Duration remaining() => remainingBudget - elapsed.elapsed;
@@ -414,14 +416,20 @@ final class EpisodeLoadRunner {
           return null;
         }
         if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
-        final cached = prefetched?.status == PreloadStatus.success ? prefetched?.result : null;
-        final execution = _session.startMatch(
-          () => current() && handle.generation == _session.autoLoad.currentGeneration && pipeline.matchesFence(fence),
-        );
+        final reuse = identical(prefetched?.bound, binding);
+        if (!reuse) prefetched = null;
+        final execution = reuse
+            ? preload!.run
+            : _session.startMatch(
+                () =>
+                    current() &&
+                    handle.generation == _session.autoLoad.currentGeneration &&
+                    pipeline.matchesFence(fence),
+              );
         DanmuMatchFetchResult? result;
         try {
-          if (identical(prefetched?.bound, binding) && cached != null) {
-            result = cached;
+          if (reuse) {
+            result = prefetched?.result;
           } else {
             pipeline.recordFirstScreenRemoteRequest();
             if (!binding.isManual) {
@@ -435,6 +443,7 @@ final class EpisodeLoadRunner {
             result = await _evidence.fetchBinding(pipeline, binding, execution, remaining());
           }
         } finally {
+          failedRun = execution;
           if (execution.active && execution.rateLimited) {
             _session.markRateLimited(handle.generation);
           }
@@ -489,12 +498,17 @@ final class EpisodeLoadRunner {
           return null;
         }
         if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
-        pipeline.recordFirstScreenRemoteRequest();
+        // An unbound title-only miss can still benefit from live metadata.
+        // A completed bound lookup or known failure is already conclusive.
+        final pool = prefetched;
         final usePreload =
-            prefetched != null &&
-            prefetched?.status == PreloadStatus.success &&
-            prefetched?.bound == null &&
-            prefetched?.result?.comments.isNotEmpty == true;
+            pool != null &&
+            pool.bound == null &&
+            (pool.status == PreloadStatus.success ||
+                pool.series != null ||
+                preload!.run.rateLimited ||
+                preload.run.failureCode != null);
+        pipeline.recordFirstScreenRemoteRequest();
         final activeIdentity = _session.identity ?? identity;
         final currentExtra = searchTitlesFor(item, activeIdentity, _session.displayInfo(item, activeIdentity));
         final resolvedExtra = currentExtra.aliases.isNotEmpty ? currentExtra : context;
@@ -525,7 +539,7 @@ final class EpisodeLoadRunner {
                 context: resolvedExtra,
                 budget: matchBudget,
               );
-        if (calibratedAt == null && (matched != null || startedWithoutDuration)) {
+        if (calibratedAt == null && (matched != null || startedWithoutDuration && !usePreload)) {
           matched = await pipeline.reviewAutomaticMatch(
             matched,
             resolvedExtra,
@@ -550,7 +564,8 @@ final class EpisodeLoadRunner {
             },
           );
         }
-        if (current() && pipeline.matchesFence(fence) && execution.rateLimited) {
+        failedRun = execution;
+        if (current() && pipeline.matchesFence(fence) && execution.rateLimited && matched == null) {
           _session.markRateLimited(handle.generation);
         }
         if (!current() || !pipeline.matchesFence(fence) || matched == null || matched.comments.isEmpty) {

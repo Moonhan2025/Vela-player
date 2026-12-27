@@ -73,9 +73,22 @@ function Test-SidecarLoad {
             $line = $process.StandardOutput.ReadLineAsync().WaitAsync($deadline - [DateTime]::UtcNow).GetAwaiter().GetResult()
             if ($null -eq $line) { throw "Sidecar exited before listening: $($errors.GetAwaiter().GetResult())" }
             if ($line -match '^Server running on http://127\.0\.0\.1:(\d+)$') {
-                $response = Invoke-WebRequest -Uri "http://127.0.0.1:$($Matches[1])/" -NoProxy -TimeoutSec 5
+                $base = "http://127.0.0.1:$($Matches[1])"
+                $response = Invoke-WebRequest -Uri "$base/" -NoProxy -TimeoutSec 5
                 if ($response.StatusCode -ne 200) { throw "Unexpected loopback HTTP status $($response.StatusCode)." }
                 Write-Host "Sidecar node.exe load check: PASS ($version, loopback HTTP 200)"
+                # Unmapped local IDs consume quota without contacting providers.
+                # Drain Node logs so the child cannot block on a full output pipe.
+                $logs = $process.StandardOutput.ReadToEndAsync()
+                foreach ($i in 1..13) {
+                    $reply = Invoke-WebRequest -Uri "$base/api/v2/comment/$($i + 100000)?segmentflag=1" `
+                        -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+                    $expected = if ($i -le 12) { 404 } else { 429 }
+                    if ($reply.StatusCode -ne $expected) {
+                        throw "Managed comment request $i returned HTTP $($reply.StatusCode), expected $expected."
+                    }
+                }
+                Write-Host 'Managed loopback quota: PASS (12 uncached misses, 13th request HTTP 429)'
                 return
             }
         }
@@ -143,12 +156,16 @@ try {
         if ($generated -match '(?m)^\s*(?:export\s+)?SOURCE_ORDER\s*=') {
             throw 'Generated .env overrides the managed SOURCE_ORDER default.'
         }
+        if ($generated -notmatch '(?m)^[ \t]*(?:export[ \t]+)?RATE_LIMIT_MAX_REQUESTS[ \t]*=[ \t]*12[ \t]*(?:#.*)?\r?$') {
+            throw 'Generated .env must use a finite managed rate limit of 12.'
+        }
     }
 
     # Exercise the same staging branches without copying node_modules again.
     $fixture = Join-Path $sandbox 'fixture.env'
     $lines = @(" `texport  SOURCE_ORDER =custom", '# SOURCE_ORDER=comment', 'OTHER_SOURCE_ORDER=x',
-        'SOME_KEY=SOURCE_ORDER=literal', '', "source_order`t=second")
+        'SOME_KEY=SOURCE_ORDER=literal', 'RATE_LIMIT_MAX_REQUESTS=3', '# RATE_LIMIT_MAX_REQUESTS=3',
+        'OTHER_RATE_LIMIT_MAX_REQUESTS=3', "export rate_limit_max_requests = 3  # keep", '', "source_order`t=second")
     [IO.File]::WriteAllText($fixture, ($lines -join "`r`n"), [Text.UTF8Encoding]::new($true))
     $fixtureFiles = @($sourceFiles | Where-Object { $_.Relative -notmatch '^config[/\\]\.env\.example$' })
     $fixtureFiles += [pscustomobject]@{ Source = Get-Item -LiteralPath $fixture; Relative = 'config/.env.example' }
@@ -156,11 +173,13 @@ try {
     Stage-DanmuSidecar -SourceFiles $fixtureFiles -DependencyFiles @() -SidecarDir $fixtureStage `
         -PwshExe (Get-Process -Id $PID).Path
     $lines[0] = '# ' + $lines[0]
+    $lines[4] = 'RATE_LIMIT_MAX_REQUESTS=12'
+    $lines[7] = "export rate_limit_max_requests = 12  # keep"
     $lines[-1] = '# ' + $lines[-1]
     $expected = Join-Path $sandbox 'expected.env'
     [IO.File]::WriteAllText($expected, ($lines -join "`r`n"), [Text.UTF8Encoding]::new($true))
     if ((Get-FileHash (Join-Path $fixtureStage 'config/.env')).Hash -ne (Get-FileHash $expected).Hash) {
-        throw 'Generated .env must comment only active SOURCE_ORDER lines and preserve BOM and CRLF.'
+        throw 'Generated .env must apply managed defaults and preserve comments, unrelated keys, BOM and CRLF.'
     }
     $explicitStage = Join-Path $sandbox 'explicit'
     Stage-DanmuSidecar -SourceFiles $sourceFiles -DependencyFiles @() -SidecarDir $explicitStage `
@@ -168,7 +187,7 @@ try {
     if ((Get-FileHash (Join-Path $explicitStage 'config/.env')).Hash -ne (Get-FileHash $fixture).Hash) {
         throw 'The explicit sidecar environment was modified during staging.'
     }
-    Write-Host 'Managed SOURCE_ORDER, UTF-8 BOM, CRLF, export, whitespace, explicit override checks passed.'
+    Write-Host 'Managed SOURCE_ORDER, RATE_LIMIT_MAX_REQUESTS, UTF-8 BOM, CRLF, export, whitespace, explicit override checks passed.'
 
     $sample = Join-Path $sandbox 'filter-sample'
     New-Item -ItemType Directory -Path (Join-Path $sample 'tests') | Out-Null

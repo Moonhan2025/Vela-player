@@ -218,15 +218,47 @@ final class SessionLifecycle {
   // Keep that lifetime separate from the next route's speculative request.
   DanmuMatchRun? _automaticRun;
   Timer? _loadingHint;
+  Timer? _quotaTimer;
+  DanmuMatchRun? _quotaRecovery;
+
+  void cancelQuotaRecovery() {
+    _quotaTimer?.cancel();
+    _quotaTimer = null;
+    _quotaRecovery?.cancel();
+    _quotaRecovery = null;
+  }
+
+  bool recoverAfterQuota(
+    DateTime retryAt,
+    bool Function() current,
+    Future<void> Function(DanmuMatchRun) recover,
+  ) {
+    if (!_isVisible() || !current() || _quotaRecovery != null) return false;
+    final run = _quotaRecovery = DanmuMatchRun(isCurrent: () => _isVisible() && current());
+    _quotaTimer = Timer(retryAt.difference(clock()), () async {
+      if (!run.active) return;
+      try {
+        await recover(run);
+      } catch (_) {
+        // A one-shot background refresh never replaces playback or re-arms.
+        if (run.active) publishToast('弹幕自动重试失败，请稍后重新获取', kind: VelaToastKind.warning);
+      }
+    });
+    return true;
+  }
 
   void _retireRemoteWork() {
+    cancelQuotaRecovery();
     cancelHint();
     _automaticRun?.cancel();
     _automaticRun = null;
     final pipeline = this.pipeline;
     if (pipeline is VelaDanmakuPipeline) {
       final client = pipeline.sidecarLifecycle;
-      if (client is DanmuApiSidecarClient) client.cancelBoundSupplement();
+      if (client is DanmuApiSidecarClient) {
+        client.cancelDirectRequests();
+        client.cancelBoundSupplement();
+      }
     }
     _retireSupplement();
   }

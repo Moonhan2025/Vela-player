@@ -150,6 +150,7 @@ final class DanmakuPreferences {
 
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
+    if (!_danmakuVisible) _session.cancelQuotaRecovery();
     final generation = _session.generation;
     if (_seriesDanmakuEnabled == null) {
       _globalDanmakuVisible = _danmakuVisible;
@@ -253,6 +254,7 @@ final class DanmakuPreferences {
     final effectiveVisible = _seriesDanmakuEnabled ?? _globalDanmakuVisible;
     if (_danmakuVisible != effectiveVisible) {
       _danmakuVisible = effectiveVisible;
+      if (!_danmakuVisible) _session.cancelQuotaRecovery();
       final pipeline = _session.pipeline;
       if (pipeline is VelaDanmakuPipeline) {
         await pipeline.updatePlaybackActivity(mediaActive: _session.mediaVisible, danmakuEnabled: _danmakuVisible);

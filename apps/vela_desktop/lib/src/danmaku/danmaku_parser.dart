@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:vela_core/vela_core.dart';
 import 'package:xml/xml.dart';
@@ -7,6 +9,34 @@ import 'package:xml/xml.dart';
 /// Pure Dart parser and heatmap analyzer for XML, JSON, and `danmu_api`
 /// danmaku payloads.
 abstract final class DanmakuParser {
+  static const _workerThreshold = 32 * 1024;
+
+  /// Decode large API metadata without transferring UI-owned callbacks.
+  static Future<Object?> decodeJson(Uint8List bytes, {bool allowMalformed = true}) async {
+    Object? decode() => jsonDecode(utf8.decode(bytes, allowMalformed: allowMalformed));
+    if (bytes.length < _workerThreshold) return decode();
+    return Isolate.run(decode, debugName: 'danmaku-json');
+  }
+
+  /// Keep the worker closure independent of clients, sessions and cancellation
+  /// tokens. The caller owns revision checks on both sides of this await.
+  static Future<List<DanmakuComment>> parseBytes(
+    Uint8List bytes, {
+    required String sourceId,
+    bool xml = false,
+    bool allowMalformed = false,
+  }) async {
+    List<DanmakuComment> parse() {
+      final text = utf8.decode(bytes, allowMalformed: allowMalformed);
+      return xml
+          ? parseXml(text, sourceId: sourceId)
+          : parseJson(text, sourceId: sourceId);
+    }
+
+    if (bytes.length < _workerThreshold) return parse();
+    return Isolate.run(parse, debugName: 'danmaku-decode');
+  }
+
   /// Parses Bilibili / DanDanPlay XML format (`<d p="time,mode,size,color,...">`).
   static List<DanmakuComment> parseXml(
     String xmlContent, {

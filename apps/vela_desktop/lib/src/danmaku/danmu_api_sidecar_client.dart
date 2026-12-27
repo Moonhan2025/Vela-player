@@ -86,6 +86,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     _client, endpointFor: (url) => _lifecycle.endpointFor(url),
   );
   final List<DanmuServer> _servers;
+  bool _servicesConfigured = false;
 
   /// Injectable wall clock so deterministic tests can drive the deadline and
   /// circuit-breaker budgets without real waiting.
@@ -143,7 +144,10 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       _transport.retireSearches(url);
       _policy.resetBreaker(url);
     },
-    clearBreakers: () => _policy.clearBreakers(),
+    clearBreakers: () {
+      cancelDirectRequests();
+      _policy.clearBreakers();
+    },
     closeClient: _client.close,
     initialOutboundProxy: _configuredInitialProxy,
     resolveSystemProxy: _customSystemProxyResolver,
@@ -466,6 +470,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     String? server,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) =>
+      _servicesConfigured && DanmuRequestPolicy.resolve(_servers, server) == null ? Future.value(const []) :
       _search.searchAnime(
         keyword,
         query: query,
@@ -479,7 +484,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     DanmuManualQuery? query,
     String? server,
   }) =>
-      _search.fetchBangumiEpisodes(
+      DanmuRequestPolicy.resolve(_servers, server) == null ? Future.value(const []) : _search.fetchBangumiEpisodes(
         bangumiId,
         query: query,
         server: server,
@@ -502,6 +507,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         server: server,
         timeoutOverride: timeoutOverride,
       );
+
+  final _directRequests = <DanmuMatchRun>{};
+  void cancelDirectRequests() {
+    for (final run in _directRequests) {
+      run.cancel();
+    }
+  }
 
   /// Fetches danmaku by a public streaming/video direct URL after strict
   /// client-side policy validation and sidecar SSRF protection.
@@ -532,38 +544,27 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       );
     }
     final primary = _servers.first;
-    final budget = _policy.commentBudget(timeoutOverride);
+    final run = DanmuMatchRun();
+    _directRequests.add(run);
     final outcome = await _policy.guarded<List<DanmakuComment>>(
-      _policy.generation,
-      primary,
-      budget,
+      _policy.generation, primary, _policy.commentBudget(timeoutOverride),
       (timeout) => _transport.fetchCommentsByDirectUrl(
-        primary,
-        validation.normalizedUrl!,
-        sourceId: sourceId,
-        timeout: timeout,
+        primary, validation.normalizedUrl!,
+        sourceId: sourceId, timeout: timeout, cancelled: run.cancelled,
       ),
+      run: run,
       countsAsBreakerFailure: (err) =>
           err is! DanmuDirectUrlRejectedException &&
           (err is! DanmuHttpStatusException || err.countsAsBreakerFailure),
-    );
-    if (outcome.value != null) {
-      return DanmuDirectUrlFetchResult(
-        comments: outcome.value!,
-        platformId: validation.platformId,
-        canonicalTargetKey: validation.canonicalTargetKey,
-        isRebuildable: validation.isRebuildable,
-        serverUrl: primary.url,
-        serverLabel: primary.label,
-      );
-    }
+    ).whenComplete(() => _directRequests.remove(run));
     return DanmuDirectUrlFetchResult(
+      comments: outcome.value ?? const [],
       platformId: validation.platformId,
       canonicalTargetKey: validation.canonicalTargetKey,
       isRebuildable: validation.isRebuildable,
       serverUrl: primary.url,
       serverLabel: primary.label,
-      errorCode: outcome.errorCode ?? 'direct_fetch_failed',
+      errorCode: outcome.value == null ? outcome.errorCode ?? 'direct_fetch_failed' : null,
     );
   }
 
@@ -825,6 +826,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   Future<void> switchActiveEndpoint(String activeUrl, List<DanmuServer> remoteServers) async {
     final next = _normalizeServers(remoteServers, activeUrl);
     if (next.isEmpty) return;
+    _policy.retainServers(next);
+    _servicesConfigured = true;
     _servers..clear()..addAll(next);
     await _lifecycle.reconfigurePrimary(next.first.url);
   }

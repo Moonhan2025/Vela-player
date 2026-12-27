@@ -211,12 +211,13 @@ class DanmuMatchService {
         server.url: _policy.endpointBreakerSnapshot(server).consecutiveFailures,
     };
     var probes = 0;
+    final limitedPeers = <String>{};
     // Freeze one small endpoint set across tiers and the filename fallback.
     // Manual searches and explicit bindings keep all configured endpoints.
     final targets = _servers.where((s) => !_policy.rateLimited(s)).take(4).toList();
     bool exhausted() => targets.every(_policy.rateLimited);
     if (exhausted()) {
-      run.rateLimited = true;
+      _policy.noteExhausted(run, _servers);
       return null;
     }
 
@@ -271,6 +272,7 @@ class DanmuMatchService {
           candidate.server,
           candidate.episodeId,
           sourceId: sourceId,
+          isCurrent: active,
           cancelled: run.cancelled,
           timeout: timeout,
         ),
@@ -649,7 +651,8 @@ class DanmuMatchService {
           );
           if (budget <= Duration.zero) return;
           if (sparse != null) {
-            if ((sparseExtras[endpoint] ?? 0) >= 2 || run.rateLimited || _policy.rateLimited(candidate.server)) {
+            if ((sparseExtras[endpoint] ?? 0) >= 2 || _policy.supplementLimited(candidate.server) ||
+                _policy.rateLimited(candidate.server)) {
               break;
             }
             // Leave lower-yield sources to the lazy supplement. Don't spend
@@ -682,15 +685,15 @@ class DanmuMatchService {
               candidate.server,
               candidate.episodeId,
               sourceId: sourceId,
+              isCurrent: active,
               cancelled: run.cancelled,
               timeout: timeout,
             ),
             run: run,
+            supplement: sparse != null || witnessOnly,
             timedOutEndpoints: commentTimeouts,
           );
-          if (outcome.errorCode == 'http_429') {
-            run.rateLimited = true;
-          }
+          if (outcome.errorCode == 'http_429') limitedPeers.add(endpoint);
           if (!active()) return;
           if (outcome.errorCode != null) failedComments.add(candidate);
           final comments = outcome.value ?? const <DanmakuComment>[];
@@ -862,7 +865,8 @@ class DanmuMatchService {
         if (best != null && best.score.isHighConfidence &&
             !ambiguous(best.candidate) && !ambiguousRelease) {
           final primary = best.candidate;
-          if (!managed(primary.server.url) || run.rateLimited ||
+          if (!managed(primary.server.url) || _policy.supplementLimited(primary.server) ||
+              _policy.rateLimited(primary.server) ||
               !_verifiedEpisode(primary, requestedEpisode) ||
               scoredPool.any((p) => p.quality.effectiveCount > 0 &&
                   (p.candidate == primary || siblings(primary, p.candidate)) &&
@@ -990,6 +994,9 @@ class DanmuMatchService {
     if (best == null || best.comments.isEmpty || ambiguous(best.candidate)) {
       return null;
     }
+    run.acceptPrimary();
+    // Preserve incomplete peer evidence without rejecting the selected pool.
+    run.rateLimited = limitedPeers.contains(best.candidate.server.url);
     DanmuMatchFetchResult resolve(_ScoredPool best, {DanmuMatchFetchResult? original}) {
       final primary = best.candidate;
       // Check every pair. A feed without a year must not bridge two remakes.
@@ -1492,7 +1499,7 @@ class DanmuMatchService {
     final failures = _policy.endpointBreakerSnapshot(server).consecutiveFailures;
     final comments = await request(_policy.commentRequestTimeout,
         (t) => _transport.fetchCommentsOn(server, candidate!.episodeId,
-            sourceId: sourceId, timeout: t, cancelled: execution.cancelled));
+            sourceId: sourceId, timeout: t, cancelled: execution.cancelled, isCurrent: active));
     if (comments == null || comments.isEmpty || !active()) return null;
     final quality = await _measure(comments, durationSeconds,
         _policy.clock().difference(begin).inMilliseconds, failures, active);
@@ -1594,7 +1601,8 @@ class DanmuMatchService {
       return null;
     }
     final generation = _policy.generation;
-    final target = _resolveTargetServer(serverUrl, fallbackLabel: serverLabel);
+    final target = DanmuRequestPolicy.resolve(_servers, serverUrl);
+    if (target == null) return null;
     final effectiveDeadline = deadlineOverride ?? _policy.matchDeadline;
     final startedAt = _policy.clock();
 
@@ -1623,7 +1631,8 @@ class DanmuMatchService {
     // The catalogue may only exist after this instance has searched the show.
     // Never broaden a calibrated choice to a different feed, edition or year.
     final name = DanmuSearchTerms.cleanProviderTitle(title);
-    if (episodes.isEmpty && name.isNotEmpty && run.active && !run.rateLimited) {
+    if (episodes.isEmpty && name.isNotEmpty && run.active && !run.rateLimited &&
+        run.failureCode != 'tls_failed') {
       final found = await _policy.guarded(
         generation, target,
         _policy.remainingBudget(startedAt, effectiveDeadline, _policy.searchRequestTimeout),
@@ -1715,6 +1724,7 @@ class DanmuMatchService {
         target,
         matchedEpisode!.episodeId,
         sourceId: sourceId,
+        isCurrent: () => run.active && _policy.isCurrent(generation),
         cancelled: run.cancelled,
         timeout: timeout,
       ),
@@ -1744,21 +1754,6 @@ class DanmuMatchService {
       bangumiId: int.tryParse(catalog),
       bangumiTitle: title.isEmpty ? null : title,
     ), matchedEpisode.durationMs);
-  }
-
-  DanmuServer _resolveTargetServer(String? serverUrl, {String? fallbackLabel}) {
-    final normalized = serverUrl != null ? DanmuRequestPolicy.normalizeUrl(serverUrl) : '';
-    if (normalized.isEmpty) return _servers.first;
-    for (final server in _servers) {
-      if (server.url.toLowerCase() == normalized.toLowerCase()) {
-        return server;
-      }
-    }
-    final label = (fallbackLabel ?? '').trim();
-    return (
-      url: normalized,
-      label: label.isEmpty ? normalized : label,
-    );
   }
 
   Future<List<DanmuEpisodeCandidate>> _matchAcrossServers({
@@ -1840,18 +1835,19 @@ class DanmuMatchService {
   }) async {
     if (_servers.isEmpty) return const <DanmakuComment>[];
     final run = execution ?? DanmuMatchRun();
-    final target = (url: (server != null && server.trim().isNotEmpty)
-        ? DanmuRequestPolicy.normalizeUrl(server)
-        : _servers.first.url, label: '');
+    final target = DanmuRequestPolicy.resolve(_servers, server);
+    if (target == null) return const [];
     final budget = _policy.commentBudget(timeoutOverride);
+    final generation = _policy.generation;
     final outcome = await _policy.guarded(
-      _policy.generation,
+      generation,
       target,
       budget,
       (timeout) => _transport.fetchCommentsOn(
         target,
         episodeId,
         sourceId: sourceId,
+        isCurrent: () => run.active && _policy.isCurrent(generation),
         cancelled: run.cancelled,
         timeout: timeout,
       ),

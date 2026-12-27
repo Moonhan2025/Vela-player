@@ -88,6 +88,7 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
     Iterable<String>? expectedSourceIds,
   }) async {
     final stopwatch = Stopwatch()..start();
+    sidecarClient?.cancelDirectRequests();
     final fence = beginLoad();
     final revision = episodeRevision;
     final primedCanonicalId = pendingMediaCanonicalId;
@@ -208,6 +209,7 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
     Iterable<String>? expectedSourceIds,
   }) async {
     final stopwatch = Stopwatch()..start();
+    sidecarClient?.cancelDirectRequests();
     final fence = beginLoad();
     final revision = episodeRevision;
     final primedCanonicalId = pendingMediaCanonicalId;
@@ -320,6 +322,7 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
       await _loadLocalFileSource(
         localSidecarPath,
         revision: revision,
+        fence: fence,
         sourceId: 'local_sidecar',
         providerName: '本地弹幕文件',
       );
@@ -440,15 +443,18 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
   /// currently loaded sources (e.g. via drag-and-drop or manual import).
   Future<DanmakuSourceInfo?> attachLocalDanmakuFile(String filePath) async {
     final revision = episodeRevision;
+    final fence = currentFence;
     final sourceId = 'file_${p.basename(filePath)}_${filePath.hashCode.abs()}';
     await _loadLocalFileSource(
       filePath,
       revision: revision,
+      fence: fence,
       sourceId: sourceId,
       providerName: '导入弹幕',
     );
-    if (!isCurrentEpisode(revision)) return null;
+    if (!isCurrentLoad(revision, fence)) return null;
     await rebuildMergedTimeline();
+    if (!isCurrentLoad(revision, fence)) return null;
     emitSources();
     return source(sourceId)?.info;
   }
@@ -456,22 +462,25 @@ mixin EpisodeLoader on SourceAndPersonal, ArchiveRefresh {
   Future<void> _loadLocalFileSource(
     String filePath, {
     required int revision,
+    required DanmakuVersionFence fence,
     required String sourceId,
     required String providerName,
   }) async {
     final file = File(filePath);
-    if (!await file.exists()) return;
     try {
-      final raw = await file.readAsString();
-      final ext = p.extension(filePath).toLowerCase();
-      final parsed = ext == '.json'
-          ? DanmakuParser.parseJson(raw, sourceId: sourceId)
-          : DanmakuParser.parseXml(raw, sourceId: sourceId);
-      if (parsed.isEmpty || !isCurrentEpisode(revision)) return;
+      if (!isCurrentLoad(revision, fence)) return;
+      final bytes = await file.readAsBytes();
+      if (!isCurrentLoad(revision, fence)) return;
+      final parsed = await DanmakuParser.parseBytes(
+        bytes,
+        sourceId: sourceId,
+        xml: p.extension(filePath).toLowerCase() != '.json',
+      );
+      if (!isCurrentLoad(revision, fence) || parsed.isEmpty) return;
 
       installLocalSource(sourceId, providerName, p.basename(filePath), parsed);
     } catch (_) {
-      // Ignore malformed external danmaku file without crashing playback.
+      // A missing or malformed local file must not block other sources.
     }
   }
 }

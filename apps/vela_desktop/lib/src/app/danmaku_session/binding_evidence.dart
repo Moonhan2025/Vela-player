@@ -234,6 +234,18 @@ final class BindingEvidence {
     );
   }
 
+  ({DanmakuSeriesBinding binding, int target})? mappedSeries(
+    String key,
+    DanmuSearchContext context,
+    int? episodeNumber,
+  ) {
+    if (episodeNumber == null || episodeNumber <= 0 || key.isEmpty) return null;
+    final binding = seriesFor(key, context);
+    if (binding == null || binding.isExpired(_session.clock())) return null;
+    final target = context.mapped(binding, episodeNumber);
+    return target == null ? null : (binding: binding, target: target);
+  }
+
   Future<DanmuMatchFetchResult?> runSeriesOrTitleDanmakuMatch({
     DanmuMatchRun? execution,
     required VelaDanmakuPipeline pipeline,
@@ -252,47 +264,45 @@ final class BindingEvidence {
     execution ??= _session.startMatch(current);
     final startedAt = DateTime.now();
     DanmuMatchFetchResult? matched;
-    final bindingStore = seriesBindingStore;
-    if (episodeNumber != null && episodeNumber > 0 && bindingStore != null && seriesKey.isNotEmpty) {
-      final seriesBinding = seriesFor(seriesKey, context);
-      final target = seriesBinding == null ? null : context.mapped(seriesBinding, episodeNumber);
-      if (seriesBinding != null && target != null && !seriesBinding.isExpired(_session.clock())) {
-        final lifecycle = pipeline.sidecarLifecycle;
-        final direct = preloadClient ?? (lifecycle is DanmuApiSidecarClient ? lifecycle : null);
-        if (!seriesBinding.isManual) {
-          DanmuMatchService.guardAutomaticLookup(
-            execution,
-            context,
-            episodeNumber,
-            seconds: preloadClient == null ? () => _session.measuredSeconds : null,
-          );
-        }
-        matched = direct != null
-            ? await direct.fetchEpisodeByBangumiId(
-                execution: execution,
-                labelOffset: seriesBinding.labelOffset,
-                sourceId: 'danmu_api',
-                bangumiId: seriesBinding.catalogId,
-                episodeNumber: target,
-                bangumiTitle: seriesBinding.bangumiTitle,
-                serverUrl: seriesBinding.serverUrl,
-                serverLabel: seriesBinding.serverLabel,
-                deadlineOverride: budget,
-              )
-            : await pipeline.fetchSeriesBoundSidecarEpisode(
-                execution: execution,
-                bangumiId: seriesBinding.bangumiId,
-                episodeNumber: target,
-                bangumiTitle: seriesBinding.bangumiTitle,
-                serverUrl: seriesBinding.serverUrl,
-                serverLabel: seriesBinding.serverLabel,
-                deadlineOverride: budget,
-              );
-        if (seriesBinding.isManual) return matched;
-        final requiredFeature = context.requiredFeature(episodeNumber);
-        if (requiredFeature != null && matched?.verifiedFeature != requiredFeature) matched = null;
-        if (execution.rateLimited) return matched;
+    final mapped = mappedSeries(seriesKey, context, episodeNumber);
+    if (mapped != null) {
+      final seriesBinding = mapped.binding;
+      final target = mapped.target;
+      final lifecycle = pipeline.sidecarLifecycle;
+      final direct = preloadClient ?? (lifecycle is DanmuApiSidecarClient ? lifecycle : null);
+      if (!seriesBinding.isManual) {
+        DanmuMatchService.guardAutomaticLookup(
+          execution,
+          context,
+          episodeNumber,
+          seconds: preloadClient == null ? () => _session.measuredSeconds : null,
+        );
       }
+      matched = direct != null
+          ? await direct.fetchEpisodeByBangumiId(
+              execution: execution,
+              labelOffset: seriesBinding.labelOffset,
+              sourceId: 'danmu_api',
+              bangumiId: seriesBinding.catalogId,
+              episodeNumber: target,
+              bangumiTitle: seriesBinding.bangumiTitle,
+              serverUrl: seriesBinding.serverUrl,
+              serverLabel: seriesBinding.serverLabel,
+              deadlineOverride: budget,
+            )
+          : await pipeline.fetchSeriesBoundSidecarEpisode(
+              execution: execution,
+              bangumiId: seriesBinding.bangumiId,
+              episodeNumber: target,
+              bangumiTitle: seriesBinding.bangumiTitle,
+              serverUrl: seriesBinding.serverUrl,
+              serverLabel: seriesBinding.serverLabel,
+              deadlineOverride: budget,
+            );
+      if (seriesBinding.isManual) return matched;
+      final requiredFeature = context.requiredFeature(episodeNumber);
+      if (requiredFeature != null && matched?.verifiedFeature != requiredFeature) matched = null;
+      if (execution.rateLimited) return matched;
     }
     if (matched == null || matched.comments.isEmpty) {
       final elapsed = DateTime.now().difference(startedAt);

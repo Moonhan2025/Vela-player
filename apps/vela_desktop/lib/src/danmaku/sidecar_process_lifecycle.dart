@@ -965,20 +965,18 @@ ready.catch((error) => {
 
   /// Share the same override check for child startup and candidate ranking.
   /// An unreadable configuration is never permission to override it.
-  Future<bool> hasConfiguredSourceOrder() async {
+  Future<bool> hasConfiguredSourceOrder() => _hasConfigured('SOURCE_ORDER');
+  Future<bool> _hasConfigured(String key) async {
     final parent = _parentEnvOverride ?? Platform.environment;
-    if (parent.keys.any((key) => key.toUpperCase() == 'SOURCE_ORDER')) {
-      return true;
-    }
+    if (parent.keys.any((name) => name.toUpperCase() == key)) return true;
     final root = p.dirname(launcherPath.trim());
-    final order = RegExp(r'^\s*(?:export\s+)?SOURCE_ORDER\s*=', multiLine: true,
+    final assignment = RegExp(r'^\s*(?:export\s+)?' + key + r'\s*=', multiLine: true,
         caseSensitive: false);
     try {
       for (final path in [p.join(root, 'config', '.env'), p.join(root, '.env')]) {
-        final file = File(path);
-        if (await file.exists() && order.hasMatch(await file.readAsString())) {
-          return true;
-        }
+        final type = await FileSystemEntity.type(path, followLinks: false);
+        if (type == FileSystemEntityType.notFound) continue;
+        if (type != FileSystemEntityType.file || assignment.hasMatch(await File(path).readAsString())) return true;
       }
       return false;
     } on FileSystemException {
@@ -1011,7 +1009,8 @@ ready.catch((error) => {
     // The bundled API caches the whole aggregate, including partial searches.
     // It has no per-result TTL switch. Use its shortest supported interval.
     env['SEARCH_CACHE_MINUTES'] = '1';
-    // Only supply defaults to a managed child without a configured order.
+    const limit = 'RATE_LIMIT_MAX_REQUESTS';
+    if (!await _hasConfigured(limit)) env[limit] = '12';
     if (!await hasConfiguredSourceOrder()) {
       env['SOURCE_ORDER'] = 'dandan,bilibili,bahamut,tencent,youku,iqiyi,imgo,'
           'animeko,renren,360,douban,hanjutv';
