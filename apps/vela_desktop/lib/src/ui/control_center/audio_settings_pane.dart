@@ -85,8 +85,8 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
       return Theme(
         data: theme.copyWith(
           colorScheme: theme.colorScheme.copyWith(
-            primary: tokens.accentColor,
-            onPrimary: tokens.onAccentColor,
+            primary: tokens.actionAccentColor,
+            onPrimary: tokens.onActionAccentColor,
           ),
         ),
         child: ControlCenterPanelBody(
@@ -370,21 +370,28 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
     return ChoiceChip(
       label: Text(label),
       selected: selected,
+      showCheckmark: false,
       shape: const RoundedRectangleBorder(
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
       ),
-      side: BorderSide(
-        color: selected
-            ? badge.border
-            : tokens.hairlineBorderColor,
-      ),
-      backgroundColor: tokens.controlFillColor,
+      side: tokens.isLight
+          ? BorderSide.none
+          : BorderSide(
+              color: selected ? badge.border : tokens.hairlineBorderColor,
+            ),
+      backgroundColor: tokens.isLight
+          ? tokens.insetSurfaceColor
+          : tokens.controlFillColor,
       disabledColor: tokens.insetSurfaceColor,
-      selectedColor: badge.bg,
+      selectedColor: tokens.isLight ? tokens.accentSelectedBgColor : badge.bg,
       checkmarkColor: badge.fg,
       labelStyle: TextStyle(
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-        color: selected ? badge.fg : onSelected == null ? tokens.textMutedColor : tokens.textPrimaryColor,
+        color: selected
+            ? (tokens.isLight ? tokens.accentTextColor : badge.fg)
+            : onSelected == null
+            ? tokens.textMutedColor
+            : (tokens.isLight ? tokens.textSecondaryColor : tokens.textPrimaryColor),
       ),
       chipAnimationStyle: controlCenterChipAnimation(tokens),
       onSelected: onSelected == null ? null : (_) => unawaited(onSelected()),

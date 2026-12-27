@@ -52,7 +52,9 @@ class AppearanceSettingsPane extends StatelessWidget {
           // Preview the preference locally without overriding runtime motion elsewhere.
           effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
         );
-        final cardColor = tokens.insetSurfaceColor;
+        final cardColor = tokens.isLight
+            ? tokens.surfaceColor
+            : tokens.insetSurfaceColor;
         const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
         const switchPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 2);
         return VelaAppearanceScope(
@@ -71,34 +73,56 @@ class AppearanceSettingsPane extends StatelessWidget {
                     for (final palette in VelaAccentPalette.values)
                       Tooltip(
                         message: palette.displayLabel,
-                        child: ChoiceChip(
-                          label: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: prefs.accent == palette
-                                ? Icon(
-                                    Icons.check,
-                                    color: Color(
-                                      computeAccessibleOnAccentArgb(palette.primaryArgb),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            boxShadow: prefs.accent == palette && tokens.isLight
+                                ? [
+                                    BoxShadow(
+                                      color: Color(palette.lightActionArgb)
+                                          .withValues(alpha: 0.28),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 1),
                                     ),
-                                    size: 16,
-                                  )
+                                  ]
                                 : null,
                           ),
-                          selected: prefs.accent == palette,
-                          shape: const RoundedRectangleBorder(
-                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                          child: ChoiceChip(
+                            label: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: prefs.accent == palette
+                                  ? Icon(
+                                      Icons.check,
+                                      color: Color(
+                                        computeAccessibleOnAccentArgb(palette.primaryArgb),
+                                      ),
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                            selected: prefs.accent == palette,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            ),
+                            color: WidgetStatePropertyAll(Color(palette.primaryArgb)),
+                            showCheckmark: false,
+                            side: tokens.isLight
+                                ? BorderSide(
+                                    color: prefs.accent == palette
+                                        ? Color(palette.lightSubtleBorderArgb)
+                                        : tokens.hairlineBorderColor,
+                                    width: prefs.accent == palette ? 1.5 : 1,
+                                  )
+                                : BorderSide(
+                                    color: prefs.accent == palette
+                                        ? tokens.textPrimaryColor
+                                        : tokens.hairlineBorderColor,
+                                    width: prefs.accent == palette ? 2 : 1,
+                                  ),
+                            chipAnimationStyle: controlCenterChipAnimation(tokens),
+                            onSelected: (_) => onAccentChanged(palette),
                           ),
-                          color: WidgetStatePropertyAll(Color(palette.primaryArgb)),
-                          showCheckmark: false,
-                          side: BorderSide(
-                            color: prefs.accent == palette
-                                ? tokens.textPrimaryColor
-                                : tokens.hairlineBorderColor,
-                            width: prefs.accent == palette ? 2 : 1,
-                          ),
-                          chipAnimationStyle: controlCenterChipAnimation(tokens),
-                          onSelected: (_) => onAccentChanged(palette),
                         ),
                       ),
                   ],
@@ -328,20 +352,27 @@ class AppearanceSettingsPane extends StatelessWidget {
       label: Text(
         label,
         style: TextStyle(
-          color: selected ? badge.fg : tokens.textSecondaryColor,
+          color: selected
+              ? (tokens.isLight ? tokens.accentTextColor : badge.fg)
+              : tokens.textSecondaryColor,
           fontSize: VelaTypographyTokens.body,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
         ),
       ),
       selected: selected,
+      showCheckmark: false,
       shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
-      side: BorderSide(
-        color: selected ? badge.border : tokens.hairlineBorderColor,
-      ),
+      side: tokens.isLight
+          ? BorderSide.none
+          : BorderSide(
+              color: selected ? badge.border : tokens.hairlineBorderColor,
+            ),
       chipAnimationStyle: controlCenterChipAnimation(tokens),
-      backgroundColor: tokens.controlFillColor,
+      backgroundColor: tokens.isLight
+          ? tokens.insetSurfaceColor
+          : tokens.controlFillColor,
       disabledColor: tokens.insetSurfaceColor,
-      selectedColor: badge.bg,
+      selectedColor: tokens.isLight ? tokens.accentSelectedBgColor : badge.bg,
       checkmarkColor: badge.fg,
       onSelected: (_) => onSelected(),
     );

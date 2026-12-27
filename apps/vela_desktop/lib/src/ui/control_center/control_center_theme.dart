@@ -13,8 +13,11 @@ ThemeData buildControlCenterTheme(
   required AnimationStyle expansion,
 }) {
   final accent = tokens.accentColor;
-  final onAccent = tokens.onAccentColor;
+  final actionAccent = tokens.actionAccentColor;
+  final onActionAccent = tokens.onActionAccentColor;
   final tonal = tokens.statusColors(accent);
+  final accentInk = tokens.isLight ? tokens.accentTextColor : tonal.fg;
+  final selectedBg = tokens.isLight ? tokens.accentSelectedBgColor : tonal.bg;
 
   const controlShape = RoundedRectangleBorder(
     borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -39,10 +42,16 @@ ThemeData buildControlCenterTheme(
       });
 
   return theme.copyWith(
-    canvasColor: tokens.surfaceColor,
-    cardColor: tokens.insetSurfaceColor,
+    canvasColor: tokens.isLight ? tokens.canvasColor : tokens.surfaceColor,
+    cardColor: tokens.isLight ? tokens.surfaceColor : tokens.insetSurfaceColor,
     dividerColor: tokens.hairlineBorderColor,
-    chipTheme: tokens.controlChipTheme(text),
+    chipTheme: tokens.isLight
+        ? tokens.controlChipTheme(text).copyWith(
+            showCheckmark: false,
+            backgroundColor: tokens.insetSurfaceColor,
+            side: const BorderSide(style: BorderStyle.none),
+          )
+        : tokens.controlChipTheme(text),
     iconTheme: theme.iconTheme.copyWith(color: tokens.iconSecondaryColor),
     primaryIconTheme: theme.primaryIconTheme.copyWith(
       color: tokens.iconPrimaryColor,
@@ -55,34 +64,56 @@ ThemeData buildControlCenterTheme(
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        foregroundColor: stateColors(tonal.fg, tokens.textSecondaryColor),
+        foregroundColor: stateColors(accentInk, tokens.textSecondaryColor),
         backgroundColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.disabled)) {
             return tokens.insetSurfaceColor;
           }
           return states.contains(WidgetState.selected)
-              ? tonal.bg
+              ? selectedBg
+              : tokens.isLight
+              ? tokens.insetSurfaceColor
               : tokens.controlFillColor;
         }),
         side: WidgetStatePropertyAll(
-          BorderSide(color: tokens.hairlineBorderColor),
+          tokens.isLight
+              ? BorderSide.none
+              : BorderSide(color: tokens.hairlineBorderColor),
         ),
         shape: const WidgetStatePropertyAll(controlShape),
       ),
     ),
     checkboxTheme: CheckboxThemeData(
-      fillColor: stateColors(tonal.fg, tokens.surfaceColor.withAlpha(0)),
-      checkColor: WidgetStatePropertyAll(tonal.bg),
+      fillColor: stateColors(
+        tokens.isLight ? actionAccent : tonal.fg,
+        tokens.surfaceColor.withAlpha(0),
+      ),
+      checkColor: WidgetStatePropertyAll(
+        tokens.isLight ? onActionAccent : tonal.bg,
+      ),
       side: BorderSide(color: tokens.iconSecondaryColor, width: 2),
     ),
     radioTheme: RadioThemeData(
-      fillColor: stateColors(tonal.fg, tokens.iconSecondaryColor),
+      fillColor: stateColors(
+        tokens.isLight ? actionAccent : tonal.fg,
+        tokens.iconSecondaryColor,
+      ),
     ),
     switchTheme: tokens.isLight
         ? theme.switchTheme.copyWith(
-            thumbColor: stateColors(onAccent, tokens.textSecondaryColor),
-            trackColor: stateColors(accent, tokens.controlHoverFillColor),
-            trackOutlineColor: stateColors(accent, tokens.hairlineBorderColor),
+            thumbColor: WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled)
+                    ? tokens.textDisabledColor
+                    : tokens.surfaceColor),
+            trackColor: stateColors(actionAccent, tokens.controlHoverFillColor),
+            trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.disabled)) {
+                return tokens.hairlineBorderColor;
+              }
+              return states.contains(WidgetState.selected)
+                  ? actionAccent
+                  : tokens.surfaceColor.withAlpha(0);
+            }),
           )
         : theme.switchTheme,
     textTheme: text,
@@ -102,17 +133,19 @@ ThemeData buildControlCenterTheme(
     ),
     colorScheme: theme.colorScheme.copyWith(
       brightness: tokens.isLight ? Brightness.light : Brightness.dark,
-      primary: accent,
+      primary: actionAccent,
       error: tokens.statusFg(danger),
-      onPrimary: onAccent,
-      primaryContainer: tonal.bg,
-      onPrimaryContainer: tonal.fg,
-      secondary: accent,
-      onSecondary: onAccent,
-      secondaryContainer: tonal.bg,
-      onSecondaryContainer: tonal.fg,
+      onPrimary: onActionAccent,
+      primaryContainer: selectedBg,
+      onPrimaryContainer: accentInk,
+      secondary: actionAccent,
+      onSecondary: onActionAccent,
+      secondaryContainer: selectedBg,
+      onSecondaryContainer: accentInk,
       surface: tokens.surfaceColor,
-      surfaceContainerLowest: tokens.insetSurfaceColor,
+      surfaceContainerLowest: tokens.isLight
+          ? tokens.canvasColor
+          : tokens.insetSurfaceColor,
       surfaceContainerLow: tokens.controlFillColor,
       surfaceContainer: tokens.surfaceColor,
       surfaceContainerHigh: tokens.elevatedSurfaceColor,
@@ -124,23 +157,64 @@ ThemeData buildControlCenterTheme(
       surfaceTint: tokens.surfaceColor.withAlpha(0),
     ),
     disabledColor: tokens.textMutedColor,
-    focusColor: accent.withValues(alpha: 0.26),
-    hoverColor: accent.withValues(alpha: 0.10),
+    focusColor: actionAccent.withValues(alpha: tokens.isLight ? 0.22 : 0.26),
+    hoverColor: tokens.accentHoverBgColor,
     splashFactory: tokens.reduceMotion
         ? NoSplash.splashFactory
         : theme.splashFactory,
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: withControlStyle(theme.elevatedButtonTheme.style).copyWith(
+        elevation: tokens.isLight ? const WidgetStatePropertyAll(0) : null,
+        backgroundColor: tokens.isLight
+            ? WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled)
+                    ? tokens.insetSurfaceColor
+                    : actionAccent)
+            : null,
+        foregroundColor: tokens.isLight
+            ? WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled)
+                    ? tokens.textDisabledColor
+                    : onActionAccent)
+            : null,
+      ),
+    ),
     filledButtonTheme: FilledButtonThemeData(
-      style: withControlStyle(theme.filledButtonTheme.style),
+      style: withControlStyle(theme.filledButtonTheme.style).copyWith(
+        backgroundColor: tokens.isLight
+            ? WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return tokens.insetSurfaceColor;
+                }
+                if (states.contains(WidgetState.hovered)) {
+                  return actionAccent.withValues(alpha: 0.92);
+                }
+                return actionAccent;
+              })
+            : null,
+        foregroundColor: tokens.isLight
+            ? WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled)
+                    ? tokens.textDisabledColor
+                    : onActionAccent)
+            : null,
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: withControlStyle(theme.outlinedButtonTheme.style).copyWith(
-        foregroundColor: OutlinedButton.styleFrom(foregroundColor: tonal.fg)
+        foregroundColor: OutlinedButton.styleFrom(foregroundColor: accentInk)
             .foregroundColor,
+        side: tokens.isLight
+            ? WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.focused)
+                    ? BorderSide(color: actionAccent, width: 1.5)
+                    : BorderSide(color: tokens.hairlineBorderColor))
+            : null,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: withControlStyle(theme.textButtonTheme.style).copyWith(
-        foregroundColor: TextButton.styleFrom(foregroundColor: tonal.fg)
+        foregroundColor: TextButton.styleFrom(foregroundColor: accentInk)
             .foregroundColor,
       ),
     ),
@@ -155,7 +229,7 @@ ThemeData buildControlCenterTheme(
       ),
     ),
     progressIndicatorTheme: theme.progressIndicatorTheme.copyWith(
-      color: accent,
+      color: actionAccent,
     ),
   );
 }

@@ -332,8 +332,10 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
     final angleRad = _hovered
         ? widget.rotateIconOnHoverDegrees * math.pi / 180.0
         : 0.0;
-    final badge = widget.active && appearance.isLight
-        ? appearance.statusColors(widget.accent) : null;
+    final isLight = appearance.isLight;
+    final badge = widget.active && isLight
+        ? appearance.statusColors(widget.accent)
+        : null;
     final bgColor = widget.active
         ? badge?.bg ?? widget.accent.withValues(alpha: _hovered ? 0.30 : 0.22)
         : (_hovered
@@ -341,15 +343,20 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
               : appearance.controlFillColor);
     final borderColor = widget.active
         ? badge?.border ?? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
-        : (_hovered
-              ? appearance.textMutedColor
-              : appearance.hairlineBorderColor);
+        : (isLight
+              ? (_hovered
+                    ? appearance.hairlineBorderColor
+                    : appearance.surfaceColor.withAlpha(0))
+              : (_hovered
+                    ? appearance.textMutedColor
+                    : appearance.hairlineBorderColor));
+    final activeFg = badge?.fg ?? appearance.statusFg(widget.accent);
     final icon = Icon(
       widget.leadingIcon,
       size: 13.5,
       color: widget.active
-          ? badge?.fg ?? appearance.statusFg(widget.accent)
-          : appearance.isLight ? appearance.iconPrimaryColor : appearance.iconSecondaryColor,
+          ? activeFg
+          : isLight ? appearance.iconPrimaryColor : appearance.iconSecondaryColor,
     );
     final pill = AnimatedContainer(
       duration: reduceMotion
@@ -360,7 +367,9 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
-        border: Border.all(color: borderColor),
+        border: isLight && !widget.active && !_hovered
+            ? null
+            : Border.all(color: borderColor),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -384,7 +393,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
             widget.label,
             style: TextStyle(
               color: widget.active
-                  ? badge?.fg ?? appearance.statusFg(widget.accent)
+                  ? activeFg
                   : appearance.textPrimaryColor,
               fontSize: 13,
               fontWeight: FontWeight.w600,

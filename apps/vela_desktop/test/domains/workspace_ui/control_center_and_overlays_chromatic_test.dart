@@ -92,6 +92,60 @@ void main() {
     await _tap(tester, '浅色');
     final tokens = VelaAppearanceScope.of(tester.element(find.text('跟随系统')));
     expect(tokens.isLight, isTrue);
+    expect(tokens.canvasColor, const Color(0xFFF7F8FA));
+    expect(tokens.surfaceColor, const Color(0xFFFFFFFF));
+
+    // Verify clean spatial hierarchy: single outer shadow, airy #F7F8FA right pane,
+    // and white settings group cards floating cleanly on it.
+    final overlayRoot = find.byKey(const ValueKey('control-center-overlay'));
+    final outerShell = find.descendant(
+      of: overlayRoot,
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration! as BoxDecoration).borderRadius == BorderRadius.circular(18),
+      ),
+    );
+    expect(
+      (tester.widget<Container>(outerShell.first).decoration! as BoxDecoration).boxShadow,
+      isNotEmpty,
+    );
+    final rightPane = find.descendant(
+      of: overlayRoot,
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration! as BoxDecoration).borderRadius == VelaVisualTokensFlutterX.cardRadius &&
+            (w.decoration! as BoxDecoration).color == tokens.canvasColor,
+      ),
+    );
+    expect(rightPane, findsOneWidget);
+    expect(
+      (tester.widget<Container>(rightPane).decoration! as BoxDecoration).boxShadow,
+      isNull,
+    );
+    final appearanceCard = find
+        .ancestor(of: find.text('表面主题'), matching: find.byType(ControlCenterCard))
+        .first;
+    final cardBox = tester.widget<Container>(
+      find.descendant(of: appearanceCard, matching: find.byType(Container)).first,
+    ).decoration! as BoxDecoration;
+    expect(cardBox.color, tokens.surfaceColor);
+
+    // Selected accent swatch uses subtle outer tint/ring instead of thick black border.
+    final selectedSwatch = tester.widget<ChoiceChip>(
+      find.descendant(
+        of: find.byTooltip(VelaAccentPalette.sakuraPink.displayLabel),
+        matching: find.byType(ChoiceChip),
+      ),
+    );
+    expect(selectedSwatch.selected, isTrue);
+    expect(selectedSwatch.side?.color, Color(VelaAccentPalette.sakuraPink.lightSubtleBorderArgb));
+    expect(selectedSwatch.side?.color, isNot(tokens.textPrimaryColor));
+    expect(selectedSwatch.side?.width, lessThan(2));
+
     for (final label in ['深色', '浅色', '纯黑']) {
       expect(find.text(label), findsOneWidget);
     }
@@ -110,6 +164,20 @@ void main() {
           greaterThanOrEqualTo(minimum));
     }
 
+    // All 6 accents stay WCAG AA >= 4.5:1 across light surfaces and CTAs.
+    for (final palette in VelaAccentPalette.values) {
+      final paletteTokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(
+          surfaceTheme: VelaSurfaceTheme.chromaticLight,
+          accent: palette,
+        ),
+      );
+      contrast(paletteTokens.onActionAccentColor, paletteTokens.actionAccentColor, 4.5);
+      contrast(paletteTokens.accentTextColor, paletteTokens.accentSelectedBgColor, 4.5);
+      contrast(paletteTokens.accentTextColor, paletteTokens.surfaceColor, 4.5);
+      contrast(paletteTokens.accentTextColor, paletteTokens.canvasColor, 4.5);
+    }
+
     void checkChip(Finder chip, bool selected, Color surface) {
       final raw = find.descendant(of: chip, matching: find.byType(RawChip));
       expect(tester.widget<RawChip>(raw).selected, selected);
@@ -122,7 +190,9 @@ void main() {
     }
 
     for (final label in ['深色', '浅色', '纯黑']) {
-      checkChip(find.widgetWithText(ChoiceChip, label), label == '浅色', tokens.insetSurfaceColor);
+      final chip = find.widgetWithText(ChoiceChip, label);
+      expect(tester.widget<ChoiceChip>(chip).showCheckmark, isFalse);
+      checkChip(chip, label == '浅色', tokens.surfaceColor);
     }
     for (final enabled in [false, true]) {
       if (enabled) await _tap(tester, '跟随系统');
@@ -133,18 +203,15 @@ void main() {
       final track = find.ancestor(of: spring, matching: find.byType(DecoratedBox)).first;
       final box = tester.widget<DecoratedBox>(track).decoration as BoxDecoration;
       final ball = (thumb.child! as Container).decoration! as BoxDecoration;
-      expect(box.color, enabled ? tokens.accentColor : tokens.controlHoverFillColor);
-      expect((box.border! as Border).top.color,
-          enabled ? tokens.accentColor : tokens.hairlineBorderColor);
+      expect(box.color, enabled ? tokens.actionAccentColor : tokens.controlHoverFillColor);
+      expect(ball.color, tokens.surfaceColor);
+      expect(ball.border, isNull);
+      expect(ball.boxShadow, isNotEmpty);
       if (enabled) {
-        expect(ball.color, const Color(0xfff3f4f7));
-        final rim = (ball.border! as Border).top.color;
-        expect(rim, tokens.onAccentColor);
-        contrast(rim, ball.color!, 3);
-        contrast(rim, box.color!, 3);
+        expect((box.border! as Border).top.color, tokens.actionAccentColor);
+        contrast(ball.color!, box.color!, 3);
       } else {
-        expect(ball.color, tokens.textSecondaryColor);
-        contrast(ball.color!, Color.alphaBlend(box.color!, tokens.insetSurfaceColor), 3);
+        expect(box.border, isNull);
       }
     }
 

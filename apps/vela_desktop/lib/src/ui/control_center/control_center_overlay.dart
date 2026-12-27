@@ -455,8 +455,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                   borderRadius: VelaVisualTokensFlutterX.cardRadius,
                                   color: tokens.oledPureBlack
                                       ? tokens.stageMaskColor
+                                      : tokens.isLight
+                                      ? tokens.canvasColor
                                       : tokens.cardSurfaceColor,
-                                  boxShadow: tokens.elevatedDropShadows,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -553,6 +553,9 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                       ? badge.bg
                                       : tokens.controlFillColor,
                                 ),
+                                side: tokens.isLight
+                                    ? const WidgetStatePropertyAll(BorderSide.none)
+                                    : null,
                                 textStyle: WidgetStateProperty.resolveWith(
                                   (states) => controlCenterTextTheme(context).labelLarge!.copyWith(
                                     fontWeight: states.contains(
@@ -1298,16 +1301,22 @@ class _FilterChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: active ? badge.bg : tokens.surfaceColor,
+            color: active
+                ? (tokens.isLight ? tokens.accentSelectedBgColor : badge.bg)
+                : (tokens.isLight ? tokens.insetSurfaceColor : tokens.surfaceColor),
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(
-              color: active ? badge.border : tokens.hairlineBorderColor,
-            ),
+            border: tokens.isLight
+                ? null
+                : Border.all(
+                    color: active ? badge.border : tokens.hairlineBorderColor,
+                  ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: active ? badge.fg : tokens.textSecondaryColor,
+              color: active
+                  ? (tokens.isLight ? tokens.accentTextColor : badge.fg)
+                  : tokens.textSecondaryColor,
               fontSize: VelaTypographyTokens.body,
               fontWeight: active ? FontWeight.w600 : FontWeight.w400,
             ),
@@ -1440,8 +1449,20 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
                         FilterChip(
                           label: const Text('正则'),
                           selected: _isRegex,
-                          labelStyle: _isRegex ? Theme.of(context).chipTheme.secondaryLabelStyle : null,
-                          selectedColor: badge.bg,
+                          showCheckmark: !tokens.isLight,
+                          side: tokens.isLight ? BorderSide.none : null,
+                          backgroundColor: tokens.isLight ? tokens.insetSurfaceColor : null,
+                          labelStyle: _isRegex
+                              ? TextStyle(
+                                  color: tokens.isLight ? tokens.accentTextColor : accent,
+                                  fontWeight: FontWeight.w600,
+                                )
+                              : (tokens.isLight
+                                    ? TextStyle(color: tokens.textSecondaryColor)
+                                    : null),
+                          selectedColor: tokens.isLight
+                              ? tokens.accentSelectedBgColor
+                              : badge.bg,
                           checkmarkColor: accent,
                           onSelected: _saving
                               ? null

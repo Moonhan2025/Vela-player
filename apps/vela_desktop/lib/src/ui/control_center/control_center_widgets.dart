@@ -230,7 +230,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
             const Duration(milliseconds: 120),
           ),
           backgroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.disabled)
+            (states) => states.contains(WidgetState.disabled) || tokens.isLight
                 ? tokens.insetSurfaceColor
                 : tokens.surfaceColor,
           ),
@@ -238,17 +238,30 @@ class ControlCenterDropdown<T> extends StatelessWidget {
             (states) =>
                 states.contains(WidgetState.hovered) ||
                     states.contains(WidgetState.pressed)
-                ? accent.withValues(alpha: 0.12)
+                ? (tokens.isLight
+                    ? tokens.accentHoverBgColor
+                    : accent.withValues(alpha: 0.12))
                 : tokens.surfaceColor.withAlpha(0),
           ),
           side: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.focused)) {
-              return BorderSide(color: accent, width: 2);
+              return BorderSide(
+                color: tokens.isLight ? tokens.actionAccentColor : accent,
+                width: 2,
+              );
             }
             if (states.contains(WidgetState.disabled)) {
-              return BorderSide(color: tokens.hairlineBorderColor);
+              return BorderSide(
+                color: tokens.isLight
+                    ? tokens.surfaceColor.withAlpha(0)
+                    : tokens.hairlineBorderColor,
+              );
             }
-            return BorderSide(color: tokens.textDisabledColor);
+            return BorderSide(
+              color: tokens.isLight
+                  ? tokens.hairlineBorderColor
+                  : tokens.textDisabledColor,
+            );
           }),
         );
     return Semantics(
@@ -475,7 +488,7 @@ class ControlCenterToggle extends StatelessWidget {
                   subtitleTextStyle: controlCenterTextTheme(context).bodySmall,
                   child: SwitchListTile(
                     key: switchKey,
-                    activeThumbColor: tokens.accentColor,
+                    activeThumbColor: tokens.actionAccentColor,
                     thumbColor: clear,
                     contentPadding: contentPadding,
                     title: title,
@@ -489,7 +502,7 @@ class ControlCenterToggle extends StatelessWidget {
             else
               Switch(
                 key: switchKey,
-                activeThumbColor: tokens.accentColor,
+                activeThumbColor: tokens.actionAccentColor,
                 thumbColor: clear,
                 value: value,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -582,11 +595,20 @@ class _ControlCenterSwitchTrack extends StatelessWidget {
     final active = tokens.statusColors(tokens.accentColor);
     final (fill, border, thumb) = switch ((enabled, value, tokens.isLight)) {
       (false, _, _) => (tokens.insetSurfaceColor, tokens.hairlineBorderColor, tokens.textDisabledColor),
-      (true, true, true) => (tokens.accentColor, tokens.accentColor, tokens.onAccentColor),
-      (true, false, true) => (tokens.controlHoverFillColor, tokens.hairlineBorderColor, tokens.textSecondaryColor),
+      (true, true, true) => (tokens.actionAccentColor, tokens.actionAccentColor, tokens.surfaceColor),
+      (true, false, true) => (tokens.controlHoverFillColor, tokens.surfaceColor.withAlpha(0), tokens.surfaceColor),
       (true, true, false) => (active.bg, active.border, active.fg),
       (true, false, false) => (tokens.insetSurfaceColor, tokens.iconMutedColor, tokens.textSecondaryColor),
     };
+    final lightThumbShadow = enabled && tokens.isLight
+        ? const [
+            BoxShadow(
+              color: Color(0x1F000000),
+              blurRadius: 3,
+              offset: Offset(0, 1),
+            ),
+          ]
+        : null;
     return SizedBox(
       width: 52,
       height: 32,
@@ -594,7 +616,9 @@ class _ControlCenterSwitchTrack extends StatelessWidget {
         decoration: BoxDecoration(
           color: fill,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: border),
+          border: enabled && tokens.isLight && !value
+              ? null
+              : Border.all(color: border),
         ),
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: value ? 4 : 8),
@@ -605,8 +629,8 @@ class _ControlCenterSwitchTrack extends StatelessWidget {
               height: value ? 24 : 16,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: enabled && value && tokens.isLight ? tokens.elevatedSurfaceColor : thumb,
-                border: enabled && value && tokens.isLight ? Border.all(color: thumb) : null,
+                color: thumb,
+                boxShadow: lightThumbShadow,
               ),
             ),
           ),
@@ -732,9 +756,11 @@ class ControlCenterCard extends StatelessWidget {
       padding: padding,
       clipBehavior: clipBehavior,
       decoration: BoxDecoration(
-        color: color ?? (tokens.isLight ? tokens.cardSurfaceColor : tokens.insetSurfaceColor),
+        color: color ?? (tokens.isLight ? tokens.surfaceColor : tokens.insetSurfaceColor),
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: borderColor ?? tokens.hairlineBorderColor),
+        border: Border.all(
+          color: borderColor ?? tokens.hairlineBorderColor,
+        ),
       ),
       child: child,
     );
@@ -976,7 +1002,8 @@ class ControlCenterSliderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final clamped = value.clamp(min, max).toDouble();
-    final accent = activeColor ?? VelaAppearanceScope.of(context).accentColor;
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = activeColor ?? (tokens.isLight ? tokens.actionAccentColor : tokens.accentColor);
     final slider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
         activeTrackColor: accent,
@@ -1100,8 +1127,8 @@ class ControlCenterActionButton extends StatelessWidget {
       case ControlCenterActionVariant.primary:
         final style = FilledButton.styleFrom(
           disabledForegroundColor: tokens.textMutedColor,
-          backgroundColor: backgroundColor ?? tokens.accentColor,
-          foregroundColor: foregroundColor ?? tokens.onAccentColor,
+          backgroundColor: backgroundColor ?? tokens.actionAccentColor,
+          foregroundColor: foregroundColor ?? tokens.onActionAccentColor,
           padding: padding,
           minimumSize: minimumSize,
           shape: shape,
@@ -1116,8 +1143,7 @@ class ControlCenterActionButton extends StatelessWidget {
       case ControlCenterActionVariant.tonal:
         final style = FilledButton.styleFrom(
           disabledForegroundColor: tokens.textMutedColor,
-          backgroundColor:
-              backgroundColor ?? tokens.statusBg(tokens.accentColor),
+          backgroundColor: backgroundColor ?? tokens.accentSelectedBgColor,
           foregroundColor: foregroundColor ?? tokens.focusRingColor,
           padding: padding,
           minimumSize: minimumSize,
@@ -1236,9 +1262,14 @@ class ControlCenterTextField extends StatelessWidget {
       color: enabled ? tokens.textPrimaryColor : tokens.textMutedColor,
       fontFeatures: monospace ? const [FontFeature.tabularFigures()] : null,
     );
+    final focusAccent = tokens.isLight ? tokens.actionAccentColor : tokens.accentColor;
     final border = OutlineInputBorder(
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       borderSide: BorderSide(color: tokens.hairlineBorderColor),
+    );
+    final focusBorder = OutlineInputBorder(
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      borderSide: BorderSide(color: focusAccent, width: 1.5),
     );
     final field = TextField(
       key: fieldKey,
@@ -1251,7 +1282,7 @@ class ControlCenterTextField extends StatelessWidget {
       minLines: minLines,
       textInputAction: textInputAction,
       textAlignVertical: outline ? null : TextAlignVertical.center,
-      cursorColor: tokens.accentColor,
+      cursorColor: focusAccent,
       style: textStyle,
       onChanged: onChanged,
       onSubmitted: onSubmitted,
@@ -1272,10 +1303,8 @@ class ControlCenterTextField extends StatelessWidget {
         hintText: hintText,
         hintStyle: type.bodyMedium!.copyWith(color: tokens.textMutedColor),
         border: outline ? border : InputBorder.none,
-        enabledBorder: outline ? border : null,
-        focusedBorder: outline
-            ? border.copyWith(borderSide: BorderSide(color: tokens.accentColor, width: 1.5))
-            : null,
+        enabledBorder: outline ? border : InputBorder.none,
+        focusedBorder: focusBorder,
         suffixIcon: suffixIcon,
         suffixIconConstraints: suffixIconConstraints,
       ),
@@ -1285,7 +1314,7 @@ class ControlCenterTextField extends StatelessWidget {
       decoration: BoxDecoration(
         color: tokens.insetSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
+        border: tokens.isLight ? null : Border.all(color: tokens.hairlineBorderColor),
       ),
       child: field,
     );
