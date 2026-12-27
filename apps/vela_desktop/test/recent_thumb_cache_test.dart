@@ -496,9 +496,11 @@ void main() {
       final images = tester.widgetList<Image>(homeImages);
       final official = images.singleWhere((image) => image.alignment == Alignment.topCenter);
       expect(official.fit, BoxFit.cover);
-      expect((official.image as FileImage).file.path, endsWith('bgm_${deriveThumbnailCacheKey(_coverUrl)}.jpg'));
+      FileImage unwrapFile(ImageProvider provider) =>
+          provider is ResizeImage ? provider.imageProvider as FileImage : provider as FileImage;
+      expect(unwrapFile(official.image).file.path, endsWith('bgm_${deriveThumbnailCacheKey(_coverUrl)}.jpg'));
       expect(images.where((image) =>
-        (image.image as FileImage).file.path.endsWith('$offlineKey.jpg'),
+        unwrapFile(image.image).file.path.endsWith('$offlineKey.jpg'),
       ), hasLength(2));
       expect(controller.recentEntryForLocator(frieren.locator)?.bangumiCoverUrl, _coverUrl);
       expect(controller.recentEntryForLocator(broken.locator)?.bangumiCoverUrl, brokenUrl);

@@ -13,6 +13,25 @@ import '../appearance_tokens_ext.dart';
 import '../motion/vela_matched_poster_flight.dart';
 import '../motion/vela_spring_motion.dart';
 
+/// Canonical cache width shared by poster cards, flight overlay, and detail hero
+/// so Source -> Flight -> Detail achieves a 100% ImageCache hit across DPI scales.
+int canonicalPosterCacheWidth(double devicePixelRatio) =>
+    devicePixelRatio > 1.5 ? 640 : 480;
+
+/// Returns a [ResizeImage] keyed at [cacheWidth] for [fileImage], or reuses
+/// [fileImage] directly when that unresized provider is already pending/cached
+/// in Flutter's [ImageCache].
+ImageProvider canonicalPosterFileProvider(
+  FileImage fileImage,
+  int cacheWidth,
+) {
+  final status = PaintingBinding.instance.imageCache.statusForKey(fileImage);
+  if (status.pending || status.keepAlive || status.live) {
+    return fileImage;
+  }
+  return ResizeImage.resizeIfNeeded(cacheWidth, null, fileImage);
+}
+
 class StreamCoverImage extends StatefulWidget {
   const StreamCoverImage({
     super.key,
@@ -56,21 +75,30 @@ class StreamCoverImage extends StatefulWidget {
     BuildContext posterContext, {
     required String workKey,
     required String? url,
-    int? cacheWidth = 640,
+    int? cacheWidth,
     BorderRadius borderRadius = VelaVisualTokensFlutterX.controlRadius,
     ImageProvider? imageProvider,
     ImageProvider? fallback,
   }) {
-    final flight = VelaPosterFlightScope.maybeOf(posterContext);
+    final flight = VelaPosterFlightScope.readOf(posterContext);
     if (flight == null) return;
     final file = imageProvider == null ? StreamCoverCache.instance.peek(url) : null;
+    final effectiveCacheWidth =
+        cacheWidth ??
+        canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(posterContext));
     flight.captureSource(
       workKey: workKey,
       sourceContext: posterContext,
       borderRadius: borderRadius,
       imageProvider:
           imageProvider ??
-          (file == null ? fallback : ResizeImage.resizeIfNeeded(cacheWidth, null, FileImage(file))),
+          (file == null
+              ? fallback
+              : ResizeImage.resizeIfNeeded(
+                  effectiveCacheWidth,
+                  null,
+                  FileImage(file),
+                )),
     );
   }
 
@@ -337,13 +365,18 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     final generation = _generation;
     final Widget content;
     if (file != null) {
-      content = Image.file(
-        file,
+      final provider = ResizeImage.resizeIfNeeded(
+        widget.cacheWidth,
+        null,
+        FileImage(file),
+      );
+      content = Image(
+        image: provider,
         key: ValueKey<String>('cover-image-$generation-${file.path}'),
         fit: widget.fit,
         alignment: widget.alignment,
-        cacheWidth: widget.cacheWidth,
         gaplessPlayback: widget.gaplessPlayback,
+        filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, synchronous) {
           if (frame != null) _decodedFrame(file, generation);
           final image = VelaImageFadeIn.frameBuilder(context, child, frame, synchronous);

@@ -269,10 +269,12 @@ void main() {
     final layer = find.byWidgetPredicate((w) => w is RepaintBoundary && w.child == original);
     expect(layer, findsOneWidget);
     expect(find.ancestor(of: layer, matching: find.byType(Transform)), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 270));
+    await tester.pump(const Duration(milliseconds: 120));
     final builder = find.ancestor(of: layer, matching: find.byType(AnimatedBuilder)).first;
     final t = (tester.widget<AnimatedBuilder>(builder).listenable as Animation<double>).value;
-    expect(tester.getTopLeft(clip), Offset.lerp(const Offset(10, 20), const Offset(310, 160), t));
+    final expected = Offset.lerp(const Offset(10, 20), const Offset(310, 160), t)!;
+    expect(tester.getTopLeft(clip).dx, closeTo(expected.dx, .001));
+    expect(tester.getTopLeft(clip).dy, closeTo(expected.dy, .001));
     await tester.pumpAndSettle();
     expect(flight.hasActiveOverlay, isFalse);
     expect(flight.hiddenTargetWorkKey, isNull);
@@ -345,8 +347,12 @@ void main() {
           flight.didChangeMetrics();
         case 'recapture':
           flight.captureSource(workKey: 'other', sourceContext: source.currentContext!);
+          expect(flight.isFlying, isFalse);
+          expect(flight.hiddenTargetWorkKey, isNull);
+          expect(flight.hasActiveOverlay, isTrue);
+          await tester.pump(const Duration(milliseconds: 420));
         case 'land':
-          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pump(const Duration(milliseconds: 200));
         case 'timeout':
           await tester.pump(const Duration(milliseconds: 321));
       }

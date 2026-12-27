@@ -16,7 +16,9 @@ import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/motion/vela_matched_poster_flight.dart';
 import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
+import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery/cards.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
@@ -596,5 +598,407 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
     }
+  });
+
+  testWidgets('VelaPosterFlightScope.readOf does not rebuild widgets on flight notifications', (t) async {
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final sourceKey = GlobalKey();
+    var readerBuilds = 0;
+    VelaPosterFlightController? readController;
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 16,
+                top: 24,
+                child: Builder(
+                  builder: (context) {
+                    readerBuilds++;
+                    readController = VelaPosterFlightScope.readOf(context);
+                    return SizedBox(key: sourceKey, width: 80, height: 120);
+                  },
+                ),
+              ),
+              const Positioned(
+                left: 240,
+                top: 120,
+                child: VelaPosterFlightTarget(
+                  workKey: 'read-only-work',
+                  child: SizedBox(width: 120, height: 180),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(readController, same(flight));
+    expect(readerBuilds, 1);
+    flight.captureSource(
+      workKey: 'read-only-work',
+      sourceContext: sourceKey.currentContext!,
+    );
+    await t.pump();
+    await t.pump();
+    expect(flight.isFlying, isTrue);
+    await t.pumpAndSettle();
+    expect(flight.isFlying, isFalse);
+    expect(readerBuilds, 1);
+    await _quiet(t);
+  });
+
+  testWidgets('transitioningListenable and whenSettled cover finish, cancel, Escape, metrics and dispose', (t) async {
+    final flight = VelaPosterFlightController();
+    var disposed = false;
+    addTearDown(() {
+      if (!disposed) flight.dispose();
+    });
+    final transitions = <bool>[];
+    void record() => transitions.add(flight.isTransitioning);
+    flight.transitioningListenable.addListener(record);
+
+    // Idle whenSettled runs immediately.
+    var immediateCalls = 0;
+    expect(flight.isTransitioning, isFalse);
+    flight.whenSettled(() => immediateCalls++);
+    expect(immediateCalls, 1);
+
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: WorkDetailView(
+            model: WorkDetailViewModel(workId: 'bangumi:17', title: 'Detail'),
+            onBack: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    Future<void> startFlight() async {
+      flight.captureSource(
+        workKey: 'bangumi:17',
+        sourceContext: t.element(find.text('Detail')),
+      );
+      expect(flight.isTransitioning, isTrue);
+      await t.pump();
+      await t.pump();
+      expect(flight.isFlying, isTrue);
+    }
+
+    for (final mode in ['land', 'cancel', 'escape', 'metrics']) {
+      transitions.clear();
+      var settled = 0;
+      await startFlight();
+      flight.whenSettled(() => settled++);
+      expect(settled, 0, reason: mode);
+      switch (mode) {
+        case 'land':
+          await t.pump(_ms(320));
+        case 'cancel':
+          flight.cancelActiveFlight();
+        case 'escape':
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        case 'metrics':
+          flight.didChangeMetrics();
+      }
+      expect(flight.isTransitioning, isFalse, reason: mode);
+      expect(transitions, [true, false], reason: mode);
+      expect(settled, 1, reason: mode);
+      await t.pumpAndSettle();
+      expect(settled, 1, reason: mode);
+    }
+
+    // Disposing while transitioning resets transitioning to false and clears queued callbacks.
+    transitions.clear();
+    var staleSettled = 0;
+    await startFlight();
+    flight.whenSettled(() => staleSettled++);
+    flight.dispose();
+    disposed = true;
+    expect(flight.isTransitioning, isFalse);
+    expect(transitions, [true, false]);
+    expect(staleSettled, 0);
+    await t.pumpWidget(const SizedBox());
+    await _quiet(t);
+  });
+
+  testWidgets('zero blank-frame source overlay appears immediately on capture and lands within 320ms', (t) async {
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final sourceKey = GlobalKey();
+    var showDetail = false;
+    late StateSetter rebuild;
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: StatefulBuilder(
+            builder: (_, setState) {
+              rebuild = setState;
+              if (showDetail) {
+                return const WorkspaceEntrance(
+                  identity: 'bangumi:17',
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        left: 320,
+                        top: 140,
+                        child: VelaPosterFlightTarget(
+                          workKey: 'bangumi:17',
+                          child: SizedBox(width: 140, height: 210),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              return Stack(
+                children: [
+                  Positioned(
+                    left: 24,
+                    top: 32,
+                    child: SizedBox(key: sourceKey, width: 96, height: 144),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final sourceRect = t.getRect(find.byKey(sourceKey));
+    final frozenClip = find.byWidgetPredicate(
+      (w) => w is RepaintBoundary && w.child is ClipRRect && (w.child as ClipRRect).child is ColoredBox,
+    );
+
+    // Capture source BEFORE destination mounts: frozen overlay is inserted synchronously.
+    final gen = flight.captureSource(
+      workKey: 'bangumi:17',
+      sourceContext: sourceKey.currentContext!,
+    );
+    expect(gen, greaterThan(0));
+    expect(flight.hasActiveOverlay, isTrue);
+    expect(flight.isFlying, isFalse);
+    expect(flight.isTransitioning, isTrue);
+
+    // Pump with only frozen overlay (no target yet): poster is painted at exact source rect.
+    await t.pump();
+    expect(frozenClip, findsOneWidget);
+    expect(t.getRect(frozenClip), sourceRect);
+
+    // Mount destination: Frame 1 promotes frozen overlay into the 280ms animated flight.
+    rebuild(() => showDetail = true);
+    await t.pump();
+    expect(flight.hiddenTargetWorkKey, 'bangumi:17');
+    expect(_opacity(t, _target), 0);
+    expect(flight.isFlying, isTrue);
+    await t.pump();
+    expect(_overlay, findsOneWidget);
+
+    // Must land crisply within 320ms with zero idle tickers remaining.
+    await t.pump(_ms(320));
+    expect(flight.hasActiveOverlay, isFalse);
+    expect(flight.isFlying, isFalse);
+    expect(flight.isTransitioning, isFalse);
+    expect(flight.hiddenTargetWorkKey, isNull);
+    await t.pump();
+    expect(_opacity(t, _target), 1);
+    await _quiet(t);
+  });
+
+  testWidgets('WorkspaceEntrance skips scale during poster flight and preserves 0.985 scale without flight', (t) async {
+    final flight = VelaPosterFlightController();
+    addTearDown(flight.dispose);
+    final sourceKey = GlobalKey();
+    var identity = 'initial';
+    late StateSetter rebuild;
+    await t.pumpWidget(
+      _host(
+        VelaPosterFlightScope(
+          controller: flight,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 16,
+                top: 16,
+                child: SizedBox(key: sourceKey, width: 80, height: 120),
+              ),
+              Positioned.fill(
+                child: StatefulBuilder(
+                  builder: (_, setState) {
+                    rebuild = setState;
+                    return WorkspaceEntrance(
+                      identity: identity,
+                      child: const SizedBox.expand(),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    ScaleTransition scaleWidget() =>
+        t.widget<ScaleTransition>(_key('workspace-entrance-scale'));
+    FadeTransition fadeWidget() => t.widget<FadeTransition>(
+      find.descendant(of: find.byType(WorkspaceEntrance), matching: find.byType(FadeTransition)).first,
+    );
+
+    // Active flight -> scale locked at 1.0, pure fade over ~260ms.
+    flight.captureSource(
+      workKey: 'work-a',
+      sourceContext: sourceKey.currentContext!,
+    );
+    rebuild(() => identity = 'work-a');
+    await t.pump();
+    expect(scaleWidget().scale.value, 1.0);
+    expect(fadeWidget().opacity.value, 0.0);
+    await t.pump(_ms(90));
+    expect(scaleWidget().scale.value, 1.0);
+    expect(fadeWidget().opacity.value, inExclusiveRange(0, 1));
+    flight.cancelActiveFlight();
+    await t.pumpAndSettle();
+    expect(fadeWidget().opacity.value, 1.0);
+
+    // No active flight -> subtle 0.985 -> 1.0 scale + fade over 220ms.
+    expect(flight.isTransitioning, isFalse);
+    rebuild(() => identity = 'work-b');
+    await t.pump();
+    expect(scaleWidget().scale.value, closeTo(0.985, 0.0001));
+    await t.pump(_ms(90));
+    expect(scaleWidget().scale.value, inExclusiveRange(0.985, 1.0));
+    await t.pump(_ms(130));
+    expect(scaleWidget().scale.value, 1.0);
+    expect(fadeWidget().opacity.value, 1.0);
+    await _quiet(t);
+  });
+
+  testWidgets('SubjectCard, CalendarHorizontalCard, VelaPosterCard and WorkDetail share canonical poster cacheWidth', (t) async {
+    final tokens = VelaVisualTokens.fromPreferences(_cinema);
+    final localPoster = File('canonical-poster-fixture.jpg');
+    const remoteUrl = 'https://lain.bgm.tv/canonical.jpg';
+    const subject = BangumiSubjectCandidate(
+      id: 99,
+      name: 'Canonical',
+      nameCn: '统一缓存键',
+      coverUrl: remoteUrl,
+    );
+    addTearDown(t.view.resetDevicePixelRatio);
+    for (final (dpr, expectedWidth) in [(1.0, 480), (1.5, 480), (2.0, 640)]) {
+      expect(canonicalPosterCacheWidth(dpr), expectedWidth);
+      t.view.devicePixelRatio = dpr;
+      await t.pumpWidget(
+        _host(
+          SingleChildScrollView(
+            child: Column(
+              children: [
+                SizedBox(
+                  key: const ValueKey('test-subject-card'),
+                  width: 180,
+                  child: SubjectCard(
+                    section: StreamDiscoverySection.currentSeason,
+                    subject: subject,
+                    tokens: tokens,
+                    isFavorite: false,
+                    onOpen: () {},
+                    onToggleFavorite: null,
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('test-calendar-card'),
+                  width: 320,
+                  child: CalendarHorizontalCard(
+                    subject: subject,
+                    tokens: tokens,
+                    isFavorite: false,
+                    onOpen: () {},
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('test-poster-card-remote'),
+                  width: 160,
+                  child: VelaPosterCard(
+                    title: 'Remote Card',
+                    remoteCoverUrl: remoteUrl,
+                    onTap: () {},
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('test-poster-card-local'),
+                  width: 160,
+                  child: VelaPosterCard(
+                    title: 'Local Card',
+                    posterFile: localPoster,
+                    onTap: () {},
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('test-detail-local'),
+                  width: 960,
+                  height: 400,
+                  child: WorkDetailView(
+                    model: WorkDetailViewModel(
+                      workId: 'local:99',
+                      title: 'Local Detail',
+                      posterFile: localPoster,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('test-detail-remote'),
+                  width: 960,
+                  height: 400,
+                  child: WorkDetailView(
+                    model: WorkDetailViewModel(
+                      workId: 'bangumi:99',
+                      title: 'Remote Detail',
+                      posterUrl: remoteUrl,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+
+      int? coverWidthOf(String hostKey) => t
+          .widget<StreamCoverImage>(
+            find.descendant(of: _key(hostKey), matching: find.byType(StreamCoverImage)),
+          )
+          .cacheWidth;
+
+      expect(coverWidthOf('test-subject-card'), expectedWidth, reason: 'dpr=$dpr');
+      expect(coverWidthOf('test-calendar-card'), expectedWidth, reason: 'dpr=$dpr');
+      expect(coverWidthOf('test-poster-card-remote'), expectedWidth, reason: 'dpr=$dpr');
+      expect(coverWidthOf('test-detail-remote'), expectedWidth, reason: 'dpr=$dpr');
+
+      final cardLocalImage = t.widget<Image>(
+        find.descendant(of: _key('test-poster-card-local'), matching: find.byType(Image)).first,
+      );
+      final detailLocalImage = t.widget<Image>(
+        find.descendant(
+          of: find.descendant(of: _key('test-detail-local'), matching: find.byType(VelaPosterFlightTarget)),
+          matching: find.byType(Image),
+        ).first,
+      );
+      final expectedProvider = ResizeImage(FileImage(localPoster), width: expectedWidth);
+      expect(cardLocalImage.image, expectedProvider, reason: 'dpr=$dpr');
+      expect(detailLocalImage.image, expectedProvider, reason: 'dpr=$dpr');
+      expect(cardLocalImage.image, detailLocalImage.image, reason: 'dpr=$dpr');
+    }
+    await t.pumpWidget(const SizedBox());
+    await t.pump(_ms(100));
   });
 }

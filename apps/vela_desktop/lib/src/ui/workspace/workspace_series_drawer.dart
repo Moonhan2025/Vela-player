@@ -85,7 +85,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _flight = VelaPosterFlightScope.maybeOf(context);
+    _flight = VelaPosterFlightScope.readOf(context);
     if (!_initialized || _disabled) {
       _initialized = true;
       _retainedModel = widget.model;

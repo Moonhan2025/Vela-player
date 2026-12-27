@@ -207,25 +207,19 @@ class _SubjectCover extends StatelessWidget {
       ),
     );
     final url = streamDiscoveryCoverUrl(subject.coverUrl);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : 160.0;
-        final dpr = MediaQuery.devicePixelRatioOf(context);
-        final cacheWidth = (width * dpr).round().clamp(400, 720);
-        return StreamCoverImage(
-          key: poster,
-          workKey: StreamCoverImage.workKeyFor(subject),
-          borderRadius: VelaVisualTokensFlutterX.posterRadius,
-          url: url,
-          cacheWidth: cacheWidth,
-          fit: BoxFit.cover,
-          alignment: Alignment.topCenter,
-          gaplessPlayback: true,
-          placeholder: placeholder,
-        );
-      },
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
+    return StreamCoverImage(
+      key: poster,
+      workKey: StreamCoverImage.workKeyFor(subject),
+      borderRadius: VelaVisualTokensFlutterX.posterRadius,
+      url: url,
+      cacheWidth: cacheWidth,
+      fit: BoxFit.cover,
+      alignment: Alignment.topCenter,
+      gaplessPlayback: true,
+      placeholder: placeholder,
     );
   }
 }
@@ -453,6 +447,9 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                   child: StreamCoverImage(
                     key: _poster,
                     workKey: StreamCoverImage.workKeyFor(subject),
+                    cacheWidth: canonicalPosterCacheWidth(
+                      MediaQuery.devicePixelRatioOf(context),
+                    ),
                     borderRadius: const BorderRadius.all(Radius.circular(12)),
                     url: subject.coverUrl,
                     placeholder: DecoratedBox(

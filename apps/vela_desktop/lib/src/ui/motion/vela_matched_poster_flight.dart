@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart' show RenderTransform;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,12 @@ class VelaPosterFlightScope
     required super.child,
   }) : super(notifier: controller);
 
+  /// Non-subscribing lookup that reads the controller without registering an
+  /// [InheritedWidget] dependency on the caller's [BuildContext].
+  static VelaPosterFlightController? readOf(BuildContext context) => context
+      .getInheritedWidgetOfExactType<VelaPosterFlightScope>()
+      ?.notifier;
+
   static VelaPosterFlightController? maybeOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<VelaPosterFlightScope>()
       ?.notifier;
@@ -31,7 +38,7 @@ Rect? _globalRect(BuildContext context, {bool landing = false}) {
   if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) {
     return null;
   }
-  // The detail page is still scaled down on the first frame. Measure the
+  // The detail page may be scaled down on the first frame. Measure the
   // poster at rest, preserving scroll offsets and the outer window transform.
   Matrix4? resting;
   if (landing) {
@@ -56,31 +63,47 @@ Rect? _globalRect(BuildContext context, {bool landing = false}) {
 
 class VelaPosterFlightController extends ChangeNotifier
     with WidgetsBindingObserver {
+  static const int _flightDurationMs = 280;
+
+  final ValueNotifier<bool> _transitioning = ValueNotifier<bool>(false);
+  final List<VoidCallback> _settledCallbacks = <VoidCallback>[];
   int _generation = 0;
   Timer? _deadline;
   OverlayEntry? _overlay;
   AnimationController? _progress;
   String? _key;
   late Rect _source;
+  late BorderRadius _sourceRadius;
   ImageProvider? _image;
   late Color _color;
   bool _disposed = false;
   _VelaPosterFlightTargetState? _target;
 
+  ValueListenable<bool> get transitioningListenable => _transitioning;
+  bool get isTransitioning => !_disposed && _transitioning.value;
   int get generationId => _generation;
   bool get isFlying => _progress != null;
   bool get hasActiveOverlay => _overlay != null;
   String? get hiddenTargetWorkKey => _target == null ? null : _key;
 
+  /// Runs [callback] immediately when idle, or once after the active transition
+  /// finishes or cancels. Queued callbacks are discarded on [dispose].
+  void whenSettled(VoidCallback callback) {
+    if (_disposed) return;
+    if (!isTransitioning) {
+      callback();
+      return;
+    }
+    _settledCallbacks.add(callback);
+  }
+
   int captureSource({
     required String workKey,
     required BuildContext sourceContext,
     ImageProvider? imageProvider,
-    // Kept for existing callers. The flight uses the target's static clip.
     BorderRadius borderRadius = VelaVisualTokensFlutterX.posterRadius,
     Color? placeholderColor,
   }) {
-    cancelActiveFlight();
     // Keyboard activation still supersedes a pending pointer capture, but
     // has no pointer origin. Leave the page entrance to WorkspaceEntrance.
     final keys = HardwareKeyboard.instance.logicalKeysPressed;
@@ -91,20 +114,70 @@ class VelaPosterFlightController extends ChangeNotifier
         workKey.isEmpty ||
         !sourceContext.mounted ||
         !VelaMotionPolicy.of(sourceContext).allowMatchedFlight) {
+      cancelActiveFlight();
       return 0;
     }
     final rect = _globalRect(sourceContext);
-    if (rect == null) return 0;
+    if (rect == null) {
+      cancelActiveFlight();
+      return 0;
+    }
+    _clearFlight(settle: false);
     _source = rect;
+    _sourceRadius = borderRadius;
     _key = workKey;
     _image = imageProvider;
     _color =
         placeholderColor ??
         VelaAppearanceScope.of(sourceContext).cardSurfaceColor;
     WidgetsBinding.instance.addObserver(this);
+    _insertFrozenSourceOverlay(sourceContext);
+    if (!_transitioning.value) _transitioning.value = true;
     _deadline = Timer(const Duration(milliseconds: 420), cancelActiveFlight);
     notifyListeners();
     return _generation;
+  }
+
+  void _insertFrozenSourceOverlay(BuildContext sourceContext) {
+    final overlay = Overlay.maybeOf(sourceContext, rootOverlay: true);
+    final host = overlay?.context.findRenderObject();
+    if (overlay == null || host is! RenderBox || !host.attached) return;
+    final from = Rect.fromPoints(
+      host.globalToLocal(_source.topLeft),
+      host.globalToLocal(_source.bottomRight),
+    );
+    final provider = _image;
+    final radius = _sourceRadius;
+    final color = _color;
+    final entry = _overlay = OverlayEntry(
+      builder: (_) => Positioned(
+        left: from.left,
+        top: from.top,
+        width: from.width,
+        height: from.height,
+        child: IgnorePointer(
+          child: RepaintBoundary(
+            child: ClipRRect(
+              borderRadius: radius,
+              child: ColoredBox(
+                color: color,
+                child: provider == null
+                    ? null
+                    : Image(
+                        image: provider,
+                        fit: BoxFit.cover,
+                        alignment: Alignment.topCenter,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder: (_, _, _) => const SizedBox.expand(),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(entry);
   }
 
   void _landAt(_VelaPosterFlightTargetState target, int generation) {
@@ -134,6 +207,11 @@ class VelaPosterFlightController extends ChangeNotifier
     final startX = from.width / to.width, startY = from.height / to.height;
     _deadline?.cancel();
     _deadline = Timer(const Duration(milliseconds: 650), cancelActiveFlight);
+    // Replace the stationary Frame-1 source overlay with the animated flight
+    // starting at t = 0 (exact same source rect) for zero blank frames.
+    _overlay?.remove();
+    _overlay?.dispose();
+    _overlay = null;
     final progress = _progress = AnimationController(vsync: overlay);
     final entry = _overlay = OverlayEntry(
       builder: (_) => Positioned(
@@ -154,8 +232,9 @@ class VelaPosterFlightController extends ChangeNotifier
                       : Image(
                           image: provider,
                           fit: BoxFit.cover,
+                          alignment: Alignment.topCenter,
                           gaplessPlayback: true,
-                          filterQuality: FilterQuality.low,
+                          filterQuality: FilterQuality.medium,
                           errorBuilder: (_, _, _) => const SizedBox.expand(),
                         ),
                 ),
@@ -179,9 +258,9 @@ class VelaPosterFlightController extends ChangeNotifier
       ),
     );
     overlay.insert(entry);
-    // Keep the 400 ms landing budget with the tighter handoff tolerance.
+    // Crisp 280 ms critically damped landing synced with the 260 ms page fade.
     const spring = VelaMotionTokens.smooth;
-    const rate = 480 / 400;
+    const rate = 480 / _flightDurationMs;
     animateWithVelaSpring(
       progress,
       target: 1,
@@ -190,7 +269,7 @@ class VelaPosterFlightController extends ChangeNotifier
         spring.stiffness * rate * rate,
         spring.damping * rate,
       ),
-      tolerance: const Tolerance(distance: .005, velocity: .08),
+      tolerance: const Tolerance(distance: .004, velocity: .08),
     ).then<void>((_) {
       if (_generation == generation) cancelActiveFlight();
     });
@@ -200,35 +279,72 @@ class VelaPosterFlightController extends ChangeNotifier
   @override
   void didChangeMetrics() => cancelActiveFlight();
 
-  void cancelActiveFlight() {
-    _generation++;
-    if (_key == null) return;
-    WidgetsBinding.instance.removeObserver(this);
-    _deadline?.cancel();
-    _deadline = null;
-    _overlay?.remove();
-    _overlay?.dispose();
-    _overlay = null;
-    _progress?.dispose();
-    _progress = null;
-    _key = null;
-    _image = null;
-    _target = null;
-    if (_disposed) return;
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_disposed) notifyListeners();
-      });
-    } else {
-      notifyListeners();
+  void _flushSettledCallbacks() {
+    if (_settledCallbacks.isEmpty) return;
+    final pending = List<VoidCallback>.of(_settledCallbacks);
+    _settledCallbacks.clear();
+    for (final callback in pending) {
+      if (_disposed) break;
+      callback();
     }
   }
 
+  void _clearFlight({required bool settle, bool fromDispose = false}) {
+    _generation++;
+    final hadActive =
+        _key != null ||
+        _overlay != null ||
+        _progress != null ||
+        _target != null;
+    if (hadActive) {
+      WidgetsBinding.instance.removeObserver(this);
+      _deadline?.cancel();
+      _deadline = null;
+      _overlay?.remove();
+      _overlay?.dispose();
+      _overlay = null;
+      _progress?.dispose();
+      _progress = null;
+      _key = null;
+      _image = null;
+      _target = null;
+    }
+    if (fromDispose) {
+      _settledCallbacks.clear();
+      if (_transitioning.value) _transitioning.value = false;
+      if (hadActive &&
+          SchedulerBinding.instance.schedulerPhase !=
+              SchedulerPhase.persistentCallbacks) {
+        notifyListeners();
+      }
+      return;
+    }
+    if (!settle || _disposed) return;
+    if (!hadActive && !_transitioning.value && _settledCallbacks.isEmpty) {
+      return;
+    }
+    void emit() {
+      if (_disposed) return;
+      final idle = _key == null;
+      if (idle && _transitioning.value) _transitioning.value = false;
+      if (hadActive) notifyListeners();
+      if (idle) _flushSettledCallbacks();
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => emit());
+    } else {
+      emit();
+    }
+  }
+
+  void cancelActiveFlight() => _clearFlight(settle: true);
+
   @override
   void dispose() {
-    cancelActiveFlight();
+    _clearFlight(settle: false, fromDispose: true);
     _disposed = true;
+    _transitioning.dispose();
     super.dispose();
   }
 }

@@ -384,14 +384,19 @@ abstract class WorkControlsState extends WorkSelectionState {
   }
 
   Widget buildPoster(WorkDetailViewModel model, VelaVisualTokens tokens) {
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final file = model.posterFile ?? model.fallbackThumbnailFile;
     final spec = model.gradientPlaceholder;
     final fallback = _posterFallback(spec, tokens);
     if (file != null) {
-      return Image.file(
-        file,
+      return Image(
+        image: canonicalPosterFileProvider(FileImage(file), cacheWidth),
         fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
         gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
         errorBuilder: (_, _, _) => fallback,
       );
     }
@@ -402,7 +407,7 @@ abstract class WorkControlsState extends WorkSelectionState {
       return StreamCoverImage(
         url: posterUrl,
         workKey: model.workId,
-        cacheWidth: 480,
+        cacheWidth: cacheWidth,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
         gaplessPlayback: true,

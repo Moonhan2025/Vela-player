@@ -106,12 +106,22 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final posterContext = _coverKey.currentContext;
     final key = widget.workKey;
     if (posterContext == null || key == null || !widget.enableCoverTransition) return;
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(posterContext),
+    );
+    final poster = _posterProvider;
+    final fallback = _fallbackProvider;
     StreamCoverImage.captureSource(
       posterContext,
       workKey: key,
       url: widget.remoteCoverUrl,
-      imageProvider: _posterProvider,
-      fallback: _fallbackProvider,
+      cacheWidth: cacheWidth,
+      imageProvider: poster == null
+          ? null
+          : canonicalPosterFileProvider(poster, cacheWidth),
+      fallback: fallback == null
+          ? null
+          : canonicalPosterFileProvider(fallback, cacheWidth),
       borderRadius: _cardRadius,
     );
   }
@@ -121,7 +131,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     widget.onTap();
   }
 
-  Widget _buildPosterVisual(VelaVisualTokens tokens) {
+  Widget _buildPosterVisual(VelaVisualTokens tokens, int cacheWidth) {
     final gradientSpec = widget.gradientPlaceholder;
     final Widget placeholder = gradientSpec != null
         ? DecoratedBox(
@@ -174,17 +184,21 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             child: Center(child: Icon(Icons.movie_outlined, color: tokens.iconMutedColor)),
           );
     final fallbackProvider = _fallbackProvider;
-    final Widget fallback = fallbackProvider == null
+    final fallbackImage = fallbackProvider == null
+        ? null
+        : canonicalPosterFileProvider(fallbackProvider, cacheWidth);
+    final Widget fallback = fallbackImage == null
         ? placeholder
         : Stack(
             fit: StackFit.expand,
             children: <Widget>[
               Image(
-                key: ValueKey(fallbackProvider),
-                image: fallbackProvider,
+                key: ValueKey(fallbackImage),
+                image: fallbackImage,
                 fit: BoxFit.cover,
                 alignment: Alignment.center,
                 gaplessPlayback: true,
+                filterQuality: FilterQuality.medium,
                 frameBuilder: StreamCoverImage.frameBuilder,
                 errorBuilder: (_, _, _) => placeholder,
               ),
@@ -210,12 +224,14 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
 
     final posterProvider = _posterProvider;
     if (posterProvider != null) {
+      final posterImage = canonicalPosterFileProvider(posterProvider, cacheWidth);
       return Image(
-        key: ValueKey(posterProvider),
-        image: posterProvider,
+        key: ValueKey(posterImage),
+        image: posterImage,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
         gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
         frameBuilder: StreamCoverImage.frameBuilder,
         errorBuilder: (_, _, _) => fallback,
       );
@@ -225,6 +241,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
       return StreamCoverImage(
         url: remoteUrl,
         workKey: widget.workKey,
+        cacheWidth: cacheWidth,
         showRim: false,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
@@ -263,6 +280,9 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final subtitle = widget.subtitle;
     final progress = widget.progress;
     final badgeText = widget.badgeText;
@@ -272,7 +292,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final artwork = Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        _buildPosterVisual(tokens),
+        _buildPosterVisual(tokens, cacheWidth),
         if (widget.persistentBadgeText case final badge? when badge.trim().isNotEmpty)
           Positioned(left: 8, top: 8, child: _buildCoverBadge(tokens, badge.trim())),
         if (home && _showActions) ...[

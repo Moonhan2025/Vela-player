@@ -49,9 +49,22 @@ class WorkspaceEntrance extends StatefulWidget {
 
 class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     with SingleTickerProviderStateMixin {
+  static const int _flightSyncedFadeMs = 260;
+
   late final _progress = AnimationController(vsync: this);
   late final _scale = Tween<double>(begin: .985, end: 1).animate(_progress);
   bool? _visible;
+  bool _skipScale = false;
+
+  void _startEntrance() {
+    final flightActive =
+        VelaPosterFlightScope.readOf(context)?.isTransitioning ?? false;
+    _skipScale = flightActive;
+    _enter(
+      _progress,
+      flightActive ? _flightSyncedFadeMs : VelaMotionTokens.pageTransitionMs,
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -59,9 +72,10 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     final visible = TickerMode.valuesOf(context).enabled;
     if (workspaceMotionDisabled(context) ||
         (_visible == null && widget.identity is WorkspaceTab)) {
+      _skipScale = false;
       _progress.value = 1;
     } else if (_visible != true) {
-      _enter(_progress, VelaMotionTokens.pageTransitionMs);
+      _startEntrance();
     }
     _visible = visible;
   }
@@ -71,7 +85,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.identity != widget.identity &&
         !workspaceMotionDisabled(context)) {
-      _enter(_progress, VelaMotionTokens.pageTransitionMs);
+      _startEntrance();
     }
   }
 
@@ -86,7 +100,7 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
     opacity: _progress,
     child: ScaleTransition(
       key: VelaPosterFlightTarget.entranceScaleKey,
-      scale: _scale,
+      scale: _skipScale ? kAlwaysCompleteAnimation : _scale,
       child: RepaintBoundary(child: widget.child),
     ),
   );
