@@ -216,9 +216,8 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   String? _autoAdvancedCompletionKey;
   String? _advancingKey;
-  Rect? _lastScheduledRect;
-  double? _lastScheduledDpr;
-  bool? _lastScheduledVisible;
+  (Rect, double, bool)? _lastScheduledRect;
+  bool _stageSyncQueued = false;
 
   late final WorkspaceShellCoordinator _workspaceCoordinator =
       WorkspaceShellCoordinator(
@@ -1452,7 +1451,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   void _scheduleStageSync() {
+    if (_stageSyncQueued) return;
+    _stageSyncQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _stageSyncQueued = false;
       if (!mounted) return;
       final box = _stageKey.currentContext?.findRenderObject() as RenderBox?;
       if (box == null || !box.hasSize) return;
@@ -1460,14 +1462,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       final rect = topLeft & box.size;
       final dpr = MediaQuery.devicePixelRatioOf(context);
       final visible = widget.controller.mediaVisible;
-      if (_lastScheduledRect == rect &&
-          _lastScheduledDpr == dpr &&
-          _lastScheduledVisible == visible) {
-        return;
-      }
-      _lastScheduledRect = rect;
-      _lastScheduledDpr = dpr;
-      _lastScheduledVisible = visible;
+      final geometry = (rect, dpr, visible);
+      if (_lastScheduledRect == geometry) return;
+      _lastScheduledRect = geometry;
       unawaited(widget.controller.syncStageBounds(rect, dpr));
     });
   }

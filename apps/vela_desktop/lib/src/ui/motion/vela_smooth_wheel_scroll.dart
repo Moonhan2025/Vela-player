@@ -30,6 +30,8 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
   ScrollPosition? _position;
   double _target = 0;
   double _last = 0;
+  _WheelActivity? _activity;
+  bool _retarget = false;
   bool _jumping = false;
   bool _enabled = false;
 
@@ -40,7 +42,11 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
 
   void _cancel() {
     _motion.stop();
+    _retarget = false;
     _position = null;
+    final active = _activity;
+    _activity = null;
+    if (active != null && !active.ended) active.delegate.goBallistic(0);
   }
 
   @override
@@ -79,6 +85,7 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
     final continuing =
         _position == position &&
         _motion.isAnimating &&
+        !(_activity?.ended ?? false) &&
         _last == current &&
         (_target - current) * step > 0;
     final target = ((continuing ? _target : current) + step)
@@ -89,31 +96,43 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
       return;
     }
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      final velocity = continuing ? _motion.velocity : 0.0;
+      if (_position != position || (_activity?.ended ?? false)) _cancel();
       _position = position;
       _last = current;
       _target = target;
-      _motion.animateWith(
-        SpringSimulation(
-          SpringDescription.withDampingRatio(
-            mass: VelaMotionTokens.snappy.mass,
-            stiffness: VelaMotionTokens.snappy.stiffness,
-          ),
-          current,
-          target,
-          velocity,
-          tolerance: const Tolerance(distance: .1, velocity: 4),
-          snapToEnd: true,
-        ),
-      );
+      // Restarting from idle before every tick keeps elapsed time at zero.
+      // Let the current spring advance once before applying accumulated steps.
+      if (continuing) {
+        _retarget = true;
+      } else {
+        _start(current, 0);
+      }
       event.respond(allowPlatformDefault: false);
     });
+  }
+
+  void _start(double current, double velocity) {
+    _retarget = false;
+    _motion.animateWith(
+      SpringSimulation(
+        SpringDescription.withDampingRatio(
+          mass: VelaMotionTokens.snappy.mass,
+          stiffness: VelaMotionTokens.snappy.stiffness,
+        ),
+        current,
+        _target,
+        velocity,
+        tolerance: const Tolerance(distance: .1, velocity: 4),
+        snapToEnd: true,
+      ),
+    );
   }
 
   void _advance() {
     final position = _position;
     if (position == null ||
         position != _attached ||
+        (_activity?.ended ?? false) ||
         position.pixels != _last ||
         !position.hasContentDimensions) {
       _cancel();
@@ -125,13 +144,29 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
     if (next != _last) {
       _jumping = true;
       try {
-        widget.controller.jumpTo(next);
+        if (position is ScrollPositionWithSingleContext) {
+          if (_activity == null) {
+            final activity = _WheelActivity(position, _motion);
+            _activity = activity;
+            position.beginActivity(activity);
+          }
+          if (_activity?.ended != false || position.setPixels(next) != 0) {
+            _cancel();
+            return;
+          }
+        } else {
+          widget.controller.jumpTo(next);
+        }
         _last = next;
       } finally {
         _jumping = false;
       }
     }
-    if (next == _target || next != _motion.value) _cancel();
+    if (next == _target || next != _motion.value) {
+      _cancel();
+    } else if (_retarget) {
+      _start(next, _motion.velocity);
+    }
   }
 
   @override
@@ -170,7 +205,30 @@ class _VelaSmoothWheelScrollState extends State<VelaSmoothWheelScroll>
 
   @override
   void dispose() {
+    _cancel();
     _motion.dispose();
+    super.dispose();
+  }
+}
+
+// Keep one notification lifecycle for the entire spring, including retargets.
+// A new drag or keyboard activity can replace this one at any time.
+class _WheelActivity extends ScrollActivity {
+  _WheelActivity(super.delegate, this.motion);
+
+  final AnimationController motion;
+  bool ended = false;
+
+  @override
+  bool get isScrolling => true;
+  @override
+  bool get shouldIgnorePointer => false;
+  @override
+  double get velocity => motion.velocity;
+
+  @override
+  void dispose() {
+    ended = true;
     super.dispose();
   }
 }

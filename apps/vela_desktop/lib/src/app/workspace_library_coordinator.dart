@@ -743,7 +743,7 @@ class WorkspaceLibraryCoordinator {
       final series = allSeries
           .where((s) => s.canonicalId == resolvedId)
           .firstOrNull;
-      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
+      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId, series: allSeries);
       final episode = episodes
           .where((e) => e.episodeKey == episodeKey)
           .firstOrNull;

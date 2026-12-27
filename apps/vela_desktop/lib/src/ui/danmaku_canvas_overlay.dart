@@ -183,7 +183,7 @@ abstract interface class DanmakuCanvasOverlayDebugHandle {
 class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     implements DanmakuCanvasOverlayDebugHandle {
   final _repaint = ValueNotifier<int>(0);
-  final _hoverBounds = ValueNotifier<Rect?>(null);
+  final _hoverPoint = ValueNotifier<Offset?>(null);
   final _isHovering = ValueNotifier<bool>(false);
   DanmakuInlineSelectionController? _ownedSelectionController;
   late _DanmakuPainter _painter;
@@ -305,8 +305,8 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   }
 
   void _clearHover() {
-    if (_hoverBounds.value != null) _hoverBounds.value = null;
-    if (_isHovering.value) _isHovering.value = false;
+    _hoverPoint.value = null;
+    _isHovering.value = false;
   }
 
   void _clearAndRepaint() {
@@ -322,30 +322,13 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   }
 
   void _handlePointerHover(PointerEvent event) {
-    if (!_isInteractiveModeActive) {
+    final point = event.localPosition;
+    if (!_isInteractiveModeActive || _painter.hitTestPainted(point.dx, point.dy) == null) {
       _clearHover();
       return;
     }
-    final hit = _painter.hitTestPainted(
-      event.localPosition.dx,
-      event.localPosition.dy,
-    );
-    if (hit == null) {
-      _clearHover();
-      return;
-    }
-    final bounds = Rect.fromLTRB(
-      hit.paintedLeft,
-      hit.paintedTop,
-      hit.paintedRight,
-      hit.paintedBottom,
-    );
-    if (_hoverBounds.value != bounds) {
-      _hoverBounds.value = bounds;
-    }
-    if (!_isHovering.value) {
-      _isHovering.value = true;
-    }
+    _hoverPoint.value = point;
+    _isHovering.value = true;
   }
 
   void _handlePointerExit(PointerEvent event) {
@@ -501,7 +484,7 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
       _handleSelectionControllerChanged,
     );
     _ownedSelectionController?.dispose();
-    _hoverBounds.dispose();
+    _hoverPoint.dispose();
     _isHovering.dispose();
     _painter.clear();
     _repaint.dispose();
@@ -565,7 +548,8 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
         ),
         RepaintBoundary(
           child: _InlineSelectionOverlay(
-            hoverBoundsListenable: _hoverBounds,
+            hoverPoint: _hoverPoint,
+            painter: _painter,
             selectionListenable: _effectiveSelectionController,
             onBlockKeyword: _handleActionBlockKeyword,
             onBlockSimilar: _handleActionBlockSimilar,
@@ -609,16 +593,49 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   }
 }
 
+// Re-read the painted hit on the same frame, even with a stationary mouse.
+class _HoverPainter extends CustomPainter {
+  _HoverPainter(this.canvasPainter, this.point, this.accent) : super(repaint: canvasPainter);
+
+  final _DanmakuPainter canvasPainter;
+  final Offset point;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final hit = canvasPainter.hitTestPainted(point.dx, point.dy);
+    if (hit == null) return;
+    final bounds = Rect.fromLTRB(
+      hit.paintedLeft, hit.paintedTop, hit.paintedRight, hit.paintedBottom,
+    ).inflate(1.5);
+    final rect = RRect.fromRectAndRadius(bounds, const Radius.circular(4));
+    final paint = Paint()..color = accent.withValues(alpha: 0.06);
+    canvas.drawRRect(rect, paint);
+    paint
+      ..color = accent.withValues(alpha: 0.55)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas.drawRRect(rect.deflate(0.5), paint);
+  }
+
+  @override
+  bool shouldRepaint(_HoverPainter oldDelegate) =>
+      point != oldDelegate.point || accent != oldDelegate.accent ||
+      canvasPainter != oldDelegate.canvasPainter;
+}
+
 class _InlineSelectionOverlay extends StatelessWidget {
   const _InlineSelectionOverlay({
-    required this.hoverBoundsListenable,
+    required this.hoverPoint,
+    required this.painter,
     required this.selectionListenable,
     required this.onBlockKeyword,
     required this.onBlockSimilar,
     required this.onCopy,
   });
 
-  final ValueListenable<Rect?> hoverBoundsListenable;
+  final ValueListenable<Offset?> hoverPoint;
+  final _DanmakuPainter painter;
   final ValueListenable<DanmakuInlineSelection?> selectionListenable;
   final ValueChanged<DanmakuInlineSelection> onBlockKeyword;
   final ValueChanged<DanmakuInlineSelection> onBlockSimilar;
@@ -632,32 +649,14 @@ class _InlineSelectionOverlay extends StatelessWidget {
       builder: (context, selection, _) {
         if (selection == null) {
           return IgnorePointer(
-            child: ValueListenableBuilder<Rect?>(
-              valueListenable: hoverBoundsListenable,
-              builder: (context, hoverRect, _) {
-                if (hoverRect == null) return const SizedBox.shrink();
-                return Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    Positioned.fromRect(
-                      rect: hoverRect.inflate(1.5),
-                      child: DecoratedBox(
-                        key: const ValueKey<String>(
-                          'danmaku-inline-hover-box',
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.55),
-                            width: 1.0,
-                          ),
-                        ),
-                      ),
+            child: ValueListenableBuilder<Offset?>(
+              valueListenable: hoverPoint,
+              builder: (context, point, _) => point == null
+                  ? const SizedBox.shrink()
+                  : CustomPaint(
+                      key: const ValueKey('danmaku-inline-hover-box'),
+                      painter: _HoverPainter(painter, point, accent),
                     ),
-                  ],
-                );
-              },
             ),
           );
         }

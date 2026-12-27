@@ -157,7 +157,7 @@ class PlaybackEventCoordinator {
   }
 
   bool _isOnlineStreamSession() {
-    final current = playbackQueueCoordinator.localQueueSnapshot().current;
+    final current = playbackQueueCoordinator.queueListenable.value.current;
     return current?.item.kind == MediaSourceKind.communityExtension;
   }
 
