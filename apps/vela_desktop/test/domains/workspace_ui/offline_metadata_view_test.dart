@@ -277,10 +277,13 @@ void main() {
         of: find.byType(AtmosphericBackdrop),
         matching: find.byType(ImageFiltered),
       ));
-      expect(
-        find.byWidgetPredicate((w) => w is RepaintBoundary && w.child == blur),
-        findsOneWidget,
+      final boundary = find.descendant(
+        of: find.byType(AtmosphericBackdrop),
+        matching: find.byType(RepaintBoundary),
       );
+      expect(boundary, findsOneWidget);
+      expect(find.descendant(of: boundary, matching: find.byType(ShaderMask)), findsOneWidget);
+      expect(find.descendant(of: boundary, matching: find.byWidget(blur)), findsOneWidget);
       expect((blur.child! as Image).image, ResizeImage(FileImage(file!), width: 160));
       expect(find.byType(StreamCoverImage), findsNothing);
       expect(

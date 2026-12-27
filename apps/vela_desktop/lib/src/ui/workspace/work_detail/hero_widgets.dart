@@ -282,24 +282,25 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
       opacity: _revealCurve,
       child: RepaintBoundary(
         child: ClipRect(
-          child: ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: maskGradient.createShader,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                artwork,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: maskGradient.createShader,
+                child: artwork,
+              ),
+              if (!tokens.isLight)
                 DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [canvas.withValues(alpha: tokens.isLight ? .08 : .16), canvas.withAlpha(0)],
+                      colors: [canvas.withValues(alpha: .16), canvas.withAlpha(0)],
                     ),
                   ),
                 ),
-              ],
-            ),
+            ],
           ),
         ),
       ),
