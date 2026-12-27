@@ -921,10 +921,12 @@ void main() {
     });
   }
 
-  Future<(_Harness, RecentWatchEntry)> recentQueue(bool sparse) async {
+  Future<(_Harness, RecentWatchEntry)> recentQueue(bool sparse, {Future<void> Function()? beforeCatalog, bool offline = false}) async {
     final h = await _Harness.start(
       bangumiSearchClient: HttpBangumiSearchClient(
         client: MockClient((request) async {
+          if (request.url.path == '/v0/episodes') await beforeCatalog?.call();
+          if (offline) return http.Response('offline', 404);
           if (request.url.path == '/v0/episodes') {
             return _json({
               'total': 12,
@@ -968,6 +970,113 @@ void main() {
     }
     return (h, first);
   }
+
+  for (final action in ['local', 'preparing', 'series', 'cancel', 'close', 'second', 'resume', 'offline']) {
+    test('recent preflight: $action', () async {
+      final entered = Completer<void>(), release = Completer<void>();
+      final nextEntered = Completer<void>(), nextRelease = Completer<void>();
+      final (h, first) = await recentQueue(false, offline: action == 'offline', beforeCatalog: () {
+        if (!entered.isCompleted) {
+          entered.complete();
+          return release.future;
+        }
+        if (!nextEntered.isCompleted) nextEntered.complete();
+        return nextRelease.future;
+      });
+      addTearDown(h.close);
+      final c = h.controller;
+      final session = c.streamPlaybackSession;
+      final requests = h.backend.openRequests;
+      final path = p.join(h.root.path, 'B.mkv');
+      if (action == 'local' || action == 'close') {
+        c.playbackQueueCoordinator.setLocalPlaylist([path, 'C.mkv'], path);
+        if (action == 'close') await c.playLocalQueueIndex(0);
+      }
+      final initial = session.generation;
+      final a = c.openRecentEntry(first);
+      await entered.future;
+      Future<void> confirm(Future<void> open, String key) async {
+        await _waitUntil(() => requests.isNotEmpty);
+        h.backend.emitState(_videoState(requests.single.uri, const Duration(seconds: 1)));
+        await open;
+        expect(requests, hasLength(1));
+        expect(c.localQueueSnapshot().current?.logicalEpisodeKey?.episodeKey, key);
+      }
+
+      if (action == 'resume' || action == 'offline') {
+        release.complete();
+        await confirm(a, first.episodeKey);
+        expect(c.localQueueSnapshot().length, action == 'offline' ? 1 : 12);
+        return;
+      }
+      Future<void>? b;
+      switch (action) {
+        case 'local':
+          await c.playLocalQueueIndex(0);
+          expect(requests.single.uri, path);
+          expect(c.playbackState.currentUri, path);
+          expect(c.localQueueSnapshot().current?.item.locator, path);
+        case 'preparing':
+          h.server.gate = nextRelease;
+          final rule = _compileRule(name: 'Alpha Rule', host: 'alpha');
+          b = c.openStreamPlay(_intent(rules: [rule])).then((result) => expect(result.opened, isTrue));
+          await _waitUntil(() => h.server.requests.isNotEmpty);
+          h.server.gate = null;
+          expect(session.streamPlayPhase.value, isNotNull);
+          expect(session.generation, initial);
+        case 'series':
+          await c.openSeriesAction('missing-series');
+          expect(session.generation, initial);
+        case 'cancel':
+          c.cancelPendingStreamPlay();
+        case 'close':
+          expect(requests.single.uri, path);
+          await c.closeCurrentMedia();
+          expect(c.currentItem, isNull);
+        case 'second':
+          b = c.openRecentEntry(_recentStreamEntry(episodeKey: _chapter1Key, episodeNumber: 1));
+          await nextEntered.future;
+          expect(session.generation, initial);
+      }
+      final queue = c.localQueueSnapshot();
+      final before = requests.toList();
+      final uri = c.playbackState.currentUri;
+      final phase = session.streamPlayPhase.value;
+      final toast = c.activeToast;
+      final attempt = session.streamSessionBinding.attempt;
+      final state = (c.statusMessage, c.playbackState.status, c.lastStreamIntent, h.server.requests.length);
+      release.complete();
+      await a;
+      expect(requests, before);
+      expect(c.playbackState.currentUri, uri);
+      expect(c.localQueueSnapshot().currentIndex, queue.currentIndex);
+      expect(c.localQueueSnapshot().entries.map((e) => e.item), queue.entries.map((e) => e.item));
+      expect(session.streamPlayPhase.value, phase);
+      expect(c.activeToast, same(toast));
+      expect(session.streamSessionBinding.attempt, attempt);
+      expect((c.statusMessage, c.playbackState.status, c.lastStreamIntent, h.server.requests.length), state);
+      if (b != null) {
+        nextRelease.complete();
+        await confirm(b, _chapter1Key);
+      }
+    });
+  }
+
+  test('recent preflight: missing rules cannot replace newer error', () async {
+    final h = await _Harness.start();
+    addTearDown(h.close);
+    final c = h.controller;
+    final a = c.openRecentEntry(_recentStreamEntry());
+    await c.openRecentEntry(_recentStreamEntry(episodeKey: ''));
+    final failure = c.activeToast;
+    final status = c.statusMessage;
+    expect(failure?.subtitle, contains('记录无效'));
+    await a;
+    expect(c.activeToast, same(failure));
+    expect(c.statusMessage, status);
+    expect(c.currentItem, isNull);
+    expect(h.backend.openRequests, isEmpty);
+  });
 
   testWidgets('Q06 natural EOF from recent playback advances verified EP02 output', (tester) async {
     final (h, first) = (await tester.runAsync(() => recentQueue(false)))!;

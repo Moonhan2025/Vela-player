@@ -164,6 +164,7 @@ class PlaybackSession {
         return ok ? assigned : null;
       },
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
+        _launchRevision++;
         final handled = await streamSessionBinding.openLogicalEpisode(episode, automatic: automatic);
         if (handled) return;
         await launch(PlaybackLaunchIntent.episode(episode, showToast: showToast, automatic: automatic));
@@ -601,6 +602,15 @@ class PlaybackSession {
   /// `closeMedia` and at shutdown. Async enhancement probes compare their captured
   /// token so a late range read can never write into a newer session.
   int _generation = 0;
+  // A selection can supersede history before either open gets a media generation.
+  int _launchRevision = 0;
+  bool Function() _beginRecentOpen() {
+    final revision = _launchRevision, generation = _generation;
+    final attempt = streamSessionBinding.attempt;
+    final current = multiSourcePlaybackCoordinator.cancelPendingOpen();
+    return () => isCurrent(generation) && revision == _launchRevision && current() &&
+        attempt == streamSessionBinding.attempt && !shutdown.updating && !shutdown.closing;
+  }
   Future<void>? _mediaTransition;
   Completer<void>? _cancelMetadata;
   int? _backendOpeningGeneration;
@@ -743,16 +753,19 @@ class PlaybackSession {
 
   // Each sealed variant fixes T. Return the original future without adding
   // an async turn before admission, generation assignment or error handling.
-  Future<T> launch<T>(PlaybackLaunchIntent<T> intent) => (switch (intent) {
-    MediaLaunch m => _openMediaItem(m.item, preferredSlot: m.preferredSlot, showToast: m.showToast,
-        recent: m.recent, localQueue: m.localQueue),
-    SeriesLaunch(:final id, :final isMovie, :final showToast) =>
-      _launchSeries(id, isMovie: isMovie, showToast: showToast),
-    EpisodeLaunch e => _openLocalLogicalEpisode(e.episode, startPositionMs: e.startPositionMs,
-        preferredSource: e.preferredSource, showToast: e.showToast, automatic: e.automatic,
-        legacyBookmark: e.legacyBookmark, legacySourceKey: e.legacySourceKey),
-    StreamPlayIntent stream => _launchStream(stream),
-  }) as Future<T>;
+  Future<T> launch<T>(PlaybackLaunchIntent<T> intent) {
+    _launchRevision++;
+    return (switch (intent) {
+      MediaLaunch m => _openMediaItem(m.item, preferredSlot: m.preferredSlot, showToast: m.showToast,
+          recent: m.recent, localQueue: m.localQueue),
+      SeriesLaunch(:final id, :final isMovie, :final showToast) =>
+        _launchSeries(id, isMovie: isMovie, showToast: showToast),
+      EpisodeLaunch e => _openLocalLogicalEpisode(e.episode, startPositionMs: e.startPositionMs,
+          preferredSource: e.preferredSource, showToast: e.showToast, automatic: e.automatic,
+          legacyBookmark: e.legacyBookmark, legacySourceKey: e.legacySourceKey),
+      StreamPlayIntent stream => _launchStream(stream),
+    }) as Future<T>;
+  }
 
   Future<void> openMediaItem(MediaItem item, {int? preferredSlot, bool showToast = true}) =>
       launch(PlaybackLaunchIntent.media(item, preferredSlot: preferredSlot, showToast: showToast));
@@ -786,6 +799,7 @@ class PlaybackSession {
   }
 
   Future<StreamSessionResult> retryStreamPlay() async {
+    _launchRevision++;
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }

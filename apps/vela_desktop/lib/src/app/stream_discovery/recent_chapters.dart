@@ -121,23 +121,23 @@ List<StreamPlayChapter> buildStreamRecentChapters(
 
 extension _RecentPlayback on PlaybackSession {
   Future<void> _openStreamRecentEntry(RecentWatchEntry entry) async {
-    if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
-      return;
-    }
+    if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) return;
+    _launchRevision++;
     final parsed = parseStreamRecentLocator(entry.locator);
     if (parsed == null || entry.hasStreamIdentityConflict) {
       _reportStreamRecentFailure('最近观看记录无效，无法继续在线播放');
       return;
     }
     final episode = LogicalEpisodeKey(parsed.seriesId, parsed.episodeKey);
-    final repo = await _resolveStreamRecentRepository();
-    if (_disposed) return;
+    final current = _beginRecentOpen();
+    final repo = await _resolveStreamRecentRepository(current);
+    if (!current()) return;
     if (repo == null) {
       _reportStreamRecentFailure('没有可用的在线播放来源，请先在播放来源设置中启用规则');
       return;
     }
-    final snapshot = await _readStreamRecentRuleSnapshot(repo);
-    if (_disposed) return;
+    final snapshot = await _readStreamRecentRuleSnapshot(repo, current);
+    if (!current()) return;
     final rules = <CompiledStreamRule>[
       for (final source in snapshot.enabledSources)
         if (source.compiled.compatible && (source.compiled.playReady || source.compiled.requiresWebview)) source.compiled,
@@ -168,11 +168,12 @@ extension _RecentPlayback on PlaybackSession {
         await Future.wait([
           if (!coversSelected(catalog))
             store.refreshEpisodeCatalog(subjectId, abortTrigger: abort.future).then((refresh) {
+              if (!current()) return;
               final attempted = refresh.attemptedValue;
               catalog = coversSelected(attempted) ? attempted : refresh.snapshot?.value ?? attempted ?? catalog;
             }),
           streamSubjectDetail(store.client, subjectId, abortTrigger: abort.future).then((value) {
-            if (value?.subjectId == subjectId) detail = value;
+            if (current() && value?.subjectId == subjectId) detail = value;
           }),
         ]).timeout(const Duration(seconds: 2));
       } catch (_) {
@@ -181,20 +182,24 @@ extension _RecentPlayback on PlaybackSession {
         if (!abort.isCompleted) abort.complete();
       }
     }
-    if (_disposed) return;
+    if (!current()) return;
     String? preferredRule;
     try {
       final progress = await repo.readStreamContinueProgress(episode);
+      if (!current()) return;
       final endpoint = progress?.sourceEndpointId;
       if (endpoint != null && endpoint.startsWith('stream-rule:') && !progress!.completed && progress.positionMs > 0) {
         preferredRule = endpoint.substring('stream-rule:'.length);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (!current()) return;
+    }
     final subject = cached?.subject;
     final metadata = subject != null && subject.id == subjectId
         ? (aliases: subject.aliases, title: streamSubjectTitle(subject),
             season: cached!.alignment.targetSeasonNumber, count: subject.episodeCount)
-        : fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode);
+        : fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode, current);
+    if (!current()) return;
     final chapters = buildStreamRecentChapters(
       playbackQueueCoordinator.historyStore.entries,
       entry,
@@ -207,14 +212,7 @@ extension _RecentPlayback on PlaybackSession {
       catalog: catalog,
       resumePreferredRuleId: preferredRule,
     );
-    if (_disposed) return;
-    StreamPlayChapter? selected;
-    for (final chapter in chapters) {
-      if (chapter.episode == episode) {
-        selected = chapter;
-        break;
-      }
-    }
+    final selected = chapters.where((chapter) => chapter.episode == episode).firstOrNull;
     if (selected == null) {
       _reportStreamRecentFailure('未找到对应的完整章节，无法继续在线播放');
       return;
@@ -236,13 +234,14 @@ extension _RecentPlayback on PlaybackSession {
     await openStreamPlay(intent);
   }
 
-  Future<SqliteLibraryRepository?> _resolveStreamRecentRepository() async {
+  Future<SqliteLibraryRepository?> _resolveStreamRecentRepository([bool Function()? current]) async {
     final direct = workspaceLibraryCoordinator.currentRepository;
     if (direct is SqliteLibraryRepository) return direct;
     try {
       final ensured = await workspaceLibraryCoordinator.ensureRepository();
       if (ensured is SqliteLibraryRepository) return ensured;
     } catch (_) {}
+    if (current?.call() == false) return null;
     try {
       final resolved = await library?.resolveRepository();
       if (resolved is SqliteLibraryRepository) return resolved;
@@ -250,10 +249,10 @@ extension _RecentPlayback on PlaybackSession {
     return null;
   }
 
-  Future<StreamRuleBindingSnapshot> _readStreamRecentRuleSnapshot(SqliteLibraryRepository repo) async {
+  Future<StreamRuleBindingSnapshot> _readStreamRecentRuleSnapshot(SqliteLibraryRepository repo, bool Function() current) async {
     try {
       final latest = await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey);
-      if (latest == null) return StreamRuleBindingSnapshot.empty();
+      if (!current() || latest == null) return StreamRuleBindingSnapshot.empty();
       return StreamRuleBindingSnapshot.parseSnapshot(jsonEncode(latest.rules));
     } catch (_) {
       return StreamRuleBindingSnapshot.empty();
@@ -263,10 +262,9 @@ extension _RecentPlayback on PlaybackSession {
   Future<({List<String> aliases, String? title, int? season, int? count})?> _resolveStreamRecentSubjectMetadata(
     RecentWatchEntry entry,
     LogicalEpisodeKey episode,
+    bool Function() current,
   ) async {
-    if (_disposed || !displayInfoCoordinator.canInspectRecentBangumi) {
-      return null;
-    }
+    if (!displayInfoCoordinator.canInspectRecentBangumi) return null;
     var hasSeriesCore = _streamRecentHasSeriesCore(entry);
     if (!hasSeriesCore) {
       for (final other in playbackQueueCoordinator.historyStore.entries) {
@@ -294,6 +292,7 @@ extension _RecentPlayback on PlaybackSession {
               return null;
             },
           );
+      if (!current()) return null;
       final subject = lookup?.subject;
       if (subject == null || subject.id != subjectId) return null;
       final rawNames = <String?>[subject.nameCn, subject.name, ...subject.aliases];
