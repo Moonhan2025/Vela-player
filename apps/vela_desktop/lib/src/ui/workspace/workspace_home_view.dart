@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
@@ -38,7 +39,7 @@ int workspaceHomeLibraryColumns(double viewportWidth) {
 
 /// Dual-mode workspace home view supporting [HomeLayoutMode.efficiencyGrid]
 /// and [HomeLayoutMode.cinemaFocus].
-class WorkspaceHomeView extends StatelessWidget {
+class WorkspaceHomeView extends StatefulWidget {
   final bool immersive;
   final double leadingInset;
   const WorkspaceHomeView({
@@ -136,7 +137,10 @@ class WorkspaceHomeView extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) {
+  State<WorkspaceHomeView> createState() => _WorkspaceHomeViewState();
+
+  Widget _build(BuildContext context, List<WorkspaceContinueCardModel> admittedContinue,
+      List<WorkspaceSeriesCardModel> preview) {
     final tokens = VelaAppearanceScope.of(context);
     final scope = OfflineMetadataScope.of(context);
     final notice = DecoratedBox(
@@ -158,14 +162,6 @@ class WorkspaceHomeView extends StatelessWidget {
         onSearch: onOpenSourcesTap,
       ),
     );
-    final admittedContinue = continueItems
-        .where((item) => item.action.showInContinueWatching)
-        .toList(growable: false);
-    final preview = WorkspaceSeriesCardModel.recentAdditionsExcluding(
-      libraryItems,
-      admittedContinue,
-    );
-
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportWidth = constraints.maxWidth - leadingInset;
@@ -353,6 +349,30 @@ class WorkspaceHomeView extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _WorkspaceHomeViewState extends State<WorkspaceHomeView> {
+  List<(String, int?, DateTime?)>? _library;
+  List<(String, int?)>? _resume;
+  List<int> _recent = const [];
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.libraryItems;
+    final admitted = widget.continueItems.where((item) => item.action.showInContinueWatching).toList();
+    final library = [for (final item in items) (item.canonicalId, item.discoverySubject?.id, item.addedAt)];
+    final resume = [for (final item in admitted) (item.seriesCanonicalId, item.discoverySubject?.id)];
+    // Invalidate only the shelf order. Always bind the current artwork and playback actions.
+    if (!listEquals(_library, library) || !listEquals(_resume, resume)) {
+      _library = library;
+      _resume = resume;
+      final indices = {for (final (i, item) in items.indexed) item: i};
+      _recent = [
+        for (final item in WorkspaceSeriesCardModel.recentAdditionsExcluding(items, admitted)) indices[item]!,
+      ];
+    }
+    return widget._build(context, admitted, [for (final i in _recent) items[i]]);
   }
 }
 

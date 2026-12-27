@@ -39,7 +39,7 @@ class CoverTintSampler {
     final path = file.path;
     final FileStat stat;
     try {
-      stat = file.statSync();
+      stat = await file.stat();
     } on FileSystemException {
       _cache.remove(path);
       if (_mruPath == path) _mruPath = null;

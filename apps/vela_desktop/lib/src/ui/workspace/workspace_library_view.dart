@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
@@ -145,20 +146,12 @@ Future<void> showWorkspaceUnavailableDialog(
 ///   the right-side drawer.
 class WorkspaceLibraryView extends StatefulWidget {
   const WorkspaceLibraryView({
-    super.key,
-    required this.items,
-    required this.hasNetworkSources,
-    required this.activeFilter,
-    required this.onFilterChanged,
-    required this.sort,
-    required this.onSortChanged,
-    required this.viewMode,
-    required this.onViewModeChanged,
-    required this.onPlaySeries,
-    required this.onOpenDrawer,
-    this.onRetryUnavailable,
-    this.onImportTap,
-    this.onPackageReview,
+    super.key, required this.items, required this.hasNetworkSources,
+    required this.activeFilter, required this.onFilterChanged,
+    required this.sort, required this.onSortChanged,
+    required this.viewMode, required this.onViewModeChanged,
+    required this.onPlaySeries, required this.onOpenDrawer,
+    this.onRetryUnavailable, this.onImportTap, this.onPackageReview,
   });
 
   final List<WorkspaceSeriesCardModel> items;
@@ -179,10 +172,59 @@ class WorkspaceLibraryView extends StatefulWidget {
   State<WorkspaceLibraryView> createState() => _WorkspaceLibraryViewState();
 }
 
+/// Keeps order and search tokens separate from the current artwork snapshots.
+final class WorkspaceLibraryIndex {
+  final _tokens = <String, List<String>>{};
+  var _previous = <String, WorkspaceSeriesCardModel>{};
+  var _order = <String>[], _visible = <String>[];
+  (WorkspaceLibrarySort, MediaSourceProtocol?, WorkspaceLibraryFilter, String)? _key;
+  @visibleForTesting
+  int sorts = 0;
+
+  List<WorkspaceSeriesCardModel> project(List<WorkspaceSeriesCardModel> items, WorkspaceLibrarySort sort,
+      MediaSourceProtocol? protocol, WorkspaceLibraryFilter filter, String query) {
+    final needle = query.trim().toLowerCase();
+    final key = (sort, protocol, filter, needle);
+    var reorder = _key?.$1 != sort || _previous.length != items.length;
+    var refilter = _key != key;
+    final current = <String, WorkspaceSeriesCardModel>{};
+    for (final item in items) {
+      final id = item.canonicalId, old = _previous[id];
+      current[id] = item;
+      if (identical(old, item)) continue;
+      if (old == null || old.title != item.title || old.lastWatchedAt != item.lastWatchedAt ||
+          old.addedAt != item.addedAt) { reorder = true; }
+      if (old == null || old.title != item.title || old.originalTitle != item.originalTitle ||
+          !listEquals(old.alternateTitles, item.alternateTitles)) {
+        _tokens[id] = [for (final title in item.searchTitles) title.toLowerCase()];
+        refilter = true;
+      }
+      if (old == null || filter.accepts(old) != filter.accepts(item) ||
+          !setEquals(old.protocols, item.protocols)) { refilter = true; }
+    }
+    if (reorder) {
+      _tokens.removeWhere((id, _) => !current.containsKey(id));
+      sorts++;
+      _order = current.keys.toList()..sort((x, y) =>
+          current[x]!.compareLibrary(current[y]!, sort, _tokens[x]!.first, _tokens[y]!.first));
+    }
+    if (refilter || reorder) {
+      _visible = _order.where((id) {
+        final item = current[id]!;
+        return (protocol == null || item.protocols.contains(protocol)) && filter.accepts(item) &&
+            (needle.isEmpty || _tokens[id]!.any((title) => title.contains(needle)));
+      }).toList();
+    }
+    _key = key;
+    _previous = current;
+    return [for (final id in _visible) current[id]!];
+  }
+}
+
 class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
   final _scroll = ScrollController();
   late final TextEditingController _search;
-  String get _query => _search.text;
+  final _index = WorkspaceLibraryIndex();
 
   @override
   void initState() {
@@ -212,28 +254,6 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
           WorkspaceSourceFilter.all,
           WorkspaceSourceFilter.local,
         ];
-
-  List<WorkspaceSeriesCardModel> _filteredAndSorted() {
-    final protocol = !widget.hasNetworkSources && widget.activeFilter.isNetwork
-        ? null : widget.activeFilter.protocol;
-    final filtered = widget.items.where((item) =>
-        (protocol == null || item.protocols.contains(protocol)) &&
-        _filter.accepts(item) && item.matchesQuery(_query)).toList();
-
-    filtered.sort((a, b) {
-      final order = switch (widget.sort) {
-        WorkspaceLibrarySort.lastWatched => WorkspaceSeriesCardModel.compareActivity(a, b),
-        WorkspaceLibrarySort.recentlyAdded => (b.addedAt ??
-                DateTime.fromMillisecondsSinceEpoch(0))
-            .compareTo(a.addedAt ?? DateTime.fromMillisecondsSinceEpoch(0)),
-        WorkspaceLibrarySort.title => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-      };
-      if (order != 0) return order;
-      final byTitle = a.title.compareTo(b.title);
-      return byTitle != 0 ? byTitle : a.canonicalId.compareTo(b.canonicalId);
-    });
-    return filtered;
-  }
 
   Future<void> _triggerPackageReview(
     BuildContext context,
@@ -282,12 +302,9 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     if (picked != null) onPackageReview(picked);
   }
 
-  int _columnsForWidth(double width) {
-    if (width >= 1560) return 6;
-    if (width >= 960) return 5;
-    if (width >= 680) return 4;
-    return 3;
-  }
+  int _columnsForWidth(double width) => switch (width) {
+    >= 1560 => 6, >= 960 => 5, >= 680 => 4, _ => 3,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -305,7 +322,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     final effectiveFilter = visibleFilters.contains(activeFilter)
         ? activeFilter
         : WorkspaceSourceFilter.all;
-    final filteredItems = _filteredAndSorted();
+    final filteredItems = _index.project(widget.items, sort, effectiveFilter.protocol, _filter, _search.text);
 
     const posterRatio = 2 / 3;
     Widget buildItem(BuildContext context, int index) {
@@ -632,11 +649,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
 
 class WorkspaceOptionMenu<T> extends StatelessWidget {
   const WorkspaceOptionMenu({
-    super.key,
-    this.value,
-    required this.label,
-    required this.items,
-    required this.onChanged,
+    super.key, this.value, required this.label, required this.items, required this.onChanged,
   });
 
   final String label;
@@ -747,11 +760,7 @@ class _ViewModeToggle extends StatelessWidget {
 
 class _LibraryListRow extends StatelessWidget {
   const _LibraryListRow({
-    super.key,
-    required this.thumbnail,
-    required this.item,
-    required this.onTap,
-    required this.onOpenDrawer,
+    super.key, required this.thumbnail, required this.item, required this.onTap, required this.onOpenDrawer,
   });
 
   final GlobalKey thumbnail;
@@ -856,11 +865,7 @@ class _LibraryListRow extends StatelessWidget {
                 ),
               IconButton(
                 tooltip: '打开详情',
-                icon: Icon(
-                  Icons.more_horiz_rounded,
-                  color: tokens.textSecondaryColor,
-                  size: 18,
-                ),
+                icon: Icon(Icons.more_horiz_rounded, color: tokens.textSecondaryColor, size: 18),
                 onPressed: onOpenDrawer,
               ),
             ],

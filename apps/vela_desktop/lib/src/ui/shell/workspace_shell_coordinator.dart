@@ -30,16 +30,10 @@ import 'workspace_shell/workspace_preferences_and_nav.dart';
 /// after the first frame and `library.ready()`.
 final class WorkspaceShellCoordinator extends ChangeNotifier {
   WorkspaceShellCoordinator({
-    required VelaPlayerController controller,
-    required AppearanceStore appearanceStore,
-    this.localDirectoryPicker,
-    this.onRequestCloseMediaForPalette,
-    this.allowRemoteCoverFetch,
-    this.allowFrameExtraction,
-    this.onlineDiscoveryHeroLoader,
-    this.discoveryCache,
-    this.offlineData,
-    this.clock,
+    required VelaPlayerController controller, required AppearanceStore appearanceStore,
+    this.localDirectoryPicker, this.onRequestCloseMediaForPalette,
+    this.allowRemoteCoverFetch, this.allowFrameExtraction,
+    this.onlineDiscoveryHeroLoader, this.discoveryCache, this.offlineData, this.clock,
   }) {
     _controller = controller;
     _appearanceStore = appearanceStore;
@@ -66,13 +60,13 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       onlineDiscoveryHeroLoader: onlineDiscoveryHeroLoader, discoveryCache: discoveryCache,
     );
     _jobs = WorkspaceMediaJobs(
-      controller: _currentController, isDisposed: _isDisposed, onChanged: notifyListeners,
+      controller: _currentController, isDisposed: _isDisposed, onChanged: _cards.scheduleArtwork,
       cards: _cards, nav: _nav, history: _history, refresh: refresh,
       allowRemote: () => _effectiveAllowRemoteCoverFetch,
       allowFrames: () => _effectiveAllowFrameExtraction,
       homeLayout: () => _appearanceStore.preferences.homeLayoutMode,
-      heroItems: () => heroItems, endpoints: () => endpointModels,
-      rebuildHero: _presentation.rebuildHero, invalidateRefresh: () => _refreshRevision++,
+      heroItems: () => _presentation.heroItems, endpoints: () => endpointModels,
+      rebuildHero: _cards.scheduleArtwork, invalidateRefresh: () => _refreshRevision++,
       resetWarning: () => _dismissedWarning = null,
     );
     _actions = WorkspaceActions(
@@ -84,8 +78,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   final Future<String?> Function()? localDirectoryPicker;
   final Future<void> Function()? onRequestCloseMediaForPalette;
-  final bool? allowRemoteCoverFetch;
-  final bool? allowFrameExtraction;
+  final bool? allowRemoteCoverFetch, allowFrameExtraction;
   final Future<List<BangumiSubjectCandidate>> Function()?
       onlineDiscoveryHeroLoader;
   final BangumiDiscoveryCache? discoveryCache;
@@ -122,8 +115,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   VelaPlayerController get controller => _controller;
   AppearanceStore get appearanceStore => _appearanceStore;
-  ValueListenable<WorkspaceBridgeState> get bridgeStateListenable =>
-      _bridgeState;
+  ValueListenable<WorkspaceBridgeState> get bridgeStateListenable => _bridgeState;
 
   WorkspaceTab get activeTab => _nav.activeTab;
   WorkspaceSourcesSegment get activeSourcesSegment => _nav.activeSourcesSegment;
@@ -142,14 +134,22 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   bool get isScanning => _actions.isScanning;
   bool get hasPendingMedia => _jobs.hasPendingMedia;
 
-  List<WorkspaceContinueCardModel> get continueItems => _cards.continueItems;
-  WorkspaceLibraryItems get libraryItems => WorkspaceLibraryItems(
-    _cards.libraryItems, markVisible: markSeriesVisible,
-    reset: resetAutoMatchedMetadata, dismiss: dismissSharedBangumiWarning,
-    showWarning: showSharedBangumiWarning,
-    filter: _nav.practicalFilter, onFilter: setPracticalFilter,
-  );
-  List<WorkspaceHeroItem> get heroItems => _presentation.heroItems;
+  // Headless consumers read snapshots without a frame pump.
+  WorkspaceCatalogProjection get _snapshot {
+    if (!hasListeners) _cards.flushArtwork();
+    return _cards;
+  }
+
+  List<WorkspaceContinueCardModel> get continueItems => _snapshot.continueItems;
+  WorkspaceLibraryItems get libraryItems {
+    return WorkspaceLibraryItems(_snapshot.libraryItems, markVisible: markSeriesVisible,
+      reset: resetAutoMatchedMetadata, dismiss: dismissSharedBangumiWarning,
+      showWarning: showSharedBangumiWarning, filter: _nav.practicalFilter, onFilter: setPracticalFilter);
+  }
+  List<WorkspaceHeroItem> get heroItems {
+    if (!hasListeners) _cards.flushArtwork();
+    return _presentation.heroItems;
+  }
   List<WorkspaceSourceEndpointModel> get endpointModels => _actions.endpointModels;
   List<WorkspaceCommandPaletteSeries> get paletteSeries => _presentation.paletteSeries;
   List<WorkspaceCommandPaletteSource> get paletteSources => _presentation.paletteSources;
@@ -476,20 +476,18 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
   }
 
-  void _onMediaChanged(String rootId, bool changed, bool metadataChanged, bool activity,
-      WorkspaceSeriesCardModel Function(WorkspaceSeriesCardModel) update) {
-    if (metadataChanged) _presentation.updatePaletteSeries();
-    if (changed) {
-      _presentation.rebuildHero();
-      _actions.updatePreview(rootId, update);
+  void _onMediaChanged(Map<String, WorkspaceSeriesCardModel> updates, bool metadata, bool activity) {
+    if (metadata) _presentation.updatePaletteSeries();
+    _presentation.rebuildHero();
+    for (final id in updates.keys) {
+      _actions.updatePreview(id, (card) => updates[card.canonicalId] ?? card);
     }
-    if (isDrawerOpen && _nav.drawerSeriesId == rootId) {
-      unawaited(_presentation.reloadDrawerModel(rootId));
+    final drawer = _nav.drawerSeriesId;
+    if (isDrawerOpen && drawer != null && updates.containsKey(drawer)) {
+      unawaited(_presentation.reloadDrawerModel(drawer, notify: false));
     }
-    if (changed) {
-      if (activity) _jobs.scheduleLandingItems();
-      notifyListeners();
-    }
+    if (activity) _jobs.scheduleLandingItems();
+    notifyListeners();
   }
 
   void _publishBridgeState() {
@@ -515,6 +513,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _history.reset();
     onOpenDiscoverySubject = null;
     _appearanceStore.preferencesListenable.removeListener(_jobs.scheduleScenes);
+    _cards.cancelArtwork();
     _jobs.dispose();
     if (_attached) _unlisten();
     _bridgeState.dispose();

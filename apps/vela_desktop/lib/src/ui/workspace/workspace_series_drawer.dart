@@ -13,6 +13,7 @@ import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
+import 'stream_cover_image.dart';
 import 'work_detail_view.dart';
 
 /// Right-side series drawer (`top: 48`, width `clamp(360, 30vw, 420)`).
@@ -146,31 +147,19 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     }
   }
 
-  SeriesPreference _copyPreference(
-    SeriesPreference current, {
-    String? Function()? audioLanguage,
-    String? Function()? subtitleLanguage,
-    bool? Function()? danmakuEnabled,
-    int? Function()? danmakuOffsetMs,
-    String? Function()? slotRef,
-  }) {
-    return SeriesPreference(
-      audioLanguage:
-          audioLanguage != null ? audioLanguage() : current.audioLanguage,
-      subtitleLanguage: subtitleLanguage != null
-          ? subtitleLanguage()
-          : current.subtitleLanguage,
-      subtitleDelayMs: current.subtitleDelayMs,
-      subtitleScale: current.subtitleScale,
-      danmakuEnabled:
-          danmakuEnabled != null ? danmakuEnabled() : current.danmakuEnabled,
-      danmakuOffsetMs: danmakuOffsetMs != null
-          ? danmakuOffsetMs()
-          : current.danmakuOffsetMs,
-      danmakuFilter: current.danmakuFilter,
-      slotRef: slotRef != null ? slotRef() : current.slotRef,
-    );
-  }
+  SeriesPreference _copyPreference(SeriesPreference current, {
+    String? Function()? audioLanguage, String? Function()? subtitleLanguage,
+    bool? Function()? danmakuEnabled, int? Function()? danmakuOffsetMs, String? Function()? slotRef,
+  }) => SeriesPreference(
+    audioLanguage: audioLanguage != null ? audioLanguage() : current.audioLanguage,
+    subtitleLanguage: subtitleLanguage != null ? subtitleLanguage() : current.subtitleLanguage,
+    subtitleDelayMs: current.subtitleDelayMs,
+    subtitleScale: current.subtitleScale,
+    danmakuEnabled: danmakuEnabled != null ? danmakuEnabled() : current.danmakuEnabled,
+    danmakuOffsetMs: danmakuOffsetMs != null ? danmakuOffsetMs() : current.danmakuOffsetMs,
+    danmakuFilter: current.danmakuFilter,
+    slotRef: slotRef != null ? slotRef() : current.slotRef,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -253,21 +242,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                               EpisodeGroups.label(ep.originalFileName ?? ep.title,
                                 season: ep.seasonNumber,
                                 special: ep.episodeKey.startsWith('sp_') || ep.episodeKey.startsWith('sp-'))],
-                            builder: (indices) => SingleChildScrollView(
-                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  _buildHeader(context, tokens, model, drawerWidth),
-                                  const SizedBox(height: 16),
-                                  _buildEpisodesSection(tokens, model, indices),
-                                  const SizedBox(height: 16),
-                                  _buildMatchAndDanmakuSection(tokens, model),
-                                  const SizedBox(height: 16),
-                                  _buildPreferencesSection(tokens, model),
-                                ],
-                              ),
-                            ),
+                            builder: (indices) => _scrollBody(tokens, model, drawerWidth, indices),
                           ),
                         ),
                       ),
@@ -280,6 +255,41 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         },
       ),
     );
+  }
+
+  Widget _scrollBody(VelaVisualTokens tokens, WorkspaceDrawerModel model, double drawerWidth, List<int> indices) {
+    // Small groups fit the cache. Keep synchronous reveal of the header and preferences.
+    final compact = indices.length <= 8;
+    final body = CustomScrollView(
+      primary: false, shrinkWrap: compact,
+      physics: compact ? const NeverScrollableScrollPhysics() : null,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+          sliver: SliverToBoxAdapter(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(context, tokens, model, drawerWidth),
+              const SizedBox(height: 16),
+              _episodesHeading(tokens, model, indices),
+            ],
+          )),
+        ),
+        _episodes(tokens, model, indices),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+          sliver: SliverToBoxAdapter(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildMatchAndDanmakuSection(tokens, model),
+              const SizedBox(height: 16),
+              _buildPreferencesSection(tokens, model),
+            ],
+          )),
+        ),
+      ],
+    );
+    return compact ? SingleChildScrollView(child: body) : body;
   }
 
   void _openDetail(WorkspaceDrawerModel series) {
@@ -475,8 +485,9 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     final file = model.posterFile ?? model.fallbackThumbnailFile;
     final spec = model.gradientPlaceholder;
     if (file != null) {
-      return Image.file(
-        file,
+      return Image(
+        image: canonicalPosterFileProvider(
+          FileImage(file), canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context))),
         fit: BoxFit.cover,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => _posterFallback(spec, tokens),
@@ -808,58 +819,39 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     );
   }
 
-  Widget _buildEpisodesSection(
-    VelaVisualTokens tokens,
-    WorkspaceDrawerModel model,
-    List<int> indices,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Text(
-              '剧集 ${indices.length}',
-              style: TextStyle(
-                color: tokens.textPrimaryColor,
-                fontSize: VelaTypographyTokens.title,
-                fontWeight: FontWeight.w700,
-              ),
+  Widget _episodesHeading(VelaVisualTokens tokens, WorkspaceDrawerModel model, List<int> indices) =>
+      Row(children: [
+        Text('剧集 ${indices.length}', style: TextStyle(
+          color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.title, fontWeight: FontWeight.w700)),
+        const Spacer(),
+        if (widget.onPlayFromFirst != null && model.episodes.isNotEmpty)
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: tokens.textSecondaryColor,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             ),
-            const Spacer(),
-            if (widget.onPlayFromFirst != null && model.episodes.isNotEmpty)
-              TextButton(
-                style: TextButton.styleFrom(
-                  foregroundColor: tokens.textSecondaryColor,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                ),
-                onPressed: () => widget.onPlayFromFirst!(model),
-                child: const Text(
-                  '从第 1 集播放 ›',
-                  style: TextStyle(fontSize: VelaTypographyTokens.label),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        for (final ep in indices.map((index) => model.episodes[index])) ...<Widget>[
-          _DrawerEpisodeRow(
-            key: ValueKey<String>('workspace-drawer-episode-${ep.episodeKey}'),
-            episode: ep,
-            tokens: tokens,
-            onTap: () => widget.onPlayEpisode(ep),
-            onVersion: widget.onPlayVersion == null
-                ? null
-                : (key) => widget.onPlayVersion!(ep, key),
+            onPressed: () => widget.onPlayFromFirst!(model),
+            child: const Text('从第 1 集播放 ›', style: TextStyle(fontSize: VelaTypographyTokens.label)),
           ),
-          const SizedBox(height: 6),
-        ],
-      ],
-    );
-  }
+      ]);
+
+  Widget _episodes(VelaVisualTokens tokens, WorkspaceDrawerModel model, List<int> indices) =>
+      SliverList.builder(
+        itemCount: indices.length,
+        itemBuilder: (_, index) {
+          final ep = model.episodes[indices[index]];
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+            child: _DrawerEpisodeRow(
+              key: ValueKey<String>('workspace-drawer-episode-${ep.episodeKey}'),
+              episode: ep,
+              tokens: tokens,
+              onTap: () => widget.onPlayEpisode(ep),
+              onVersion: widget.onPlayVersion == null ? null : (key) => widget.onPlayVersion!(ep, key),
+            ),
+          );
+        },
+      );
 }
 
 class _PreferenceDropdownRow<T> extends StatelessWidget {

@@ -266,17 +266,22 @@ final class WorkspaceSeriesCardModel {
     return needle.isEmpty || searchTitles.any((s) => s.toLowerCase().contains(needle));
   }
 
-  static int? _extractBangumiSubjectId(
-    String canonicalId,
-    BangumiSubjectCandidate? discoverySubject,
-  ) {
-    final direct = discoverySubject?.id;
-    if (direct != null && direct > 0) return direct;
-    if (canonicalId.startsWith('bangumi:')) {
-      final parsed = int.tryParse(canonicalId.substring('bangumi:'.length));
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    return null;
+  static int? _extractBangumiSubjectId(String id, BangumiSubjectCandidate? subject) {
+    if (subject != null && subject.id > 0) return subject.id;
+    final parsed = id.startsWith('bangumi:') ? int.tryParse(id.substring('bangumi:'.length)) : null;
+    return parsed != null && parsed > 0 ? parsed : null;
+  }
+
+  int compareLibrary(WorkspaceSeriesCardModel other, WorkspaceLibrarySort sort, String lower, String otherLower) {
+    final order = switch (sort) {
+      WorkspaceLibrarySort.lastWatched => compareActivity(this, other),
+      WorkspaceLibrarySort.recentlyAdded =>
+          (other.addedAt?.microsecondsSinceEpoch ?? 0).compareTo(addedAt?.microsecondsSinceEpoch ?? 0),
+      WorkspaceLibrarySort.title => lower.compareTo(otherLower),
+    };
+    if (order != 0) return order;
+    final byTitle = title.compareTo(other.title);
+    return byTitle != 0 ? byTitle : canonicalId.compareTo(other.canonicalId);
   }
 
   /// Use the same ordering for the rendered shelf and its cover requests.
@@ -304,21 +309,14 @@ final class WorkspaceSeriesCardModel {
     for (final c in continueItems) {
       if (!c.action.showInContinueWatching) continue;
       excludedCanonicalIds.add(c.seriesCanonicalId);
-      final sid = _extractBangumiSubjectId(
-        c.seriesCanonicalId,
-        c.discoverySubject,
-      );
+      final sid = _extractBangumiSubjectId(c.seriesCanonicalId, c.discoverySubject);
       if (sid != null) excludedSubjectIds.add(sid);
     }
     return recentAdditions(
       items.where((item) {
         if (excludedCanonicalIds.contains(item.canonicalId)) return false;
-        final sid = _extractBangumiSubjectId(
-          item.canonicalId,
-          item.discoverySubject,
-        );
-        if (sid != null && excludedSubjectIds.contains(sid)) return false;
-        return true;
+        final sid = _extractBangumiSubjectId(item.canonicalId, item.discoverySubject);
+        return sid == null || !excludedSubjectIds.contains(sid);
       }),
     );
   }

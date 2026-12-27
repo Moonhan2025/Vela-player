@@ -36,10 +36,8 @@ final class WorkspacePresentation {
   bool _onlineHeroLoadStarted = false;
   WorkspaceDrawerModel? _drawerModel;
   List<WorkspaceHeroItem> _heroItems = const <WorkspaceHeroItem>[];
-  List<WorkspaceCommandPaletteSeries> _paletteSeries =
-      const <WorkspaceCommandPaletteSeries>[];
-  List<WorkspaceCommandPaletteSource> _paletteSources =
-      const <WorkspaceCommandPaletteSource>[];
+  List<WorkspaceCommandPaletteSeries> _paletteSeries = const [];
+  List<WorkspaceCommandPaletteSource> _paletteSources = const [];
 
   WorkspaceDrawerModel? get drawerModel => _drawerModel;
   List<WorkspaceHeroItem> get heroItems => _heroItems;
@@ -139,18 +137,13 @@ final class WorkspacePresentation {
       if (subject.id <= 0 || !seenIds.add(subject.id)) continue;
       final title = streamSubjectTitle(subject);
       if (title == null) continue;
-      final statusParts = <String>[
-        seasonLabel,
-        if (subject.episodeCount != null && subject.episodeCount! > 0)
-          '共 ${subject.episodeCount} 集'
-        else
-          '当季热播',
-      ];
+      final episodeCount = subject.episodeCount ?? 0;
+      final status = episodeCount > 0 ? '共 $episodeCount 集' : '当季热播';
       built.add(
         WorkspaceHeroItem(
           seriesCanonicalId: 'bangumi:${subject.id}',
           title: title,
-          statusText: statusParts.join(' · '),
+          statusText: '$seasonLabel · $status',
           primaryButtonLabel: '查看与播放',
           remoteCoverUrl: subject.coverUrl,
           discoverySubject: subject,
@@ -191,15 +184,9 @@ final class WorkspacePresentation {
     List<WorkspaceContinueCardModel> continueCards,
     List<WorkspaceSeriesCardModel> libraryCards,
   ) {
-    final seen = <String>{};
     final items = <WorkspaceHeroItem>[];
     final previews = <String>{};
-    int rank(String id) => cards.landscape(id) != null ? 3 :
-        cards.heroFrame(id) != null ? 2 : cards.heroPoster(id) != null ? 1 : 0;
-    final byId = {for (final s in libraryCards) s.canonicalId: s};
-
-    void addFromSeries(WorkspaceSeriesCardModel s) {
-      if (!seen.add(s.canonicalId) || items.length >= 4) return;
+    for (final s in selectHero(libraryCards, continueCards.firstOrNull?.seriesCanonicalId, cards)) {
       final buttonLabel = s.isOnlineOnly
           ? (s.action.state == SeriesPlaybackState.watching ? '继续观看' : '查看与播放')
           : switch (s.action.state) {
@@ -230,27 +217,37 @@ final class WorkspacePresentation {
       );
     }
 
-    final first = byId[continueCards.firstOrNull?.seriesCanonicalId];
-    if (first != null) addFromSeries(first);
+    return items.isEmpty ? _onlineHeroItems : List.unmodifiable(items);
+  }
+
+  static List<WorkspaceSeriesCardModel> selectHero(
+    List<WorkspaceSeriesCardModel> library, String? first, WorkspaceCatalogProjection cards,
+  ) {
+    int rank(String id) => id == first ? 4 : cards.landscape(id) != null ? 3 :
+        cards.heroFrame(id) != null ? 2 : cards.heroPoster(id) != null ? 1 : 0;
     final epoch = DateTime.fromMillisecondsSinceEpoch(0);
-    final ranked = byId.values.toList()..sort((a, b) {
+    int compare(WorkspaceSeriesCardModel a, WorkspaceSeriesCardModel b) {
       final cmp = rank(b.canonicalId).compareTo(rank(a.canonicalId));
       if (cmp != 0) return cmp;
       final time = (b.lastWatchedAt ?? b.addedAt ?? epoch)
           .compareTo(a.lastWatchedAt ?? a.addedAt ?? epoch);
       return time != 0 ? time : a.canonicalId.compareTo(b.canonicalId);
-    });
-    for (final s in ranked) {
-      if (items.length == 4) break;
-      addFromSeries(s);
     }
-    if (items.isNotEmpty) {
-      return List<WorkspaceHeroItem>.unmodifiable(items);
+
+    // The previous by-ID map kept the last occurrence of each series.
+    final seen = <String>{};
+    final top = <WorkspaceSeriesCardModel>[];
+    for (final card in library.reversed) {
+      if (!seen.add(card.canonicalId)) continue;
+      final i = top.indexWhere((other) => compare(card, other) < 0);
+      if (i < 0 && top.length == 4) continue;
+      top.insert(i < 0 ? top.length : i, card);
+      if (top.length > 4) top.removeLast();
     }
-    return _onlineHeroItems;
+    return top;
   }
 
-  Future<void> reloadDrawerModel(String seriesCanonicalId) async {
+  Future<void> reloadDrawerModel(String seriesCanonicalId, {bool notify = true}) async {
     if (catalog() == null) await refresh();
     final data = catalog();
     if (data == null || isDisposed() || !nav.isDrawerOpen || nav.drawerSeriesId != seriesCanonicalId) return;
@@ -474,7 +471,7 @@ final class WorkspacePresentation {
       }
     }
     _drawerModel = model;
-    onChanged();
+    if (notify) onChanged();
   }
 
   int _countMatchedDanmaku({
