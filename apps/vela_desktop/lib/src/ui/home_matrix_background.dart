@@ -267,20 +267,21 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   // Rasterize only a small tile, independent of viewport size and tint.
   ui.Image _filmTile(VelaVisualTokens tokens) {
     const side = 160;
+    const pointCount = (side * side) ~/ 10; // 10% coverage (~2,560 points)
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final random = math.Random(73);
-    final points = Float32List(side * side);
+    final points = Float32List(pointCount * 2);
     for (var i = 0; i < points.length; i++) {
       points[i] = random.nextInt(side) + 0.5;
     }
     final paint = Paint()..strokeWidth = 1;
     void scatter(Color ink) =>
         canvas.drawRawPoints(ui.PointMode.points, points, paint..color = ink);
-    scatter(tokens.textPrimaryColor.withValues(alpha: _light ? .035 : .024));
+    scatter(tokens.textPrimaryColor.withValues(alpha: _light ? .035 : .010));
     if (!_light) {
       points.shuffle(random);
-      scatter(tokens.curtainColor.withValues(alpha: .15));
+      scatter(tokens.curtainColor.withValues(alpha: .032));
     }
     final picture = recorder.endRecording();
     final tile = picture.toImageSync(side, side);
