@@ -1903,7 +1903,7 @@ void main() {
 
       await repo.close();
       repo = await SqliteLibraryRepository.open(data);
-      expect(repo.schemaVersion, 4);
+      expect(repo.schemaVersion, 5);
       final afterRestart = await repo.latestStreamRuleSnapshot(scope);
       expect(afterRestart!.snapshotId, 'index:2');
       final updatedIndex = afterRestart.rules['index'] as List<Object?>;
@@ -1969,7 +1969,7 @@ void main() {
     });
 
     test('compareAndSave failure is atomic, survives restart and keeps legacy v4 readable', () async {
-      expect(repo.schemaVersion, 4);
+      expect(repo.schemaVersion, 5);
       final legacy = await repo.saveStreamRuleSnapshot(
         _ruleSnapshot(
           snapshotId: 'legacy:1',
@@ -1985,7 +1985,7 @@ void main() {
       final dbPath = data.child(p.join('library', 'vela.db'));
       final raw = sqlite3.open(dbPath);
       try {
-        expect(raw.select('PRAGMA user_version').single.values.single, 4);
+        expect(raw.select('PRAGMA user_version').single.values.single, 5);
         expect(
           raw
               .select('PRAGMA table_info(stream_rule_snapshots)')
@@ -2010,7 +2010,7 @@ void main() {
         raw.close();
       }
       repo = await SqliteLibraryRepository.open(data);
-      expect(repo.schemaVersion, 4);
+      expect(repo.schemaVersion, 5);
       expect(
         (await repo.latestStreamRuleSnapshot('scope:v4'))!.snapshotId,
         'legacy:1',
@@ -2202,7 +2202,7 @@ void main() {
 
     final raw = sqlite3.open(dbPath);
     try {
-      expect(raw.select('PRAGMA user_version').single.values.single, 4);
+      expect(raw.select('PRAGMA user_version').single.values.single, 5);
       expect(raw.select('SELECT count(*) AS n FROM stream_progress').single['n'], 1);
       expect(raw.select('SELECT count(*) AS n FROM stream_bindings').single['n'], 1);
       expect(raw.select('SELECT count(*) AS n FROM stream_rule_snapshots').single['n'], 1);
@@ -2212,7 +2212,7 @@ void main() {
     }
 
     repo = await SqliteLibraryRepository.open(data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final progress = await repo.readStreamProgress(id);
     expect(progress!.positionMs, 4321);
     expect(progress.revision, 2);

@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
+import 'package:vela_desktop/src/storage/index.dart' show SqliteLibraryRepository, StreamLibraryRepository;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/requests.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
@@ -114,6 +119,127 @@ Future<DiscoveryRequestState> _mount(WidgetTester tester, _Store store, {_Legacy
 }
 
 void main() {
+  group('SQLite favorites via discovery', () {
+    late Directory root;
+    late VelaDataDir data;
+    late SqliteLibraryRepository repo;
+    late Database db;
+    late bool closed;
+
+    setUp(() async {
+      closed = false;
+      root = await Directory.systemTemp.createTemp('vela-discovery-');
+      data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+      repo = await SqliteLibraryRepository.open(data);
+      db = sqlite3.open(data.child(p.join('library', 'vela.db')));
+    });
+
+    tearDown(() async {
+      db.close();
+      if (!closed) await repo.close();
+      await root.delete(recursive: true);
+    });
+
+    void seed(int count) {
+      final stamp = DateTime.utc(2026).toIso8601String();
+      db.execute(
+        '''WITH RECURSIVE n(i) AS (VALUES(?) UNION ALL SELECT i-1 FROM n WHERE i>0)
+        INSERT INTO stream_favorites(favorite_id,work_id,chapter_key,label,created_at,updated_at)
+        SELECT printf('row-%05d',i),printf('bangumi:%d',max(i,1)),CASE WHEN i=0 THEN 'ep1' ELSE '' END,
+               printf('Title %d',i),?,? FROM n''',
+        [count, stamp, stamp],
+      );
+    }
+
+    for (final count in [501, 1000]) {
+      test('tied timestamps exclude chapters across $count works and reopen', () async {
+        seed(count);
+        final store = BangumiDiscoveryStore(client: HttpBangumiSearchClient());
+        expect(store.supportsFavoritesPage(repo), isTrue);
+        final expected = List.generate(count, (i) => _row(i + 1).favoriteId);
+
+        Future<void> verifyPages(BangumiDiscoveryStore discovery) async {
+          String? cursor;
+          for (var offset = 0; offset < expected.length; offset += 20) {
+            final page = await discovery.queryFavoritesPage(repository: repo, cursor: cursor);
+            expect(page.invalidated, isFalse);
+            expect(page.items.map((row) => row.favoriteId), expected.skip(offset).take(20));
+            expect(page.items.map((row) => row.chapterKey), everyElement(isEmpty));
+            cursor = page.nextCursor;
+            expect(cursor != null, offset + 20 < expected.length);
+          }
+        }
+
+        await verifyPages(store);
+        final first = await store.queryFavoritesPage(repository: repo);
+        expect(await repo.removeStreamFavorite('bangumi:20'), isTrue);
+        expect(await repo.removeStreamFavorite('bangumi:21'), isTrue);
+        final stale = await store.queryFavoritesPage(repository: repo, cursor: first.nextCursor!);
+        expect(stale.invalidated, isTrue);
+        expect(stale.items, isEmpty);
+        expect(stale.nextCursor, isNull);
+        expected.removeRange(19, 21);
+        await verifyPages(store);
+        db.close();
+        await repo.close();
+        repo = await SqliteLibraryRepository.open(data);
+        db = sqlite3.open(data.child(p.join('library', 'vela.db')));
+        await verifyPages(BangumiDiscoveryStore(client: HttpBangumiSearchClient()));
+      });
+    }
+
+    testWidgets('failed second-page delete rolls back the card and SQLite row', (tester) async {
+      seed(501);
+      db.execute('''CREATE TRIGGER reject_delete AFTER DELETE ON stream_favorites
+        BEGIN SELECT RAISE(ABORT, 'reject delete'); END''');
+      await tester.pumpWidget(_host(StreamWorkspace(
+        initialDiscoverySection: favorites,
+        repositoryResolver: () async => repo,
+        storeFactory: () => BangumiDiscoveryStore(client: HttpBangumiSearchClient()),
+      )));
+      final session = tester.state<StreamSessionState>(find.byType(StreamWorkspace));
+      Future<void> pumpUntil(bool Function() ready) async {
+        // The SQLite worker runs outside the widget test's fake clock.
+        for (var i = 0; i < 100 && !ready(); i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump();
+        }
+        expect(ready(), isTrue);
+      }
+
+      try {
+        await pumpUntil(() => session.favoriteIds.length == 501);
+        final view = tester.state<DiscoveryRequestState>(find.byType(StreamDiscoveryView));
+        final state = view.sections[favorites]!;
+        await pumpUntil(() => state.items.length == 20);
+        view.loadMore(favorites);
+        await pumpUntil(() => state.items.length == 40);
+        final before = state.items;
+        expect(before[20].id, 21);
+        view.toggleFavorite(before[20]);
+        expect(view.favoriteIds, isNot(contains(21)));
+        await pumpUntil(() => session.notice == '收藏保存失败，请重试');
+        await tester.pump();
+        expect(view.favoriteIds, contains(21));
+        expect(session.favoriteIds, contains(21));
+        expect(state.items, same(before));
+        const lookup = "SELECT work_id FROM stream_favorites WHERE work_id='bangumi:21'";
+        expect(db.select(lookup), hasLength(1));
+        db.execute('DROP TRIGGER reject_delete');
+        view.toggleFavorite(before[20]);
+        await pumpUntil(() => session.favoriteRevision == 1 && state.items.length == 20);
+        expect(db.select(lookup), isEmpty);
+        view.loadMore(favorites);
+        await pumpUntil(() => state.items.length == 40);
+        expect(state.items.map((s) => s.id), [for (var i = 1; i <= 41; i++) if (i != 21) i]);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        unawaited(repo.close().then((_) => closed = true));
+        await pumpUntil(() => closed);
+      }
+    });
+  });
+
   for (final count in [0, 1, 499, 500, 501, 1000]) {
     testWidgets('tied timestamp rows keep stable order, count $count', (tester) async {
       final rows = List.generate(count, (i) => _row(i + 1));

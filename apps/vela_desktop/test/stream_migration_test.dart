@@ -71,7 +71,7 @@ void main() {
     return path;
   }
 
-  test('fresh database reaches v4 with stream schema and empty legacy map', () async {
+  test('fresh database reaches v5 with stream schema and empty legacy map', () async {
     final data = newData('fresh');
     final repo = await SqliteLibraryRepository.open(data);
     expect(repo.schemaVersion, currentLibrarySchemaVersion);
@@ -82,7 +82,7 @@ void main() {
 
     final db = sqlite3.open(dbPathOf(data), mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(db.select('PRAGMA quick_check(1)').single.values.single, 'ok');
       expect(_tableNames(db), containsAll([
         'stream_legacy_map',
@@ -149,7 +149,7 @@ void main() {
     beforeDb.close();
 
     final repo = await SqliteLibraryRepository.open(data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     expect(repo.deferredUpgradeReasons, isEmpty);
     final snapshotPath = repo.preUpgradeSnapshotPath;
     expect(snapshotPath, isNotNull);
@@ -158,7 +158,7 @@ void main() {
 
     final afterDb = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(afterDb.userVersion, 4);
+      expect(afterDb.userVersion, 5);
       expect(afterDb.select('PRAGMA quick_check(1)').single.values.single, 'ok');
       expect(afterDb.select('PRAGMA foreign_key_check'), isEmpty);
       expect(_dumpLegacy(afterDb), beforeRows);
@@ -220,7 +220,7 @@ void main() {
     }
   });
 
-  test('v1 v2 v3 and fresh paths all migrate to v4 while conserving rows', () async {
+  test('v1 v2 v3 and fresh paths all migrate to v5 while conserving rows', () async {
     for (final version in [0, 1, 2, 3]) {
       final name = 'path-v$version';
       final data = newData(name);
@@ -239,11 +239,11 @@ void main() {
             }()
           : const <String, List<Map<String, Object?>>>{};
       final repo = await SqliteLibraryRepository.open(data);
-      expect(repo.schemaVersion, 4, reason: 'from v$version');
+      expect(repo.schemaVersion, 5, reason: 'from v$version');
       await repo.close();
       final db = sqlite3.open(path, mode: OpenMode.readOnly);
       try {
-        expect(db.userVersion, 4, reason: 'from v$version');
+        expect(db.userVersion, 5, reason: 'from v$version');
         expect(_tableNames(db), contains('stream_legacy_map'));
         if (version > 0) {
           if (version == 3) {
@@ -289,7 +289,7 @@ void main() {
     expect(wal.lengthSync(), greaterThan(32));
 
     final repo = await SqliteLibraryRepository.open(data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final snapshotPath = repo.preUpgradeSnapshotPath!;
     expect(File(snapshotPath).existsSync(), isTrue);
     await repo.close();
@@ -311,7 +311,7 @@ void main() {
     }
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(db.select('SELECT count(*) AS n FROM library_episodes').single['n'], 1);
       expect(db.select('SELECT count(*) AS n FROM watch_history').single['n'], 2);
       expect(db.select('SELECT count(*) AS n FROM stream_legacy_map').single['n'], greaterThan(0));
@@ -357,19 +357,19 @@ void main() {
     }
 
     final repo = await SqliteLibraryRepository.open(data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     expect(repo.preUpgradeSnapshotPath, isNotNull);
     await repo.close();
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(_dumpLegacy(db), beforeRows);
     } finally {
       db.close();
     }
   });
 
-  test('migration interruption rolls back v4 schema atomically and retry succeeds', () async {
+  test('migration interruption rolls back v5 schema atomically and retry succeeds', () async {
     for (final fault in [
       LibrarySchemaFault.upgradeInterrupted,
       LibrarySchemaFault.upgradeAfterMapInterrupted,
@@ -413,11 +413,11 @@ void main() {
       }
 
       final repo = await SqliteLibraryRepository.open(data);
-      expect(repo.schemaVersion, 4, reason: '$fault');
+      expect(repo.schemaVersion, 5, reason: '$fault');
       await repo.close();
       final after = sqlite3.open(path, mode: OpenMode.readOnly);
       try {
-        expect(after.userVersion, 4, reason: '$fault');
+        expect(after.userVersion, 5, reason: '$fault');
         expect(_dumpLegacy(after), beforeRows, reason: '$fault');
         expect(
           after.select('SELECT count(*) AS n FROM stream_legacy_map').single['n'],
@@ -500,14 +500,14 @@ void main() {
     expect(_corruptFiles(migrationPath), isEmpty);
 
     final retry = await SqliteLibraryRepository.open(backupData);
-    expect(retry.schemaVersion, 4);
+    expect(retry.schemaVersion, 5);
     await retry.close();
     final retry2 = await SqliteLibraryRepository.open(migrationData);
-    expect(retry2.schemaVersion, 4);
+    expect(retry2.schemaVersion, 5);
     await retry2.close();
   });
 
-  test('unfinished v3 profile import blocks v4 until old-semantics recovery completes', () async {
+  test('unfinished v3 profile import blocks v5 until old-semantics recovery completes', () async {
     final data = newData('old-import');
     final path = dbPathOf(data);
     File(path).parent.createSync(recursive: true);
@@ -605,12 +605,12 @@ void main() {
     expect(repo.schemaVersion, 3);
 
     await repo.ensureCurrentSchema();
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     expect(repo.preUpgradeSnapshotPath, isNotNull);
     await repo.close();
     final after = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(after.userVersion, 4);
+      expect(after.userVersion, 5);
       expect(_tableNames(after), containsAll(['stream_progress', 'stream_legacy_map']));
       expect(after.select('SELECT * FROM profile_import_journal'), isEmpty);
       expect(after.select('SELECT * FROM watch_history').single['record_id'], 'w-import');
@@ -620,7 +620,7 @@ void main() {
     }
   });
 
-  test('legacy journal file blocks v4, failed recovery keeps v3 with recoverable error', () async {
+  test('legacy journal file blocks v5, failed recovery keeps v3 with recoverable error', () async {
     final data = newData('legacy-journal');
     final path = createSchema('legacy-journal', 3);
     final journal = File(p.join(p.dirname(path), '.profile-import.json'));
@@ -642,7 +642,7 @@ void main() {
     expect((await service.recoverPendingImport()).success, isTrue);
     expect(journal.existsSync(), isFalse);
     await repo.ensureCurrentSchema();
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     await repo.close();
 
     final blockedData = newData('broken-import');
@@ -691,7 +691,7 @@ void main() {
     expect(_corruptFiles(blockedPath), isEmpty);
   });
 
-  test('DesktopLibrary recovers pending import before completing v4 upgrade', () async {
+  test('DesktopLibrary recovers pending import before completing v5 upgrade', () async {
     final data = newData('desktop-order');
     final path = dbPathOf(data);
     createSchema('desktop-order', 3, seed: false);
@@ -721,14 +721,14 @@ void main() {
       expect(timing.snapshot().libraryFailure, isNull);
       expect(library.repository, isNotNull);
       expect(library.backup, isNotNull);
-      expect(library.repository!.schemaVersion, 4);
+      expect(library.repository!.schemaVersion, 5);
       expect(await library.repository!.readSnapshot((v) => v.pendingImport()), isNull);
     } finally {
       await library.close();
     }
     final after = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(after.userVersion, 4);
+      expect(after.userVersion, 5);
       expect(_tableNames(after), contains('stream_progress'));
       expect(after.select('SELECT * FROM profile_import_journal'), isEmpty);
     } finally {
@@ -740,7 +740,7 @@ void main() {
     final data = newData('repeat');
     final path = createSchema('repeat', 3);
     final first = await SqliteLibraryRepository.open(data);
-    expect(first.schemaVersion, 4);
+    expect(first.schemaVersion, 5);
     final snapshot = first.preUpgradeSnapshotPath!;
     await first.close();
     final snapshotsAfterFirst = _snapshotFiles(path);
@@ -751,13 +751,13 @@ void main() {
     rawBefore.close();
 
     final second = await SqliteLibraryRepository.open(data);
-    expect(second.schemaVersion, 4);
+    expect(second.schemaVersion, 5);
     expect(second.preUpgradeSnapshotPath, isNull);
     await second.close();
     expect(_snapshotFiles(path), snapshotsAfterFirst);
     final rawAfter = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(rawAfter.userVersion, 4);
+      expect(rawAfter.userVersion, 5);
       expect(
         rawAfter.select('SELECT * FROM stream_legacy_map ORDER BY source_table, source_key'),
         mapBefore,
@@ -768,14 +768,14 @@ void main() {
 
     final future = sqlite3.open(path);
     try {
-      future.execute('PRAGMA user_version = 5');
+      future.execute('PRAGMA user_version = 6');
     } finally {
       future.close();
     }
     final bytesBefore = File(path).readAsBytesSync();
     await expectLater(
       SqliteLibraryRepository.open(data),
-      throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 5)),
+      throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 6)),
     );
     expect(File(path).readAsBytesSync(), bytesBefore);
     expect(_corruptFiles(path), isEmpty);
@@ -836,11 +836,11 @@ void main() {
     expect(_corruptFiles(path), isEmpty);
 
     final upgraded = await SqliteLibraryRepository.open(data);
-    expect(upgraded.schemaVersion, 4);
+    expect(upgraded.schemaVersion, 5);
     await upgraded.close();
     final after = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(after.userVersion, 4);
+      expect(after.userVersion, 5);
       expect(_dumpLegacy(after), beforeRows);
       expect(after.select('SELECT * FROM stream_progress'), isEmpty);
       expect(after.select('SELECT count(*) AS n FROM stream_legacy_map').single['n'], greaterThan(0));
@@ -865,14 +865,14 @@ void main() {
             "UPDATE library_episodes SET position_ms=44444 WHERE series_id='s1' AND episode_key='ep1'",
       ),
     );
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final snapshotPath = repo.preUpgradeSnapshotPath;
     expect(snapshotPath, isNotNull);
     await repo.close();
 
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(
         db.select("SELECT position_ms FROM library_episodes WHERE series_id='s1'").single['position_ms'],
         44444,
@@ -924,14 +924,14 @@ void main() {
         raceBeforeLockSql: 'DELETE FROM profile_import_journal',
       ),
     );
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final snapshotPath = repo.preUpgradeSnapshotPath;
     expect(snapshotPath, isNotNull);
     await repo.close();
 
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(db.select('SELECT * FROM profile_import_journal'), isEmpty);
       expect(_tableNames(db), contains('stream_progress'));
     } finally {
@@ -999,7 +999,7 @@ void main() {
     expect(_corruptFiles(path), isEmpty);
   });
 
-  test('v2 blocker disappearing race keeps verified v2 snapshot and reaches v4', () async {
+  test('v2 blocker disappearing race keeps verified v2 snapshot and reaches v5', () async {
     final data = newData('race-v2-blocker-gone');
     createSchema('race-v2-blocker-gone', 2);
     final path = dbPathOf(data);
@@ -1019,7 +1019,7 @@ void main() {
         raceBeforeLockSql: 'DELETE FROM profile_import_journal',
       ),
     );
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final snapshotPath = repo.preUpgradeSnapshotPath;
     expect(snapshotPath, isNotNull);
     await repo.close();
@@ -1040,7 +1040,7 @@ void main() {
     }
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(_tableNames(db), contains('stream_progress'));
       expect(db.select('SELECT * FROM profile_import_journal'), isEmpty);
     } finally {
@@ -1050,7 +1050,7 @@ void main() {
     expect(_corruptFiles(path), isEmpty);
   });
 
-  test('blocker appearing before lock keeps v3 deferred and does not write v4', () async {
+  test('blocker appearing before lock keeps v3 deferred and does not write v5', () async {
     final data = newData('race-blocker-appear');
     final path = createSchema('race-blocker-appear', 3);
     final beforeDb = sqlite3.open(path, mode: OpenMode.readOnly);
@@ -1180,7 +1180,7 @@ void main() {
     expect(_snapshotFiles(path), isEmpty);
   });
 
-  test('DesktopLibrary cleans legacy journal file before upgrading to v4', () async {
+  test('DesktopLibrary cleans legacy journal file before upgrading to v5', () async {
     final data = newData('desktop-legacy-file');
     final path = createSchema('desktop-legacy-file', 3, seed: false);
     final seedDb = sqlite3.open(path);
@@ -1211,14 +1211,14 @@ void main() {
       await library.ready();
       expect(timing.snapshot().libraryFailure, isNull);
       expect(library.repository, isNotNull);
-      expect(library.repository!.schemaVersion, 4);
+      expect(library.repository!.schemaVersion, 5);
       expect(journal.existsSync(), isFalse);
     } finally {
       await library.close();
     }
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(db.userVersion, 4);
+      expect(db.userVersion, 5);
       expect(db.select('SELECT count(*) AS n FROM library_episodes').single['n'], 1);
       expect(_tableNames(db), contains('stream_progress'));
     } finally {

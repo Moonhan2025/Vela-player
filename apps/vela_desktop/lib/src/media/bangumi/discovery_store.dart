@@ -66,10 +66,9 @@ class BangumiDiscoveryStore {
   final DateTime Function() _clock;
   final Duration ttl;
   final BangumiDiscoveryCache? diskCache;
-  // W3A: replace null with (repo, {cursor, required limit}) =>
-  // repo.queryFavoritesPage(cursor: cursor, limit: limit) once W2C lands.
-  static final Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})>
-      Function(SqliteLibraryRepository repository, {String? cursor, required int limit})? _sqliteReader = null;
+  static Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})> _sqliteReader(
+    SqliteLibraryRepository repo, {String? cursor, required int limit}
+  ) => repo.queryFavoritesPage(cursor: cursor, limit: limit);
   final Future<({List<StreamFavorite> items, String? nextCursor, bool invalidated})>
       Function(SqliteLibraryRepository repository, {String? cursor, required int limit})? _favoritePageReader;
 

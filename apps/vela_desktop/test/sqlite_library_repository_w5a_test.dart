@@ -32,14 +32,14 @@ void main() {
     });
   });
 
-  test('v4 schema, per-connection pragmas, no secrets or body column, fail closed on v5', () async {
+  test('v5 schema, per-connection pragmas, no secrets or body column, fail closed on v6', () async {
     await db.close();
     final path = data.child(p.join('library', 'vela.db'));
     final worker = await SqliteDatabaseIsolate.open(path);
     try {
       await worker.query('write');
       for (final pair in {
-        'user_version': 4, 'journal_mode': 'wal', 'foreign_keys': 1,
+        'user_version': 5, 'journal_mode': 'wal', 'foreign_keys': 1,
         'synchronous': 1, 'busy_timeout': 5000,
       }.entries) {
         expect((await worker.query('PRAGMA ${pair.key}')).single.values.single, pair.value);
@@ -62,13 +62,13 @@ void main() {
         'stream_legacy_map', 'stream_progress', 'stream_bindings',
         'stream_rule_snapshots', 'stream_favorites',
       ]));
-      await worker.query('PRAGMA user_version = 5');
+      await worker.query('PRAGMA user_version = 6');
       await worker.query('COMMIT');
     } finally {
       await worker.close();
     }
     await expectLater(SqliteLibraryRepository.open(data),
-        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 5)));
+        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 6)));
     expect(await File(path).exists(), isTrue);
     await expectLater(SqliteLibraryRepository.open(
       VelaDataDir.resolve({'LOCALAPPDATA': 'relative'}),

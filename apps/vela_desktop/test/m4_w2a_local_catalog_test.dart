@@ -314,7 +314,7 @@ void main() {
     await coordinator.upgradeLocalLibrary();
     expect(coordinator.matchGeneration, 1);
     await coordinator.resetAutoMatchedMetadata();
-    expect(db.userVersion, 4);
+    expect(db.userVersion, 5);
     expect(
       db
           .select(

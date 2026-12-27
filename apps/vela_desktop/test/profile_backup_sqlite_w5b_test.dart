@@ -232,12 +232,12 @@ void main() {
     expect(await settings.readAsString(), '{"version":1}');
   });
 
-  test('v4 schema keeps pending profile import journal recoverable', () async {
+  test('v5 schema keeps pending profile import journal recoverable', () async {
     final profile = VelaProfileBackup.decodeAndValidate(await source.readAsString()).profile!;
     await db.transaction((tx) => tx.prepareImport('v4-journal', profile));
     await db.close();
     db = await SqliteLibraryRepository.open(data);
-    expect(db.schemaVersion, 4);
+    expect(db.schemaVersion, 5);
     expect((await db.readSnapshot((v) => v.pendingImport()))?.operationId, 'v4-journal');
     final recovery = await service().recoverPendingImport();
     expect(recovery.success, isTrue);

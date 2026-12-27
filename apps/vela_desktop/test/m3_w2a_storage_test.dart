@@ -87,13 +87,13 @@ void main() {
 
       await repo.transaction((tx) => tx.finishImport('op-v2'));
       await repo.ensureCurrentSchema();
-      expect(repo.schemaVersion, 4);
+      expect(repo.schemaVersion, 5);
       expect(repo.preUpgradeSnapshotPath, isNotNull);
       await repo.close();
 
       final after = sqlite3.open(dbPath);
       try {
-        expect(after.userVersion, 4);
+        expect(after.userVersion, 5);
         final indexes = after
             .select("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='offline_danmaku_index'")
             .map((r) => r['name'])
@@ -139,7 +139,7 @@ void main() {
       expect(entries, hasLength(1));
     });
 
-    test('verifyLibrary rejects < 0 and > 4 and accepts read-only v4 probe', () async {
+    test('verifyLibrary rejects < 0 and > 5 and accepts read-only v5 probe', () async {
       final repo = await SqliteLibraryRepository.open(dataDir);
       await repo.close();
 
@@ -156,14 +156,14 @@ void main() {
 
       final rwDb = sqlite3.open(dbPath);
       try {
-        rwDb.execute('PRAGMA user_version = 5');
+        rwDb.execute('PRAGMA user_version = 6');
       } finally {
         rwDb.close();
       }
 
       await expectLater(
         SqliteLibraryRepository.open(dataDir),
-        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 5)),
+        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 6)),
       );
     });
   });

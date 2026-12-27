@@ -86,7 +86,7 @@ void main() {
     expect(File('$path-wal').existsSync(), isTrue);
 
     final repo = await SqliteLibraryRepository.open(fixture.data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final snapshotPath = repo.preUpgradeSnapshotPath!;
     await repo.close();
 
@@ -106,7 +106,7 @@ void main() {
     }
     final after = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      expect(after.userVersion, 4);
+      expect(after.userVersion, 5);
       expect(_v3Dump(after), before);
       expect(
         after.select('SELECT count(*) AS n FROM stream_legacy_map').single['n'],
@@ -157,7 +157,7 @@ void main() {
     }
 
     final repo = await SqliteLibraryRepository.open(fixture.data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final newSnapshot = repo.preUpgradeSnapshotPath!;
     await repo.close();
     expect(newSnapshot, isNot(sentinel.path));
@@ -220,7 +220,7 @@ void main() {
       }
 
       final retried = await SqliteLibraryRepository.open(fixture.data);
-      expect(retried.schemaVersion, 4, reason: '$fault');
+      expect(retried.schemaVersion, 5, reason: '$fault');
       final newSnapshot = retried.preUpgradeSnapshotPath!;
       await retried.close();
       expect(newSnapshot, isNot(recoveryPoint), reason: '$fault');
@@ -233,7 +233,7 @@ void main() {
       );
       final after = sqlite3.open(path, mode: OpenMode.readOnly);
       try {
-        expect(after.userVersion, 4, reason: '$fault');
+        expect(after.userVersion, 5, reason: '$fault');
         expect(_v3Dump(after), before, reason: '$fault');
       } finally {
         after.close();

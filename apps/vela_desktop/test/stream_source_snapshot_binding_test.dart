@@ -465,7 +465,7 @@ void main() {
 
     await repo.close();
     repo = await SqliteLibraryRepository.open(data);
-    expect(repo.schemaVersion, 4);
+    expect(repo.schemaVersion, 5);
     final restored = await binding.read();
     expect(restored!.snapshotId, snapshotId);
     final restoredAggregate = restored.aggregate;
