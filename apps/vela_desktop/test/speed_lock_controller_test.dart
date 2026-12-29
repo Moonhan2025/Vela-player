@@ -81,6 +81,37 @@ void main() {
   });
 
   group('slot-switch and open gates', () {
+    for (final rate in [0.5, 1.0, 1.5]) {
+      test('rate $rate before AI slot entry converges to 1x', () async {
+        await controller.setRate(rate);
+        backend.emitState(PlaybackState(
+          status: PlaybackStatus.playing, currentUri: 'ep1.mkv', rate: rate,
+        ));
+        await pumpEventQueue();
+        expect(controller.playbackState.rate, rate);
+        final writes = backend.rates.length;
+        await controller.switchQualitySlot(1);
+        expect(controller.speedLocked, isTrue);
+        expect(backend.rates.skip(writes), rate == 1 ? isEmpty : equals([1.0]));
+      });
+
+      test('rate $rate after AI slot entry is capped at 1x', () async {
+        await controller.switchQualitySlot(1);
+        expect(controller.speedLocked, isTrue);
+        await controller.setRate(rate);
+        expect(backend.rates.last, rate > 1 ? 1.0 : rate);
+      });
+    }
+
+    test('pure postprocessing follows explicit lock and otherwise stays unlocked', () {
+      for (final policy in CustomSlotSpeedPolicy.values) {
+        expect(SpeedLockPolicy.isLockedForSlot(
+          activeSlot: 1, allowSpeedWithEnhancement: false,
+          isPurePostProcess: true, speedPolicy: policy,
+        ), policy == CustomSlotSpeedPolicy.alwaysLock1x);
+      }
+    });
+
     test('switchQualitySlot converges a running >1x rate and announces once', () async {
       backend.emitState(const PlaybackState(
         status: PlaybackStatus.playing,

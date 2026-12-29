@@ -60,17 +60,7 @@ final class ResolutionWebViewBridge {
 
   static int _webViewSessionCounter = 0;
 
-  String _nextWebViewSessionId(CompiledStreamRule rule) {
-    final sanitized = rule.document.id.replaceAll(
-      RegExp(r'[^A-Za-z0-9._-]'),
-      '_',
-    );
-    final prefix = sanitized.length > 48
-        ? sanitized.substring(0, 48)
-        : sanitized;
-    final seq = ++_webViewSessionCounter;
-    return 'vw-$seq-${prefix.isEmpty ? 'rule' : prefix}';
-  }
+  String _nextWebViewSessionId() => 'vw-${++_webViewSessionCounter}';
 
   bool get _cancelled => cancel.isCancelled;
   StreamRuleResolutionResult _cancelledFailure() => resolutionFailure(
@@ -83,7 +73,7 @@ final class ResolutionWebViewBridge {
       return WebViewSniffOutcome.failure(_cancelledFailure());
     }
     final sniffer = webViewSniffer!;
-    final sessionId = _nextWebViewSessionId(rule);
+    final sessionId = _nextWebViewSessionId();
     final request = WebViewSniffRequest(
       sessionId: sessionId,
       url: pageUri,
@@ -415,15 +405,8 @@ final class StreamRulePageCaptureResult {
 
 int _pageCaptureSessionCounter = 0;
 
-String nextPageCaptureSessionId(CompiledStreamRule rule) {
-  final sanitized = rule.document.id.replaceAll(
-    RegExp(r'[^A-Za-z0-9._-]'),
-    '_',
-  );
-  final prefix = sanitized.length > 48 ? sanitized.substring(0, 48) : sanitized;
-  final seq = ++_pageCaptureSessionCounter;
-  return 'vp-$seq-${prefix.isEmpty ? 'rule' : prefix}';
-}
+String nextPageCaptureSessionId(CompiledStreamRule rule) =>
+    'vp-${++_pageCaptureSessionCounter}';
 
 Future<StreamRulePageCaptureResult> captureStreamRulePage({
   required StreamWebViewSniffer? sniffer,

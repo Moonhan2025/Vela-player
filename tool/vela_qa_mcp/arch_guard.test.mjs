@@ -594,3 +594,107 @@ guardTest('W6B keeps the test server out of UI even with an edited manifest', ({
   dart('testing/vela_test_bridge.dart');
   rejectEdge('ui/shell/workspace_shell_coordinator.dart',"import '../../testing/vela_test_bridge.dart' show WorkspaceBridgeState;",'Unexpected direct UI edge');
 });
+
+// Use the real Git base in a private fixture. Other domains are absent here,
+// so assert only the result and diagnostics of the frozen-path rule.
+test('shell protection follows members and keeps the ordered baseline blocks', async t => {
+  const {root, budget, dart, put, run} = fixture(t);
+  const protection = budget.shellProtection;
+  const {file, ranges, protectedMembers: names} = protection;
+  const base = execFileSync('git',['show',budget.baseline.commit+':'+src+file],
+    {cwd:import.meta.dirname,encoding:'utf8',windowsHide:true}).replace(/\r\n?/g,'\n');
+  const shell = readFileSync(join(import.meta.dirname,'../..',src,file),'utf8').replace(/\r\n?/g,'\n');
+  const git = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  git('init','-q');
+  dart(file,base);
+  const manifest = 'tool/vela_qa_mcp/arch_guard_budget.json';
+  put(manifest,JSON.stringify({shellProtection:protection}));
+  git('add',src+file,manifest);
+  git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
+    '-c','commit.gpgsign=false','commit','-qm','shell fixture');
+  const commit = git('rev-parse','HEAD');
+  budget.baseline = {ref:commit,commit};
+  const check = (label, text, expected = 'FAIL', changes = {}) => t.test(label, () => {
+    budget.shellProtection = {...protection,...changes};
+    dart(file,text);
+    const {checks,violations} = run();
+    const failures = violations.filter(v => v.rule === 'frozenPathLock');
+    assert.equal(checks.frozenPathLock,expected,JSON.stringify(failures));
+    if (expected === 'FAIL') assert.ok(failures.some(v => v.file === src+file),JSON.stringify(failures));
+  });
+
+  await check('unaltered baseline',base,'PASS');
+  await check('current shell',shell,'PASS');
+  await check('insertion outside protection','// shifted\n'+shell,'PASS');
+  await check('declaration in comment is not a member',shell+'\n/*\n  void _handleStagePointerExit(int deviceId) {}\n*/','PASS');
+  const anchor = '  bool _osdInteractionLocked = false;';
+  assert.ok(shell.includes(anchor));
+  const withHelper = code => shell.replace(anchor,anchor+'\n  '+code);
+  await check('getter reference after arrow',withHelper('bool get _copyLock => _effectiveAutoHideLocked;'),'PASS');
+  await check('method call after arrow',withHelper('void _forward() => _handleStagePointerExit(1);'),'PASS');
+  await check('qualified call after arrow',withHelper('void _forward() => this._handleStagePointerExit(1);'),'PASS');
+  await check('call inside block',withHelper('void _forward() { _handleStagePointerExit(1); }'),'PASS');
+  assert.equal(names.length,13);
+  for (const name of names) {
+    const header = new RegExp('^  (?:bool get|bool|void) '+name+'(?:[(].*[)] [{]| =>)$','m').exec(shell);
+    assert.ok(header,name);
+    const insert = (at, text) => shell.slice(0,at)+text+shell.slice(at);
+    const body = header.index+header[0].length+1;
+    await check(name+' declaration',insert(header.index+2,'external '));
+    await check(name+' declaration spacing',insert(header.index+header[0].indexOf(name),' '));
+    await check(name+' body',insert(body,header[0].endsWith('=>') ? 'false && ' : 'throw 1; '));
+  }
+  const start = shell.indexOf('  void _handleStagePointerExit(');
+  const end = shell.indexOf('\n  }',start)+4;
+  assert.ok(start>0 && end>start);
+  const member = shell.slice(start,end);
+  await check('missing declaration',shell.replace(member,''));
+  await check('comment cannot replace declaration',shell.replace(member,'/*\n'+member+'\n*/'));
+  await check('duplicate declaration',shell.replace(member,member+'\n'+member));
+  await check('different duplicate body',shell.replace(member,member+'\n  void _handleStagePointerExit() {}'));
+  await check('generic duplicate declaration',shell.replace(member,member+'\n  Future<void> _handleStagePointerExit() async {}'));
+  await check('truncated member',shell.slice(0,end-1));
+  await check('duplicate name',shell,'FAIL',{protectedMembers:[...names,names[0]]});
+  await check('missing name',shell,'FAIL',{protectedMembers:names.slice(1)});
+  await check('empty names',shell,'FAIL',{protectedMembers:[]});
+  await check('duplicate name with original count',shell,'FAIL',{protectedMembers:[...names.slice(1),names[1]]});
+  await check('unresolved name',shell,'FAIL',{protectedMembers:[...names.slice(1),'_absent']});
+  await check('range-only change',shell.replace('_discoveryStreamController.handleEscape(),','_discoveryStreamController.handleEscape( ),'));
+  const original = base.split('\n');
+  assert.equal(ranges.length,30);
+  assert.equal(original[271],'');
+  const blocks = ranges.filter(([a,b]) => a !== 272 || b !== 272);
+  assert.equal(blocks.length,29);
+  for (const [start,end] of blocks) {
+    assert.ok(original.slice(start-1,end).join('').trim());
+    const edit = [...original];
+    edit[start-1] = '// removed';
+    await check('protected block '+start+'-'+end,edit.join('\n'));
+  }
+  const copy = original.slice(153,159).join('\n');
+  const reordered = [...original];
+  reordered[279] = copy;
+  reordered.splice(153,6,original[279]);
+  await check('intact blocks moved out of sequence',reordered.join('\n'));
+  await check('ambiguous block',base.replace(copy,copy+'\n'+copy));
+  await check('ambiguous one-line block',base.replace(original[256],original[256]+'\n'+original[256]));
+  await check('empty range list',shell,'FAIL',{ranges:[]});
+  for (const [label,range] of Object.entries({
+    zero:[0,2],reversed:[190,185],fractional:[180,181.5],string:['183',198],short:[183],
+    overlap:[159,170],secondBlank:[165,165],
+    overflow:[1729,9999],pastEnd:[9999,10000],duplicate:ranges[0],
+  })) {
+    const invalid = [...ranges];
+    invalid[range[0] >= 1729 ? invalid.length-1 : 1] = range;
+    await check(label+' range',shell,'FAIL',{ranges:invalid});
+  }
+  assert.equal(original[164],'');
+  await check('additional range',shell,'FAIL',{ranges:[[10,10],...ranges]});
+  await check('substitution with an unrelated import',base,'FAIL',{ranges:ranges.with(0,[10,10])});
+  await check('substitution with another real blank',base,'FAIL',{ranges:ranges.with(0,[4,4])});
+  await check('same count with a different member',base,'FAIL',{protectedMembers:names.with(0,'initState')});
+  await check('duplicate blank',shell,'FAIL',{ranges:ranges.with(7,[272,272])});
+  await check('missing historical blank',shell,'FAIL',{ranges:blocks});
+  await check('replace blank with nonempty line',base,'FAIL',{ranges:ranges.with(6,[271,271])});
+  await check('out of order',shell,'FAIL',{ranges:ranges.with(0,ranges[1]).with(1,ranges[0])});
+});

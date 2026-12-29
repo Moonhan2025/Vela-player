@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -818,6 +819,24 @@ void main() {
   });
 
   group('C4-BIND SQLite and Bangumi production binding', () {
+    BangumiDiscoveryStore episodeStore(DateTime now) => BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(
+          client: MockClient((request) async {
+            if (request.url.path.endsWith('/episodes')) {
+              return _httpJson(<String, Object?>{
+                'total': 2,
+                'data': <Object?>[
+                  _episodeFixture(201, sort: 1, nameCn: '第一话'),
+                  _episodeFixture(202, sort: 2, nameCn: '第二话'),
+                ],
+              });
+            }
+            return _httpJson(const <String, Object?>{'data': <Object?>[]});
+          }),
+        ),
+        clock: () => now,
+      );
+
     test('production adapter uses actual Bangumi cache and single-work follow contract', () async {
       final directory = await Directory.systemTemp.createTemp('vela_c4bind_bgm_');
       final dataDir = VelaDataDir.resolve(<String, String>{
@@ -839,23 +858,7 @@ void main() {
         },
         now: now,
       );
-      final store = BangumiDiscoveryStore(
-        client: HttpBangumiSearchClient(
-          client: MockClient((request) async {
-            if (request.url.path.endsWith('/episodes')) {
-              return _httpJson(<String, Object?>{
-                'total': 2,
-                'data': <Object?>[
-                  _episodeFixture(201, sort: 1, nameCn: '第一话'),
-                  _episodeFixture(202, sort: 2, nameCn: '第二话'),
-                ],
-              });
-            }
-            return _httpJson(const <String, Object?>{'data': <Object?>[]});
-          }),
-        ),
-        clock: () => now,
-      );
+      final store = episodeStore(now);
       await store.refreshEpisodeCatalog(101);
       expect(store.readEpisodeCatalog(101), isNotNull);
 
@@ -1238,6 +1241,73 @@ void main() {
       expect(segmentTop('s2'), lessThan(segmentTop('s1')));
     });
 
+    for (final fail in [false, true]) {
+      testWidgets('production view ignores late scope A (failure=$fail)', (tester) async {
+        final gate = Completer<void>();
+        Future<SqliteLibraryRepository> open(int id) async {
+          final dir = _tempDir('vela_guide_');
+          addTearDown(() => _deleteTempDir(dir));
+          final repo = await SqliteLibraryRepository.open(
+            VelaDataDir.resolve({'LOCALAPPDATA': dir.path}),
+          );
+          await repo.addStreamFavorite(workId: 'bangumi:$id', label: 'work $id',
+              payload: {'bangumiId': id, 'name': 'work $id'}, now: DateTime.utc(2026));
+          return repo;
+        }
+        final a = (await tester.runAsync(() => open(101)))!;
+        final b = (await tester.runAsync(() => open(102)))!;
+        final store = episodeStore(DateTime.utc(2026));
+        await store.refreshEpisodeCatalog(101);
+        await store.refreshEpisodeCatalog(102);
+        unawaited(a.readSnapshot((_) => gate.future));
+        Future<void> show(SqliteLibraryRepository repo, int id) => _pump(tester,
+          SeriesGuideProductionView(
+            key: const ValueKey<String>('stream-workspace-series-guide'),
+            bangumiStore: store,
+            scope: SeriesGuideScope(SeriesGuideScopeKind.work, 'bangumi:$id'),
+            repository: repo,
+          ),
+        );
+        final view = find.byType(SeriesGuideProductionView);
+        final binding = find.byType(SeriesGuideBindingView);
+        String? work() => tester.widget<SeriesGuideBindingView>(binding).initialDocument?.works.single.id;
+        Future<void> drain(Future<void> barrier) async {
+          var done = false;
+          unawaited(barrier.then((_) => done = true));
+          for (var i = 0; i < 100 && !done; i++) {
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+            await tester.pump();
+          }
+          expect(done, isTrue);
+          await tester.pumpAndSettle();
+        }
+        // The adapter queues a snapshot and then a separate favorites read.
+        Future<void> loaded(SqliteLibraryRepository repo) async {
+          await drain(repo.flush());
+          await drain(repo.flush());
+        }
+        try {
+          await show(a, 101);
+          final state = tester.state(view);
+          expect(binding, findsNothing);
+          await show(b, 102);
+          expect(tester.state(view), same(state));
+          await loaded(b);
+          expect(work(), 'bangumi:102');
+          // Closing prevents the follow-up favorites read on A.
+          final closing = fail ? a.close() : null;
+          gate.complete();
+          await (closing == null ? loaded(a) : drain(closing));
+          expect(find.text('读取本机系列指南数据失败'), findsNothing);
+          expect(work(), 'bangumi:102');
+        } finally {
+          if (!gate.isCompleted) gate.complete();
+          await drain(a.close());
+          await drain(b.close());
+        }
+      });
+    }
+
     testWidgets('production view launches from real repository and Bangumi cache', (tester) async {
       final directory = _tempDir('vela_c4bind_view_');
       addTearDown(() => _deleteTempDir(directory));
@@ -1259,23 +1329,7 @@ void main() {
           },
           now: now,
         );
-        store = BangumiDiscoveryStore(
-          client: HttpBangumiSearchClient(
-            client: MockClient((request) async {
-              if (request.url.path.endsWith('/episodes')) {
-                return _httpJson(<String, Object?>{
-                  'total': 2,
-                  'data': <Object?>[
-                    _episodeFixture(201, sort: 1, nameCn: '第一话'),
-                    _episodeFixture(202, sort: 2, nameCn: '第二话'),
-                  ],
-                });
-              }
-              return _httpJson(const <String, Object?>{'data': <Object?>[]});
-            }),
-          ),
-          clock: () => now,
-        );
+        store = episodeStore(now);
         await store.refreshEpisodeCatalog(101);
       });
       addTearDown(() async {

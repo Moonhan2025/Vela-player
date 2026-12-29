@@ -76,6 +76,37 @@ const defaultRoot = resolve(import.meta.dirname, '../..');
 const budgetFile = 'tool/vela_qa_mcp/arch_guard_budget.json';
 const sourceRoot = desktop + '/src/';
 
+// Track class-level declarations, keeping exact source text (including spaces).
+// A named parameter's closing brace is not the end of the method.
+function shellMembers(text, file, names) {
+  const found = new Map();
+  let depth = 0, parens = 0, start, active, previous, owner, inExpression = false;
+  parseDart(text, file, (word, at) => {
+    if (!depth && previous === 'class') owner = word;
+    if (depth === 1 && !parens) {
+      start ??= text.lastIndexOf('\n',at)+1;
+      // parseDart splits => into two tokens. The right side only references members.
+      if (word === '=') inExpression = true;
+      if (!inExpression && names.includes(word) && /^(?:\w+|[;{}>?)])$/.test(previous)) {
+        active = word;
+        if (found.has(word)) found.set(word,null);
+        else found.set(word,'');
+      }
+    }
+    if (word === '(') parens++;
+    if (word === ')') parens--;
+    if (word === '{') depth++;
+    if (word === '}') depth--;
+    if (!parens && (depth === 0 || (depth === 1 && (word === ';' || word === '}')))) {
+      if (active && found.get(active) === '') found.set(active,owner+'\n'+text.slice(start,at+1));
+      active = start = undefined;
+      inExpression = false;
+    }
+    previous = word;
+  });
+  return found;
+}
+
 function frozenLock(root, budget, ref, reason, summary, fail, files) {
   const reject = (file, message) => fail('frozenPathLock', file, message);
   function git(...args) {
@@ -93,9 +124,12 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
       return;
     }
     const paths = budget.frozenPaths;
-    if (root === defaultRoot && git('ls-tree','--name-only','HEAD','--',budgetFile).trim()) {
+    let reviewed;
+    if ((root === defaultRoot || files.has(budget.shellProtection.file)) &&
+        git('ls-tree','--name-only','HEAD','--',budgetFile).trim()) {
       // A reviewed reduction becomes the ceiling for the next working tree.
-      compareBudget(JSON.parse(git('show', 'HEAD:' + budgetFile)), budget, fail);
+      reviewed = JSON.parse(git('show', 'HEAD:' + budgetFile));
+      if (root === defaultRoot) compareBudget(reviewed, budget, fail);
     }
     const tracked = git('ls-tree','-r','--name-only','-z',hash,'--',...paths).split('\0').filter(Boolean);
     summary.frozenRunnerFiles = tracked.filter(f => f.startsWith(paths[0])).length;
@@ -113,17 +147,56 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
     if (reason?.trim()) summary.frozenOverride = reason.trim();
     else for (const file of changed) reject(file, 'Changed frozen path');
 
-    const {file, ranges} = budget.shellProtection;
-    if (files.has(file) && ranges?.length) {
-      const base = git('show', hash + ':' + sourceRoot + file).replace(/\r\n?/g,'\n').split('\n');
-      const shell = files.get(file).text;
-      let offset = 0;
-      for (const [start,end] of ranges) {
-        const section = base.slice(start-1,end).join('\n');
-        const index = shell.indexOf(section,offset);
-        if (index < 0) { reject(sourceRoot + file, 'Protected OSD block at baseline line ' + start); break; }
-        offset = index + section.length;
+    const {file, ranges, protectedMembers:names} = budget.shellProtection;
+    if (files.has(file) || budget.fileBudgets[file]?.mode === 'shellException' || root === defaultRoot) {
+      const invalid = message => reject(sourceRoot + file, message);
+      const shell = files.get(file)?.text;
+      if (!shell || !Array.isArray(names) || names.length !== 13 || new Set(names).size !== names.length ||
+          !Array.isArray(ranges) || ranges.length !== 30) return invalid('Incomplete shell protection');
+      const baseline = git('show', hash + ':' + sourceRoot + file).replace(/\r\n?/g,'\n');
+      const before = shellMembers(baseline,file,names), after = shellMembers(shell,file,names);
+      for (const name of names) {
+        if (!before.get(name) || before.get(name) !== after.get(name))
+          return invalid('Missing, ambiguous or changed protected member ' + name);
       }
+
+      const base = baseline.split('\n');
+      if (base.at(-1) === '') base.pop();
+      const source = '\n'+base.join('\n')+'\n', target = '\n'+shell.replace(/\n$/,'')+'\n';
+      function occurrences(text, section) {
+        let count = 0, from = -1;
+        while ((from = text.indexOf(section,from+1)) >= 0) count++;
+        return count;
+      }
+      let offset = 0, last = 0, blocks = 0;
+      for (const range of ranges) {
+        if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger))
+          return invalid('Invalid protected range');
+        const [start,end] = range;
+        if (start <= last || end < start || end > base.length) return invalid('Invalid range at ' + start);
+        last = end;
+        // Keep the historical blank in the ordering check, never as a search pattern.
+        if (start === 272 && end === 272) {
+          if (base[271] !== '') return invalid('Expected blank baseline line 272');
+          continue;
+        }
+        const section = '\n'+base.slice(start-1,end).join('\n')+'\n';
+        if (!section.trim()) return invalid('Empty protected range at ' + start);
+        // Some single-line blocks recur. Do not let another copy cover a deletion.
+        const index = target.indexOf(section,offset);
+        if (index < 0 || occurrences(source,section) !== occurrences(target,section))
+          return invalid('Missing or ambiguous protected OSD block at baseline line ' + start);
+        offset = index + section.length - 1;
+        blocks++;
+      }
+      if (blocks !== 29) return invalid('Expected 29 protected OSD blocks');
+      // A same-size substitution of an unrelated, valid declaration or range
+      // would otherwise pass both the count and the baseline comparison.
+      const prior = reviewed?.shellProtection;
+      if (prior && (file !== prior.file ||
+          JSON.stringify(names) !== JSON.stringify(prior.protectedMembers) ||
+          JSON.stringify(ranges) !== JSON.stringify(prior.ranges)))
+        return invalid('Changed shell protection manifest');
     }
   } catch {
     reject('', 'Cannot resolve or inspect Git baseline ' + ref);

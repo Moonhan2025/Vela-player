@@ -465,35 +465,35 @@ class VelaRuntimeConfig {
     required List<DanmakuSourcePreset> servers,
   }) async {
     final target = File(filePath);
-    Map<String, dynamic> map = <String, dynamic>{};
-    if (target.existsSync()) {
-      try {
-        final decoded = jsonDecode(await target.readAsString());
-        if (decoded is Map<String, dynamic>) {
-          map = Map<String, dynamic>.from(decoded);
-        }
-      } catch (_) {
-        // Malformed local override falls back to writing clean danmaku fields.
+    final map = <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(await target.readAsString());
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Expected a runtime configuration object');
+      }
+      map.addAll(decoded);
+    } on PathNotFoundException {
+      if (await FileSystemEntity.type(filePath, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        rethrow;
       }
     }
-    final normalizedActive = normalizePath(activeEndpoint)
-        .replaceFirst(RegExp(r'/+$'), '');
+    final normalizedActive = normalizePath(activeEndpoint).replaceFirst(RegExp(r'/+$'), '');
     map['danmuApiEndpoint'] = normalizedActive.isEmpty
         ? localSidecar.endpointUrl
         : normalizedActive;
     map['danmuApiServers'] = <Map<String, Object?>>[
-      for (final server in servers)
-        if (!server.isDefault) server.toJson(),
+      for (final server in servers) if (!server.isDefault) server.toJson(),
     ];
     await target.parent.create(recursive: true);
-    final tmp = File('${target.path}.tmp');
+    final tmp = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
     const encoder = JsonEncoder.withIndent('  ');
-    await tmp.writeAsString('${encoder.convert(map)}\n', flush: true);
+    await tmp.create(exclusive: true);
     try {
+      await tmp.writeAsString('${encoder.convert(map)}\n', flush: true);
       await tmp.rename(target.path);
-    } on FileSystemException {
-      await target.writeAsString('${encoder.convert(map)}\n', flush: true);
-      if (tmp.existsSync()) await tmp.delete();
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
     }
     return target;
   }

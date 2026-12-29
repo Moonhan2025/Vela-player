@@ -301,6 +301,59 @@ void main() {
       );
     });
 
+    Future<File> save(File file) => VelaRuntimeConfig.persistDanmakuServices(
+      filePath: file.path,
+      activeEndpoint: 'https://danmu.example.com/',
+      servers: const [],
+    );
+    for (final entry in {
+      'truncated': utf8.encode('{"defaultHwdec":"nvdec"'),
+      'array': utf8.encode('[1]'),
+      'null': utf8.encode('null'),
+      'empty': <int>[],
+      'invalid UTF-8': [0xff, 0x80],
+    }.entries) {
+      test('persistDanmakuServices refuses ${entry.key} without overwriting', () async {
+        final dir = await Directory.systemTemp.createTemp('vela_cfg_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/vela_runtime.json');
+        await file.writeAsBytes(entry.value);
+        await expectLater(save(file), throwsA(anyOf(isA<FormatException>(), isA<FileSystemException>())));
+        expect(await file.readAsBytes(), entry.value);
+        expect(dir.listSync(), hasLength(1));
+      });
+    }
+    if (Platform.isWindows) {
+      test('persistDanmakuServices keeps bytes when a read is denied', () async {
+        final dir = await Directory.systemTemp.createTemp('vela_locked_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/vela_runtime.json');
+        final bytes = utf8.encode('{"defaultHwdec":"nvdec"}');
+        await file.writeAsBytes(bytes);
+        final handle = await file.open(mode: FileMode.append);
+        try {
+          await handle.lock(FileLock.exclusive, 0, bytes.length);
+          await expectLater(file.readAsString(), throwsA(isA<FileSystemException>()));
+          await expectLater(save(file), throwsA(isA<FileSystemException>()));
+        } finally {
+          await handle.close();
+        }
+        expect(await file.readAsBytes(), bytes);
+      });
+    }
+    test('persistDanmakuServices creates only a missing file', () async {
+      final dir = await Directory.systemTemp.createTemp('vela_cfg_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/nested/vela_runtime.json');
+      await save(file);
+      expect(jsonDecode(await file.readAsString()), {
+        'danmuApiEndpoint': 'https://danmu.example.com',
+        'danmuApiServers': <Object?>[],
+      });
+      await expectLater(save(File(dir.path)), throwsA(isA<FileSystemException>()));
+      expect(await file.exists(), isTrue);
+    });
+
     test('persistDanmakuServices preserves unrelated runtime keys', () async {
       final dir = await Directory.systemTemp.createTemp('vela_w2c_cfg_');
       addTearDown(() => dir.deleteSync(recursive: true));

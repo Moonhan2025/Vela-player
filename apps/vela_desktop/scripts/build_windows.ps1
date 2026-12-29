@@ -4,7 +4,8 @@ param(
     [string]$Config = 'Debug',
     [string]$RuntimeRoot,
     [string]$FlutterBin,
-    [switch]$Offline
+    [switch]$Offline,
+    [string]$ReceiptPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,20 +68,42 @@ try {
     if ($Offline) {
         $pubArgs += '--offline'
     }
+    if ($ReceiptPath) {
+        if ($Config -cne 'Release' -or -not $Offline -or
+            -not [IO.Path]::IsPathFullyQualified($ReceiptPath) -or
+            (Test-Path -LiteralPath $ReceiptPath) -or (Test-Path -LiteralPath $runnerDir) -or
+            (Test-Path -LiteralPath (Join-Path $appRoot '.dart_tool/flutter_build'))) {
+            throw 'Receipt requires a fresh offline Release and an unused absolute output path.'
+        }
+        $checks = [IO.Path]::GetFullPath("$appRoot/../../tool/vela_qa_mcp/checks.mjs")
+        $loadChecks = "import {pathToFileURL} from 'node:url';const c=await import(pathToFileURL(process.argv[1]));"
+        & node --input-type=module -e ($loadChecks + 'await c.releaseSource(process.argv[2])') $checks $appRoot
+        if ($LASTEXITCODE -ne 0) { throw 'Release source approval failed' }
+        $pubArgs += '--enforce-lockfile'
+    }
     & $flutterExe @pubArgs
     if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed ($LASTEXITCODE)" }
 
     & (Join-Path $PSScriptRoot 'link_plugins.ps1') -ProjectRoot $appRoot
 
     $modeFlag = "--$($Config.ToLowerInvariant())"
-    & $flutterExe build windows $modeFlag
+    $buildArgs = @('build', 'windows', $modeFlag)
+    if ($ReceiptPath) { $buildArgs += @('--no-pub', '--dart-define=VELA_TEST_BRIDGE=false') }
+    & $flutterExe @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "flutter build windows $modeFlag failed ($LASTEXITCODE)" }
 
     $injectArgs = @{ Config = $Config }
     if (-not [string]::IsNullOrWhiteSpace($RuntimeRoot)) {
         $injectArgs['RuntimeRoot'] = $RuntimeRoot
     }
+    if ($ReceiptPath) { $injectArgs['SkipRuntimeConfig'] = $true }
     & (Join-Path $PSScriptRoot 'inject_runtime.ps1') @injectArgs
+    if ($ReceiptPath) {
+        $issue = 'console.log(await c.issueRelease(...process.argv.slice(2,5),process.argv.slice(5)))'
+        $pin = & node --input-type=module -e ($loadChecks + $issue) $checks $appRoot $runnerDir $ReceiptPath @buildArgs
+        if ($LASTEXITCODE -ne 0 -or $pin -cnotmatch '^[a-f0-9]{64}$') { throw 'Release receipt failed' }
+        Write-Host "Release receipt SHA256=$pin"
+    }
 } finally {
     Pop-Location
 }

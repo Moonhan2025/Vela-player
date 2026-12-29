@@ -37,3 +37,18 @@ test('A/B medians retain slower samples and suppress speedup on incomplete pairs
   assert.equal(summarize(rows)[0].timeSavedPct, null);
   assert.equal(summarize(rows.slice(0, 2))[0].comparable, false);
 });
+
+for (const [toolCount, inventoryChars] of [[10, 4065], [10, 4066], [11, 4065]]) {
+  for (const inventory of [true, false]) {
+    test('B01 inventory ' + [toolCount, inventoryChars, inventory].join('/'), () => {
+      const exact = toolCount === 10 && inventoryChars === 4065;
+      const result = score('B01', {
+        status: 'PASS', toolCount, inventoryChars, node: process.version, pwsh: '7.4',
+        checks: { node: true, pwsh: true, sqlite: true, inventory, mcp: true },
+      });
+      assert.equal(result.status, exact && inventory ? 'PASS' : 'FAIL');
+      assert.equal(result.checks.inventory, inventory);
+      assert.equal(result.checks.inventoryExact, exact);
+    });
+  }
+}

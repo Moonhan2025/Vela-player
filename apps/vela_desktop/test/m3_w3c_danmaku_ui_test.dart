@@ -4,7 +4,11 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/playback_orchestrator/index.dart' show DialogDanmaku;
+import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart' show DanmuApiSidecarClient, DanmuManualQuery;
 import 'package:vela_desktop/src/danmaku/danmu_api_models.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
@@ -125,6 +129,56 @@ DanmuDirectUrlFetchResult _directResult(int count, {String? errorCode}) {
 }
 
 void main() {
+  testWidgets('search switches streaming queries and keeps the episode session', (tester) async {
+    final lateOld = Completer<http.Response>();
+    final lateNew = Completer<http.Response>();
+    http.Response result(int id, String title) =>
+        http.Response('{"animes":[{"animeId":$id,"animeTitle":"$title"}]}', 200);
+    const endpoint = 'http://127.0.0.1:9321/aggregate';
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: endpoint,
+      serverEndpoints: const [(url: 'https://second.invalid', label: 'Second')],
+      httpClient: MockClient((request) async {
+        final url = request.url;
+        if (url.path.endsWith('/favorite/list')) return http.Response('{"success":true}', 200);
+        if (url.path.endsWith('/bangumi/2')) {
+          return http.Response('{"bangumi":{"episodes":[{"episodeId":42,"episodeNumber":"1","episodeTitle":"Pilot"}]}}', 200);
+        }
+        final old = url.queryParameters['keyword'] == 'old';
+        if (url.host == 'second.invalid') return old ? lateOld.future : lateNew.future;
+        return old ? result(1, 'First') : result(2, 'Current');
+      }),
+    );
+    final controller = createControlCenterTestController(
+      danmakuPipeline: VelaDanmakuPipeline(sidecarClient: client),
+    );
+    addTearDown(controller.dispose);
+    await _pumpPane(tester, DanmakuSearchDialog(controller: controller, initialKeyword: 'old'));
+    expect(find.text('First'), findsOneWidget);
+    expect(find.byKey(const ValueKey('danmaku-search-streaming')), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'new');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    lateOld.complete(result(3, 'Stale'));
+    await tester.pump();
+    expect(find.text('Current'), findsOneWidget);
+    expect(find.text('First'), findsNothing);
+    expect(find.text('Stale'), findsNothing);
+    expect(find.byKey(const ValueKey('danmaku-search-streaming')), findsOneWidget);
+    lateNew.complete(result(4, 'Additional'));
+    await tester.pump();
+    await _tapKey(tester, 'danmaku-deferred-results');
+    expect(find.text('Additional'), findsOneWidget);
+    expect(find.text('Stale'), findsNothing);
+    final query = DanmuManualQuery();
+    final actions = controller.danmakuSearch;
+    final episodes = await actions.episodes('2', serverUrl: endpoint, query: query);
+    expect(episodes.single.episodeId, 42);
+    expect(query.sidecarSessionId, same(client.sidecarSessionId));
+    // A direct tear-off preserves every named argument, including catalog and inheritance.
+    expect(actions.bind, controller.danmakuSessionCoordinator.bindDanmakuEpisode);
+  });
+
   group('W3C DanmakuSettingsPane', () {
     testWidgets('only an unconfirmed supplement shows a pending label', (
       tester,

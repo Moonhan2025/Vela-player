@@ -164,6 +164,7 @@ void main() {
     required Directory dataDir,
     required EnhancementManifest manifest,
     String? byorPath,
+    _FakePlayerBackend? backend,
   }) {
     final managedStore = ManagedRuntimeStore(
       rootDir: p.join(dataDir.path, 'enhancement_runtime'),
@@ -233,7 +234,7 @@ void main() {
     final media = _FakeMediaSourceProvider();
     final controller = VelaPlayerController(
       runtimeConfig: _runtimeConfig,
-      playerBackend: _FakePlayerBackend(),
+      playerBackend: backend ?? _FakePlayerBackend(),
       qualityEngine: engine,
       danmakuPipeline: _FakeDanmakuPipeline(),
       mediaProvider: media,
@@ -305,6 +306,64 @@ void main() {
     // CRITICAL R1 assertion: ValueNotifier updates NEVER trigger notifyListeners().
     expect(notifications, 0);
   });
+
+  for (final mode in ['missing TRT', 'unsupported GPU', 'trial GPU', 'ready']) {
+    test('bound S2 global preflight and manual commands ($mode)', () async {
+      final byor = await createByorTree();
+      final data = await Directory(p.join(tempDir.path, 'settings')).create();
+      final server = await startManifestServer();
+      if (mode == 'missing TRT') {
+        await File(p.join(byor.path, 'animejanai', 'runtime', 'trt', 'nvinfer_11.dll')).delete();
+      }
+      await VelaEnhancementStore(filePath: p.join(data.path, 'vela_enhancement.json')).save(
+        EnhancementPreferences.defaults.copyWith(
+          byorRoot: byor.path, runtimeSource: EnhancementRuntimeSource.byor,
+          enabled: true, preset: EnhancementPreset.s2AjiBalanced,
+        ),
+      );
+      final ctx = buildWiredController(
+        dataDir: data, manifest: server.manifest, byorPath: byor.path,
+        backend: _FakePlayerBackend()..properties.addAll({
+          'width': '1920', 'height': '1080', 'container-fps': '24',
+        }),
+      );
+      addTearDown(() {
+        ctx.controller.dispose();
+        ctx.installer.dispose();
+      });
+      if (mode.endsWith('GPU')) {
+        final trial = mode == 'trial GPU';
+        ctx.service.updateGpuAdapters([GpuAdapterInfo(
+          description: trial ? 'NVIDIA GeForce RTX 3060' : 'Intel UHD Graphics',
+          vendorId: trial ? 0x10DE : 0x8086, deviceId: 0,
+          driverVersion: '31.0.15.5222', driverDate: '2025-01-01', active: true,
+        )]);
+      }
+      await ctx.controller.initialize();
+      final status = await ctx.service.handleMediaOpened(width: 1920, height: 1080, fps: 24);
+      final blocked = mode == 'missing TRT' || mode == 'unsupported GPU';
+      expect(status.runtimeSource, EnhancementRuntimeSource.byor);
+      expect(ctx.service.physicalIndexForPreset(EnhancementPreset.s2AjiBalanced), 2);
+      expect(status.preflight.blockingItems.map((item) => item.id), [
+        if (mode == 'missing TRT') EnhancementCheckId.nvinferMissing,
+        if (mode == 'unsupported GPU') EnhancementCheckId.gpuUnsupported,
+      ]);
+      if (mode == 'trial GPU') {
+        expect(status.preflight.warnings.map((item) => item.id), contains(EnhancementCheckId.gpuTryRun));
+      }
+      expect(ctx.engine.activeSlot, blocked ? 0 : 2);
+      if (blocked) {
+        expect([...ctx.engine.switchCalls, ...ctx.engine.rebuildCalls], everyElement(0));
+      }
+      await ctx.controller.switchQualitySlot(0);
+      expect(ctx.engine.activeSlot, 0);
+      ctx.engine.switchCalls.clear();
+      // Observe the current command boundary, not a successful GPU activation.
+      await ctx.controller.switchQualitySlot(2);
+      await ctx.controller.switchQualitySlot(0);
+      expect(ctx.engine.switchCalls, [2, 0]);
+    });
+  }
 
   test('verified rejections affect workshop models, custom slots and explicit chains', () async {
     final dataDir = Directory(p.join(tempDir.path, 'managed_rejection'))
@@ -711,6 +770,8 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
 class _FakePlayerBackend implements PlayerBackend {
   _FakePlayerBackend() : surfaceHost = _FakeSurfaceHost();
 
+  final properties = <String, String>{};
+
   @override
   final NativeVideoSurfaceHost surfaceHost;
   final StreamController<PlaybackState> _stateController =
@@ -769,7 +830,7 @@ class _FakePlayerBackend implements PlayerBackend {
   Future<void> setEngineProperty(String name, String value) async {}
 
   @override
-  Future<String?> getEngineProperty(String name) async => null;
+  Future<String?> getEngineProperty(String name) async => properties[name];
 
   @override
   Future<void> sendEngineCommand(List<String> command) async {}

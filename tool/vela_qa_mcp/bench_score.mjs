@@ -69,7 +69,7 @@ export function score(task, report, truth, output) {
   switch (task) {
     case 'B01':
       check('status', report.status === 'PASS');
-      check('inventory', report.toolCount === 10 && report.inventoryChars === 4065);
+      check('inventoryExact', report.toolCount === 10 && report.inventoryChars === 4065);
       check('dependencies', report.node === process.version && parseInt(report.pwsh) >= 7);
       for (const key of ['node', 'pwsh', 'sqlite', 'inventory', 'mcp']) check(key, report.checks[key]);
       break;

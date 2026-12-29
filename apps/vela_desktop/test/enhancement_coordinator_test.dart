@@ -9,6 +9,7 @@ import 'package:vela_desktop/src/app/enhancement_coordinator.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/playback/gpu_compat.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/quality/enhancement_service.dart';
 import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
@@ -16,7 +17,7 @@ import 'package:vela_desktop/src/ui/vela_toast.dart';
 
 void main() {
   EnhancementCoordinator setupCoordinator(
-    _UnknownRangeService service,
+    VelaEnhancementService service,
     _RapidEngine engine, {
     int height = 1080,
     _TestPlayerBackend? backend,
@@ -40,7 +41,7 @@ void main() {
       publishToast: (_, {String? subtitle, VelaToastKind? kind, Duration? duration}) {},
     );
     addTearDown(engine.dispose);
-    addTearDown(service.dispose);
+    if (service is _UnknownRangeService) addTearDown(service.dispose);
     addTearDown(coordinator.dispose);
     return coordinator;
   }
@@ -455,6 +456,63 @@ void main() {
     expect(reloaded.preferences.preset, EnhancementPreset.s0Passthrough);
   });
 
+  test('in-flight global S2 retry reapplies S2 after same-media manual S0', () async {
+    final root = await Directory.systemTemp.createTemp('vela-range-');
+    addTearDown(() => root.delete(recursive: true));
+    final byor = p.join(root.path, 'byor');
+    final conf = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+    for (final path in ['inference/aji.dll', 'runtime/trt/nvinfer_11.dll',
+        'onnx/model.onnx', 'rife/rife_v4.26.onnx', 'animejanai.conf']) {
+      final file = File(p.join(byor, 'animejanai', path));
+      await file.parent.create(recursive: true);
+      await file.writeAsString(path.endsWith('.conf') ? conf : 'fixture');
+    }
+    final store = VelaEnhancementStore(filePath: p.join(root.path, 'settings.json'));
+    await store.save(EnhancementPreferences.defaults.copyWith(
+      byorRoot: byor, runtimeSource: EnhancementRuntimeSource.byor,
+      enabled: true, preset: EnhancementPreset.s2AjiBalanced,
+    ));
+    final engine = _RapidEngine(profile: AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf))..completeSwitch();
+    final service = VelaEnhancementService(qualityEngine: engine, store: store,
+        overlayPath: p.join(root.path, 'overlay.conf'));
+    final started = Completer<void>(), width = Completer<String?>();
+    var reads = 0;
+    final backend = _TestPlayerBackend((key) async {
+      if (key == 'width' && ++reads == 2) {
+        started.complete();
+        return width.future;
+      }
+      return reads < 2 ? null : {'height': '1080', 'container-fps': '24'}[key];
+    });
+    final coordinator = setupCoordinator(service, engine, backend: backend);
+    await coordinator.initialize(null, const [GpuAdapterInfo(
+      description: 'NVIDIA GeForce RTX 4070 SUPER', vendorId: 0x10DE, deviceId: 0,
+      driverVersion: '31.0.15.5222', driverDate: '2025-01-01', active: true,
+    )]);
+    await coordinator.applyAfterOpen();
+    expect(service.rangeStatus, EnhancementRangeStatus.unknown);
+    await started.future.timeout(const Duration(seconds: 3));
+    await coordinator.switchQualitySlot(0);
+    expect(engine.activeSlot, 0);
+    expect(service.preferences.enabled, isTrue);
+    final before = engine.calls.length;
+    final published = Completer<void>();
+    coordinator.statusNotifier.addListener(() { if (!published.isCompleted) published.complete(); });
+    width.complete('1920');
+    await published.future.timeout(const Duration(seconds: 3));
+    expect(service.rangeStatus, EnhancementRangeStatus.withinRange);
+    expect(engine.calls.skip(before), [2]);
+  });
+  testWidgets('manual S0 before global retry prevents a new read', (tester) async {
+    var reads = 0;
+    final coordinator = setupCoordinator(_UnknownRangeService(), _RapidEngine()..completeSwitch(),
+        backend: _TestPlayerBackend((key) async { if (key == 'width') reads++; return null; }));
+    await coordinator.applyAfterOpen();
+    await coordinator.switchQualitySlot(0);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(reads, 1);
+  });
+
   testWidgets('scheduled range retry belongs to the media generation that scheduled it', (tester) async {
     final engine = TestQualityEngine();
     final service = _UnknownRangeService();
@@ -567,13 +625,15 @@ class TestQualityEngine implements QualityProfileEngine {
 }
 
 class _RapidEngine extends TestQualityEngine {
-  _RapidEngine() : super(availableSlots: const [
+  _RapidEngine({List<QualitySlotSpec>? profile}) : super(availableSlots: profile ?? const [
     AnimeJaNaiQualityEngine.passthroughSlot,
     QualitySlotSpec(slotIndex: 1, name: 'AI', tier: QualityTier.flagship,
       backend: QualityBackendKind.tensorRt, usesUpscale: true, usesRife: true),
   ]);
 
   final calls = <int>[];
+  @override
+  bool get isFilterAttached => false;
   bool reject = false;
   int current = 0;
 

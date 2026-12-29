@@ -8,7 +8,8 @@ import '../../playback/thumbnail_preview_service.dart' as preview
     show ThumbnailPreviewService, DefaultThumbnailPreviewService;
 import '../../playback/win32_ime_guard.dart' as ime
     show PlatformImeGuard, Win32ImeGuard, NoopImeGuard;
-import '../danmaku_session/search_index.dart' show DanmakuSettingsView;
+import '../danmaku_session/search_index.dart' show DanmakuSettingsView,
+    DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuDirectUrlFetchResult, DanmuManualQuery;
 import '../stream_play/management_index.dart' show CompiledStreamRule;
 import '../vela_player_controller.dart' show VelaPlayerController;
 import 'playback_launch_intent.dart' show StreamPlayIntent, StreamSessionResult;
@@ -107,4 +108,33 @@ const captureRecentCover = LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg;
 
 extension ControlCenterDanmaku on VelaPlayerController {
   DanmakuSettingsView get danmakuSettings => DanmakuSettingsView(danmakuSessionCoordinator.sourceSettings);
+}
+
+extension DialogDanmaku on VelaPlayerController {
+  ({
+    int mediaGeneration, List<String> Function() titles, bool commentRateLimited,
+    Future<List<DanmuAnimeSearchResult>> Function(String, {
+      required DanmuManualQuery query,
+      required void Function(List<DanmuAnimeSearchResult>) onPartialResults,
+    }) search,
+    Future<List<DanmuEpisodeInfo>> Function(String, {
+      required String? serverUrl, required DanmuManualQuery query,
+    }) episodes,
+    Future<bool> Function({
+      required int episodeId, required String label, required String? serverUrl,
+      required String? serverLabel, required Object? sidecarSessionId, required String catalogId,
+      required int? bangumiId, required String bangumiTitle, required int? providerEpisodeNumber,
+      required bool inheritSeries,
+    }) bind,
+    Future<bool> Function() restoreAutomaticMatch,
+    Future<DanmuDirectUrlFetchResult> Function(String) loadCommentsByDirectUrl,
+  }) get danmakuSearch {
+    final session = danmakuSessionCoordinator;
+    return (
+      mediaGeneration: session.mediaGeneration, titles: () => session.danmakuSearchTitles,
+      commentRateLimited: session.commentRateLimited, search: session.searchDanmakuAnime,
+      episodes: session.fetchDanmakuEpisodes, bind: session.bindDanmakuEpisode,
+      restoreAutomaticMatch: session.restoreAutomaticMatch, loadCommentsByDirectUrl: session.loadCommentsByDirectUrl,
+    );
+  }
 }

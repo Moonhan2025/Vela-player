@@ -47,6 +47,7 @@ class _SeriesGuideProductionViewState extends State<SeriesGuideProductionView> {
   late SeriesGuideSqliteRepositoryAdapter _adapter;
   SeriesGuideDocument? _initialDocument;
   bool _ready = false;
+  int _readGeneration = 0;
   String? _loadError;
 
   @override
@@ -79,16 +80,17 @@ class _SeriesGuideProductionViewState extends State<SeriesGuideProductionView> {
   }
 
   Future<void> _loadInitial() async {
+    final generation = ++_readGeneration;
     try {
       final document = await _adapter.buildInitialDocument(widget.scope);
-      if (!mounted) return;
+      if (!mounted || generation != _readGeneration) return;
       setState(() {
         _initialDocument = document;
         _ready = true;
         _loadError = null;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _readGeneration) return;
       setState(() {
         _initialDocument = null;
         _ready = true;

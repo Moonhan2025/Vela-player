@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   Pipeline (each step aborts the run on failure):
-    1. gate        stop a running vela_desktop.exe, flutter pub get, link_plugins.ps1,
+    1. gate        refuse a locked target vela_desktop.exe, flutter pub get, link_plugins.ps1,
                    flutter analyze, flutter test
     2. build       flutter build windows --release, inject_runtime.ps1 (libmpv; no machine-local vela_runtime.json)
     3. stage       dist/staging/Vela from the runner output
@@ -70,6 +70,12 @@
 
 .PARAMETER SkipBuild
   Reuse the existing Release runner output (skips steps 1-2).
+  Both paths require externally approved VELA_RELEASE_COMMIT and VELA_RELEASE_TREE,
+  VELA_RELEASE_RECEIPT plus VELA_RELEASE_RECEIPT_SHA256 from an independent
+  build_windows.ps1 -Config Release -Offline -ReceiptPath run, and a pinned
+  VELA_RELEASE_STAGE_POLICY plus VELA_RELEASE_STAGE_POLICY_SHA256. The policy
+  maps exact additions to independent hashes via {receipt: digest, add: {path: digest}}.
+  If rebuilding changes bytes, stop and use the separately approved runner.
 
 .EXAMPLE
   pwsh -NoProfile -File packaging/package_windows.ps1 -PlanOnly
@@ -318,6 +324,27 @@ function Invoke-Native {
     if ($exitCode -ne 0) {
         throw "'$([System.IO.Path]::GetFileName($FilePath)) $($Arguments -join ' ')' failed (exit $exitCode)"
     }
+}
+
+function Assert-ReleaseInput {
+    param([string]$Stage)
+
+    if ($Config -cne 'Release') { throw 'Expected Release inputs' }
+    $checks = Join-Path $repoRoot 'tool/vela_qa_mcp/checks.mjs'
+    $verify = @'
+import { pathToFileURL } from 'node:url';
+const [file, app, runner, output, stage] = process.argv.slice(1);
+const c = await import(pathToFileURL(file));
+const source = await c.releaseSource(app);
+if (await c.verifyReleaseInputs(runner, source, stage, 'PASS', output) !== 'PASS') throw Error('release verification failed');
+'@
+    $inputs = @($checks, $appRoot, $runnerDir, $distRoot)
+    if ($PSBoundParameters.ContainsKey('Stage')) {
+        if (-not $Stage) { throw 'Missing staging directory' }
+        $inputs += $Stage
+    }
+    & node --input-type=module -e $verify @inputs
+    if ($LASTEXITCODE -ne 0) { throw 'Release receipt or staging verification failed' }
 }
 
 function Invoke-RunnerInjection {
@@ -961,7 +988,7 @@ if ($PlanOnly) {
     if ($SkipBuild) {
         Write-Step "1-4. skipped (-SkipBuild): reuse $runnerDir after retired asset cleanup"
     } else {
-        Write-Step '1. stop running vela_desktop.exe (LNK1168 guard)'
+        Write-Step '1. check target vela_desktop.exe and refuse a locked build (LNK1168 guard)'
         Write-Step '2. flutter pub get -> link_plugins.ps1 -> flutter analyze -> flutter test'
         Write-Step "3. flutter build windows --$($Config.ToLowerInvariant())"
         Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv)'
@@ -1043,7 +1070,7 @@ if (-not $SkipBuild) {
 
     Write-Section 'Build'
     Invoke-Native -FilePath $flutterExe `
-        -Arguments @('build', 'windows', "--$($Config.ToLowerInvariant())") `
+        -Arguments @('build', 'windows', "--$($Config.ToLowerInvariant())", '--no-pub', '--dart-define=VELA_TEST_BRIDGE=false') `
         -WorkingDirectory $appRoot
 }
 
@@ -1056,6 +1083,7 @@ if (-not (Test-Path -LiteralPath $runnerDir -PathType Container)) {
 # ---------------------------------------------------------------------------
 # Stage
 # ---------------------------------------------------------------------------
+Assert-ReleaseInput
 Write-Section 'Stage'
 if (Test-Path -LiteralPath $stagingRoot) {
     $resolvedStaging = (Resolve-Path -LiteralPath $stagingRoot).Path
@@ -1089,8 +1117,6 @@ Stage-DanmuSidecar -SourceFiles $sidecarFiles -DependencyFiles $dependencyFiles 
 Copy-Item -LiteralPath $nodePath -Destination (Join-Path $sidecarDir 'node.exe') -Force
 Write-Step "bundled node.exe -> danmu_api/node.exe ($([math]::Round((Get-Item -LiteralPath $nodePath).Length / 1MB, 2)) MB)"
 
-$nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
-Write-Step "bundled node --version: $nodeVersion"
 Write-Step 'reminder: keep LICENSES/Node.LICENSE in sync with the bundled node.exe version above'
 
 # ---------------------------------------------------------------------------
@@ -1240,6 +1266,10 @@ if (-not $ClassicInstaller) {
     Build-WelcomePlugin -Tools $welcomeTools -Destination $pluginDir
     $pluginArg = @("/DVELA_UI_DIR=$pluginDir")
 }
+Assert-ReleaseInput -Stage $stagingDir
+$nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
+Write-Step "bundled node --version: $nodeVersion"
+if ($LASTEXITCODE -ne 0) { throw 'Bundled Node version check failed' }
 if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
 $makensisArgs = @(
     '/V3',
@@ -1266,6 +1296,7 @@ Write-Step "installer -> $setupPath ($([math]::Round((Get-Item -LiteralPath $set
 # Portable zip + checksums
 # ---------------------------------------------------------------------------
 Write-Section 'Artifacts'
+Assert-ReleaseInput -Stage $stagingDir
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 Compress-Archive -Path (Join-Path $stagingDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
 Write-Step "portable zip -> $zipPath ($([math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)) MB)"

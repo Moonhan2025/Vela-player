@@ -301,6 +301,30 @@ void main() {
     });
   }
 
+  for (final extra in ['clean', 'driver log', 'private file']) {
+    test('portable preflight preserves target with $extra', () async {
+      await _makeApp(target, version: 'old', exe: _systemTool('where.exe'));
+      final stage = await Directory(p.join(work.path, 'candidate')).create();
+      await _makeApp(stage, version: 'new', exe: _systemTool('where.exe'));
+      if (extra != 'clean') {
+        final logs = await Directory(p.join(target.path, 'NVIDIA Corporation')).create();
+        await File(p.join(logs.path, 'driver.log')).writeAsString('synthetic');
+        if (extra == 'private file') await File(p.join(logs.path, 'notes.txt')).writeAsString('private');
+      }
+      final before = await _treeSnapshot(target);
+      final plan = _preparePortable(bridge(), work, stage);
+      if (extra == 'clean') {
+        await plan;
+      } else {
+        await expectLater(plan, throwsA(isA<FormatException>().having(
+          (e) => e.message, 'message', contains('更新交接预检失败'),
+        )));
+      }
+      expect(await _treeSnapshot(target), before);
+      expect(await _backups(sandbox), isEmpty);
+    });
+  }
+
   test('preflight blocks a target containing a configured BYOR directory', () async {
     await _makeApp(target, version: 'old', exe: _systemTool('where.exe'));
     final stage = await Directory(p.join(work.path, 'stage')).create();

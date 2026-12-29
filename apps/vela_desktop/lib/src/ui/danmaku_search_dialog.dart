@@ -163,7 +163,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           run.cooldownMs == 0 && run.startupFailure == null) {
         _emptyKeyword = keyword;
         final miss = keyword == null ? '该番剧暂无可选分集'
-            : widget.controller.danmakuSessionCoordinator.danmakuSearchTitles.isNotEmpty
+            : widget.controller.danmakuSearch.titles().isNotEmpty
             ? '当前来源未返回相关番剧，可尝试其他片名或视频链接'
             : '未搜到相关番剧，中文关键词无结果时可尝试罗马音或英文别名'
               '（如 Bocchi the Rock、Sousou no Frieren）';
@@ -195,7 +195,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   @override
   void initState() {
     super.initState();
-    _mediaGeneration = widget.controller.danmakuSessionCoordinator.mediaGeneration;
+    _mediaGeneration = widget.controller.danmakuSearch.mediaGeneration;
     widget.controller.addListener(_checkMedia);
     if (widget.initialKeyword.trim().isNotEmpty) {
       unawaited(_runAnimeSearch());
@@ -205,7 +205,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   late int _mediaGeneration;
 
   void _checkMedia() {
-    final current = widget.controller.danmakuSessionCoordinator.mediaGeneration;
+    final current = widget.controller.danmakuSearch.mediaGeneration;
     if (!mounted || current == _mediaGeneration) return;
     _mediaGeneration = current;
     setState(() {
@@ -294,7 +294,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _seenResultKeys.clear();
     });
     try {
-      final results = await widget.controller.danmakuSessionCoordinator.searchDanmakuAnime(
+      final results = await widget.controller.danmakuSearch.search(
         kw,
         query: run,
         // Batches arrive in endpoint completion order; the fence drops batches
@@ -338,7 +338,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _episodes = const [];
     });
     try {
-      final eps = await widget.controller.danmakuSessionCoordinator.fetchDanmakuEpisodes(
+      final eps = await widget.controller.danmakuSearch.episodes(
         anime.bangumiId, serverUrl: anime.serverUrl, query: run,
       );
       if (mounted && generation == _searchGeneration) {
@@ -373,7 +373,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     if (!mounted || accepted != true || ctrl.currentItem != item || ctrl.currentIdentity != identity) return;
     setState(() => _binding = true);
     try {
-      final ok = await ctrl.danmakuSessionCoordinator.restoreAutomaticMatch();
+      final ok = await ctrl.danmakuSearch.restoreAutomaticMatch();
       if (!mounted || ctrl.currentItem != item) return;
       if (ok) {
         Navigator.pop(context, true);
@@ -417,7 +417,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _errorText = null;
     });
     final label = '${anime.animeTitle} · ${episode.episodeTitle}';
-    final ok = await widget.controller.danmakuSessionCoordinator.bindDanmakuEpisode(
+    final ok = await widget.controller.danmakuSearch.bind(
       providerEpisodeNumber: provider,
       inheritSeries: inherit,
       episodeId: episode.episodeId,
@@ -435,7 +435,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     } else {
       setState(() {
         _binding = false;
-        _errorText = widget.controller.danmakuSessionCoordinator.commentRateLimited
+        _errorText = widget.controller.danmakuSearch.commentRateLimited
             ? '弹幕请求过于频繁，请稍后重试此集'
             : '该集弹幕为空或拉取失败，请尝试其他来源或分集';
       });
@@ -791,7 +791,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       final fetcher = widget.onFetchByDirectUrl;
       final result = fetcher != null
           ? await fetcher(raw)
-          : await widget.controller.danmakuSessionCoordinator.loadCommentsByDirectUrl(raw);
+          : await widget.controller.danmakuSearch.loadCommentsByDirectUrl(raw);
       if (!mounted) return;
       if (!result.isSuccess) {
         setState(() {
@@ -895,7 +895,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       final missed = _emptyKeyword;
       if (missed != null) {
         final plan = DanmuSearchTerms.buildSearchPlan(missed, '',
-            widget.controller.danmakuSessionCoordinator.danmakuSearchTitles);
+            widget.controller.danmakuSearch.titles());
         final alternatives = [...plan.tier1, ...plan.tier2]
             .where((name) => name.toLowerCase() != missed.toLowerCase())
             .take(4);

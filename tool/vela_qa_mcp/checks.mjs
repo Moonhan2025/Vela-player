@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { isAbsolute, join, resolve, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 
 export async function parseLog({ logPath, tailLines = 20 }) {
@@ -99,10 +100,10 @@ async function releaseReceipt(root) {
   const bytes = await readFile(path);
   if (createHash('sha256').update(bytes).digest('hex') !== pin.toLowerCase()) throw Error('digest');
   const receipt = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
-  if (receipt.schema !== 1 || receipt.build !== 'windows-release' ||
+  if (![1, 2].includes(receipt.schema) || receipt.build !== 'windows-release' ||
       receipt.define !== 'VELA_TEST_BRIDGE=false' || !receipt.files ||
       typeof receipt.files !== 'object' || Array.isArray(receipt.files)) throw Error('receipt');
-  return receipt.files;
+  return receipt;
 }
 
 const requiredArtifacts = ['vela_desktop.exe', 'data/app.so', 'libmpv-2.dll',
@@ -127,7 +128,7 @@ export async function auditPackage(root, scanOnly = false) {
   });
   if (qa) return fail('qa_bridge_marker');
   let expected;
-  try { expected = await releaseReceipt(root); }
+  try { expected = (await releaseReceipt(root))?.files; }
   catch { return fail('invalid_release_receipt'); }
   if (!expected) return { scope, hits, releaseStatus: 'REVIEW', code: 'unverified_origin' };
   if (Object.keys(expected).length !== files.size) return fail('file_set_mismatch');
@@ -140,6 +141,108 @@ export async function auditPackage(root, scanOnly = false) {
     }
   }
   return { scope, hits, releaseStatus: 'PASS', verifiedFiles: files.size };
+}
+
+const buildArgs = ['build', 'windows', '--release', '--no-pub', '--dart-define=VELA_TEST_BRIDGE=false'];
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+// The operator approves both the base and the exact index (including staged candidates).
+export async function releaseSource(app) {
+  const git = (...args) => execFileSync('git', args, { cwd: app, encoding: 'utf8' }).trim();
+  const commit = git('rev-parse', 'HEAD'), tree = git('write-tree');
+  if (commit !== process.env.VELA_RELEASE_COMMIT || tree !== process.env.VELA_RELEASE_TREE ||
+      git('diff', '--name-only') || git('ls-files', '--others', '--exclude-standard', '--', '../..')) {
+    throw Error('release source differs from approved commit/tree');
+  }
+  const spec = await readFile(join(app, 'pubspec.yaml'), 'utf8');
+  const raw = /^version:\s*(\S+\+\d+)\s*$/m.exec(spec)?.[1];
+  if (!raw) throw Error('release version needs a build number');
+  return { commit, tree, raw, lock: sha256(await readFile(join(app, 'pubspec.lock'))),
+    config: 'Release', args: buildArgs };
+}
+
+async function payload(root) {
+  const names = new Set();
+  if ((await scan(root, names)).length) throw Error('forbidden release payload');
+  const files = Object.create(null);
+  for (const name of names) {
+    const path = join(root, name);
+    if ((await lstat(path)).nlink !== 1) throw Error('linked release artifact');
+    files[name] = (await fingerprint(path)).sha256;
+  }
+  return files;
+}
+
+// Called only after a clean ordinary build, never by the packager or auditPackage.
+export async function issueRelease(app, runner, output, args) {
+  const source = await releaseSource(app);
+  if (JSON.stringify(args) !== JSON.stringify(buildArgs)) throw Error('release arguments');
+  const cmake = await readFile(join(app, 'windows/flutter/ephemeral/generated_config.cmake'), 'utf8');
+  const matches = [...cmake.matchAll(/"DART_DEFINES=([^"]*)"/g)];
+  if (matches.length !== 1) throw Error('release defines missing');
+  const defs = matches[0][1].split(',').map(v => Buffer.from(v, 'base64').toString());
+  const [name, number] = source.raw.split('+');
+  const define = 'VELA_TEST_BRIDGE=false';
+  const flags = defs.filter(v => !/^FLUTTER_(VERSION|CHANNEL|GIT_URL|FRAMEWORK_REVISION|ENGINE_REVISION|DART_VERSION)=/.test(v));
+  if (flags.sort().join('\n') !== [define, 'FLUTTER_BUILD_NAME='+name, 'FLUTTER_BUILD_NUMBER='+number].sort().join('\n')) {
+    throw Error('release define or version mismatch');
+  }
+  if (!isAbsolute(output) || !outside(await realpath(app), await realpath(dirname(output)))) {
+    throw Error('store receipt outside application');
+  }
+  const files = await payload(runner);
+  const audit = await auditPackage(runner);
+  if (audit.code !== 'unverified_origin' || Object.hasOwn(files, 'vela_runtime.json')) {
+    throw Error('invalid release input or ambient receipt');
+  }
+  const bytes = JSON.stringify({ schema: 2, build: 'windows-release', define, ...source, files });
+  await writeFile(output, bytes, { flag: 'wx' });
+  return sha256(bytes);
+}
+
+function outside(root, path) {
+  const rel = relative(root, path);
+  return isAbsolute(rel) || rel.startsWith('..' + sep);
+}
+
+// Metadata is checked against independently approved source inputs. Stage additions
+// come from a second, operator-pinned source manifest, never the staging directory.
+export async function verifyReleaseInputs(runner, source, stage, status = 'PASS', output) {
+  if (status !== 'PASS' || (await auditPackage(runner)).releaseStatus !== 'PASS') {
+    throw Error('release audit did not pass');
+  }
+  const receipt = await releaseReceipt(runner);
+  if (receipt?.schema !== 2 || source.config !== 'Release' ||
+      ['commit', 'tree', 'lock', 'raw', 'config', 'args'].some(k =>
+        !source[k] || JSON.stringify(receipt[k]) !== JSON.stringify(source[k]))) {
+    throw Error('release metadata mismatch');
+  }
+  if (!stage && !output) return 'PASS';
+  const root = await realpath(output || stage);
+  if (output && stage && outside(root, await realpath(stage))) throw Error('stage location');
+  const path = process.env.VELA_RELEASE_STAGE_POLICY;
+  if (!path || !isAbsolute(path) || !outside(root, await realpath(path)) ||
+      !outside(root, await realpath(process.env.VELA_RELEASE_RECEIPT)) ||
+      !outside(await realpath(runner), await realpath(path))) throw Error('stage policy location');
+  const bytes = await readFile(path);
+  if (sha256(bytes) !== process.env.VELA_RELEASE_STAGE_POLICY_SHA256) throw Error('stage policy pin');
+  const policy = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  if (policy.receipt !== process.env.VELA_RELEASE_RECEIPT_SHA256 || !policy.add ||
+      typeof policy.add !== 'object' || Array.isArray(policy.add)) throw Error('stage policy');
+  const remove = /(?:^|\/)(?:native_assets\.json|vulkan-1\.dll|vk_swiftshader\.dll|.*\.(?:pdb|exp|lib))$/i;
+  const expected = Object.fromEntries(Object.entries(receipt.files).filter(([k]) => !remove.test(k)));
+  const taken = new Set(Object.keys(receipt.files).map(k => k.toLowerCase()));
+  for (const [key, hash] of Object.entries(policy.add)) {
+    if (!/^(?:(?:danmu_api|LICENSES)\/.+|tools\/7zr\.exe|LICENSE|THIRD_PARTY_LICENSES\.md|UPSTREAM\.md|vela_runtime\.json)$/.test(key) ||
+        taken.has(key.toLowerCase()) || !/^[a-f0-9]{64}$/.test(hash)) throw Error('stage policy entry');
+    expected[key] = hash;
+    taken.add(key.toLowerCase());
+  }
+  if (!stage) return 'PASS';
+  const actual = await payload(stage);
+  if (Object.keys(expected).length !== Object.keys(actual).length ||
+      Object.keys(expected).some(k => expected[k] !== actual[k])) throw Error('stage artifact mismatch');
+  return 'PASS';
 }
 
 export function parseBench(stdout) {
