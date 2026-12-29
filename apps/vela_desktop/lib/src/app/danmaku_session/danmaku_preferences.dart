@@ -16,6 +16,8 @@ final class DanmakuPreferences {
     final pipeline = _session.pipeline;
     if (pipeline is VelaDanmakuPipeline) {
       _offlineArchiveMaxBytes = pipeline.offlineArchiveMaxBytes;
+      pipeline.bindHiddenPosition(() =>
+          _session.disposed || _danmakuVisible ? null : _session.readPosition());
     }
   }
 

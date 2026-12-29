@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:vela_core/vela_core.dart';
 
+import 'danmaku_timeline_phase.dart';
+
 /// Positioned danmaku item. Times belong to the animation clock.
 class DanmakuLayoutItem {
   DanmakuLayoutItem({
@@ -27,6 +29,7 @@ class DanmakuLayoutItem {
   final double height;
   final double fontSize;
   final double velocity;
+  int _timelineIndex = -1;
 
   /// Painter-owned fast sprite cache reference to avoid per-frame key lookups.
   Object? cachedSprite;
@@ -127,6 +130,11 @@ class DanmakuLayoutEngine {
   double _minActiveEndTimeSec = double.infinity;
   int _nextIndex = 0;
   int _prewarmIndex = 0;
+  late final _phase = DanmakuTimelinePhase.of(comments);
+  late final _geometry = (canvasWidth, canvasHeight, _areaHeight, topPadding,
+      bottomPadding, baseFontSize, lineHeightScale, laneHeight, horizontalGap,
+      scrollDuration, fixedDuration, maxScreenDanmaku);
+  int? _generation;
   Duration? _lastPosition;
   double _animationTimeSec = 0;
 
@@ -226,22 +234,60 @@ class DanmakuLayoutEngine {
     int maxCandidates = 48,
   }) {
     final previous = _lastPosition;
-    final speed = followPlaybackSpeed || !rate.isFinite || rate <= 0 ? 1.0 : rate;
-    final maxWindowUs = speed == 1.0
-        ? _defaultMaxWindowUs
-        : (_maxItemLifetimeSec * speed * Duration.microsecondsPerSecond).ceil();
     final posUs = position.inMicroseconds;
-    final minWindowUs = posUs - maxWindowUs;
-    final deltaUs = previous == null ? 0 : posUs - previous.inMicroseconds;
-    if (previous == null || seek || deltaUs < 0 || deltaUs > maxWindowUs) {
+    final clock = followPlaybackSpeed ? null : _phase;
+    final generationChanged = _generation != null && _generation != _phase.generation;
+    final hardSeek = previous != null && (seek || position < previous);
+    if (hardSeek && !generationChanged) _phase.reset();
+    _generation = _phase.generation;
+    if (clock != null) {
+      clock.lifetimeUs = _defaultMaxWindowUs;
+      clock.observe(posUs, rate.isFinite && rate > 0 ? rate : 1.0);
+    }
+    final now = clock?.animationAt(posUs);
+    final minWindowUs = now == null
+        ? posUs - _defaultMaxWindowUs
+        : clock!.windowStart(now - _defaultMaxWindowUs);
+    final rebuild = previous == null || generationChanged || hardSeek ||
+        previous.inMicroseconds < minWindowUs;
+    // Preserve the original incremental media-clock arithmetic in follow mode.
+    if (now != null) {
+      _animationTimeSec = now / Duration.microsecondsPerSecond;
+    } else if (rebuild) {
+      _animationTimeSec = _seconds(position);
+    } else {
+      _animationTimeSec +=
+          (posUs - previous.inMicroseconds) / Duration.microsecondsPerSecond;
+    }
+    double seconds(int us) => clock == null
+        ? _animationTimeSec - (posUs - us) * (1.0 / Duration.microsecondsPerSecond)
+        : clock.animationAt(us) / Duration.microsecondsPerSecond;
+    final oldCursor = _nextIndex;
+    final oldCount = _active.length;
+    var budget = maxCandidates;
+    if (rebuild) {
       _active.clear();
       _activeNonSelfCount = 0;
       _minActiveEndTimeSec = double.infinity;
+      final saved = _phase.resume(followPlaybackSpeed, _geometry, posUs, budget);
       _nextIndex = _lowerBoundUs(minWindowUs);
+      if (saved != null && saved.cursor >= _nextIndex) {
+        // Restore only live rows. Keep the cursor past rejected candidates,
+        // and never replay blockers excluded by the first post-seek window.
+        var sameMetrics = true;
+        for (var i = 0; i < saved.count; i++) {
+          final placement = saved[i];
+          final comment = comments[placement.index];
+          final us = comment.timestamp.inMicroseconds;
+          if (us < minWindowUs) continue;
+          // A wider glyph can displace even unchanged rows after it.
+          sameMetrics = _place(comment, seconds(us), index: placement.index,
+              saved: sameMetrics ? placement : null);
+          budget--;
+        }
+        _nextIndex = saved.cursor;
+      }
       _prewarmIndex = _nextIndex;
-      _animationTimeSec = (posUs / Duration.microsecondsPerSecond) / speed;
-    } else {
-      _animationTimeSec += (deltaUs / Duration.microsecondsPerSecond) / speed;
     }
     _lastPosition = position;
 
@@ -250,21 +296,31 @@ class DanmakuLayoutEngine {
         comments[_nextIndex].timestamp.inMicroseconds < minWindowUs) {
       _nextIndex = _lowerBoundUs(minWindowUs, startLow: _nextIndex);
     }
-    final end = math.min(totalComments, _nextIndex + maxCandidates);
-    final invSpeedUs = 1.0 / (Duration.microsecondsPerSecond * speed);
+    final end = math.min(totalComments, _nextIndex + budget);
     while (_nextIndex < end) {
       final comment = comments[_nextIndex];
       final commentUs = comment.timestamp.inMicroseconds;
       if (commentUs > posUs) break;
       _nextIndex++;
-      final start = _animationTimeSec - (posUs - commentUs) * invSpeedUs;
+      final start = seconds(commentUs);
       if (start >= _minActiveEndTimeSec) {
         _expire(start);
       }
-      _place(comment, start);
+      _place(comment, start, index: _nextIndex - 1);
     }
     if (_animationTimeSec >= _minActiveEndTimeSec) {
       _expire(_animationTimeSec);
+    }
+    if (rebuild || oldCursor != _nextIndex || oldCount != _active.length) {
+      final snapshot = _phase.beginSave(
+        followPlaybackSpeed, _geometry, posUs, _nextIndex, _active.length,
+      );
+      if (snapshot != null) {
+        for (var i = 0; i < _active.length; i++) {
+          final row = _active[i];
+          snapshot.write(i, row._timelineIndex, row.width, row.y);
+        }
+      }
     }
     return _active;
   }
@@ -330,27 +386,32 @@ class DanmakuLayoutEngine {
   }
 
   @pragma('vm:prefer-inline')
-  void _place(
+  bool _place(
     DanmakuComment comment,
     double start, {
+    int index = -1,
+    LanePlacement? saved,
     List<DanmakuLayoutItem>? output,
   }) {
     if (!comment.isSelf &&
         maxScreenDanmaku > 0 &&
         _activeNonSelfCount >= maxScreenDanmaku) {
-      return;
+      return false;
     }
     final description = describe(comment);
     final height = math.max(laneHeight, description.fontSize * lineHeightScale);
-    if (height > _areaHeight || canvasWidth <= 0) return;
+    if (height > _areaHeight || canvasWidth <= 0) return false;
 
     final bottom = comment.mode == DanmakuMode.bottomFixed;
     final fixed = bottom || comment.mode == DanmakuMode.topFixed;
     final width = math.max(1.0, measureWidth(description.text, description.fontSize));
     final duration = fixed ? _fixedDurationSec : _scrollDurationSec;
     final velocity = fixed ? 0.0 : (canvasWidth + width) / duration;
-    final y = _findLane(comment, start, velocity, height, bottom, fixed);
-    if (y == null) return;
+    final reused = saved != null && saved.width == width;
+    final y = reused
+        ? saved.y
+        : _findLane(comment, start, velocity, height, bottom, fixed);
+    if (y == null) return false;
 
     final endTime = start + duration;
     final item = DanmakuLayoutItem(
@@ -365,10 +426,12 @@ class DanmakuLayoutEngine {
       fontSize: description.fontSize,
       velocity: velocity,
     );
+    item._timelineIndex = index;
     _active.add(item);
     if (endTime < _minActiveEndTimeSec) _minActiveEndTimeSec = endTime;
     if (!comment.isSelf) _activeNonSelfCount++;
     output?.add(item);
+    return reused;
   }
 
   @pragma('vm:prefer-inline')

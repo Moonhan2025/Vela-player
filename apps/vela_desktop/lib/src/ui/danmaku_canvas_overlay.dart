@@ -87,6 +87,7 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.scrollSpeed = 1.0,
     this.scaleWithScreen = true,
     this.avoidSubtitles = false,
+    this.secondarySubtitleActive = false,
     this.fontFamily = 'Microsoft YaHei UI',
     this.bold = true,
     this.strokeStyle = DanmakuStrokeStyle.outline,
@@ -121,6 +122,7 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   final double scrollSpeed;
   final bool scaleWithScreen;
   final bool avoidSubtitles;
+  final bool secondarySubtitleActive;
   final String fontFamily;
   final bool bold;
   final DanmakuStrokeStyle strokeStyle;
@@ -439,37 +441,26 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
 
   @override
   int get spriteCacheLength => _painter.spriteCount;
-
   @override
   List<String> get spriteCacheKeys => _painter.debugSpriteKeys();
-
   @override
   List<ui.Image> get cachedImages => _painter.debugCachedImages();
-
   @override
   int get rasterCacheBytes => _painter.spriteBytes;
-
   @override
   int get rasterizedLastFrame => _painter.rasterizedLastFrame;
-
   @override
   double get maxItemLifetimeSec => _painter.layout?.maxItemLifetimeSec ?? 0;
-
   @override
   double? get activeTopPadding => _painter.layout?.topPadding;
-
   @override
   double? get firstActiveItemY => _painter.firstActiveItemY;
-
   @override
   int get paintFrameSeq => _painter.paintFrameSeq;
-
   @override
   int get debugCacheEpoch => _painter.cacheEpoch;
-
   @override
   bool get debugHdrAdaptiveActive => _painter.hdrAdaptiveActive;
-
   @override
   DanmakuPaintItem? debugHitTest(Offset position) =>
       _painter.hitTestPainted(position.dx, position.dy);
@@ -899,6 +890,7 @@ class _DanmakuPainter extends CustomPainter {
     double font,
     bool scaled,
     bool avoidSubs,
+    bool avoidTop,
     String family,
     int weight,
     DanmakuStrokeStyle stroke,
@@ -910,13 +902,23 @@ class _DanmakuPainter extends CustomPainter {
     double bottomSafeMarginPx,
     bool hdrAdaptiveActive,
     int hdrStrengthQuantized,
+    (double, double, bool) timing,
   })? _style;
   double? _opacity;
-  DisplayHdrState _hdrDisplayState = DisplayHdrState.unknown;
-  bool _hdrAdaptiveEnabled = false;
-  double _hdrAdaptiveStrength = 0.0;
   Paint? _hdrSelfFillPaint;
   Paint? _hdrSelfStrokePaint;
+
+  Color _adaptColor(Color value) => DanmakuHdrColorAdapter.adaptColor(
+    value, displayHdrState: _widget.displayHdrState,
+    hdrAdaptiveEnabled: _widget.hdrAdaptiveEnabled,
+    hdrAdaptiveStrength: _widget.hdrAdaptiveStrength,
+  );
+
+  int _adaptArgb(int value) => DanmakuHdrColorAdapter.adaptArgb(
+    value, displayHdrState: _widget.displayHdrState,
+    hdrAdaptiveEnabled: _widget.hdrAdaptiveEnabled,
+    hdrAdaptiveStrength: _widget.hdrAdaptiveStrength,
+  );
 
   void invalidateTimeline(DanmakuCanvasOverlay widget) {
     final dpr = _style?.dpr;
@@ -932,6 +934,7 @@ class _DanmakuPainter extends CustomPainter {
     final vela = DanmakuRenderView.from(widget.pipeline);
     final config = vela?.filterConfig ?? DanmakuFilterConfig.defaults;
     final legacy = vela?.presentationStyle;
+    final avoidSubs = legacy?.avoidSubtitles ?? widget.avoidSubtitles;
     final configured = legacy != null || vela?.hasPresentationPreferences == true;
     final hdrAdaptiveActive = DanmakuHdrColorAdapter.isAdaptiveActive(
       displayHdrState: widget.displayHdrState,
@@ -949,7 +952,8 @@ class _DanmakuPainter extends CustomPainter {
       active: widget.maxScreenDanmaku,
       font: configured ? config.fontScale : widget.fontScale,
       scaled: legacy?.scaleWithScreen ?? widget.scaleWithScreen,
-      avoidSubs: legacy?.avoidSubtitles ?? widget.avoidSubtitles,
+      avoidSubs: avoidSubs,
+      avoidTop: avoidSubs && widget.secondarySubtitleActive,
       family: legacy?.fontFamily ?? widget.fontFamily,
       weight: configured ? config.fontWeightIndex : (widget.bold ? 2 : 0),
       stroke: config.strokeEnabled
@@ -963,30 +967,20 @@ class _DanmakuPainter extends CustomPainter {
       bottomSafeMarginPx: config.bottomSafeMarginPx,
       hdrAdaptiveActive: hdrAdaptiveActive,
       hdrStrengthQuantized: hdrStrengthQuantized,
+      timing: (config.durationSeconds, config.lineHeightScale, config.followPlaybackSpeed),
     );
     final opacity = configured ? config.opacity : widget.opacity;
     final changed = _style != style || _opacity != opacity;
-    if (invalidate || _style != style) clear();
+    // Opacity and seek notifications keep the same publication and sprites.
+    final replaced = invalidate && (vela == null || layout == null ||
+        !identical(layout!.comments.firstOrNull, vela.mergedComments.firstOrNull));
+    if (replaced || _style != style) clear();
 
-    _hdrDisplayState = widget.displayHdrState;
-    _hdrAdaptiveEnabled = widget.hdrAdaptiveEnabled;
-    _hdrAdaptiveStrength = widget.hdrAdaptiveStrength;
     if (hdrAdaptiveActive) {
       if (_style != style || _hdrSelfFillPaint == null) {
-        _hdrSelfFillPaint = Paint()
-          ..color = DanmakuHdrColorAdapter.adaptColor(
-            _baseSelfFillColor,
-            displayHdrState: _hdrDisplayState,
-            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
-            hdrAdaptiveStrength: _hdrAdaptiveStrength,
-          );
+        _hdrSelfFillPaint = Paint()..color = _adaptColor(_baseSelfFillColor);
         _hdrSelfStrokePaint = Paint()
-          ..color = DanmakuHdrColorAdapter.adaptColor(
-            _baseSelfStrokeColor,
-            displayHdrState: _hdrDisplayState,
-            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
-            hdrAdaptiveStrength: _hdrAdaptiveStrength,
-          )
+          ..color = _adaptColor(_baseSelfStrokeColor)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.2;
       }
@@ -1094,6 +1088,21 @@ class _DanmakuPainter extends CustomPainter {
     }
     final referenceFont = style.scaled ? 40 * size.height / 1080 : 34.0;
     final baseFont = math.max(10.0, referenceFont * style.font);
+    final bottom = style.avoidSubs ? math.max(40.0, size.height * 0.15) : 0.0;
+    final top = style.avoidTop ? math.max(style.topPadding, bottom) : style.topPadding;
+    var area = style.area;
+    if (top > style.topPadding) {
+      // Round only a partial row lost to the new reserve. Never exceed
+      // the old row count, the configured lane cap or the free space.
+      final free = size.height - top - math.max(style.bottomSafeMarginPx, bottom);
+      final row = baseFont * config.lineHeightScale;
+      if (free > 0 && row > 0) {
+        final previous = ((free + top - style.topPadding) * area / row).floor();
+        final limit = math.min(style.lanes, math.min(previous, (free / row).floor()));
+        final rows = math.min(limit, (free * area / row).round());
+        area = math.max(area, rows * row / free);
+      }
+    }
     _layoutSize = size;
     return layout = DanmakuCanvasLayout(
       comments: comments,
@@ -1101,23 +1110,20 @@ class _DanmakuPainter extends CustomPainter {
       canvasHeight: size.height,
       measureWidth: _measureTextWidth,
       timeline: pipeline,
-      displayAreaFraction: style.area,
+      displayAreaFraction: area,
       maxVisibleLanes: style.lanes,
       maxScreenDanmaku: style.active == 28
           ? DanmakuCanvasLayout.balancedLimit(
               width: size.width, height: size.height, font: baseFont,
-              lineHeight: config.lineHeightScale, area: style.area,
-              top: style.topPadding, lanes: style.lanes,
-              bottom: math.max(config.bottomSafeMarginPx,
-                  style.avoidSubs ? math.max(40.0, size.height * 0.15) : 0.0),
+              lineHeight: config.lineHeightScale, area: area,
+              top: top, lanes: style.lanes,
+              bottom: math.max(config.bottomSafeMarginPx, bottom),
             )
           : style.active,
       baseFontSize: baseFont,
       lineHeightScale: config.lineHeightScale,
-      topPadding: style.topPadding,
-      bottomPadding: style.avoidSubs
-          ? math.max(40.0, size.height * 0.15)
-          : 0,
+      topPadding: top,
+      bottomPadding: bottom,
       bottomSafeMarginPx: style.bottomSafeMarginPx,
       horizontalGap: baseFont * (12 / 40),
       scrollDuration: scroll,
@@ -1293,14 +1299,7 @@ class _DanmakuPainter extends CustomPainter {
   _DanmakuSprite? _obtainSprite(String text, double fontSize, int colorArgb) {
     final style = _style!;
     final rawArgb = style.white ? 0xFFFFFFFF : (colorArgb & 0xFFFFFFFF);
-    final argb = style.hdrAdaptiveActive
-        ? DanmakuHdrColorAdapter.adaptArgb(
-            rawArgb,
-            displayHdrState: _hdrDisplayState,
-            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
-            hdrAdaptiveStrength: _hdrAdaptiveStrength,
-          )
-        : rawArgb;
+    final argb = style.hdrAdaptiveActive ? _adaptArgb(rawArgb) : rawArgb;
     final key = (text, argb, fontSize);
     final cached = _sprites[key];
     if (cached != null) {
@@ -1338,14 +1337,7 @@ class _DanmakuPainter extends CustomPainter {
     final origin = Offset(pad, pad);
     if (style.stroke != DanmakuStrokeStyle.none) {
       final shadow = style.stroke == DanmakuStrokeStyle.shadow45;
-      final outlineArgb = style.hdrAdaptiveActive
-          ? DanmakuHdrColorAdapter.adaptArgb(
-              0xFF000000,
-              displayHdrState: _hdrDisplayState,
-              hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
-              hdrAdaptiveStrength: _hdrAdaptiveStrength,
-            )
-          : 0xFF000000;
+      final outlineArgb = style.hdrAdaptiveActive ? _adaptArgb(0xFF000000) : 0xFF000000;
       final outlineColor = style.hdrAdaptiveActive
           ? Color(outlineArgb)
           : Colors.black;

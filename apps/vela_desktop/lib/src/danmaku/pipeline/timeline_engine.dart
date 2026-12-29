@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../danmaku_parser.dart';
+import '../danmaku_timeline_phase.dart';
 import 'pipeline_models.dart';
 
 typedef _Highlight = ({DanmakuBurstPeak peak, HighlightKind kind});
@@ -27,6 +28,7 @@ mixin TimelineEngine on PipelineSession {
   final _timelineChanges = ValueNotifier<int>(0);
   int _seekRevision = 0;
   double _playbackRate = 1;
+  Duration? Function()? _hiddenPosition;
   int _debugTimelineRebuildCount = 0;
   int _buildRevision = 0;
 
@@ -52,10 +54,21 @@ mixin TimelineEngine on PipelineSession {
   int mergeCountFor(String commentId) => _mergeCountsById[commentId] ?? 1;
   bool hasFormattedBurst(String commentId) => _formattedBurstIds.contains(commentId);
 
-  void markPlaybackSeek() => _seekRevision++;
+  void markPlaybackSeek() {
+    _seekRevision++;
+    // Paused playback has no frame tick. Notify once without republishing.
+    DanmakuTimelinePhase.resetPublished(_mergedComments);
+    if (!disposed) _timelineChanges.value++;
+  }
 
-  void setPlaybackRate(double rate) {
-    if (rate.isFinite && rate > 0) _playbackRate = rate;
+  void bindHiddenPosition(Duration? Function() read) => _hiddenPosition = read;
+
+  /// Standalone callers can supply the media position of a hidden rate change.
+  void setPlaybackRate(double rate, {Duration? position}) {
+    if (!rate.isFinite || rate <= 0 || rate == _playbackRate) return;
+    DanmakuTimelinePhase.changeRate(_mergedComments, rate, position,
+        _filterConfig.followPlaybackSpeed ? null : _hiddenPosition);
+    _playbackRate = rate;
   }
 
   int get totalMergedCount => _mergedComments.length;
@@ -145,7 +158,7 @@ mixin TimelineEngine on PipelineSession {
 
   void _bumpTimelineRevision() {
     _timelineRevision++;
-    if (!disposed) _timelineChanges.value = _timelineRevision;
+    if (!disposed) _timelineChanges.value++;
   }
 }
 
@@ -153,9 +166,17 @@ extension TimelinePublication on TimelineEngine {
   Duration get mediaDuration => _mediaDuration;
   set mediaDuration(Duration value) => _mediaDuration = value;
   set heatmapSegments(int value) => _heatmapSegments = value;
-  set activeFilter(DanmakuFilterConfig config) => _filterConfig = config;
+  set activeFilter(DanmakuFilterConfig config) {
+    if (config.followPlaybackSpeed != _filterConfig.followPlaybackSpeed) {
+      DanmakuTimelinePhase.resetPublished(_mergedComments);
+    }
+    _filterConfig = config;
+  }
   void bumpTimelineRevision() => _bumpTimelineRevision();
-  void disposeTimeline() => _timelineChanges.dispose();
+  void disposeTimeline() {
+    _hiddenPosition = null;
+    _timelineChanges.dispose();
+  }
 
   void clearPublishedTimeline() {
     _mergedComments = const <DanmakuComment>[];
@@ -320,7 +341,14 @@ final class _TimelineJob {
       burstCounts: burstCounts,
     );
     return (
-      comments: List<DanmakuComment>.unmodifiable(deduped.comments.map(displayed)),
+      comments: List<DanmakuComment>.unmodifiable(
+        deduped.comments.indexed.map((entry) {
+          final row = displayed(entry.$2);
+          return entry.$1 == 0
+              ? DanmakuTimelinePhase.publishHead(row, deduped.comments.length)
+              : row;
+        }),
+      ),
       infos: List<DanmakuSourceInfo>.unmodifiable(_sources.values.map((e) => e.info)),
       alignment: _alignmentResults,
       counts: Map<String, int>.unmodifiable({...deduped.mergeCountsById, ...burstCounts}),
