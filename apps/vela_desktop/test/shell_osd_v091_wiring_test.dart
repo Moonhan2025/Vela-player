@@ -1143,19 +1143,51 @@ void main() {
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
       var t = 0;
-      Future<ui.Image> visit(int i) async {
-        await mouse.moveTo(rect.center + Offset(i * 4, 0),
-            timeStamp: Duration(milliseconds: t += 150));
+      final preview = find.descendant(
+        of: find.byKey(const ValueKey('seekbar-thumbnail-preview-card')),
+        matching: find.byType(RawImage),
+      );
+      ui.Image? previous;
+      Future<ui.Image> visit(int i, {bool cached = false}) async {
+        final before = thumbnails.requestCount;
+        final target = rect.center + Offset(i * 4, 0);
+        await mouse.moveTo(target, timeStamp: Duration(milliseconds: t += 150));
         await tester.pump();
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-        await tester.pump();
-        return tester.widget<RawImage>(find.descendant(
-            of: find.byKey(const ValueKey('seekbar-thumbnail-preview-card')),
-            matching: find.byType(RawImage))).image!;
+        // Each move targets a different bucket. While its pixels decode the
+        // card deliberately keeps the last image. Await this transition only.
+        final expected = before + (cached ? 0 : 1);
+        expect(thumbnails.requestCount, expected);
+        if (!cached) {
+          final request = thumbnails.requests.last;
+          final fraction = (target.dx - rect.left) / rect.width;
+          final ms = (c.playbackState.duration.inMilliseconds * fraction).round();
+          expect(request.position, Duration(milliseconds: ms));
+          expect(request.exact, isTrue);
+          expect(request.step, 1);
+        }
+        for (var attempt = 0; attempt <= 100; attempt++) {
+          if (attempt > 0) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          if (preview.evaluate().isNotEmpty) {
+            final image = tester.widget<RawImage>(preview).image;
+            if (image != null && !identical(image, previous)) {
+              expect(thumbnails.requestCount, expected);
+              expect(image.debugDisposed, isFalse);
+              previous = image;
+              return image;
+            }
+          }
+        }
+        fail('No new thumbnail at visit $i '
+            '(cached: $cached, requests: ${thumbnails.requestCount})');
       }
       final images = [for (var i = 0; i < 32; i++) await visit(i)];
       expect(images.toSet(), hasLength(32));
-      expect(await visit(0), same(images.first));
+      expect(await visit(0, cached: true), same(images.first));
       await visit(32);
       expect(images[1].debugDisposed, isTrue);
       expect(images.first.debugDisposed, isFalse);

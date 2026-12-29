@@ -95,7 +95,13 @@ final class SourceOpenAndQueue {
             );
       queue = PlaybackQueue(entries: providedQueue, currentIndex: index);
     } else {
-      item = _buildMediaItem(candidate: candidate, logicalKey: episode, series: plan.series, episode: plan.episode);
+      item = _buildMediaItem(
+        candidate: candidate,
+        protocol: plan.endpointsById[candidate.endpointId]?.protocol,
+        logicalKey: episode,
+        series: plan.series,
+        episode: plan.episode,
+      );
       if (localCatalogue != null) {
         // The player and progress tracker use the actual file identity.
         // Navigation retains the catalogue key, including on a return trip.
@@ -303,7 +309,13 @@ final class SourceOpenAndQueue {
         final key = LogicalEpisodeKey(id, row.episodeKey);
         final source = selection.candidates(key, options).where((s) => !_failed(key, s.key)).firstOrNull;
         if (source == null) continue;
-        final item = _buildMediaItem(candidate: source, logicalKey: key, series: plan.series, episode: row);
+        final item = _buildMediaItem(
+          candidate: source,
+          protocol: plan.endpointsById[source.endpointId]?.protocol,
+          logicalKey: key,
+          series: plan.series,
+          episode: row,
+        );
         entries.add(_queueEntry(key, row, plan.series, item));
       }
       return entries;
@@ -382,6 +394,7 @@ final class SourceOpenAndQueue {
   }
 
   MediaItem _buildMediaItem({
+    required MediaSourceProtocol? protocol,
     required SourceItemRef candidate,
     required LogicalEpisodeKey logicalKey,
     required LibrarySeriesRecord? series,
@@ -424,6 +437,7 @@ final class SourceOpenAndQueue {
       duration: (episode?.durationMs ?? 0) > 0 ? Duration(milliseconds: episode!.durationMs) : null,
       episodeIdentity: identity,
       metadata: {
+        if (protocol == MediaSourceProtocol.webdav) 'sourceProtocol': protocol!.name,
         'originalTitle': ?series?.originalTitle,
         if (episode?.seasonNumber case final season?) 'seasonNumber': '$season',
         if (epNum != null) 'seasonEpisodeNumber': '$epNum',

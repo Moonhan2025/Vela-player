@@ -1047,13 +1047,12 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
     multiSourcePlayback.markSeekDiscontinuity();
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) pipeline.markPlaybackSeek();
-    _events.syncClock(pos);
     _policy.resetDropWindow();
-    await playerBackend.seek(pos, exact: exact);
+    await _events.seek(pos, exact: exact);
   }
 
   Future<void> seekBy(Duration delta) =>
-      seekTo(_playbackState.position + delta);
+      seekTo(_events.seekBase + delta);
 
   /// Public rate write path. While the speed lock is engaged, requests above
   /// 1.0x are clamped to 1.0x with one light toast (explicit user action);

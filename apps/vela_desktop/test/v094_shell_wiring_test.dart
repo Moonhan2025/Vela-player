@@ -92,6 +92,49 @@ void main() {
     expect(engine.activeSlot, 1);
   });
 
+  testWidgets('wheel failure reports once and the next step uses the confirmed base', (tester) async {
+    final backend = _RecordingBackend();
+    final controller = await _mountShell(tester, backend: backend);
+    await controller.openMediaItem(_media, showToast: false);
+    await tester.pump();
+    await controller.audioCoordinator.setVolume(50);
+    backend.rejectNext = true;
+    _scroll(tester, _stagePoint);
+    _scroll(tester, _stagePoint, dy: 36);
+    await tester.pump();
+    expect(backend.volumes, [50, 45]);
+    expect(controller.activeToast?.title, '无法调整音量');
+  });
+
+  testWidgets('wheel bursts use confirmed volume through a cap change', (tester) async {
+    final backend = _RecordingBackend();
+    final controller = await _mountShell(tester, backend: backend);
+    await controller.openMediaItem(_media, showToast: false);
+    await tester.pump();
+    final audio = controller.audioCoordinator;
+    await audio.setVolume(50);
+    _scroll(tester, _stagePoint);
+    _scroll(tester, _stagePoint);
+    await tester.pump();
+    expect(backend.volumes, [50, 55, 60]);
+    await audio.setVolume(50);
+    _scroll(tester, _stagePoint);
+    _scroll(tester, _stagePoint, dy: 36);
+    await tester.pump();
+    expect(backend.volumes.skip(3), [50, 55, 50]);
+    await audio.setVolumeMax(200);
+    final pending = [
+      audio.setVolume(150),
+      audio.setVolumeMax(100),
+      audio.setVolumeMax(200),
+    ];
+    _scroll(tester, _stagePoint);
+    await Future.wait(pending);
+    await tester.pump();
+    expect(backend.volumes.skip(6), [150, 100, 105]);
+    expect(backend.muteWrites, isEmpty);
+  });
+
   testWidgets('stage wheel adjusts volume without leaking through modal layers', (tester) async {
     final backend = _RecordingBackend();
     final controller = await _mountShell(tester, backend: backend);
@@ -188,7 +231,8 @@ void main() {
     expect(tester.widget<PlaybackOsdOverlay>(find.byType(PlaybackOsdOverlay)).visible, isTrue);
     _scroll(tester, _stagePoint, dy: 36);
     await tester.pump();
-    expect(backend.seeks, [const Duration(seconds: 5), const Duration(seconds: -5)]);
+    // The backend has not acknowledged a position. Reverse the pending target.
+    expect(backend.seeks, const [Duration(seconds: 5), Duration.zero]);
     expect(backend.volumes, isEmpty);
     await _doubleTap(tester);
     expect(backend.playPauseToggles, 1);
@@ -201,6 +245,18 @@ void main() {
     await _doubleTap(tester);
     expect(backend.seeks, hasLength(2));
     expect(backend.playPauseToggles, 1);
+
+    await tester.runAsync(() => shortcuts.setMouseWheelAction(MouseWheelAction.seek));
+    await tester.pump();
+    for (final dy in [-36.0, -36.0, 36.0]) {
+      _scroll(tester, _stagePoint, dy: dy);
+      await tester.pump();
+    }
+    expect(backend.seeks, const [
+      Duration(seconds: 5), Duration.zero,
+      Duration(seconds: 5), Duration(seconds: 10), Duration(seconds: 5),
+    ]);
+    expect(backend.volumes, isEmpty);
   });
 
   testWidgets('changing appearance preserves the shell and live danmaku stage', (tester) async {
@@ -451,6 +507,7 @@ Directory _tempDirectory() {
 
 class _RecordingBackend extends ControlCenterFakePlayerBackend {
   final volumes = <double>[];
+  bool rejectNext = false;
   final rates = <double>[];
   final seeks = <Duration>[];
   final muteWrites = <bool>[];
@@ -468,7 +525,17 @@ class _RecordingBackend extends ControlCenterFakePlayerBackend {
       properties.add(name);
 
   @override
-  Future<void> setVolume(double volume) async => volumes.add(volume);
+  Future<String?> getEngineProperty(String name) async =>
+      name == 'volume' && volumes.isNotEmpty ? volumes.last.toString() : super.getEngineProperty(name);
+
+  @override
+  Future<void> setVolume(double volume) async {
+    if (rejectNext) {
+      rejectNext = false;
+      throw StateError('write failed');
+    }
+    volumes.add(volume);
+  }
 
   @override
   Future<void> setRate(double rate) async => rates.add(rate);

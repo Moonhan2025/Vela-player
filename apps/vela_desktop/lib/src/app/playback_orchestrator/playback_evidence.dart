@@ -89,6 +89,13 @@ final class PlaybackEvidence {
     return Duration(milliseconds: boundedMs);
   }
 
+  // Direct WebDAV EOF may mean an exhausted range retry, not the end of the file.
+  bool interruptedWebdavEnd(PlaybackState state) {
+    if (state.errorMessage?.trim().isNotEmpty ?? false) return true;
+    final duration = _knownDuration > state.duration ? _knownDuration : state.duration;
+    return duration > Duration.zero && state.position < duration - _tailEofTolerance(duration);
+  }
+
   bool _hasVideoOutputEvidence(PlaybackState state, PlaybackTelemetry telemetry) =>
       state.tracks.any((track) => track.type == TrackType.video) ||
       (telemetry.outputWidth > 0 && telemetry.outputHeight > 0);

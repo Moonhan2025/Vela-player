@@ -307,10 +307,10 @@ final class ShellShortcutDispatcher {
         if (!queueDrawerOpen) _beginSeekForwardHold(key);
         onBumpOsdVisibility();
       case ShortcutAction.volumeUp:
-        unawaited(ctrl.setVolume(ctrl.playbackState.volume + 5));
+        unawaited(_adjustVolume(ctrl, 5));
         onBumpOsdVisibility();
       case ShortcutAction.volumeDown:
-        unawaited(ctrl.setVolume(ctrl.playbackState.volume - 5));
+        unawaited(_adjustVolume(ctrl, -5));
         onBumpOsdVisibility();
       case ShortcutAction.toggleMute:
         unawaited(ctrl.toggleMute());
@@ -415,6 +415,14 @@ final class ShellShortcutDispatcher {
     }
   }
 
+  Future<void> _adjustVolume(VelaPlayerController ctrl, double delta) async {
+    try {
+      await ctrl.audioCoordinator.adjustVolume(delta);
+    } catch (_) {
+      ctrl.pushToast('无法调整音量');
+    }
+  }
+
   void handlePointerSignal(PointerSignalEvent event) {
     final ctrl = readController();
     if (event is! PointerScrollEvent ||
@@ -435,7 +443,7 @@ final class ShellShortcutDispatcher {
       final delta = event.scrollDelta.dy < 0 ? 5 : -5;
       switch (action) {
         case MouseWheelAction.volume:
-          unawaited(ctrl.setVolume(ctrl.playbackState.volume + delta));
+          unawaited(_adjustVolume(ctrl, delta.toDouble()));
         case MouseWheelAction.seek:
           unawaited(ctrl.seekBy(Duration(seconds: delta)));
         case MouseWheelAction.none:

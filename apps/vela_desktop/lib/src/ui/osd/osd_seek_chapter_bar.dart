@@ -47,7 +47,6 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   _PreviewBucket? _activeRequestBucket;
   int _session = 0;
   int _requestGeneration = 0;
-  int _displayedGeneration = 0;
   final _images = <_PreviewBucket, ui.Image>{};
   int _previewStep = 1;
   Timer? _settleTimer;
@@ -59,6 +58,11 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     if (oldWidget.mediaKey != widget.mediaKey ||
         oldWidget.thumbnailService != widget.thumbnailService) {
       oldWidget.thumbnailService?.cancelPending();
+      if (_dragFraction != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _dragFraction == null) widget.onScrubbingChanged(false);
+        });
+      }
       _hoverFraction = null;
       _dragFraction = null;
       _clearPreview(release: true);
@@ -101,11 +105,10 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   }
 
   // The LRU owns every image, including the one shown by RawImage.
-  void _display(_PreviewBucket key, ui.Image image, int generation) {
+  void _display(_PreviewBucket key, ui.Image image) {
     final previous = _images.remove(key);
     if (previous != null && !identical(previous, image)) previous.dispose();
     _images[key] = image;
-    _displayedGeneration = generation;
     _previewBucket = key;
     _previewImage = image;
     if (_images.length > 32) _images.remove(_images.keys.first)!.dispose();
@@ -168,9 +171,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     if (cached != null) {
       _activeRequestBucket = null;
       if (_previewBucket != bucket) {
-        setState(() => _display(bucket, cached, gen));
-      } else {
-        _displayedGeneration = gen;
+        setState(() => _display(bucket, cached));
       }
       service.cancelPending();
       return;
@@ -189,9 +190,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     _PreviewBucket bucket,
     bool immediate,
   ) async {
-    bool stale() => !mounted || session != _session ||
-        gen < _displayedGeneration ||
-        (bucket.step == 1 && gen != _requestGeneration);
+    bool stale() => !mounted || session != _session || gen != _requestGeneration;
 
     try {
       final result = await service.requestThumbnail(
@@ -220,7 +219,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
         decoded.dispose();
         return;
       }
-      setState(() => _display(bucket, decoded, gen));
+      setState(() => _display(bucket, decoded));
       if (service is DefaultThumbnailPreviewService) service.recordDisplay();
     } catch (_) {
       if (!stale() && service is DefaultThumbnailPreviewService) {
@@ -346,6 +345,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             });
           },
           child: GestureDetector(
+            key: ValueKey(widget.mediaKey),
             behavior: HitTestBehavior.opaque,
             onTapUp: (details) {
               if (totalMs <= 0) return;
@@ -364,7 +364,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
               moveDrag(details.localPosition, details.sourceTimeStamp);
             },
             onHorizontalDragUpdate: (details) {
-              moveDrag(details.localPosition, details.sourceTimeStamp);
+              if (_dragFraction != null) moveDrag(details.localPosition, details.sourceTimeStamp);
             },
             onHorizontalDragEnd: (_) {
               final f = _dragFraction;
@@ -578,7 +578,7 @@ class _SeekBarPainter extends CustomPainter {
     final heatmapHeight = hovered ? 22.0 : 18.0;
     final playedWidth = (size.width * progress).clamp(0.0, size.width);
 
-    if (buckets.isNotEmpty) {
+    if (buckets.isNotEmpty && duration > Duration.zero) {
       final path = _buildSmoothHeatmapPath(
         buckets: buckets,
         width: size.width,
@@ -702,37 +702,28 @@ class _SeekBarPainter extends CustomPainter {
     );
   }
 
-  static Path _buildSmoothHeatmapPath({
+  Path _buildSmoothHeatmapPath({
     required List<DanmakuDensityBucket> buckets,
     required double width,
     required double railY,
     required double heatmapHeight,
   }) {
     final path = Path()..moveTo(0, railY);
-    if (buckets.length == 1) {
-      final y = railY - buckets.first.normalizedIntensity * heatmapHeight;
-      path.lineTo(0, y);
-      path.lineTo(width, y);
-      path.lineTo(width, railY);
-      return path;
+    // The horizontal axis is media time, shared with chapter ticks and hit testing.
+    Offset? last;
+    for (final bucket in buckets) {
+      final middle = (bucket.start.inMicroseconds + bucket.end.inMicroseconds) / 2;
+      final x = width * (middle / duration.inMicroseconds).clamp(0.0, 1.0);
+      final y = railY - bucket.normalizedIntensity * heatmapHeight;
+      if (last == null) {
+        path..lineTo(0, y)..lineTo(x, y);
+      } else {
+        final mid = (last.dx + x) / 2;
+        path.cubicTo(mid, last.dy, mid, y, x, y);
+      }
+      last = Offset(x, y);
     }
-
-    final step = width / (buckets.length - 1);
-    final points = <Offset>[
-      for (var i = 0; i < buckets.length; i++)
-        Offset(i * step, railY - buckets[i].normalizedIntensity * heatmapHeight),
-    ];
-
-    path.lineTo(points.first.dx, points.first.dy);
-    for (var i = 0; i < points.length - 1; i++) {
-      final p0 = points[i];
-      final p1 = points[i + 1];
-      final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
-      path.quadraticBezierTo(p0.dx, p0.dy, mid.dx, mid.dy);
-    }
-    path
-      ..lineTo(points.last.dx, points.last.dy)
-      ..lineTo(width, railY);
+    path..lineTo(width, last!.dy)..lineTo(width, railY);
     return path;
   }
 
@@ -745,6 +736,6 @@ class _SeekBarPainter extends CustomPainter {
         oldDelegate.hoverFraction != hoverFraction ||
         oldDelegate.buckets != buckets ||
         oldDelegate.chapters != chapters ||
-        (chapters.isNotEmpty && oldDelegate.duration != duration);
+        oldDelegate.duration != duration;
   }
 }

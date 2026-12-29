@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -10,6 +10,12 @@ import '../config/index.dart';
 import 'home_shelf_coordinator.dart';
 import 'playback_orchestrator/resume_admission.dart';
 import 'stream_session_binding.dart';
+
+// Carry revisions through the existing filename-only sibling contract.
+class _LocalPlaylist extends UnmodifiableListView<String> {
+  _LocalPlaylist(this.entries) : super(entries.map((e) => e.item.locator));
+  final List<PlaybackQueueEntry> entries;
+}
 
 /// Owns the episode queue and the watch history for the playback session.
 class PlaybackQueueCoordinator {
@@ -57,8 +63,7 @@ class PlaybackQueueCoordinator {
   final Future<void> Function(
     LogicalEpisodeKey, {required bool showToast, required bool automatic}
   )? _openLogicalEpisode;
-  final Future<void> Function(RecentWatchEntry entry)?
-  _openStreamRecentEntry;
+  final Future<void> Function(RecentWatchEntry entry)? _openStreamRecentEntry;
   final bool Function() _isOpeningBlocked;
   final Future<void>? Function()? _pendingManualSwitch;
   final bool Function()? _allowDeferredAutoNext;
@@ -85,7 +90,8 @@ class PlaybackQueueCoordinator {
       );
   final _queue = ValueNotifier<PlaybackQueue>(const PlaybackQueue.empty());
   ValueListenable<PlaybackQueue> get queueListenable => _queue;
-  Future<void>? _localDropTail;
+  Future<int?>? _localDropTail;
+  int? _dropGeneration; // Unbound while a queued open is assigning its own generation.
   int _navigationRequest = 0;
   int? _manualNavigationGeneration;
   (int, LogicalEpisodeKey)? _pendingLogical;
@@ -102,6 +108,7 @@ class PlaybackQueueCoordinator {
   bool _isCurrentMediaSession(int generation) =>
       !_disposed && _mediaSessionGeneration == generation;
 
+  (int, DateTime)? _unresolvedWrite;
   DateTime _lastHistoryPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _manualSeekSinceOpen = false;
   bool _openedWithoutDirectHistory = false;
@@ -111,6 +118,8 @@ class PlaybackQueueCoordinator {
   Duration? _pendingInheritedDuration;
 
   void resetInheritance({bool hadDirectHistory = true}) {
+    _playlistId++;
+    _unresolvedWrite = null;
     _manualSeekSinceOpen = false;
     _openedWithoutDirectHistory = !hadDirectHistory;
     _exactInheritanceHit = false;
@@ -128,10 +137,12 @@ class PlaybackQueueCoordinator {
 
   void markManualSeek() {
     _manualSeekSinceOpen = true;
+    clearPendingInheritance();
     _protectedTarget = null;
   }
 
   void clearQueue() {
+    _playlistId++;
     _queue.value = const PlaybackQueue.empty();
   }
 
@@ -172,11 +183,29 @@ class PlaybackQueueCoordinator {
     );
   }
 
-  PlaybackQueueEntry _localQueueEntry(String path) => PlaybackQueueEntry(
-    item: _localPlaybackItem(path),
-    localPath: path,
-    duration: historyStore.findByLocator(path)?.duration,
+  int _dropId = 0;
+  int _playlistId = 0;
+
+  PlaybackQueueEntry _entry(MediaItem item) => PlaybackQueueEntry(
+    item: item, localPath: item.locator,
+    duration: historyStore.findByLocator(item.locator)?.duration,
   );
+
+  Future<List<PlaybackQueueEntry>> _prepare(
+    List<String> paths, String selected, bool Function() current, [MediaItem? known]
+  ) async {
+    if (paths.isEmpty) return const [];
+    final first = known ?? await _localPlaybackItem(selected);
+    final entries = <PlaybackQueueEntry>[];
+    final key = localQueuePathKey(selected);
+    for (final batch in paths.slices(8)) {
+      if (!current()) return const [];
+      final items = await Future.wait(batch.map((path) =>
+          localQueuePathKey(path) == key ? Future.value(first) : _localPlaybackItem(path)));
+      entries.addAll(items.map(_entry));
+    }
+    return current() ? entries : const [];
+  }
 
   /// Resume/progress lookup for a queue locator (delegates to history).
   RecentWatchEntry? recentEntryForLocator(String locator) =>
@@ -186,159 +215,133 @@ class PlaybackQueueCoordinator {
     '.flac', '.mka', '.aac', '.mp3', '.ogg', '.opus', '.wav',
   };
 
-  /// Expands directories before handing the selection to the existing open path.
-  Future<void> handleDroppedPaths(List<String> rawPaths) =>
-      enqueueLocalPaths(rawPaths, expandFolders: true);
+  Future<void> handleDroppedPaths(List<String> paths) => _enqueue(paths, true, launch: false);
+  Future<void> enqueueLocalPaths(List<String> paths, {required bool expandFolders}) =>
+      _enqueue(paths, expandFolders, launch: true);
 
-  Future<void> enqueueLocalPaths(
-    List<String> rawPaths, {
-    required bool expandFolders,
-  }) {
+  Future<void> _enqueue(List<String> rawPaths, bool expandFolders, {required bool launch}) {
     if (_disposed || rawPaths.isEmpty) return Future<void>.value();
-    final paths = List<String>.of(rawPaths);
-    final previous = _localDropTail;
-    Future<void> consume() async {
-      if (_disposed) return;
-      var needsExpansion = expandFolders;
-      if (needsExpansion && paths.length == 1) {
-        final path = paths.single.trim().replaceAll('\\', '/');
-        if (!path.startsWith('//')) {
-          // Keep the single-file drop responsive. Only stat the path here;
-          // all directory traversal happens on the worker isolate.
-          needsExpansion = FileSystemEntity.typeSync(path, followLinks: false) ==
-              FileSystemEntityType.directory;
-        }
-      }
-      final generation = _mediaSessionGeneration;
-      final selection = needsExpansion ? await expandDroppedPaths(paths) : null;
-      if (!_isCurrentMediaSession(generation)) return;
-      await _openLocalSelection(
-        selection?.paths ?? paths,
-        expandedDirectory: selection?.expandedDirectory ?? false,
-      );
+    final submitted = _mediaSessionGeneration;
+    if (_localDropTail != null && _dropGeneration != null && _dropGeneration != submitted) {
+      _localDropTail = null;
+      _dropId++;
     }
-
-    final next = previous == null ? consume() : previous.then((_) => consume());
-    final settled = next.then<void>((_) {}, onError: (Object _) {});
+    final paths = rawPaths.map((p) => p.trim()).toList();
+    final video = paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath);
+    final id = expandFolders && video ? ++_dropId : _dropId;
+    Future<int?> consume(int? owner) async {
+      // Only a successful preceding drop may transfer a request to a newer session.
+      if (_disposed || id != _dropId) return null;
+      final generation = _mediaSessionGeneration;
+      if (submitted != generation && owner != generation) return null;
+      _dropGeneration = generation;
+      final scan = paths.length != 1 || _mediaProvider is LocalFileMediaSourceProvider ||
+          (!video && !_externalAudioExtensions.contains(p.extension(paths.single).toLowerCase()));
+      final selection = expandFolders && scan ? await expandDroppedPaths(paths) : null;
+      if (!_isCurrentMediaSession(generation) || id != _dropId) return null;
+      return _openLocalSelection(selection?.paths ?? paths, owner,
+          selection?.expandedDirectory ?? false, launch);
+    }
+    // Only the successful open can grant ownership to queued sidecars.
+    final next = _localDropTail?.then(consume) ?? consume(submitted);
+    final settled = next.catchError((Object _) => null);
     _localDropTail = settled;
     return next.whenComplete(() {
       if (identical(_localDropTail, settled)) _localDropTail = null;
     });
   }
 
-  Future<void> _openLocalSelection(
-    List<String> rawPaths, {
-    required bool expandedDirectory,
-  }) async {
-    final videos = <String>[];
-    final danmakuPaths = <String>[];
-    final subtitlePaths = <String>[];
-    final audioPaths = <String>[];
-
-    for (final raw in rawPaths) {
-      final cleaned = raw.trim();
-      if (cleaned.isEmpty) continue;
-      if (LocalFileMediaSourceProvider.isSupportedVideoPath(cleaned)) {
-        videos.add(cleaned.replaceAll('\\', '/'));
-      } else if (LocalFileMediaSourceProvider.isSupportedDanmakuPath(cleaned)) {
-        danmakuPaths.add(cleaned);
-      } else {
-        final ext = p.extension(cleaned).toLowerCase();
-        if (LocalFileMediaSourceProvider.subtitleExtensions.contains(ext)) {
-          subtitlePaths.add(cleaned);
-        } else if (_externalAudioExtensions.contains(ext)) {
-          audioPaths.add(p.normalize(cleaned).replaceAll('\\', '/'));
-        }
+  Future<int?> _openLocalSelection(List<String> rawPaths, int? owner, bool expandedDirectory, bool launch) async {
+    final videos = <String>[], danmakuPaths = <String>[];
+    final subtitlePaths = <String>[], audioPaths = <String>[];
+    for (final path in rawPaths) {
+      final ext = p.extension(path).toLowerCase();
+      if (LocalFileMediaSourceProvider.isSupportedVideoPath(path)) {
+        videos.add(path.replaceAll('\\', '/'));
+      } else if (LocalFileMediaSourceProvider.isSupportedDanmakuPath(path)) {
+        danmakuPaths.add(path);
+      } else if (LocalFileMediaSourceProvider.subtitleExtensions.contains(ext)) {
+        subtitlePaths.add(path);
+      } else if (_externalAudioExtensions.contains(ext)) {
+        audioPaths.add(p.normalize(path).replaceAll('\\', '/'));
       }
     }
-
     var generation = _mediaSessionGeneration;
+    if (videos.isEmpty && owner != generation) return null;
     if (videos.isNotEmpty) {
-      // Drops and forwarded launches share this serialized input path. A
-      // user-selected file takes priority over an EOF from the outgoing item.
-      var pending = _pendingManualSwitch?.call();
-      if (pending != null) {
-        final request = ++_navigationRequest;
-        _manualNavigationGeneration = generation;
-        try {
-          while (pending != null) {
-            await pending;
-            if (!_isCurrentMediaSession(generation) ||
-                request != _navigationRequest) {
-              return;
-            }
-            pending = _pendingManualSwitch?.call();
-          }
-        } finally {
-          if (request == _navigationRequest) _manualNavigationGeneration = null;
-        }
-      }
+      final id = _dropId, request = ++_navigationRequest;
+      bool currentRequest() => _isCurrentMediaSession(generation) &&
+          id == _dropId && request == _navigationRequest;
+      _manualNavigationGeneration = generation;
       videos.sort(compareLocalDropPaths);
-      final first = videos.first;
-      final existing = isLibraryQueue ? const PlaybackQueue.empty() : localQueueSnapshot();
-      final useExplicitQueue = expandedDirectory || videos.length > 1;
       final seen = <String>{};
-      final queue = useExplicitQueue
-          ? existing.mergeLocalFiles(
-              videos
-                  .where((path) => seen.add(localQueuePathKey(path)))
-                  .take(maxLocalDropVideos)
-                  .map(_localQueueEntry),
-              pathKey: localQueuePathKey,
-            )
-          : null;
+      final paths = videos.where((p) => seen.add(localQueuePathKey(p))).take(maxLocalDropVideos);
+      final List<PlaybackQueueEntry> entries;
+      try {
+        entries = launch && videos.length == 1 && _mediaProvider is! LocalFileMediaSourceProvider
+            ? [_entry(_fallback(videos.first))]
+            : await _prepare(paths.toList(), videos.first, currentRequest);
+        while (currentRequest()) {
+          final pending = _pendingManualSwitch?.call();
+          if (pending == null) break;
+          await pending;
+        }
+      } finally {
+        if (request == _navigationRequest) _manualNavigationGeneration = null;
+      }
+      if (!currentRequest() || entries.isEmpty) return null;
+      final existing = isLibraryQueue ? const PlaybackQueue.empty() : localQueueSnapshot();
+      final queue = expandedDirectory || videos.length > 1
+          ? existing.mergeLocalFiles(entries, pathKey: localQueuePathKey) : null;
       final current = existing.current?.localPath;
-      if (queue != null &&
-          current != null &&
-          localQueuePathKey(current) == localQueuePathKey(first) &&
-          _hasCurrentMedia(generation)) {
+      if (queue != null && current != null && _hasCurrentMedia(generation) &&
+          localQueuePathKey(current) == localQueuePathKey(videos.first)) {
         if (!identical(queue, existing)) {
           _queue.value = queue;
           _onChanged();
         }
       } else {
-        final item = _localPlaybackItem(first);
-        final open = _openDroppedMedia;
+        final item = entries.first.item, open = _openDroppedMedia;
         if (open == null) {
           await _openMediaItem(item, localQueue: queue);
-          return; // Standalone clients cannot attest to a media generation.
+          return null; // Standalone clients cannot attest to a media generation.
         }
+        _dropGeneration = null;
         final opened = await open(item, queue);
-        if (opened == null || !_hasCurrentMedia(opened)) return;
-        generation = opened;
+        if (opened == null || !_hasCurrentMedia(opened)) return null;
+        if (id != _dropId) return opened;
+        _dropGeneration = generation = opened;
       }
     }
-    if (!_isCurrentMediaSession(generation)) return;
+    if (!_isCurrentMediaSession(generation)) return null;
     await _attachDroppedFiles(danmakuPaths, subtitlePaths, audioPaths, generation);
+    return generation;
   }
 
-  MediaItem _localPlaybackItem(String path, {RecentWatchEntry? recent}) {
-    final provider = _mediaProvider;
-    if (provider is LocalFileMediaSourceProvider) {
-      return provider.createLocalPlaybackItem(path);
+  Future<MediaItem> _localPlaybackItem(String path, {RecentWatchEntry? recent}) async {
+    if (_mediaProvider case LocalFileMediaSourceProvider provider) {
+      return provider.createLocalPlaybackItemAsync(path).timeout(
+          const Duration(seconds: 5), onTimeout: () => _fallback(path, recent));
     }
-    return MediaItem(
-      id: recent?.episodeKey ?? path,
-      providerId: provider.providerId,
-      kind: MediaSourceKind.localFile,
-      displayTitle: recent?.displayTitle ?? p.basename(path),
-      locator: path,
-    );
+    return _fallback(path, recent);
   }
+
+  MediaItem _fallback(String path, [RecentWatchEntry? recent]) => MediaItem(
+    id: recent?.episodeKey ?? path, providerId: _mediaProvider.providerId,
+    kind: MediaSourceKind.localFile,
+    displayTitle: recent?.displayTitle ?? p.basename(path), locator: path,
+  );
 
   /// Opens a [RecentWatchEntry] from the empty-home card list.
   Future<void> openRecentEntry(RecentWatchEntry entry) => homeShelf.open(entry);
 
-  Future<void> _openRecentEntry(RecentWatchEntry entry) {
-    if (isStreamRecentLocator(entry.locator)) {
-      final openStream = _openStreamRecentEntry;
-      if (openStream == null) return Future<void>.value();
-      return openStream(entry);
+  Future<void> _openRecentEntry(RecentWatchEntry entry) async {
+    if (isStreamRecentLocator(entry.locator)) return _openStreamRecentEntry?.call(entry);
+    final generation = _mediaSessionGeneration, request = ++_navigationRequest;
+    final item = await _localPlaybackItem(entry.locator, recent: entry);
+    if (_isCurrentMediaSession(generation) && request == _navigationRequest) {
+      await _openMediaItem(item, recent: entry);
     }
-    return _openMediaItem(
-      _localPlaybackItem(entry.locator, recent: entry),
-      recent: entry,
-    );
   }
 
   Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
@@ -369,24 +372,37 @@ class PlaybackQueueCoordinator {
       queryFileRevision: item.metadata['localFileRevision'],
       queryStrongVersionKey: item.metadata['strongVersionKey'],
     );
-    if (match == null) {
-      return null;
-    }
+    if (match == null) return null;
     _exactInheritanceHit = true;
     return match.entry;
   }
 
+  bool _canRestore(int generation) => _isCurrentMediaSession(generation) &&
+      !_manualSeekSinceOpen && _playbackState.status != PlaybackStatus.completed &&
+      _playbackState.status != PlaybackStatus.error;
+
+  // Metadata patches preserve the exact timestamp object. Other progress writes do not.
+  bool _ownsWrite(RecentWatchEntry? row) => _unresolvedWrite?.$1 == _mediaSessionGeneration &&
+      identical(row?.lastOpenedAt, _unresolvedWrite?.$2);
+
+  bool _unboundLocator(MediaItem item, RecentWatchEntry row, String? revision) =>
+      item.kind == MediaSourceKind.localFile && row.episodeKey == item.locator && row.locator == item.locator &&
+      row.seriesKey == null && row.episodeNumber == null && row.bangumiSubjectId == null &&
+      row.normalizedStrongVersionKey == null && historyStore.getManualTitle(row.episodeKey) == null &&
+      historyStore.findManualBangumiBindingForEntry(row) == null &&
+      revision != null && revision.isNotEmpty && revision == row.localFileRevision;
+
   Future<void> discardConflictingDirectResume(int generation) async {
-    if (!_isCurrentMediaSession(generation) || !_currentItemIsOpen) return;
-    if (_manualSeekSinceOpen) return;
-    final playback = _playbackState;
-    if (playback.position <= Duration.zero ||
-        playback.status == PlaybackStatus.completed ||
-        playback.status == PlaybackStatus.error) {
-      return;
+    if (!_canRestore(generation) || !_currentItemIsOpen || _playbackState.position <= Duration.zero) return;
+    final item = _currentItem;
+    if (_openedWithoutDirectHistory && item != null && _unresolvedWrite != null) {
+      final row = historyStore.findByLocator(item.locator);
+      if (row != null && _ownsWrite(row) && row.partialHash16Mb == null &&
+          _unboundLocator(item, row, item.metadata['localFileRevision'])) {
+        return;
+      }
     }
-    _pendingInheritedPosition = null;
-    _pendingInheritedDuration = null;
+    clearPendingInheritance();
     _protectedTarget = null;
     _exactInheritanceHit = true;
     try {
@@ -397,24 +413,14 @@ class PlaybackQueueCoordinator {
   }
 
   Future<void> applyInheritance(RecentWatchEntry entry, int generation) async {
-    if (!_isCurrentMediaSession(generation) || _manualSeekSinceOpen) return;
-    if (!_autoResume()) return;
-    final playback = _playbackState;
-    if (playback.position > Duration.zero ||
-        playback.status == PlaybackStatus.completed ||
-        playback.status == PlaybackStatus.error) {
-      return;
-    }
-
-    var resumeAt = entry.lastPosition;
-    final duration = _playbackState.duration > Duration.zero
-        ? _playbackState.duration
-        : entry.duration;
-    if (duration > const Duration(seconds: 30) &&
-        resumeAt >= duration - const Duration(seconds: 15)) {
-      resumeAt = Duration.zero;
-    }
-    if (resumeAt > Duration.zero && _currentItemIsOpen) {
+    if (!_canRestore(generation) || !_autoResume() || _playbackState.position > Duration.zero) return;
+    final resumeAt = entry.lastPosition;
+    final live = _playbackState.duration;
+    final duration = live > Duration.zero ? live : entry.duration;
+    final nearEnd = duration > const Duration(seconds: 30)
+        ? resumeAt >= duration - const Duration(seconds: 15)
+        : duration.inMilliseconds > 0 && resumeAt.inMilliseconds >= duration.inMilliseconds * .98;
+    if (!nearEnd && resumeAt > Duration.zero && _currentItemIsOpen) {
       _pendingInheritedPosition = resumeAt;
       _pendingInheritedDuration = duration;
       try {
@@ -428,23 +434,37 @@ class PlaybackQueueCoordinator {
     await _restoreInheritedSlot(entry, generation);
   }
 
-  Future<List<String>> findLocalPlaylist(
-    MediaItem item,
-    LocalFileMediaSourceProvider? provider,
-  ) async {
-    if (provider == null ||
-        !LocalFileMediaSourceProvider.isSupportedVideoPath(item.locator) ||
-        !await File(item.locator).exists()) {
-      return const <String>[];
-    }
-    return provider.listSiblingVideoPaths(item.locator);
+  Future<List<String>> findLocalPlaylist(MediaItem item, LocalFileMediaSourceProvider? provider) async {
+    if (provider == null || !LocalFileMediaSourceProvider.isSupportedVideoPath(item.locator)) return [];
+    final generation = _mediaSessionGeneration;
+    final paths = await provider.listSiblingVideoPaths(item.locator);
+    if (!_isCurrentMediaSession(generation) || !paths.contains(item.locator)) return [];
+    return _LocalPlaylist(await _prepare(paths, item.locator,
+        () => _isCurrentMediaSession(generation), item));
   }
 
-  void setLocalPlaylist(Iterable<String> paths, String currentPath) {
-    setQueue(PlaybackQueue(entries: paths.map(_localQueueEntry).toList()), currentPath);
+  Future<void> setLocalPlaylist(Iterable<String> paths, String currentPath) async {
+    if (_disposed) return;
+    if (paths is _LocalPlaylist) {
+      setQueue(PlaybackQueue(entries: paths.entries), currentPath);
+      return;
+    }
+    // Standalone queue clients can navigate a list of filenames immediately,
+    // even without a bound playback session. Never invent a file revision.
+    final raw = paths.toList();
+    if (_openDroppedMedia == null || raw.isEmpty || _mediaProvider is! LocalFileMediaSourceProvider) {
+      final entries = raw.map((path) => _entry(_fallback(path))).toList();
+      setQueue(PlaybackQueue(entries: entries), currentPath);
+      if (raw.isEmpty || _mediaProvider is! LocalFileMediaSourceProvider) return;
+    }
+    final request = ++_playlistId;
+    bool current() => !_disposed && request == _playlistId;
+    final entries = await _prepare(raw, currentPath, current);
+    if (current()) setQueue(PlaybackQueue(entries: entries), currentPath);
   }
 
   void setQueue(PlaybackQueue queue, String locator, {bool selected = false}) {
+    _playlistId++;
     // Logical identity already selected the index. Locators can be shared.
     if (selected || queue.current?.logicalEpisodeKey != null) {
       _queue.value = queue;
@@ -464,7 +484,7 @@ class PlaybackQueueCoordinator {
     _sourceChapters?.bindLocal(() => _queue.value, historyStore);
   }
 
-  Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
+  Future<void> playPreviousLocalEpisode() => _playLocalPlaylistIndex(_queue.value.currentIndex - 1);
 
   int? nextAutoPlayIndex() =>
       localQueueSnapshot().nextPlayableIndex(
@@ -496,9 +516,6 @@ class PlaybackQueueCoordinator {
   /// Opens an entry by index while retaining the active queue across folders.
   Future<void> playLocalQueueIndex(int index) => _playLocalPlaylistIndex(index);
 
-  Future<void> _playLocalPlaylistOffset(int delta) =>
-      _playLocalPlaylistIndex(_queue.value.currentIndex + delta);
-
   Future<void> _playLocalPlaylistIndex(
     int? target, {bool silent = false, bool automatic = false}
   ) async {
@@ -509,10 +526,7 @@ class PlaybackQueueCoordinator {
         (target == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
       return;
     }
-    if (automatic && _manualNavigationGeneration != null &&
-        _manualNavigationGeneration == _mediaSessionGeneration) {
-      return;
-    }
+    if (automatic && _manualNavigationGeneration == _mediaSessionGeneration) return;
     final entry = _queue.value.entries[target];
     final logical = entry.logicalEpisodeKey;
     if (logical != null && _pendingLogical == (_mediaSessionGeneration, logical)) return;
@@ -589,44 +603,41 @@ class PlaybackQueueCoordinator {
 
   Future<void> persistCurrentWatchProgress({required bool force}) async {
     final item = _currentItem;
-    if (item == null || !_currentItemIsOpen) return;
-    if (_shouldPersistWatchProgress != null && !_shouldPersistWatchProgress()) {
-      return;
-    }
+    if (item == null || !_currentItemIsOpen || _shouldPersistWatchProgress?.call() == false) return;
     final target = _protectedTarget;
     if (target != null) {
       if (_playbackState.position <= target && _playbackState.status != PlaybackStatus.completed) return;
       _protectedTarget = null;
     }
     final now = DateTime.now();
-    if (!force &&
-        now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) {
-      return;
-    }
+    if (!force && now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) return;
     _lastHistoryPersistAt = now;
+    final generation = _mediaSessionGeneration;
+    final itemRevision = item.metadata['localFileRevision'] ??
+        (item.kind == MediaSourceKind.localFile && _mediaProvider is LocalFileMediaSourceProvider
+            ? await LocalFileMediaSourceProvider.localFileRevisionForAsync(item.locator)
+            : null);
+    if (!_isCurrentMediaSession(generation) || _currentItem != item) return;
     final previous = historyStore.findByLocator(item.locator);
     final identity = _currentIdentity;
-    if (previous != null &&
-        identity != null &&
-        previous.conflictsWithEpisodeMetadata(identity)) {
-      return;
+    final own = _ownsWrite(previous);
+    var episodeKey = identity?.episodeKey;
+    if (previous != null && previous.conflictsWithEpisodeMetadata(identity)) {
+      final hash = identity?.partialFileHash16Mb;
+      if (hash == null || !_unboundLocator(item, previous, itemRevision)) return;
+      final priorHash = previous.partialHash16Mb;
+      if (priorHash == null ? !own && previous.lastPosition != Duration.zero : priorHash != hash) return;
+      // Preserve the locator until the store receives the hash.
+      if (priorHash == null) episodeKey = previous.episodeKey;
     }
-    final itemRevision = item.metadata['localFileRevision'] ??
-        (item.kind == MediaSourceKind.localFile
-            ? LocalFileMediaSourceProvider.localFileRevisionFor(item.locator)
-            : null);
     final itemStrong = item.metadata['strongVersionKey']?.trim();
-    final partitionPrevious = historyStore.findByLocator(
-      item.locator,
-      fileRevision: itemRevision,
-      partialHash16Mb: identity?.partialFileHash16Mb,
-    );
+    final partitionPrevious = historyStore.findByLocator(item.locator,
+        fileRevision: itemRevision, partialHash16Mb: identity?.partialFileHash16Mb);
     final position = _pendingInheritedPosition ?? _playbackState.position;
     final duration = _playbackState.duration > Duration.zero
         ? _playbackState.duration
         : (_pendingInheritedDuration ?? Duration.zero);
-    _pendingInheritedPosition = null;
-    _pendingInheritedDuration = null;
+    clearPendingInheritance();
     // Only the structured stream queue owns the series name. Generic
     // community items may have nothing but an episode display label.
     final queued = _queue.value.current;
@@ -637,30 +648,24 @@ class PlaybackQueueCoordinator {
           : null,
       episodeTitle: item.episodeIdentity?.episodeTitle ?? item.displayTitle,
     ) : null;
+    _unresolvedWrite = identity == null && (previous == null || own) &&
+        item.kind == MediaSourceKind.localFile ? (generation, now) : null;
     await historyStore.upsert(
       RecentWatchEntry(
         locator: item.locator,
-        displayTitle: titles?.episodeTitle.isNotEmpty == true
-            ? titles!.episodeTitle
-            : item.displayTitle,
+        displayTitle: titles?.episodeTitle.isNotEmpty == true ? titles!.episodeTitle : item.displayTitle,
         bangumiChineseTitle: titles?.seriesTitle,
-        episodeKey: identity?.episodeKey ??
-            partitionPrevious?.episodeKey ??
-            previous?.episodeKey ??
-            item.id,
+        episodeKey: episodeKey ?? partitionPrevious?.episodeKey ?? previous?.episodeKey ?? item.id,
         lastPosition: position,
         duration: duration,
         lastOpenedAt: now,
         lastSlot: _readPersistableSlot(),
-        partialHash16Mb: identity?.partialFileHash16Mb ??
-            partitionPrevious?.partialHash16Mb,
+        partialHash16Mb: identity?.partialFileHash16Mb ?? partitionPrevious?.partialHash16Mb,
         bangumiSubjectId: identity?.series.bangumiId,
         seriesKey: identity?.series.seriesKey,
         episodeNumber: identity?.episodeNumber,
         localFileRevision: itemRevision ?? partitionPrevious?.localFileRevision,
-        strongVersionKey: (itemStrong != null && itemStrong.isNotEmpty)
-            ? itemStrong
-            : partitionPrevious?.strongVersionKey,
+        strongVersionKey: itemStrong?.isNotEmpty == true ? itemStrong : partitionPrevious?.strongVersionKey,
       ),
     );
     // The legacy upsert suppresses a retired ID. Only lift a known false
@@ -689,6 +694,7 @@ class PlaybackQueueCoordinator {
     if (_disposed) return;
     _disposed = true;
     _localDropTail = null;
+    _unresolvedWrite = null;
     _queue.dispose();
   }
 }

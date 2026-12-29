@@ -100,7 +100,9 @@ void main() {
     });
   }
 
+  var sameTimeline = false;
   setUp(() async {
+    sameTimeline = false;
     gets.clear();
     offline.clear();
     entered = Completer<void>();
@@ -146,6 +148,13 @@ void main() {
     controller = VelaPlayerController(
       runtimeConfig: kTestRuntimeConfig,
       playerBackend: backend,
+      streamIdentityResolver: (key, source, facts) => sameTimeline && key == _episode
+          ? StreamIdentity(
+              episode: key,
+              sourceKey: source.key,
+              timeline: StreamTimelineEvidence(fingerprint: 'episode-1', trackId: 'main', trusted: true),
+            )
+          : null,
       qualityEngine: ControlCenterFakeQualityEngine(),
       danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
       mediaProvider: ControlCenterFakeMediaProvider(),
@@ -422,5 +431,73 @@ void main() {
     final automatic = await controller.multiSourcePlayback.openLocalEpisode(_episode, automatic: true);
     expect(automatic.outcome, MultiSourcePlaybackOutcome.unavailable);
     expectRecovered(await play());
+  });
+
+  Future<void> startDav(List<SourceItemRef> sources) async {
+    backend.defaultDuration = const Duration(seconds: 30);
+    await seed(sources);
+    expect((await play(preferred: _a)).activeSource?.key, _a.key);
+  }
+
+  void emit(PlaybackStatus status, int ms, {int duration = 30000}) {
+    backend.emitState(PlaybackState(
+      status: status,
+      currentUri: _a.locator,
+      position: Duration(milliseconds: ms),
+      duration: Duration(milliseconds: duration),
+    ));
+  }
+
+  test('WebDAV short EOF cannot complete a watched episode or latch a trailing pause', () async {
+    await startDav([_a]);
+    emit(PlaybackStatus.playing, 2400);
+    await Future<void>.delayed(const Duration(milliseconds: 750));
+    emit(PlaybackStatus.playing, 3166);
+    expect(controller.multiSourcePlayback.isCurrentWatchEligible, isTrue);
+    emit(PlaybackStatus.completed, 3166);
+    final status = controller.playbackState.status;
+    emit(PlaybackStatus.paused, 3166);
+    await controller.closeCurrentMedia();
+    final row = await repo.readCatalogSnapshot((v) async => (await v.episodes('show')).single);
+    expect(row.completed, isFalse);
+    expect(row.lastPositionMs, 3166);
+    expect(status, PlaybackStatus.error);
+    expect(gets, [_a.locator]);
+  });
+
+  test('WebDAV short EOF changes source once and ignores late old events', () async {
+    sameTimeline = true;
+    await startDav([_a, _b, _d]);
+    emit(PlaybackStatus.playing, 3166);
+    emit(PlaybackStatus.completed, 3166);
+    expect(controller.playbackState.status, PlaybackStatus.error);
+    emit(PlaybackStatus.completed, 3166);
+    await streamFixtures.wait(() => backend.openRequests.length == 2);
+    emit(PlaybackStatus.completed, 29916);
+    expect(gets, [_a.locator, _b.locator]);
+    expect(backend.openRequests.last.startPosition.inMilliseconds, 3166);
+    expect(controller.playbackState.status, isNot(PlaybackStatus.completed));
+  });
+
+  test('WebDAV short EOF keeps an unverified alternative on its own timeline', () async {
+    await startDav([_a, _b]);
+    emit(PlaybackStatus.playing, 3166);
+    emit(PlaybackStatus.completed, 3166);
+    await streamFixtures.wait(() => backend.openRequests.length == 2);
+    expect(gets, [_a.locator, _b.locator]);
+    expect(backend.openRequests.last.startPosition, Duration.zero);
+  });
+
+  test('WebDAV natural tail with a cleared duration still completes', () async {
+    await startDav([_a]);
+    emit(PlaybackStatus.playing, 29100);
+    await Future<void>.delayed(const Duration(milliseconds: 820));
+    emit(PlaybackStatus.playing, 29916);
+    emit(PlaybackStatus.completed, 29916, duration: 0);
+    expect(controller.playbackState.status, PlaybackStatus.completed);
+    await controller.closeCurrentMedia();
+    final row = await repo.readCatalogSnapshot((v) async => (await v.episodes('show')).single);
+    expect(row.completed, isTrue);
+    expect(gets, [_a.locator]);
   });
 }

@@ -93,10 +93,7 @@ class PlaybackEventCoordinator {
   bool _completionLatched = false;
   _ReplayPhase? _replayPhase;
   final _evidence = PlaybackEvidence();
-  int? _acceptedNaturalEofGeneration;
-  String? _acceptedNaturalEofUri;
-  int? _onlineFailedGeneration;
-  String? _onlineFailedUri;
+  (int, String)? _terminalStream;
   String? _lastRejectionNoticeKey;
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   // Monotonic phase-locked clock for silky 120Hz+ danmaku interpolation.
@@ -109,14 +106,56 @@ class PlaybackEventCoordinator {
   ValueListenable<PlaybackState> get position => _playbackPositionNotifier;
   ValueListenable<PlaybackTelemetry> get telemetryListenable => _telemetryNotifier;
 
+  // PlaybackState has no seek ID. Keep a short window of superseded targets
+  // so a delayed position echo cannot undo the most recent acknowledgement.
+  int _seekId = 0;
+  int _seekGeneration = -1;
+  static const _seekWindowMs = 2000;
+  int _seekUntil = 0;
+  Duration? _seekTarget;
+  final _oldTargets = <Duration>{};
+
+  bool get _seeking => _seekGeneration == readSession().generation &&
+      _uptime.elapsedMilliseconds < _seekUntil;
+  Duration get seekBase => _seeking ? _seekTarget ?? playback.position : playback.position;
+
+  void _clearSeek() {
+    _seekTarget = null;
+    _oldTargets.clear();
+    _seekGeneration = -1;
+  }
+
+  Future<void> seek(Duration position, {required bool exact}) async {
+    final target = _clampClockPosition(position);
+    if (_seeking) {
+      _oldTargets.add(_seekTarget ?? playback.position);
+    } else {
+      _clearSeek();
+    }
+    if (_oldTargets.length > 32) _oldTargets.remove(_oldTargets.first);
+    _oldTargets.remove(target);
+    final id = ++_seekId;
+    _seekTarget = target;
+    _seekGeneration = readSession().generation;
+    _seekUntil = _uptime.elapsedMilliseconds + _seekWindowMs;
+    syncClock(target);
+    try {
+      await playerBackend.seek(target, exact: exact);
+    } catch (_) {
+      if (id == _seekId && _seeking) {
+        _clearSeek();
+        syncClock(playback.position, rate: playback.rate);
+      }
+      rethrow;
+    }
+  }
+
   void resetCompletion() {
+    _clearSeek();
     _replayPhase = null;
     _completionLatched = false;
     _evidence.reset();
-    _acceptedNaturalEofGeneration = null;
-    _acceptedNaturalEofUri = null;
-    _onlineFailedGeneration = null;
-    _onlineFailedUri = null;
+    _terminalStream = null;
     _lastRejectionNoticeKey = null;
   }
 
@@ -154,27 +193,6 @@ class PlaybackEventCoordinator {
       isPlaying: !reset && _playbackState.isPlaying,
       duration: reset ? Duration.zero : _playbackState.duration,
     );
-  }
-
-  bool _isOnlineStreamSession() {
-    final current = playbackQueueCoordinator.queueListenable.value.current;
-    return current?.item.kind == MediaSourceKind.communityExtension;
-  }
-
-  bool _matchesSessionKey(
-    int? generation,
-    String? uri,
-    int sessionGeneration,
-    String? sessionUri,
-  ) =>
-      generation == sessionGeneration &&
-      uri != null &&
-      sessionUri != null &&
-      uri == sessionUri;
-
-  void _markOnlineFailed(int generation, String uri) {
-    _onlineFailedGeneration = generation;
-    _onlineFailedUri = uri;
   }
 
   void _notifyOnlineRejectionOnce(
@@ -279,6 +297,30 @@ class PlaybackEventCoordinator {
             (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
           return;
         }
+        if (state.status == PlaybackStatus.completed &&
+            tracks.readItem()?.kind == MediaSourceKind.localFile) {
+          // Queued EOF after reopen can contradict the backend's newer state.
+          final live = playerBackend.currentState;
+          if (live.currentUri == state.currentUri && live.status != PlaybackStatus.completed) return;
+        }
+        if (matches && _seeking) {
+          if (state.status == PlaybackStatus.error || state.status == PlaybackStatus.completed) {
+            _clearSeek();
+          } else if (state.isPlaying || state.status == PlaybackStatus.paused ||
+              state.status == PlaybackStatus.buffering) {
+            final target = _seekTarget;
+            bool near(Duration p) => (state.position - p).abs().inMilliseconds <= 500;
+            final elapsedMs = _seekWindowMs + _uptime.elapsedMilliseconds - _seekUntil;
+            final advanced = (state.position - playback.position).inMilliseconds;
+            if (target != null && near(target)) {
+              if (state.status != PlaybackStatus.buffering) _seekTarget = null;
+            } else if ((target != null || advanced < 0 || advanced > elapsedMs * playback.rate + 500) &&
+                _oldTargets.any(near)) {
+              // Keep actual pause/buffering transitions, but never rewind the seek base.
+              state = state.copyWith(position: playback.position);
+            }
+          }
+        }
         if (_replayPhase != null && matches) {
           if (state.status == PlaybackStatus.completed) {
             if (_replayPhase == _ReplayPhase.awaitingStart) return;
@@ -296,23 +338,12 @@ class PlaybackEventCoordinator {
           }
         }
         final stateUri = state.currentUri ?? session.uri;
-        final online = matches && _isOnlineStreamSession();
-        if (online &&
-            stateUri != null &&
-            (_matchesSessionKey(
-                  _acceptedNaturalEofGeneration,
-                  _acceptedNaturalEofUri,
-                  session.generation,
-                  stateUri,
-                ) ||
-                _matchesSessionKey(
-                  _onlineFailedGeneration,
-                  _onlineFailedUri,
-                  session.generation,
-                  stateUri,
-                ))) {
-          return;
-        }
+        final item = playbackQueueCoordinator.queueListenable.value.current?.item;
+        final online = matches && item?.kind == MediaSourceKind.communityExtension;
+        final webdav = matches && item?.kind == MediaSourceKind.privateCloud &&
+            item?.metadata['sourceProtocol'] == MediaSourceProtocol.webdav.name;
+        final streamKey = stateUri == null ? null : (session.generation, stateUri);
+        if ((online || webdav) && streamKey != null && _terminalStream == streamKey) return;
         if (matches && state.currentUri != null) {
           _evidence.ensureAdmissionKey(session.generation, state.currentUri!);
           if (state.status != PlaybackStatus.completed &&
@@ -321,17 +352,23 @@ class PlaybackEventCoordinator {
             _evidence.observe(session, state, matches: matches, telemetry: _telemetry);
           }
         }
-        if (online && state.status == PlaybackStatus.error && stateUri != null) {
-          _markOnlineFailed(session.generation, stateUri);
+        if ((online || webdav) && state.status == PlaybackStatus.error) {
+          _terminalStream = streamKey;
         }
 
-        // media_kit emits completed=true, then buffering=false; the backend
-        // maps that trailing event to paused and would erase the end state.
-        // Latch completed until a new open/play/idle/error transition, except
-        // online completions must pass unified natural-EOF admission first.
+        // Latch completion across trailing pause/buffering events. Online
+        // completion still requires unified natural-EOF admission first.
         PlaybackState effectiveState;
         if (state.status == PlaybackStatus.completed) {
-          if (online) {
+          if (webdav && _evidence.interruptedWebdavEnd(state)) {
+            // Fail over before either the end card or watch tracker sees EOF.
+            _terminalStream = streamKey;
+            _completionLatched = false;
+            effectiveState = state.copyWith(
+              status: PlaybackStatus.error,
+              errorMessage: 'WebDAV 读取中断，未正常播放到片尾',
+            );
+          } else if (online) {
             final fresh = readSession();
             final stillCurrent =
                 fresh.generation == session.generation &&
@@ -345,7 +382,7 @@ class PlaybackEventCoordinator {
               stateUri: stateUri,
             );
             if (!admission.admitted) {
-              _markOnlineFailed(session.generation, stateUri ?? '');
+              _terminalStream = streamKey;
               _completionLatched = false;
               effectiveState = state.copyWith(
                 status: PlaybackStatus.error,
@@ -357,8 +394,7 @@ class PlaybackEventCoordinator {
                 admission.message,
               );
             } else {
-              _acceptedNaturalEofGeneration = session.generation;
-              _acceptedNaturalEofUri = stateUri;
+              _terminalStream = streamKey;
               _completionLatched = true;
               effectiveState = state;
             }

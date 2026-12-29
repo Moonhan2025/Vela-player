@@ -81,7 +81,10 @@ final class AudioCoordinator {
     final settled = next.then<void>((_) {}, onError: (Object _) {});
     _pending = settled;
     return next.whenComplete(() {
-      if (identical(_pending, settled)) _pending = null;
+      if (identical(_pending, settled)) {
+        _pending = null;
+        _appliedVolume = null;
+      }
     });
   }
 
@@ -190,11 +193,24 @@ final class AudioCoordinator {
   Future<void> setVolumeMax(int volumeMax) =>
       _change((p) => p.copyWith(volumeMax: volumeMax), clampVolume: true);
 
-  Future<void> setVolume(double volume) => _serial(() async {
-    if (_backendReady && volume.isFinite) {
-      await _backend.setVolume(volume.clamp(0.0, _preferences.value.volumeMax).toDouble());
-    }
+  // Only overlapping writes can need a newer base than the playback stream.
+  double? _appliedVolume;
+
+  Future<void> setVolume(double volume) => _serial(() => _applyVolume(volume));
+
+  Future<void> adjustVolume(double delta) => _serial(() async {
+    if (!_backendReady || !delta.isFinite) return;
+    final max = _preferences.value.volumeMax;
+    final base = await _engineVolume() ?? _appliedVolume ?? _backend.currentState.volume;
+    await _applyVolume(base.clamp(0.0, max) + delta);
   });
+
+  Future<void> _applyVolume(double value) async {
+    if (_disposed || !_backendReady || !value.isFinite) return;
+    final target = value.clamp(0.0, _preferences.value.volumeMax).toDouble();
+    await _backend.setVolume(target);
+    if (!_disposed) _appliedVolume = target;
+  }
 
   Future<void> toggleMute() => _serial(() async {
     if (_backendReady) await _backend.setMuted(!_backend.currentState.isMuted);
@@ -335,18 +351,27 @@ final class AudioCoordinator {
     }
   }
 
+  Future<double?> _engineVolume() async {
+    try {
+      final value = double.tryParse(await _backend.getEngineProperty('volume') ?? '');
+      return value != null && value.isFinite ? value : null;
+    } catch (_) {
+      // Some backends only expose volume through the playback snapshot.
+      return null;
+    }
+  }
+
   Future<void> _clampCurrentVolume() async {
     if (_disposed || !_backendReady) return;
     final limit = _preferences.value.volumeMax;
-    double? engineVolume;
-    try {
-      final raw = await _backend.getEngineProperty('volume');
-      engineVolume = double.tryParse(raw ?? '');
-    } catch (_) {
-      // Other backends may only expose volume in their playback snapshot.
-    }
-    if (!_disposed && (engineVolume ?? _backend.currentState.volume) > limit) {
-      await _backend.setVolume(limit.toDouble());
+    final engineVolume = await _engineVolume();
+    if (_disposed) return;
+    final current = engineVolume ?? _appliedVolume ?? _backend.currentState.volume;
+    if (current > limit) {
+      await _applyVolume(limit.toDouble());
+    } else if (engineVolume != null) {
+      // Some engines already clamp while applying volume-max.
+      _appliedVolume = engineVolume;
     }
   }
 
