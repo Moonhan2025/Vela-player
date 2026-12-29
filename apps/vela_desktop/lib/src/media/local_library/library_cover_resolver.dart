@@ -143,16 +143,10 @@ class LibraryCoverResolver {
            ((cache, key, url) => cache.ensureRemoteCover(key, url));
 
   static const List<double> defaultSamplePercentages = <double>[
-    0.25,
-    0.40,
-    0.55,
-    0.70,
+    0.25, 0.40, 0.55, 0.70,
   ];
   static const List<Duration> defaultFallbackSamplePositions = <Duration>[
-    Duration(minutes: 4),
-    Duration(minutes: 7),
-    Duration(minutes: 11),
-    Duration(minutes: 15),
+    Duration.zero,
   ];
 
   final RecentThumbCache thumbCache;
@@ -252,6 +246,7 @@ class LibraryCoverResolver {
       request.manualCoverUri ?? '',
       request.remotePosterUrl ?? '',
       request.localVideoPath ?? '',
+      request.mediaDuration?.inMicroseconds,
       request.allowRemoteFetch ? '1' : '0',
       request.allowFrameExtraction ? '1' : '0',
     ].join('\n');
@@ -478,16 +473,9 @@ class LibraryCoverResolver {
     try {
       final width = hero ? (_heroCache.maxImageDimension >= 1920 ? 1920 : 960) : frameWidth;
       final height = hero ? width * 9 ~/ 16 : frameHeight;
-      // Unscanned durations are common for new entries. Use a TV episode
-      // estimate only when the decoder has no duration in its public API.
       final duration = mediaDuration != null && mediaDuration > Duration.zero
-          ? mediaDuration : const Duration(minutes: 24);
-      final positions = hero
-          ? [
-              for (final ratio in const [0.25, 0.45, 0.65])
-                Duration(milliseconds: (duration.inMilliseconds * ratio).round()),
-            ]
-          : buildSamplePositions(mediaDuration: mediaDuration);
+          ? mediaDuration : await _fileDuration(videoPath);
+      final positions = _samples(duration, hero ? const [0.25, 0.45, 0.65] : samplePercentages);
       ({Uint8List pixels, FrameQualityAssessment quality, Duration position})? best;
       double bestScore = -1;
       for (final pos in positions) {
@@ -538,31 +526,125 @@ class LibraryCoverResolver {
         (detail - captions * 12) * 120 / (width * height) - q.darkRatio).clamp(0, 5).toDouble();
   }
 
-  /// Generates ordered sample positions avoiding OP/ED segments.
-  List<Duration> buildSamplePositions({Duration? mediaDuration}) {
-    if (mediaDuration != null && mediaDuration > Duration.zero) {
-      final totalMs = mediaDuration.inMilliseconds;
-      return List<Duration>.unmodifiable({
-        for (final pct in samplePercentages)
-          Duration(
-            milliseconds: (totalMs * pct.clamp(0.0, 1.0)).round(),
-          ),
-      });
+  /// A decoder seek is integral milliseconds, strictly before EOF.
+  List<Duration> buildSamplePositions({Duration? mediaDuration}) =>
+      _samples(mediaDuration, samplePercentages);
+
+  List<Duration> _samples(Duration? duration, List<double> ratios) {
+    if (duration == null || duration <= Duration.zero) {
+      return List.unmodifiable(fallbackSamplePositions);
     }
-    return List<Duration>.unmodifiable(fallbackSamplePositions);
+    final ms = duration.inMilliseconds;
+    return List.unmodifiable({
+      for (final ratio in ratios)
+        Duration(milliseconds: (ms * ratio).round().clamp(0, ms > 0 ? ms - 1 : 0)),
+    });
+  }
+
+  // The RGBA worker has no public duration. Inspect only box headers or
+  // bounded Segment.Info before seeking, never scan media payloads for tags.
+  static Future<Duration?> _fileDuration(String path) async {
+    RandomAccessFile? file;
+    try {
+      file = await File(path).open();
+      var end = await file.length();
+      var offset = 0;
+      var movie = false;
+      for (var boxes = 0; boxes < 64 && end - offset >= 8; boxes++) {
+        await file.setPosition(offset);
+        final header = ByteData.sublistView(await file.read(48));
+        final type = header.getUint32(4);
+        if (offset == 0 && header.getUint32(0) == 0x1a45dfa3) {
+          await file.setPosition(0);
+          return _segmentDuration(await file.read(65536));
+        }
+        final wide = header.getUint32(0) == 1;
+        final size = wide ? header.getUint64(8) : header.getUint32(0);
+        final start = wide ? 16 : 8;
+        if (size < start || size > end - offset) return null;
+        if (movie && type == 0x6d766864) { // mvhd
+          final version = header.getUint8(start);
+          final scaleAt = start + (version == 1 ? 20 : 12);
+          if (version > 1 || size < scaleAt + (version == 1 ? 12 : 8)) return null;
+          final scale = header.getUint32(scaleAt);
+          final ticks = version == 1 ? header.getUint64(scaleAt + 4) : header.getUint32(scaleAt + 4);
+          if (scale == 0 || ticks <= 0 || (version == 0 && ticks == 0xffffffff)) return null;
+          return _durationMs(ticks / scale * 1000);
+        }
+        if (!movie && type == 0x6d6f6f76) { // moov
+          movie = true;
+          end = offset + size;
+          offset += start;
+        } else {
+          offset += size;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    } on RangeError {
+      return null; // truncated header
+    } finally {
+      await file?.close();
+    }
+    return null;
+  }
+
+  static Duration? _durationMs(double ms) => ms >= 1 && ms <= 0x7fffffff
+      ? Duration(milliseconds: ms.floor()) : null;
+
+  static Duration? _segmentDuration(Uint8List bytes) {
+    final data = ByteData.sublistView(bytes);
+    var i = 0, end = bytes.length, level = 0, scale = 1000000;
+    double ticks = 0;
+    int read(int count, [int value = 0]) {
+      for (var n = 0; n < count; n++) {
+        value = (value << 8) | bytes[i++];
+      }
+      return value;
+    }
+    for (var tags = 0; tags < 256 && i < end; tags++) {
+      final width = 9 - bytes[i].bitLength;
+      if (width > 4) return null;
+      final id = read(width);
+      final extra = 8 - bytes[i].bitLength;
+      if (extra > 7) return null;
+      final size = read(extra, bytes[i++] & (0x7f >> extra));
+      final next = i + size;
+      if (level == 0 && id == 0x18538067) { // Segment
+        if (next < end) end = next;
+        level++;
+        continue;
+      }
+      if (next > end) return null;
+      if (level == 1 && id == 0x1549a966) { // Info
+        end = next;
+        level++;
+        continue;
+      }
+      if (level == 2 && id == 0x2ad7b1) {
+        if (size < 1 || size > 8) return null;
+        scale = read(size);
+      }
+      if (level == 2 && id == 0x4489) {
+        if (size != 4 && size != 8) return null;
+        ticks = size == 4 ? data.getFloat32(i) : data.getFloat64(i);
+      }
+      i = next;
+    }
+    return i == end && scale > 0 ? _durationMs(ticks * scale / 1e6) : null;
   }
 
   String _deriveFrameKey(LibraryCoverRequest request) {
     final seed = request.cacheKeySeed?.trim();
+    final video = _normalizeLocalPath(request.localVideoPath);
+    final work = request.seriesCanonicalId;
     if (seed != null && seed.isNotEmpty) {
+      if (seed.startsWith('["episode_still_v1",')) {
+        return deriveThumbnailCacheKey('episode-v2:$work\n$video\n$seed');
+      }
       return deriveThumbnailCacheKey(seed);
     }
-    final normalizedVideo = _normalizeLocalPath(request.localVideoPath);
-    final keySource =
-        normalizedVideo != null
-            ? '${request.seriesCanonicalId}\n${normalizedVideo.toLowerCase()}'
-            : request.seriesCanonicalId;
-    return deriveThumbnailCacheKey(keySource);
+    return deriveThumbnailCacheKey(video == null ? work : '$work\n${video.toLowerCase()}');
   }
 
   static String? _normalizeLocalPath(String? raw) {

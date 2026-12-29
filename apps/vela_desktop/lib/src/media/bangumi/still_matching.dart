@@ -85,7 +85,7 @@ Future<({int id, int? count, bool finished})?> resolveAniListId(
         final start = item['startDate'];
         final aired = item['seasonYear'] ?? (start is Map ? start['year'] : null);
         final type = item['format'];
-        const separate = {'MOVIE', 'MUSIC'};
+        const separate = {'MOVIE', 'MUSIC', 'SPECIAL', 'OVA'};
         if (id <= 0 ||
             (type != format && type != null && (separate.contains(type) || separate.contains(format)))) {
           continue;
@@ -197,6 +197,14 @@ Map<int, String> alignStills(
       if (divergence == null || n < divergence) divergence = n;
     }
   }
+  // Missing pictures are not missing episodes when the entire numbered
+  // season is present and independently confirmed on both sides.
+  final exactSeason = sameSeason && targetSeason != null && dates.length == finishedCount &&
+      rows.length == finishedCount && dates.keys.every((n) {
+        final row = rows[n];
+        return row != null && row.seasonNumber == targetSeason && row.episodeNumber == n &&
+            (row.absoluteEpisodeNumber == null || row.absoluteEpisodeNumber == (absolute[n] ?? n));
+      });
   rows = Map.of(rows)..removeWhere((_, row) => row.url.isEmpty);
   int? previous;
   for (final key in rows.keys.toList()..sort()) {
@@ -230,7 +238,7 @@ Map<int, String> alignStills(
               entry.value.absoluteEpisodeNumber == (absolute[entry.key] ?? entry.key)))
         entry.key,
   };
-  final short = finishedCount != null && localRows.length < finishedCount;
+  final short = !exactSeason && finishedCount != null && localRows.length < finishedCount;
   if (dates.isEmpty) {
     if (short) return const {};
     return Map.unmodifiable({

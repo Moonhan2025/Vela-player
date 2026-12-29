@@ -222,6 +222,7 @@ final class BangumiRequests {
     bool reportTransport = false,
     void Function()? onSend,
     http.Client? clientOverride,
+    bool Function()? stillCurrent,
   }) async {
     request.headers.addAll(const {
       'User-Agent': BangumiProxyTransport.userAgent,
@@ -232,12 +233,17 @@ final class BangumiRequests {
       if (request is http.AbortableRequest && await BangumiAbortWatcher(request.abortTrigger).settled()) {
         return (status: 0, body: null);
       }
+      if (stillCurrent != null && (!stillCurrent() || budget.throttled)) return (status: 0, body: null);
       if (!_transport.allowsUri(request.url)) return (status: 0, body: null);
       request.followRedirects = false;
       onSend?.call();
       return await client
           .send(request)
           .then((response) async {
+            if (stillCurrent != null && !stillCurrent()) {
+              unawaited(response.stream.listen(null).cancel());
+              return (status: 0, body: null);
+            }
             if (response.statusCode != 200) {
               if (response.statusCode == 429) budget.throttle(response.headers['retry-after']);
               unawaited(response.stream.listen((_) {}).cancel());
@@ -267,6 +273,9 @@ final class BangumiRequests {
             );
             final errorStatus = jsonErrorEnvelopeStatus(decoded);
             if (errorStatus != null) {
+              if (errorStatus == 429 && stillCurrent != null && stillCurrent()) {
+                budget.throttle(response.headers['retry-after']);
+              }
               return (status: errorStatus, body: null);
             }
             return (status: 200, body: decoded);
@@ -288,19 +297,74 @@ final class BangumiRequests {
     }
   }
 
-  // Keep third-party POST failures out of the Bangumi search circuit breaker.
-  final _stillBudget = BangumiBudget(spacing: Duration.zero);
+  // AniList POST and AniZip GET have independent quotas. A proxy retry
+  // stays inside the original slot and deadline, outside Bangumi search.
+  final _stillBudgets = <String, BangumiBudget>{};
+  int? _stillRevision;
 
   Future<Object?> stillJson(http.AbortableRequest request) async {
-    if (!await _stillBudget.enter(request.abortTrigger)) return null;
+    if (!const {'https://graphql.anilist.co', 'https://api.ani.zip'}.contains(request.url.origin)) return null;
+    final network = bangumiNetwork;
+    final revision = network.bangumiScopeRevision;
+    if (_stillRevision != revision) {
+      _stillBudgets.clear();
+      _stillRevision = revision;
+    }
+    final budget = _stillBudgets.putIfAbsent(
+      request.url.origin,
+      () => BangumiBudget(spacing: Duration.zero),
+    );
+    final stop = Completer<void>();
+    void cancel() {
+      if (!stop.isCompleted) stop.complete();
+    }
+
+    bool current() => !stop.isCompleted && identical(network, bangumiNetwork) &&
+        revision == network.bangumiScopeRevision;
+    request.abortTrigger?.then((_) => cancel());
+    network.bangumiChanges.addListener(cancel);
+    var entered = false;
+    Timer? deadline;
     try {
-      return (await _send(request, _stillBudget)).body;
-    } on SocketException {
-      return (await _retryJsonAfterProxyRefresh(request)).body;
-    } on http.ClientException {
-      return (await _retryJsonAfterProxyRefresh(request)).body;
+      entered = await budget.enter(stop.future);
+      if (!entered || !current()) return null;
+      deadline = Timer(timeout, () {
+        budget.observe(0);
+        cancel();
+      });
+
+      Future<Object?> send() async {
+        for (var attempt = 0; attempt < 2 && current() && !budget.throttled; attempt++) {
+          final copy = http.AbortableRequest(request.method, request.url, abortTrigger: stop.future)
+            ..headers.addAll(request.headers)
+            ..bodyBytes = request.bodyBytes;
+          try {
+            final result = await _send(copy, budget, stillCurrent: current);
+            if (!current()) return null;
+            budget.observe(result.status);
+            return result.status == 200 ? result.body : null;
+          } on http.RequestAbortedException {
+            return null;
+          } catch (error) {
+            if (error is! SocketException && error is! http.ClientException) rethrow;
+            if (!current()) return null;
+            final provider = _transport.proxyProvider;
+            if (attempt != 0 || provider == null || !provider.usesProxy) {
+              budget.observe(0);
+              return null;
+            }
+            await provider.refresh();
+          }
+        }
+        return null;
+      }
+
+      return await Future.any([send(), stop.future.then((_) => null)]);
     } finally {
-      _stillBudget.leave();
+      deadline?.cancel();
+      network.bangumiChanges.removeListener(cancel);
+      cancel();
+      if (entered) budget.leave();
     }
   }
 }

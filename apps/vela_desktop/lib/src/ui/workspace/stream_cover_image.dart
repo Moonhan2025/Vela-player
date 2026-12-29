@@ -131,6 +131,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   DateTime get _now => StreamCoverImage.nowForTesting?.call() ?? DateTime.now();
   int _retries = 0;
   int _generation = 0;
+  int _fileRevision = 0;
   bool _retried = false;
   File? _invalid;
   File? _published;
@@ -223,6 +224,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
 
   void _accept(String url, File file) {
     _cancel();
+    _fileRevision = _network.revision;
     _file = file;
     _source = url;
     _failedAt = null;
@@ -312,16 +314,21 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
 
   void _decodeFailed(File file, int generation) {
     if (generation != _generation || identical(file, _invalid)) return;
+    final revision = _fileRevision;
     _invalid = file;
     _published = null;
     _byWork.removeWhere((_, entry) => identical(entry.$2, file));
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || generation != _generation) return;
+      if (revision != _network.revision) return setState(_syncFromWidget);
       final url = _source;
       final provider = ResizeImage.resizeIfNeeded(widget.cacheWidth, null, FileImage(file));
       await provider.evict();
-      await _cache.evict(url, failedFile: file);
       if (!mounted || generation != _generation) return;
+      if (revision != _network.revision) return setState(_syncFromWidget);
+      await _cache.evict(url, failedFile: file, recordDecodeFailureCooldown: _retried);
+      if (!mounted || generation != _generation) return;
+      if (revision != _network.revision) return setState(_syncFromWidget);
       if (_retried) return _fail();
       _retried = true;
       setState(() => _syncFromWidget(retry: true));

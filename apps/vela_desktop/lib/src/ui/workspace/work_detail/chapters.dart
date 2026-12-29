@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:io';
 
 // ignore: deprecated_member_use
@@ -20,13 +21,11 @@ import 'models.dart';
 
 abstract class WorkChaptersState extends WorkHeroState {
   final _cards = <String, _GridCardState>{};
-  final _frames = <String, File>{};
-  final _attempted = <(String, String)>{};
   final _failedUrls = <String>{};
   (String, int)? _generation;
   bool _visible = false;
   bool _scheduled = false;
-  bool _busy = false;
+  Completer<File?>? _cancelRead;
   bool _viewportChanged = false;
   VelaPosterFlightController? _flight;
   bool _awaitingFlight = false;
@@ -49,14 +48,16 @@ abstract class WorkChaptersState extends WorkHeroState {
   }
 
   @override
-  void dispose() { scrollController.removeListener(_scheduleFrames); super.dispose(); }
+  void dispose() {
+    scrollController.removeListener(_scheduleFrames);
+    _cancelRead?.complete(null);
+    super.dispose();
+  }
 
   void syncFrameViewport(bool visible) {
     final generation = (widget.model.workId, widget.model.generation);
     if (generation != _generation) {
       _generation = generation;
-      _frames.clear();
-      _attempted.clear();
       _failedUrls.clear();
     }
     _visible = visible;
@@ -65,7 +66,7 @@ abstract class WorkChaptersState extends WorkHeroState {
 
   void _scheduleFrames() {
     if (!_visible || _scheduled) return;
-    if (_busy) {
+    if (_cancelRead != null) {
       _viewportChanged = true;
       return;
     }
@@ -94,21 +95,31 @@ abstract class WorkChaptersState extends WorkHeroState {
     return bounds.overlaps(Offset.zero & viewport.size);
   }
 
-  bool _needsFrame(WorkChapterViewData chapter) {
-    final url = chapter.stillUrl?.trim() ?? '';
-    return (url.isEmpty || _failedUrls.contains(url)) &&
-        chapter.thumbnailFile == null &&
-        !_frames.containsKey(chapter.chapterKey);
+  // A reused chapter key alone does not identify a local edition.
+  String _frameIdentity(WorkChapterViewData chapter) => jsonEncode([
+    widget.model.workId, widget.model.generation, selectedSeasonKey,
+    chapter.chapterKey, chapter.seasonNumber, chapter.kind.name,
+    chapter.episodeNumber, chapter.seasonEpisodeNumber, chapter.absoluteEpisodeNumber,
+    chapter.preferredSourceId, chapter.preferredRouteId, chapter.thumbnailFile?.path,
+    for (final source in chapter.sources)
+      if (source.isLocal && source.isPlayable)
+        [source.sourceId, for (final route in source.effectiveRoutes)
+          if (route.available) route.routeId],
+  ]);
+
+  bool _needsFrame(_GridCardState card) {
+    final url = card.widget.chapter.stillUrl?.trim() ?? '';
+    return (url.isEmpty || _failedUrls.contains(url)) && card.thumbnail == null;
   }
 
   Future<void> _loadVisibleFrames() async {
-    if (_cards.isEmpty || _busy || !_visible || widget.model.isLoading || !episodeGridView || (_flight?.isTransitioning ?? false)) return;
+    if (_cards.isEmpty || _cancelRead != null || !_visible || widget.model.isLoading || !episodeGridView || (_flight?.isTransitioning ?? false)) return;
     final session = context.findAncestorStateOfType<StreamSessionState>();
     if (session != null && !session.framesReady) return;
     final resolve = widget.resolveLocalFrame ?? session?.resolveChapterFrame;
     if (resolve == null) return;
     final generation = _generation;
-    _busy = true;
+    _cancelRead = Completer<File?>();
     _viewportChanged = false;
     try {
       for (final key in _cards.keys.toList(growable: false)) {
@@ -118,49 +129,54 @@ abstract class WorkChaptersState extends WorkHeroState {
             (session != null && !session.framesReady)) {
           break;
         }
-        final chapter = widget.model.chapterByKey(key);
-        if (chapter == null) continue;
+        final card = _cards[key];
+        if (card == null || card.thumbnail != null) continue;
+        if (!_inViewport(key)) {
+          card.attempted.clear();
+          continue;
+        }
+        final chapter = card.widget.chapter;
         bool current() =>
-            mounted &&
-            generation == _generation &&
-            _inViewport(key) &&
-            _needsFrame(widget.model.chapterByKey(key) ?? chapter);
+            mounted && card.mounted && _cards[key] == card &&
+            generation == _generation && !widget.model.isLoading &&
+            !(_flight?.isTransitioning ?? false) &&
+            (session == null || session.framesReady) &&
+            _inViewport(key) && _needsFrame(card);
         if (!current()) continue;
-        final sources = chapter.sources.where(
-          (s) =>
-              s.isLocal &&
-              s.isPlayable &&
-              s.effectiveRoutes.any((r) => r.available),
-        );
-        final source =
-            sources
-                .where((s) => s.sourceId == chapter.preferredSourceId)
-                .firstOrNull ??
-            sources.firstOrNull;
-        if (source == null || !_attempted.add((key, source.sourceId))) continue;
-        File? file;
-        final card = _cards[key]!;
-        card.setLoading(true);
-        try {
-          file = await resolve(chapter, source, current);
-        } catch (_) {
-          // A missing or unreadable local video leaves the poster in place.
-        } finally {
-          if (card.mounted) card.setLoading(false);
-        }
-        if (!current() || (session != null && !session.framesReady)) {
-          if (generation == _generation) {
-            _attempted.remove((key, source.sourceId));
+        final sources = chapter.sources.where((s) =>
+            s.isLocal && s.isPlayable && s.effectiveRoutes.any((r) => r.available));
+        final preferred = chapter.preferredSourceId;
+        for (final source in [
+          ...sources.where((s) => s.sourceId == preferred),
+          ...sources.where((s) => s.sourceId != preferred),
+        ]) {
+          if (!card.attempted.add(source.sourceId)) continue;
+          File? file;
+          card.setLoading(true);
+          var pending = true;
+          try {
+            file = await Future.any<File?>([
+              resolve(chapter, source, () => pending && current()),
+              _cancelRead!.future,
+            ]).timeout(const Duration(minutes: 1));
+          } catch (_) {
+            // Optional artwork may fail. Try another eligible file for this episode.
+          } finally {
+            pending = false;
+            if (card.mounted) card.setLoading(false);
           }
-          break;
-        }
-        if (file != null) {
-          _frames[key] = file;
-          _cards[key]?.refresh();
+          if (!current()) {
+            card.attempted.remove(source.sourceId);
+            break;
+          }
+          if (file != null && !card.failedFiles.contains(file.path)) {
+            card.frame = file;
+            break;
+          }
         }
       }
     } finally {
-      _busy = false;
+      _cancelRead = null;
       if (mounted && _viewportChanged) {
         _scheduleFrames();
         WidgetsBinding.instance.ensureVisualUpdate();
@@ -264,9 +280,9 @@ abstract class WorkChaptersState extends WorkHeroState {
           );
         }
         return _GridCard(
-          key: ValueKey((widget.model.generation, chapter.chapterKey)),
+          key: ValueKey(_frameIdentity(chapter)),
           owner: this,
-          chapterKey: chapter.chapterKey,
+          chapter: chapter,
           builder: (state) => _buildChapterGridCard(
             tokens,
             chapter,
@@ -327,7 +343,7 @@ abstract class WorkChaptersState extends WorkHeroState {
     final isLoadingPhase = activePhase != null;
     final model = widget.model;
     final ownStill = chapter.stillUrl?.trim();
-    final thumbnailFile = chapter.thumbnailFile ?? _frames[chapter.chapterKey];
+    final thumbnailFile = state.thumbnail;
     final fallback =
         (ownStill == null || ownStill.isEmpty) && thumbnailFile == null;
     final backdrop = model.subjectDetail?.coverUrl?.trim();
@@ -356,11 +372,21 @@ abstract class WorkChaptersState extends WorkHeroState {
       key: hasRemoteStill ? null : imageKey,
       fit: BoxFit.cover,
       cacheWidth: thumbWidth,
-      gaplessPlayback: true,
+      gaplessPlayback: false,
       frameBuilder: (context, child, frame, sync) => frame == null
           ? const _StillPlaceholder()
           : VelaImageFadeIn(wasSynchronouslyLoaded: sync, child: child),
-      errorBuilder: (_, _, _) => placeholder,
+      errorBuilder: (_, _, _) {
+        if (file == thumbnailFile && state.failedFiles.add(file.path)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!state.mounted) return;
+            state.refresh();
+            _scheduleFrames();
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        }
+        return placeholder;
+      },
     );
     Widget stillPlaceholder() {
       if (localThumb != null) return localStill(localThumb);
@@ -748,12 +774,13 @@ class _GridCard extends StatefulWidget {
   const _GridCard({
     super.key,
     required this.owner,
-    required this.chapterKey,
+    required this.chapter,
     required this.builder,
   });
 
   final WorkChaptersState owner;
-  final String chapterKey;
+  final WorkChapterViewData chapter;
+  String get chapterKey => chapter.chapterKey;
   final Widget Function(_GridCardState) builder;
 
   @override
@@ -763,6 +790,15 @@ class _GridCard extends StatefulWidget {
 class _GridCardState extends State<_GridCard> {
   bool hovered = false;
   bool loading = false;
+  final attempted = <String>{};
+  final failedFiles = <String>{};
+  File? frame;
+
+  File? get thumbnail {
+    final file = widget.chapter.thumbnailFile;
+    if (file != null && !failedFiles.contains(file.path)) return file;
+    return failedFiles.contains(frame?.path) ? null : frame;
+  }
 
   void setLoading(bool value) => setState(() => loading = value);
 

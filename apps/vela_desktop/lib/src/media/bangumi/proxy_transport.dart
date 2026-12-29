@@ -624,15 +624,31 @@ final class BangumiBudget {
 
   bool get throttled => DateTime.now().isBefore(_blocked);
 
-  void throttle(String? value) {
+  static DateTime retryDeadline(String? value) {
     final now = DateTime.now();
-    final seconds = int.tryParse(value ?? '');
-    var until = now.add(Duration(seconds: seconds ?? 5));
-    if (value != null && seconds == null) {
-      try {
-        until = HttpDate.parse(value);
-      } catch (_) {}
+    final raw = value?.trim() ?? '';
+    final fallback = now.add(const Duration(seconds: 5));
+    if (raw.isEmpty) return fallback;
+    // Bound untrusted dates and integers before Duration arithmetic.
+    const limit = Duration(days: 1);
+    final seconds = int.tryParse(raw);
+    if (seconds != null) {
+      if (seconds < 0) return fallback;
+      return now.add(Duration(seconds: seconds.clamp(0, limit.inSeconds)));
     }
+    try {
+      final date = HttpDate.parse(raw);
+      final latest = now.add(limit);
+      return date.isAfter(latest) ? latest : date;
+    } on HttpException {
+      return fallback;
+    } on FormatException {
+      return fallback;
+    }
+  }
+
+  void throttle(String? value) {
+    final until = retryDeadline(value);
     if (until.isAfter(_blocked)) _blocked = until;
   }
 

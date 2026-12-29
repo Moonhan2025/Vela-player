@@ -43,6 +43,18 @@ class EpisodeStillCache {
     }
   }
 
+  // Equality only. Never rewrite a signed download URL or conflate different
+  // query-selected resources on arbitrary hosts.
+  static String imageKey(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null) return value;
+    if (uri.scheme == 'https' && uri.host == 'image.tmdb.org' && uri.port == 443 && uri.userInfo.isEmpty &&
+        RegExp(r'^/t/p/(?:original|[wh][0-9]+)/[A-Za-z0-9_-]+[.](?:jpe?g|png|webp)$').hasMatch(uri.path)) {
+      return 'tmdb:${uri.pathSegments.last}';
+    }
+    return uri.removeFragment().toString();
+  }
+
   static bool validUrl(String value) {
     final uri = Uri.tryParse(value);
     return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty &&

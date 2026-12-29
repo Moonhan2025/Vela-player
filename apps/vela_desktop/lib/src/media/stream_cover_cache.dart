@@ -9,12 +9,14 @@ import 'package:vela_core/vela_core.dart';
 import '../config/index.dart';
 import '../quality/network_acceleration_policy.dart';
 import '../app/stream_play/index.dart' show HttpHopClient, RequestContext, RequestPolicy, StreamAddressPolicy, StreamTransportHostPolicy, StreamRequestCancellation, Cancelled, TransportFailure, redirectStatuses;
+import 'bangumi/proxy_transport.dart' show BangumiBudget;
 import 'bangumi_search_client.dart';
 
 final class _CoverJob {
   final cancellation = StreamRequestCancellation();
   late final Future<File?> result;
   var readers = 0;
+  bool rateLimited = false;
 }
 
 /// Discovery and detail pages share the original cover URL and disk cache key.
@@ -75,9 +77,10 @@ final class StreamCoverCache {
   late final Directory _directory = Directory(
     (dataDir ?? VelaDataDir.current()).child('stream_covers'),
   );
-  final Map<String, File> _memory = <String, File>{};
+  final _memory = <String, ({File file, FileStat stat, int revision})>{};
   final Map<String, _CoverJob> _inFlight = {};
   final Map<String, DateTime> _failedUntil = <String, DateTime>{};
+  final _throttledUntil = <String, DateTime>{};
   final List<Completer<void>> _waiters = <Completer<void>>[];
   final StreamAddressPolicy addressPolicy;
   final Future<List<InternetAddress>> Function(String)? resolveHostForTesting;
@@ -113,17 +116,39 @@ final class StreamCoverCache {
     final url = _normalize(rawUrl);
     if (url == null) return null;
     if (VelaNetworkSettingsStore.instance.allowedCover(url) == null) return null;
-    return _memory[url];
+    return _memory[url]?.file;
   }
 
-  Future<void> evict(String? rawUrl, {File? failedFile}) async {
+  bool _sameFile(FileStat a, FileStat b) => a.type == b.type && a.size == b.size &&
+      a.modified == b.modified && a.changed == b.changed;
+
+  Future<void> evict(String? rawUrl, {
+    File? failedFile,
+    bool recordDecodeFailureCooldown = false,
+  }) async {
     final url = _normalize(rawUrl);
     if (url == null) return;
-    if (failedFile != null && !identical(_memory[url], failedFile)) return;
+    final entry = _memory[url];
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    if (recordDecodeFailureCooldown && (failedFile == null || entry?.revision != revision)) return;
+    if (failedFile != null) {
+      if (entry == null || !identical(entry.file, failedFile)) return;
+      // No await between checking the failed incarnation and deleting it.
+      // Another reader must not reopen it or replace it during eviction.
+      if (!_sameFile(entry.stat, failedFile.statSync())) {
+        _memory.remove(url); // Revalidate the changed path on the next resolve.
+        return;
+      }
+    }
+    final file = _memory.remove(url)?.file ?? _fileFor(url);
     _failedUntil.remove(url);
-    final file = _memory.remove(url) ?? _fileFor(url);
+    if (recordDecodeFailureCooldown) _shortCooldown(url);
     try {
-      await file.delete();
+      if (failedFile != null) {
+        file.deleteSync();
+      } else {
+        await file.delete();
+      }
     } on FileSystemException {
       // Already removed or temporarily locked.
     }
@@ -136,6 +161,7 @@ final class StreamCoverCache {
     if (_revision == current) return;
     _revision = current;
     _failedUntil.clear();
+    _throttledUntil.clear();
     final obsolete = _inFlight.values.toList();
     _inFlight.clear();
     for (final job in obsolete) {
@@ -157,7 +183,7 @@ final class StreamCoverCache {
     final job = _inFlight.putIfAbsent(url, () {
       final task = _CoverJob();
       network.revisionChanges.addListener(syncNetwork);
-      task.result = _load(url, task.cancellation, still: still).whenComplete(() {
+      task.result = _load(url, task, still: still).whenComplete(() {
         network.revisionChanges.removeListener(syncNetwork);
         if (identical(_inFlight[url], task)) _inFlight.remove(url);
       });
@@ -177,25 +203,48 @@ final class StreamCoverCache {
     }
   }
 
-  Future<File?> _load(String url, StreamRequestCancellation token, {required bool still}) async {
-    final file = _memory[url] ?? _fileFor(url);
-    if (await file.exists()) return _memory[url] = file;
-    _memory.remove(url);
-    if (token.isCancelled) return null;
+  void _remember(Map<String, DateTime> table, int cap, String key, DateTime deadline) {
+    final now = DateTime.now();
+    table.removeWhere((_, until) => !until.isAfter(now));
+    if (!deadline.isAfter(now)) return;
+    table[key] = deadline;
+    if (table.length > cap) table.remove(table.keys.first);
+  }
+
+  void _shortCooldown(String url) {
+    _remember(_failedUntil, 256, url, DateTime.now().add(const Duration(seconds: 15)));
+  }
+
+  Future<File?> _load(String url, _CoverJob job, {required bool still}) async {
+    final token = job.cancellation;
     final failedUntil = _failedUntil[url];
-    if (failedUntil != null && failedUntil.isAfter(DateTime.now())) {
-      return null;
+    if (failedUntil != null && failedUntil.isAfter(DateTime.now())) return null;
+    _failedUntil.remove(url);
+    final cached = _memory[url];
+    final file = _fileFor(url);
+    final stat = await file.stat();
+    if (token.isCancelled) return null;
+    if (!identical(cached?.file, _memory[url]?.file)) return _load(url, job, still: still);
+    if (stat.type == FileSystemEntityType.file && stat.size > 0 && stat.size <= _maxBytes) {
+      if (cached != null && cached.revision == _revision && _sameFile(cached.stat, stat)) {
+        return cached.file;
+      }
+      _memory[url] = (file: file, stat: stat, revision: _revision);
+      return file;
     }
+    _memory.remove(url);
     final uri = Uri.tryParse(url);
     final result = await _enqueueDownload(url, file, token,
         still: still || uri?.host == 'image.tmdb.org' && uri!.path.startsWith('/t/p/w500/'));
     if (token.isCancelled) return null;
     if (result == null) {
-      _failedUntil[url] = DateTime.now().add(const Duration(seconds: 15));
+      // Even a zero-length Retry-After takes precedence over ordinary backoff.
+      if (!job.rateLimited) _shortCooldown(url);
       return null;
     }
-    _failedUntil.remove(url);
-    _memory[url] = result;
+    final saved = await result.stat();
+    if (token.isCancelled) return null;
+    _memory[url] = (file: result, stat: saved, revision: _revision);
     _schedulePrune();
     return result;
   }
@@ -241,7 +290,7 @@ final class StreamCoverCache {
         await entry.file.delete();
         total -= entry.size;
         final path = entry.file.path;
-        _memory.removeWhere((_, file) => file.path == path);
+        _memory.removeWhere((_, entry) => entry.file.path == path);
       } catch (_) {}
     }
   }
@@ -374,6 +423,25 @@ final class StreamCoverCache {
       _recordFailure(original, 0, 'blocked');
       throw const Cancelled();
     }
+    // The effective origin is known only after rewriting and on each redirect.
+    // Share cooldown across URLs, never across origins or network revisions.
+    bool limited(Uri target, {bool received429 = false, String? retryAfter}) {
+      final origin = target.origin;
+      var until = _throttledUntil[origin];
+      if (received429) {
+        final next = BangumiBudget.retryDeadline(retryAfter);
+        if (until == null || next.isAfter(until)) until = next;
+        _remember(_throttledUntil, 64, origin, until);
+      } else if (until == null || !until.isAfter(DateTime.now())) {
+        _throttledUntil.remove(origin);
+        return false;
+      }
+      _inFlight[url]?.rateLimited = true;
+      _remember(_failedUntil, 256, url, until);
+      _recordFailure(target, 429, 'rate-limited');
+      return true;
+    }
+
     var uri = rewritten;
     for (var hop = 0; hop <= 2; hop++) {
       final settings = VelaNetworkSettingsStore.instance.value;
@@ -383,9 +451,11 @@ final class StreamCoverCache {
       }
       _policy.validateUri(uri, headers);
       if (abort.isCompleted) throw const Cancelled();
+      if (limited(uri)) return Uint8List(0);
       final target = await _hops.resolveHopTarget(uri, context);
       if (abort.isCompleted) throw const Cancelled();
       if (!current(uri)) throw const Cancelled();
+      if (limited(uri)) return Uint8List(0);
       String? location;
       final officialImage = hop == 0 && original == uri && !settings.usesCustomBangumiBaseUrl &&
           usesArtworkHostname(uri, target.proxyEndpoint?.host);
@@ -404,6 +474,12 @@ final class StreamCoverCache {
           range: null,
           allowShorterRange: false,
         );
+        if (abort.isCompleted || !current(uri)) throw const Cancelled();
+        if (result.statusCode == 429) {
+          // A pinned hop can report status alone. Use the standard fallback then.
+          limited(uri, received429: true, retryAfter: result.headers?['retry-after']);
+          return Uint8List(0);
+        }
         if (!result.redirect) {
           final isImage = _isImageContentType(result.headers?['content-type']);
           if (result.statusCode < 200 || result.statusCode >= 300 || !isImage) {
@@ -423,11 +499,21 @@ final class StreamCoverCache {
         final client = await _ensureClient();
         if (!current(uri)) throw const Cancelled();
         if (abort.isCompleted) throw const Cancelled();
+        if (limited(uri)) return Uint8List(0);
         final request =
             http.AbortableRequest('GET', uri, abortTrigger: abort.future)
               ..followRedirects = false
               ..headers.addAll(headers);
         final response = await client.send(request);
+        if (abort.isCompleted || !current(uri)) {
+          await response.stream.listen(null).cancel();
+          throw const Cancelled();
+        }
+        if (response.statusCode == 429) {
+          limited(uri, received429: true, retryAfter: response.headers['retry-after']);
+          await response.stream.listen(null).cancel();
+          return Uint8List(0);
+        }
         if (!redirectStatuses.contains(response.statusCode)) {
           return _readCover(response, uri);
         }
@@ -511,6 +597,8 @@ final class StreamCoverCache {
       job.cancellation.cancel();
     }
     _inFlight.clear();
+    _throttledUntil.clear();
+    _failedUntil.clear();
     _hops.close();
     _proxyProvider?.close();
     _client?.close();
