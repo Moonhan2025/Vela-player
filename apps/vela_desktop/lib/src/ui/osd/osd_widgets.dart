@@ -17,22 +17,27 @@ class _VolumeControl extends StatelessWidget {
   final ValueChanged<bool> onHoverChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final state = controller.playbackState;
-    return SizedBox(
-      width: 40,
-      height: 40,
-      child: VelaInteractiveIconButton(
-        icon: state.isMuted || state.volume <= 0.1
-            ? Icons.volume_off_rounded
-            : (state.volume < 50
-                ? Icons.volume_down_rounded
-                : Icons.volume_up_rounded),
-        onHoverChanged: onHoverChanged,
-        onTap: () {
-          onInteraction();
-          unawaited(controller.toggleMute());
-        },
+  Widget build(BuildContext context) => ValueListenableBuilder<PlaybackState>(
+    valueListenable: controller.playbackPositionListenable,
+    builder: (context, state, _) => _speaker(state),
+  );
+  Widget _speaker(PlaybackState state) {
+    void toggle() {
+      onInteraction();
+      unawaited(controller.toggleMute());
+    }
+    return VelaFocusableButton(
+      onActivate: toggle, label: state.isMuted ? '取消静音' : '静音', selected: state.isMuted,
+      child: SizedBox.square(dimension: 40,
+        child: VelaInteractiveIconButton(
+          icon: state.isMuted || state.volume <= 0.1
+              ? Icons.volume_off_rounded
+              : (state.volume < 50
+                  ? Icons.volume_down_rounded
+                  : Icons.volume_up_rounded),
+          onHoverChanged: onHoverChanged,
+          active: state.isMuted, onTap: toggle,
+        ),
       ),
     );
   }
@@ -172,27 +177,26 @@ class _OsdIconButton extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.iconSize = 24,
-    this.active = false,
+    this.active = false, this.enabled = true,
     this.rotateOnHoverDegrees = 0.0,
   });
 
   final String tooltip;
   final IconData icon;
   final VoidCallback onTap;
-  final double iconSize;
-  final bool active;
-  final double rotateOnHoverDegrees;
+  final double iconSize, rotateOnHoverDegrees;
+  final bool active, enabled;
 
   @override
-  Widget build(BuildContext context) => VelaInteractiveIconButton(
-      tooltip: tooltip,
-      icon: icon,
-      onTap: onTap,
-      iconSize: iconSize,
-      active: active,
+  Widget build(BuildContext context) => VelaFocusableButton(
+    onActivate: enabled ? onTap : null, selected: active,
+    child: VelaInteractiveIconButton(
+      tooltip: tooltip, icon: icon, onTap: onTap, iconSize: iconSize,
+      active: active, enabled: enabled,
       activeColor: VelaAppearanceScope.of(context).osdAccent,
       rotateOnHoverDegrees: rotateOnHoverDegrees,
-    );
+    ),
+  );
 }
 
 class _OsdPillButton extends StatelessWidget {

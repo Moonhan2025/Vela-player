@@ -35,6 +35,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
       await apply(false);
       return;
     }
+    final owner = _audio;
     _confirming = true;
     try {
       final tokens = VelaAppearanceScope.of(context);
@@ -59,7 +60,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
           ],
         ),
       );
-      if (mounted && confirmed == true) await apply(true);
+      if (mounted && identical(owner, _audio) && confirmed == true) await apply(true);
     } finally {
       _confirming = false;
     }
@@ -195,7 +196,9 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                   )),
                 ),
                 if (resolution.spdifBypassedBySpeed)
-                  _status('当前非 1.0x 倍速，源码直通已临时退回 PCM'),
+                  _status('当前非 1.0x 倍速，源码直通已临时退回 PCM')
+                else if (preferences.spdifEnabled && !resolution.effectiveSpdif)
+                  _status('音频设备已断开，源码直通已临时退回 PCM'),
               ],
             ),
             const SizedBox(height: 28),
@@ -348,7 +351,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
               if (_eqExpanded)
                 for (var i = 0; i < kAudioEqFrequenciesHz.length; i++)
                   _EqualizerBand(
-                    key: ValueKey((eq.preset, i)),
+                    key: ValueKey((_audio, eq.preset, i)),
                     index: i,
                     gain: eq.bandGainsDb[i],
                     onCommit: enabled ? _audio.setEqBandGain : null,
@@ -422,6 +425,16 @@ class _EqualizerBand extends StatefulWidget {
 
 class _EqualizerBandState extends State<_EqualizerBand> {
   double? _preview;
+  int _edit = 0;
+
+  @override
+  void didUpdateWidget(_EqualizerBand oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onCommit == null) {
+      _edit++;
+      _preview = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -441,15 +454,18 @@ class _EqualizerBandState extends State<_EqualizerBand> {
       onChanged: commit == null
           ? null
           : (value) {
+              _edit++;
               setState(() => _preview = value);
             },
       onChangeEnd: commit == null
           ? null
           : (value) async {
+              if (widget.onCommit == null) return;
+              final edit = _edit;
               try {
                 await commit(widget.index, value);
               } finally {
-                if (mounted && _preview == value) {
+                if (mounted && edit == _edit) {
                   setState(() => _preview = null);
                 }
               }

@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
@@ -189,6 +190,7 @@ class _ActionChip extends StatefulWidget {
 class _ActionChipState extends State<_ActionChip> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -198,7 +200,7 @@ class _ActionChipState extends State<_ActionChip> {
     final bgColor = active ? badge.bg : Colors.transparent;
     final fgColor = active ? badge.fg : tokens.textPrimaryColor;
 
-    return MouseRegion(
+    final target = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() {
@@ -213,6 +215,12 @@ class _ActionChipState extends State<_ActionChip> {
         onTap: widget.onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          foregroundDecoration: _focused
+              ? BoxDecoration(
+                  border: Border.all(color: tokens.focusRingColor, width: 2),
+                  borderRadius: BorderRadius.circular(VelaVisualTokens.radiusBadge),
+                )
+              : null,
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.circular(VelaVisualTokens.radiusBadge),
@@ -234,6 +242,23 @@ class _ActionChipState extends State<_ActionChip> {
           ),
         ),
       ),
+    );
+    return Focus(
+      onFocusChange: (focused) => setState(() => _focused = focused),
+      onKeyEvent: (_, event) {
+        const keys = [
+          SingleActivator(LogicalKeyboardKey.enter),
+          SingleActivator(LogicalKeyboardKey.numpadEnter),
+          SingleActivator(LogicalKeyboardKey.space),
+        ];
+        if (!keys.any((key) => key.accepts(event, HardwareKeyboard.instance))) {
+          return KeyEventResult.ignored;
+        }
+        // Consume repeats without copying or adding a block rule twice.
+        if (event is KeyDownEvent) widget.onTap();
+        return KeyEventResult.handled;
+      },
+      child: Semantics(button: true, child: target),
     );
   }
 }

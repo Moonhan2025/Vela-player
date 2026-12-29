@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import '../../app/playback_orchestrator/index.dart' show VelaPlayerController;
 import '../../config/index.dart'
     show VelaProfileBackupService, VelaProfileTransferResult;
-import '../appearance_tokens_ext.dart';
+import '../control_center/control_center_widgets.dart';
 import 'shell_command_palette_helper.dart';
 
 /// Resolve the current library after rebinds and refresh stores in their original order.
@@ -49,40 +49,31 @@ final class ProfileTransferActions {
         final names = inspection.lanEndpointNames.join('、');
         final warning =
             inspection.warningMessage ?? '备份包含家庭内网/局域网远端片源地址，请仅在可信设备间分享。';
-        final tokens = VelaAppearanceScope.of(readContext());
-        final confirmed = await showDialog<bool>(
-          context: readContext(),
-          barrierColor: tokens.scrimColor,
+        final context = readContext();
+        if (ModalRoute.of(context)?.isCurrent == false) return false;
+        final confirmed = await showControlCenterDialog<bool>(
+          context: context,
           builder: (dialogContext) => AlertDialog(
-            backgroundColor: tokens.elevatedSurfaceColor,
-            titleTextStyle: Theme.of(dialogContext).textTheme.titleLarge
-                ?.copyWith(color: tokens.textPrimaryColor),
-            contentTextStyle: Theme.of(dialogContext).textTheme.bodyMedium
-                ?.copyWith(color: tokens.textSecondaryColor),
+            scrollable: true,
             title: const Text('导出配置备份'),
             content: Text(
               names.isEmpty ? warning : '$warning\n包含：$names\n是否继续导出？',
             ),
             actions: <Widget>[
-              TextButton(
-                style: TextButton.styleFrom(
-                  foregroundColor: tokens.focusRingColor,
-                ),
+              ControlCenterActionButton(
+                variant: ControlCenterActionVariant.text,
+                label: '取消',
                 onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('取消'),
               ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: tokens.accentColor,
-                  foregroundColor: tokens.onAccentColor,
-                ),
+              ControlCenterActionButton(
+                variant: ControlCenterActionVariant.primary,
+                label: '继续导出',
                 onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('继续导出'),
               ),
             ],
           ),
         );
-        return confirmed == true;
+        return isMounted() && confirmed == true;
       },
     );
   }

@@ -67,7 +67,10 @@ class AboutVelaPane extends StatelessWidget {
             buttonKey: const ValueKey('about-show-changelog'),
             icon: Icons.history_rounded,
             label: '更新日志',
-            onPressed: onShowChangelog,
+            onPressed: () {
+              if (ModalRoute.of(context)?.isCurrent != false) onShowChangelog();
+              return null;
+            },
           )),
           SizedBox(
             height: 16,
@@ -163,19 +166,27 @@ class _VersionLabelState extends State<_VersionLabel> {
   static const _version = 'v$kAppVersion';
   Timer? _reset;
   bool _copied = false;
+  bool _copying = false;
 
   Future<void> _copy() async {
+    if (_copying) return;
+    _reset?.cancel();
+    setState(() {
+      _copying = true;
+      _copied = false;
+    });
     try {
       await Clipboard.setData(const ClipboardData(text: _version));
-    } on PlatformException {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('复制版本号失败')),
       );
       return;
+    } finally {
+      if (mounted) setState(() => _copying = false);
     }
     if (!mounted) return;
-    _reset?.cancel();
     setState(() => _copied = true);
     _reset = Timer(const Duration(milliseconds: 1500), () {
       setState(() => _copied = false);
@@ -205,7 +216,7 @@ class _VersionLabelState extends State<_VersionLabel> {
         child: IconButton(
           key: const ValueKey('about-copy-version'),
           tooltip: _copied ? '已复制' : '复制版本号',
-          onPressed: _copy,
+          onPressed: _copying ? null : _copy,
           padding: EdgeInsets.zero,
           color: _copied ? VelaAppearanceScope.of(context).focusRingColor : VelaAppearanceScope.of(context).textSecondaryColor,
           icon: Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 15),
@@ -215,7 +226,7 @@ class _VersionLabelState extends State<_VersionLabel> {
   );
 }
 
-class _AboutShortcut extends StatelessWidget {
+class _AboutShortcut extends StatefulWidget {
   const _AboutShortcut({
     required this.buttonKey,
     required this.icon,
@@ -226,19 +237,45 @@ class _AboutShortcut extends StatelessWidget {
   final Key buttonKey;
   final IconData icon;
   final String label;
-  final VoidCallback onPressed;
+  final Future<void>? Function() onPressed;
+
+  @override
+  State<_AboutShortcut> createState() => _AboutShortcutState();
+}
+
+class _AboutShortcutState extends State<_AboutShortcut> {
+  bool _busy = false;
+
+  Future<void> _activate() async {
+    if (_busy) return;
+    try {
+      final pending = widget.onPressed();
+      if (pending == null) return;
+      setState(() => _busy = true);
+      await pending;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('操作未完成，请重试')),
+        );
+      }
+    } finally {
+      if (mounted && _busy) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final color = WidgetStateProperty.resolveWith<Color>((states) {
+      if (states.contains(WidgetState.disabled)) return tokens.textDisabledColor;
       return states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)
           ? tokens.focusRingColor
           : tokens.textSecondaryColor;
     });
     return TextButton(
-      key: buttonKey,
-      onPressed: onPressed,
+      key: widget.buttonKey,
+      onPressed: _busy ? null : _activate,
       style: TextButton.styleFrom(
         textStyle: Theme.of(context).textTheme.titleSmall,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -247,9 +284,9 @@ class _AboutShortcut extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 18),
+          Icon(widget.icon, size: 18),
           const SizedBox(width: 6),
-          Flexible(child: Text(label, textAlign: TextAlign.center)),
+          Flexible(child: Text(widget.label, textAlign: TextAlign.center)),
         ],
       ),
     );

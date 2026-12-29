@@ -38,25 +38,16 @@ import 'shortcuts_settings_pane.dart';
 
 export 'control_center_search_bar.dart' show ControlCenterSection, ControlCenterSectionInfo;
 
-/// Centered split control center shell.
-///
-/// Responsibilities (deliberately minimal):
-/// - scrim + centered split card;
-/// - left rail with the available sections;
-/// - close button, Escape and Ctrl+Shift+D (toggle-off prototype);
-/// - mounting one shell-less pane at a time.
-///
-/// Enhancement state is read from the injected
-/// `ValueListenable<EnhancementStatus>`, and every cross-boundary
-/// action (import / remove / enable / preset / refresh / close) is an injected
-/// callback. Escaping the dialog is routed through [onClose]; T4 remains the
-/// owner of the global Esc ladder when this overlay is wired into the shell.
+/// One split settings overlay. Global navigation owns opening and restoring
+/// focus on close. This shell arbitrates local and external location requests.
 class ControlCenterOverlay extends StatefulWidget {
   const ControlCenterOverlay({
     super.key,
     required this.controller,
     required this.enhancementStatus,
     this.initialSection = ControlCenterSection.playback,
+    this.settingsRequest,
+    this.onSettingsConsumed,
     this.onHistory,
     this.onResetMatches,
     this.initialShowDiagnostics = false,
@@ -106,6 +97,8 @@ class ControlCenterOverlay extends StatefulWidget {
   final ValueListenable<EnhancementStatus> enhancementStatus;
   final ControlCenterSection initialSection;
   final bool initialShowDiagnostics;
+  final ({SettingsMatch match, int serial})? settingsRequest;
+  final ValueChanged<int>? onSettingsConsumed;
   final VoidCallback onClose;
   final Future<void> Function() onImportRuntime;
   final Future<void> Function() onRemoveRuntime;
@@ -162,6 +155,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   final _search = GlobalKey<ControlCenterSearchBarState>();
   SettingsMatch? _match;
   int _searchRevision = 0;
+  int _lastSerial = -1;
+  int? _pendingSerial;
   bool _isRecordingShortcut = false;
   int _shortcutEditorRevision = 0;
   final _diagnosticsAnchor = GlobalKey();
@@ -171,32 +166,55 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   @override
   void initState() {
     super.initState();
-    if (widget.initialShowDiagnostics) _revealDiagnostics();
+    _bind(null);
   }
 
   @override
   void didUpdateWidget(ControlCenterOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialSection != widget.initialSection) {
-      _selectSection(widget.initialSection);
+    _bind(oldWidget);
+  }
+
+  void _bind(ControlCenterOverlay? old) {
+    final request = widget.settingsRequest;
+    if (request != null && request.serial > _lastSerial) {
+      _lastSerial = request.serial;
+      _selectSection(request.match.section, request.match, request.serial);
+      return;
     }
-    if (widget.initialShowDiagnostics &&
-        (!oldWidget.initialShowDiagnostics ||
-            oldWidget.initialSection != widget.initialSection)) {
+    final changed = old?.initialSection != widget.initialSection;
+    if (old?.controller != widget.controller || (changed && request == null)) {
+      _selectSection(widget.initialSection);
+    } else if (request == null && _pendingSerial != null) {
+      _selectSection(_section);
+    }
+    if (request == null && widget.initialShowDiagnostics &&
+        (changed || old?.initialShowDiagnostics != true)) {
       _revealDiagnostics();
     }
   }
 
   void _revealDiagnostics() {
+    final revision = _searchRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final context = _diagnosticsAnchor.currentContext;
-      if (!mounted || context == null) return;
+      if (!mounted || context == null || revision != _searchRevision) return;
       unawaited(Scrollable.ensureVisible(context));
     });
   }
 
-  void _selectSection(ControlCenterSection section) {
+  void _located(String? reason) {
+    final serial = _pendingSerial;
+    _pendingSerial = null;
     _match = null;
+    if (reason != null) widget.controller.pushToast(reason);
+    if (serial != null) widget.onSettingsConsumed?.call(serial);
+  }
+
+  void _selectSection(ControlCenterSection section, [SettingsMatch? match, int? serial]) {
+    _searchRevision++;
+    _pendingSerial = serial;
+    _match = match;
     if (_section == section) return;
     if (_isRecordingShortcut) {
       _isRecordingShortcut = false;
@@ -401,7 +419,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 child: VelaOverlayTransition(
                   child: Container(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: VelaVisualTokensFlutterX.dialogRadius,
                       boxShadow: tokens.elevatedDropShadows,
                     ),
                     width: panelWidth,
@@ -414,12 +432,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                       shadowColor: tokens.shadowTintColor.withValues(alpha: 0),
                       elevation: 24,
                       animationDuration: controlCenterDuration(tokens, kThemeChangeDuration),
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: VelaVisualTokensFlutterX.dialogRadius,
                       clipBehavior: Clip.antiAlias,
                       child: DecoratedBox(
+                        position: DecorationPosition.foreground,
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: tokens.hairlineBorderColor),
+                          borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+                          border: tokens.overlayBorder,
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -431,11 +450,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                               section: _section,
                               onSelect: (section, match) {
                                 _overlayFocusNode.requestFocus();
-                                setState(() {
-                                  _selectSection(section);
-                                  _match = match;
-                                  _searchRevision++;
-                                });
+                                setState(() => _selectSection(section, match));
                               },
                               onBeginDrag: () =>
                                   unawaited(widget.controller.beginWindowDrag()),
@@ -445,7 +460,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                             VerticalDivider(
                               width: 1,
                               thickness: 1,
-                              color: tokens.hairlineBorderColor,
+                              color: tokens.subtleDividerColor,
                             ),
                             Expanded(
                               child: Container(
@@ -472,9 +487,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                     ),
                                     Divider(
                                       indent: 16,
+                                      endIndent: 16,
                                       height: 1,
                                       thickness: 1,
-                                      color: tokens.hairlineBorderColor,
+                                      color: tokens.subtleDividerColor,
                                     ),
                                     Expanded(
                                       child: PageStorage(
@@ -516,9 +532,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             child: KeyedSubtree(
               key: ValueKey('control-center-section-motion-${_section.name}'),
               child: _SettingsPage(
+                key: PageStorageKey(_section),
                 controller: widget.controller,
                 revision: _searchRevision,
                 match: _match,
+                isCurrent: (revision) =>
+                    mounted && revision == _searchRevision && _match != null,
+                onLocated: _located,
                 child: _buildSection(),
               ),
             ),
@@ -698,14 +718,16 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           ),
           const SizedBox(height: 24),
           Align(
-            // A zero-height anchor aligns the diagnostics heading with the
-            // viewport even when the diagnostics pane is taller than it.
+            // Align the heading even when diagnostics exceeds the viewport.
             key: _diagnosticsAnchor,
             child: const SizedBox.shrink(),
           ),
           DiagnosticsPane(
             snapshotLoader: widget.snapshotLoader,
-            onOpenLink: _openProjectLink,
+            onOpenLink: (uri) async {
+              await (widget.onOpenProjectLink ?? widget.controller.openProjectLink)(uri);
+              return null;
+            },
             embedded: true,
             controller: widget.controller,
             enhancementStatus: widget.enhancementStatus,
@@ -908,7 +930,7 @@ class _ContentHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final accent = tokens.focusRingColor;
+    final accent = tokens.isLight ? tokens.focusRingColor : tokens.accentColor;
     return SizedBox(
       height: 46,
       child: Row(
@@ -955,9 +977,16 @@ class _ContentHeader extends StatelessWidget {
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
               style: IconButton.styleFrom(
+                hoverColor: tokens.controlHoverFillColor,
+                focusColor: tokens.controlActiveFillColor,
                 shape: const RoundedRectangleBorder(
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 ),
+              ).copyWith(
+                side: WidgetStateProperty.resolveWith((states) =>
+                    states.contains(WidgetState.focused)
+                        ? BorderSide(color: tokens.focusRingColor, width: 2)
+                        : BorderSide.none),
               ),
               onPressed: onClose,
               icon: Icon(Icons.close_rounded, size: 17, color: tokens.iconMutedColor),
@@ -988,6 +1017,9 @@ class _ConstantValueListenable<T> implements ValueListenable<T> {
 // never attach to the incoming wheel controller or answer a later search.
 class _SettingsPage extends StatefulWidget {
   const _SettingsPage({
+    super.key,
+    required this.isCurrent,
+    required this.onLocated,
     required this.controller,
     required this.revision,
     required this.match,
@@ -996,6 +1028,8 @@ class _SettingsPage extends StatefulWidget {
 
   final VelaPlayerController controller;
   final int revision;
+  final bool Function(int) isCurrent;
+  final ValueChanged<String?> onLocated;
   final SettingsMatch? match;
   final Widget child;
 
@@ -1005,6 +1039,7 @@ class _SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<_SettingsPage> {
   final _scroll = ScrollController();
+  final _locator = SettingsTargetLocator();
   Rect? _highlight;
   Timer? _expiry;
 
@@ -1017,49 +1052,43 @@ class _SettingsPageState extends State<_SettingsPage> {
   @override
   void didUpdateWidget(_SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.revision != oldWidget.revision || widget.match != oldWidget.match) {
-      _expiry?.cancel();
-      _highlight = null;
+    // Acknowledging the request must not erase its still-visible mark.
+    if (widget.revision != oldWidget.revision) {
+      _cancel();
       _reveal();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) _cancel();
+  }
+
+  void _cancel() {
+    _locator.cancel();
+    _expiry?.cancel();
+    _highlight = null;
   }
 
   void _reveal() {
     final match = widget.match;
     if (match == null) return;
     final revision = widget.revision;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          widget.revision != revision ||
-          widget.match != match ||
-          !TickerMode.valuesOf(context).enabled) {
-        return;
-      }
-      // Panel bodies are eager Columns. Resolve once on submission, never
-      // on keystrokes, and restrict the lookup to this incoming subtree.
-      Element? target;
-      Element? fallback;
-      void visit(Element element) {
-        if (target != null) return;
-        final child = element.widget;
-        if (child is Text) {
-          if (child.data == match.target) target = element;
-          if (child.data == match.fallback) fallback ??= element;
-        } else {
-          element.visitChildren(visit);
+    _locator.reveal(
+      context,
+      match,
+      serial: revision,
+      isCurrent: () => mounted && widget.revision == revision &&
+          widget.match == match && widget.isCurrent(revision),
+      onComplete: (mark, reason) {
+        if (mark != null) {
+          setState(() => _highlight = mark);
+          _expiry = Timer(const Duration(seconds: 2), _clear);
         }
-      }
-
-      context.visitChildElements(visit);
-      final label = target ?? fallback;
-      if (label == null) return;
-      unawaited(Scrollable.ensureVisible(label, alignment: .4));
-      final box = label.findRenderObject() as RenderBox;
-      final page = context.findRenderObject() as RenderBox;
-      final origin = box.localToGlobal(Offset.zero, ancestor: page);
-      setState(() => _highlight = (origin & box.size).inflate(5));
-      _expiry = Timer(const Duration(seconds: 2), _clear);
-    });
+        widget.onLocated(reason);
+      },
+    );
   }
 
   void _clear() {
@@ -1068,7 +1097,7 @@ class _SettingsPageState extends State<_SettingsPage> {
 
   @override
   void dispose() {
-    _expiry?.cancel();
+    _cancel();
     _scroll.dispose();
     super.dispose();
   }

@@ -92,6 +92,7 @@ class EnhancementCenterPane extends StatefulWidget {
 
 class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
   bool _busy = false;
+  bool _actionFailed = false;
   bool _includeRife = false;
   bool _confirmUninstall = false;
   bool _proxyCollapsed = false;
@@ -134,9 +135,14 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _actionFailed = false;
+    });
     try {
       await action();
+    } catch (_) {
+      if (mounted) _actionFailed = true;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -151,11 +157,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     }
     final action = widget.onStartManagedInstall;
     if (action == null) return Future<void>.value();
-    return _run(
-      () => action(
-        includeRife: profile == EnhancementInstallProfile.fullWithRife,
-      ),
-    );
+    return _run(() => action(includeRife: profile == EnhancementInstallProfile.fullWithRife));
   }
 
   Future<void> _applyProxy() async {
@@ -165,10 +167,10 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
   }
 
   Future<void> _clearProxy() async {
-    _proxyController.clear();
     final action = widget.onSetProxyOverride;
-    if (action == null) return;
+    if (action == null || _busy) return;
     await _run(() => action(''));
+    if (mounted && !_actionFailed) _proxyController.clear();
   }
 
   String _gpuTierLabel(EnhancementGpuTier tier) {
@@ -192,14 +194,14 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     final unresolvedLicenses = manifest.components
         .where((component) => component.license == 'unresolved')
         .toList(growable: false);
-    final verifiedCount = manifest.components
-        .where((component) => component.isVerified)
-        .length;
+    final verifiedCount = manifest.components.where((component) => component.isVerified).length;
 
     return ControlCenterPanelBody(
       key: const ValueKey<String>('control-center-enhancement-pane'),
       children: <Widget>[
         const ControlCenterSectionTitle(title: 'NVIDIA AI 增强'),
+        if (_actionFailed)
+          Text('增强操作失败，请检查组件状态后重试', style: TextStyle(color: VelaAppearanceScope.of(context).statusFg(kControlCenterDanger))),
         if (status.isBypassed) ...<Widget>[
           _BypassBanner(message: EnhancementStatus.sourceOutOfRangeMessage),
           const SizedBox(height: 10),

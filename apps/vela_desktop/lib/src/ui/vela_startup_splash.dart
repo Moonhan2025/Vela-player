@@ -264,6 +264,16 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     }
     final tokens = VelaAppearanceScope.of(context);
     final maskColor = tokens.stageMaskColor;
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      excludeSemantics: true,
+      label: '正在启动 Vela',
+      child: _buildMask(tokens, maskColor),
+    );
+  }
+
+  Widget _buildMask(VelaVisualTokens tokens, Color maskColor) {
     if (_skipMotion) {
       return ColoredBox(
         key: const ValueKey<String>('vela-startup-splash'),

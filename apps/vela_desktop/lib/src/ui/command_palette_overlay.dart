@@ -5,22 +5,43 @@ import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
 import 'vela_overlay_transition.dart';
+import 'workspace/search/search_result_projection.dart';
 
 /// Mount as the last child of the shell stack while the palette is open.
 class CommandPaletteOverlay extends StatefulWidget {
   const CommandPaletteOverlay({
     super.key,
     required this.entries,
-    required this.onSelected,
+    required ValueChanged<CommandPaletteEntry> this.onSelected,
     required this.onClose,
     this.extraEntries = const <CommandPaletteEntry>[],
     this.hintText,
-  });
+  }) : _embedded = null;
+
+  /// A real editor in the workspace, without a barrier or overlay transition.
+  /// The page owns projection, dispatch and restoration of this editor.
+  const CommandPaletteOverlay.embedded({
+    super.key,
+    required TextEditingController controller,
+    required FocusNode focus,
+    required Widget Function(Widget input) layout,
+    required this.onClose,
+    this.hintText,
+  }) : _embedded = (controller: controller, focus: focus, layout: layout),
+       entries = const [],
+       extraEntries = const [],
+       onSelected = null;
+
+  final ({
+    TextEditingController controller,
+    FocusNode focus,
+    Widget Function(Widget input) layout,
+  })? _embedded;
 
   final List<CommandPaletteEntry> entries;
   final List<CommandPaletteEntry> extraEntries;
   final String? hintText;
-  final ValueChanged<CommandPaletteEntry> onSelected;
+  final ValueChanged<CommandPaletteEntry>? onSelected;
   final VoidCallback onClose;
 
   @override
@@ -28,6 +49,8 @@ class CommandPaletteOverlay extends StatefulWidget {
 }
 
 class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
+  final _editor = TextEditingController();
+  final _focus = FocusNode();
   final _scroll = ScrollController();
   final _selectionKey = GlobalKey();
   String _query = '';
@@ -47,12 +70,18 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
     super.didUpdateWidget(oldWidget);
     if (widget.entries != oldWidget.entries ||
         widget.extraEntries != oldWidget.extraEntries) {
-      _filter(_query);
+      // Playback telemetry may rebuild the host between an arrow and Enter.
+      final id = _matches.isEmpty ? null : _matches[_selectedIndex].id;
+      _matches = CommandPaletteMatcher.filter(_combinedEntries(), _query);
+      final index = _matches.indexWhere((entry) => entry.id == id);
+      _selectedIndex = index < 0 ? 0 : index;
     }
   }
 
   @override
   void dispose() {
+    _editor.dispose();
+    _focus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -65,20 +94,31 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   }
 
   void _finish([CommandPaletteEntry? entry]) {
-    if (_finished) return;
+    if (_finished || _composing) return;
     _finished = true;
     try {
-      if (entry != null) widget.onSelected(entry);
+      if (entry != null) widget.onSelected?.call(entry);
     } finally {
       widget.onClose();
     }
+  }
+
+  bool get _composing {
+    final range = _editor.value.composing;
+    return range.isValid && !range.isCollapsed;
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    if (_composing) return KeyEventResult.skipRemainingHandlers;
+    if (event.synthesized) return KeyEventResult.handled;
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyK && HardwareKeyboard.instance.isControlPressed) {
+      if (event is KeyDownEvent) _focus.requestFocus();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape) {
       if (event is KeyDownEvent) _finish();
     } else if (key == LogicalKeyboardKey.enter ||
@@ -107,6 +147,50 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final embedded = widget._embedded;
+    final input = TextField(
+      controller: embedded?.controller ?? _editor,
+      focusNode: embedded?.focus ?? _focus,
+      autofocus: true,
+      cursorColor: tokens.focusRingColor,
+      style: TextStyle(
+        color: tokens.textPrimaryColor,
+        fontSize: VelaTypographyTokens.body,
+      ),
+      onChanged: embedded == null
+          ? (query) => setState(() => _filter(query))
+          : null,
+      decoration: InputDecoration(
+        prefixIcon: embedded == null
+            ? null
+            : Icon(Icons.search_rounded, color: tokens.iconSecondaryColor),
+        hintText:
+            widget.hintText ??
+            (widget.extraEntries.isEmpty
+                ? '搜索最近观看、画质槽或设置'
+                : '搜索番剧、片源或命令'),
+        hintStyle: TextStyle(
+          color: tokens.textSecondaryColor,
+        ),
+        filled: true,
+        fillColor: tokens.insetSurfaceColor,
+        enabledBorder: OutlineInputBorder(
+          borderRadius:
+              VelaVisualTokensFlutterX.controlRadius,
+          borderSide: BorderSide(
+            color: tokens.hairlineBorderColor,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius:
+              VelaVisualTokensFlutterX.controlRadius,
+          borderSide: BorderSide(
+            color: tokens.focusRingColor,
+          ),
+        ),
+      ),
+    );
+    if (embedded != null) return embedded.layout(input);
     return SizedBox.expand(
       child: Stack(
         children: [
@@ -142,42 +226,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            TextField(
-                              autofocus: true,
-                              cursorColor: tokens.focusRingColor,
-                              style: TextStyle(
-                                color: tokens.textPrimaryColor,
-                                fontSize: VelaTypographyTokens.body,
-                              ),
-                              onChanged: (query) =>
-                                  setState(() => _filter(query)),
-                              decoration: InputDecoration(
-                                hintText:
-                                    widget.hintText ??
-                                    (widget.extraEntries.isEmpty
-                                        ? '搜索最近观看、画质槽或设置'
-                                        : '搜索番剧、片源或命令'),
-                                hintStyle: TextStyle(
-                                  color: tokens.textSecondaryColor,
-                                ),
-                                filled: true,
-                                fillColor: tokens.insetSurfaceColor,
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius:
-                                      VelaVisualTokensFlutterX.controlRadius,
-                                  borderSide: BorderSide(
-                                    color: tokens.hairlineBorderColor,
-                                  ),
-                                ),
-                                focusedBorder: OutlineInputBorder(
-                                  borderRadius:
-                                      VelaVisualTokensFlutterX.controlRadius,
-                                  borderSide: BorderSide(
-                                    color: tokens.focusRingColor,
-                                  ),
-                                ),
-                              ),
-                            ),
+                            input,
                             const SizedBox(height: 8),
                             Flexible(
                               child: _matches.isEmpty
@@ -264,6 +313,105 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
             : null,
         onTap: () => _finish(entry),
       ),
+    );
+  }
+}
+
+
+/// The workspace palette is a single keyboard list with a roving selection.
+/// Pointer hover never moves that selection. Row identity stays in the page.
+class PaletteSearchRow extends StatelessWidget {
+  const PaletteSearchRow({
+    super.key,
+    required this.row,
+    required this.selected,
+    required this.focused,
+    required this.onOpen,
+  });
+
+  final SearchResult row;
+  final bool selected;
+  final bool focused;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = VelaAppearanceScope.of(context);
+    final badge = row.entry?.badge;
+    final active = row.entry?.isActive ?? false;
+    final secondary = row.disabledReason ?? row.subtitle;
+    final colors = t.statusColors(t.accentColor);
+    final icon = switch (row.group) {
+      SearchGroup.series => Icons.movie_outlined,
+      SearchGroup.online => Icons.travel_explore_rounded,
+      SearchGroup.history => Icons.history_rounded,
+      SearchGroup.sources => Icons.dns_outlined,
+      SearchGroup.settings => Icons.tune_rounded,
+      SearchGroup.commands || SearchGroup.all => Icons.bolt_rounded,
+    };
+    const radius = VelaVisualTokensFlutterX.controlRadius;
+    final content = Semantics(
+      button: true,
+      enabled: onOpen != null,
+      selected: selected,
+      focused: selected && focused,
+      child: Material(
+        color: selected ? t.accentSelectedBgColor : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: selected && focused
+              ? BorderSide(color: t.focusRingColor, width: 2)
+              : BorderSide.none,
+        ),
+        child: InkWell(
+          canRequestFocus: false,
+          borderRadius: radius,
+          hoverColor: t.accentHoverBgColor,
+          onTap: onOpen,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              Icon(icon, size: 20, semanticLabel: row.group.label,
+                  color: selected ? t.accentTextColor : t.iconSecondaryColor),
+              const SizedBox(width: 12),
+              Expanded(child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 14, height: 1.3, fontWeight: FontWeight.w600,
+                      color: onOpen == null ? t.textDisabledColor : t.textPrimaryColor)),
+                  if (secondary.isNotEmpty)
+                    Text(secondary, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, height: 1.3, color: t.textSecondaryColor)),
+                ],
+              )),
+              if (badge != null)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 88),
+                  child: Container(
+                    margin: const EdgeInsets.only(left: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(color: colors.bg, border: Border.all(color: colors.border),
+                        borderRadius: VelaVisualTokensFlutterX.badgeRadius),
+                    child: Text(badge, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: colors.fg, fontSize: 11)),
+                  ),
+                ),
+              if (active) Icon(Icons.check, size: 16, color: t.accentTextColor),
+              if (selected && onOpen != null && !active && badge == null)
+                Icon(Icons.keyboard_return_rounded, size: 16, color: t.accentTextColor),
+            ]),
+          ),
+        ),
+      ),
+    );
+    final name = row.originalFileName;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: name != null && name != secondary
+          ? Tooltip(message: name, excludeFromSemantics: true, child: content)
+          : content,
     );
   }
 }

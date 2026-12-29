@@ -41,9 +41,10 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   BangumiDiscoveryCache get _cache =>
       widget.discoveryCache ?? BangumiDiscoveryCache.instance;
 
-  late final TextEditingController _customProxyController;
-  late final TextEditingController _bangumiUrlController;
-
+  final _customProxyController = TextEditingController();
+  final _bangumiUrlController = TextEditingController();
+  VelaNetworkSettings? _previous;
+  int _generation = 0;
   final _backup = TextEditingController();
   final _image = TextEditingController();
   final _prefix = TextEditingController();
@@ -66,25 +67,25 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   @override
   void initState() {
     super.initState();
-    final current = _store.value;
-    _customProxyController = TextEditingController(
-      text: current.safeCustomProxyUrl,
-    );
-    _backup.text = current.bangumiFallbackBaseUrl;
-    _image.text = current.bangumiImageMirrorBaseUrl;
-    _prefix.text = current.ruleRepositoryAcceleratorPrefix;
-    _auto = current.bangumiAutoFallback;
-    _follow = current.bangumiImageFollowApi;
-    _bangumiUrlController = TextEditingController(text: current.bangumiBaseUrl);
-    _customBangumiSelected = current.usesCustomBangumiBaseUrl;
-    _store.listenable.addListener(_onStoreChanged);
-    unawaited(_refreshResolvedProxy());
+    _store.revisionChanges.addListener(_onStoreChanged);
+    _onStoreChanged();
     unawaited(_refreshCacheStats());
   }
 
   @override
+  void didUpdateWidget(NetworkSettingsPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget.settingsStore ?? VelaNetworkSettingsStore.instance;
+    if (old == _store) return;
+    old.revisionChanges.removeListener(_onStoreChanged);
+    _store.revisionChanges.addListener(_onStoreChanged);
+    _previous = null;
+    _onStoreChanged();
+  }
+
+  @override
   void dispose() {
-    _store.listenable.removeListener(_onStoreChanged);
+    _store.revisionChanges.removeListener(_onStoreChanged);
     _customProxyController.dispose();
     _backup.dispose();
     _image.dispose();
@@ -95,25 +96,42 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
 
   void _onStoreChanged() {
     if (!mounted) return;
-    final current = _store.value;
-    if (_customProxyController.text.trim() != current.safeCustomProxyUrl &&
-        current.proxyMode != VelaProxyMode.custom) {
-      _customProxyController.text = current.safeCustomProxyUrl;
+    final old = _previous;
+    final next = _store.value;
+    _previous = next;
+    // Keep unsaved edits when another entry updates unrelated settings.
+    if (old?.safeCustomProxyUrl != next.safeCustomProxyUrl) {
+      _customProxyController.text = next.safeCustomProxyUrl;
+      _proxyError = null;
     }
-    if (current.usesCustomBangumiBaseUrl && !_customBangumiSelected) {
-      _customBangumiSelected = true;
+    if (old?.bangumiBaseUrl != next.bangumiBaseUrl) {
+      _customBangumiSelected = next.usesCustomBangumiBaseUrl;
+      _bangumiUrlController.text = next.bangumiBaseUrl;
+      _bangumiError = null;
     }
+    if (old?.bangumiFallbackBaseUrl != next.bangumiFallbackBaseUrl) _backup.text = next.bangumiFallbackBaseUrl;
+    if (old?.bangumiImageMirrorBaseUrl != next.bangumiImageMirrorBaseUrl) _image.text = next.bangumiImageMirrorBaseUrl;
+    if (old?.ruleRepositoryAcceleratorPrefix != next.ruleRepositoryAcceleratorPrefix) _prefix.text = next.ruleRepositoryAcceleratorPrefix;
+    if (old?.bangumiAutoFallback != next.bangumiAutoFallback) _auto = next.bangumiAutoFallback;
+    if (old?.bangumiImageFollowApi != next.bangumiImageFollowApi) _follow = next.bangumiImageFollowApi;
     setState(() {
+      _testingConnectivity = false;
       _connectivityResult = null;
       _diagnostics = null;
+      _resolvedProxy = null;
+      _resolvingProxy = true;
     });
-    unawaited(_refreshResolvedProxy());
+    unawaited(_refreshResolvedProxy(++_generation));
   }
 
-  Future<void> _refreshResolvedProxy() async {
-    setState(() => _resolvingProxy = true);
-    final resolved = await NetworkProxyReader(resolver: widget.proxyResolver).read(_store.value);
-    if (!mounted) return;
+  Future<void> _refreshResolvedProxy(int generation) async {
+    NetworkProxyStatus? resolved;
+    try {
+      resolved = await NetworkProxyReader(resolver: widget.proxyResolver).read(_store.value);
+    } catch (_) {
+      resolved = null; // Failed lookup cannot establish a direct connection.
+    }
+    if (!mounted || generation != _generation) return;
     setState(() {
       _resolvedProxy = resolved;
       _resolvingProxy = false;
@@ -126,20 +144,28 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     setState(() => _cacheStats = stats);
   }
 
+  Future<void> _save(Future<void> write, [String? message]) async {
+    final store = _store;
+    try {
+      await write;
+    } catch (_) {
+      message = '网络设置保存失败，请检查地址和目录写入权限';
+    }
+    if (mounted && store == _store && message != null) widget.onToast?.call(message);
+  }
+
   Future<void> _selectProxyMode(VelaProxyMode mode) async {
     setState(() => _proxyError = null);
     if (mode == VelaProxyMode.custom) {
       final raw = _customProxyController.text.trim();
       final err = VelaNetworkSettings.validateCustomProxyUrl(raw);
-      await _store.mutate(
+      _proxyError = raw.isEmpty ? null : err;
+      await _save(_store.mutate(
         (current) => current.copyWith(proxyMode: mode, customProxyUrl: err == null ? raw : ''),
-      );
-      if (mounted) {
-        setState(() => _proxyError = raw.isEmpty ? null : err);
-      }
+      ));
       return;
     }
-    await _store.setProxyMode(mode);
+    await _save(_store.setProxyMode(mode));
   }
 
   Future<void> _saveCustomProxy() async {
@@ -150,14 +176,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return;
     }
     setState(() => _proxyError = null);
-    await _store.mutate(
-      (current) => current.copyWith(
-        proxyMode: VelaProxyMode.custom,
-        customProxyUrl: raw,
-      ),
-    );
-    if (!mounted) return;
-    widget.onToast?.call('自定义代理已生效');
+    await _save(_store.mutate((s) => s.copyWith(
+      proxyMode: VelaProxyMode.custom, customProxyUrl: raw,
+    )), '自定义代理已生效');
   }
 
   Future<void> _selectBangumiSource({required bool custom}) async {
@@ -167,9 +188,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     });
     if (!custom) {
       _bangumiUrlController.clear();
-      await _store.resetBangumiBaseUrl();
-      if (!mounted) return;
-      widget.onToast?.call('已恢复 Bangumi 官方源');
+      await _save(_store.resetBangumiBaseUrl(), '已恢复 Bangumi 官方源');
     }
   }
 
@@ -187,9 +206,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     setState(() => _bangumiError = null);
     final normalized = validation.normalizedUrl ?? '';
     _bangumiUrlController.text = normalized;
-    await _store.setBangumiBaseUrl(normalized);
-    if (!mounted) return;
-    widget.onToast?.call('Bangumi 数据源已更新');
+    await _save(_store.setBangumiBaseUrl(normalized), 'Bangumi 数据源已更新');
   }
 
   Future<void> _saveAcceleration() async {
@@ -207,7 +224,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     setState(() => _error = null);
     final backup = _backup.text, image = _image.text, prefix = _prefix.text;
     final auto = _auto, follow = _follow;
-    await _store.mutate(
+    await _save(_store.mutate(
       (current) => current.copyWith(
         bangumiFallbackBaseUrl: backup,
         bangumiAutoFallback: auto,
@@ -215,9 +232,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
         bangumiImageFollowApi: follow,
         ruleRepositoryAcceleratorPrefix: prefix,
       ),
-    );
-    if (!mounted) return;
-    widget.onToast?.call('访问加速设置已保存');
+    ), '访问加速设置已保存');
   }
 
   Widget _address(TextEditingController controller, String label, String key) =>
@@ -237,9 +252,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     );
     try {
       final tester = widget.onTestConnectivity;
-      return await (tester == null
-          ? client.testConnectivity()
-          : tester(settings));
+      return await (tester == null ? client.testConnectivity() : tester(settings));
     } catch (_) {
       return const BangumiConnectivityResult(
         ok: false,
@@ -252,32 +265,27 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   }
 
   Future<void> _runConnectivityTest() async {
-    if (_testingConnectivity) return;
+    if (_testingConnectivity || !_store.canRequestBangumi) return;
     setState(() {
       _testingConnectivity = true;
       _connectivityResult = null;
       _diagnostics = null;
     });
     final settings = _store.value;
-    final revision = _store.revision;
+    final generation = _generation;
+    final custom = settings.usesCustomBangumiBaseUrl;
     final targets = {
-      if (settings.usesCustomBangumiBaseUrl) '自定义镜像': settings.bangumiBaseUrl,
-      if (!settings.usesCustomBangumiBaseUrl) '官方源': '',
-      if (!settings.usesCustomBangumiBaseUrl && settings.bangumiFallbackBaseUrl.isNotEmpty)
+      if (custom) '自定义镜像': settings.bangumiBaseUrl else '官方源': '',
+      if (!custom && settings.bangumiFallbackBaseUrl.isNotEmpty)
         '备用镜像': settings.bangumiFallbackBaseUrl,
     };
-    final results = await Future.wait(
-      targets.entries.map((entry) async {
-        final result = await _probe(
-          settings.copyWith(bangumiBaseUrl: entry.value),
-        );
-        return (label: entry.key, result: result);
-      }),
-    );
-    if (!mounted) return;
+    final results = await Future.wait(targets.entries.map((entry) async {
+      final result = await _probe(settings.copyWith(bangumiBaseUrl: entry.value));
+      return (label: entry.key, result: result);
+    }));
+    if (!mounted || generation != _generation) return;
     setState(() {
       _testingConnectivity = false;
-      if (revision != _store.revision) return;
       _connectivityResult = results.first.result;
       _diagnostics = [
         for (final row in results) ...[
@@ -305,25 +313,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   }
 
   String _formatProxyStatusBadge(VelaNetworkSettings settings) {
-    if (_resolvingProxy && _resolvedProxy == null) {
-      return '检测中…';
-    }
+    if (settings.proxyMode == VelaProxyMode.direct) return '当前：直连';
     final resolved = _resolvedProxy;
-    if (settings.proxyMode == VelaProxyMode.direct) {
-      return '当前：直连';
-    }
-    if (resolved == null) {
-      return '当前：直连';
-    }
+    if (resolved == null) return _resolvingProxy ? '检测中…' : '代理状态未知';
     if (resolved.hasError) {
-      if (resolved.hasPac) {
-        return '检测到自动代理脚本，请指定代理或选择直连';
-      }
+      if (resolved.hasPac) return '检测到自动代理脚本，请指定代理或选择直连';
       return '当前：代理配置无效';
     }
-    if (resolved.isDirect || resolved.endpoint == null) {
-      return '当前：直连';
-    }
+    if (resolved.isDirect || resolved.endpoint == null) return '当前：直连';
     final endpoint = resolved.endpoint!;
     return switch (resolved.diagnosticMode) {
       DiagnosticProxyMode.custom => '当前：自定义代理 $endpoint',
@@ -401,7 +398,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('proxy-mode-custom'),
                 title: '自定义代理',
-                subtitle: '手动指定 HTTP/HTTPS 代理服务器，修改后立即热生效。',
+                subtitle: '填写 HTTP/HTTPS 代理地址，点击应用后生效。',
                 selected: settings.proxyMode == VelaProxyMode.custom,
                 accent: accent,
                 onTap: () => unawaited(_selectProxyMode(VelaProxyMode.custom)),
@@ -483,9 +480,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   selected: settings.streamRuleProxyMode == mode,
                   accent: accent,
                   onTap: () => unawaited(
-                    _store.mutate(
-                      (current) => current.copyWith(streamRuleProxyMode: mode),
-                    ),
+                    _save(_store.mutate((s) => s.copyWith(streamRuleProxyMode: mode))),
                   ),
                 ),
               ],
@@ -519,7 +514,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('bangumi-source-custom'),
                 title: '自定义 HTTPS 地址',
-                subtitle: '始终使用你信任的镜像地址。',
+                subtitle: '填写可信镜像地址，保存后生效。',
                 selected: _customBangumiSelected,
                 accent: accent,
                 onTap: () => unawaited(_selectBangumiSource(custom: true)),
@@ -597,20 +592,20 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SwitchListTile(
-                  title: const Text('官方优先 · 超时自动切换备用镜像'),
-                  subtitle: Text(
-                    _customBangumiSelected ? '选择官方源后生效' : '没有代理时，可填写可信的备用地址。',
-                  ),
+                ControlCenterSwitchRow(
+                  card: false,
+                  label: '官方优先 · 超时自动切换备用镜像',
+                  description: _customBangumiSelected ? '保存后选择官方源生效' : '填写备用地址并保存后生效',
                   value: _auto,
                   onChanged: (v) => setState(() => _auto = v),
                 ),
                 _address(_backup, '备用镜像', 'network-backup'),
                 const SizedBox(height: 16),
                 const ControlCenterSectionTitle(title: '封面图加速'),
-                SwitchListTile(
-                  title: const Text('跟随自定义或备用镜像'),
-                  subtitle: const Text('在镜像域名前加上 lain.'),
+                ControlCenterSwitchRow(
+                  card: false,
+                  label: '跟随自定义或备用镜像',
+                  description: '保存后在镜像域名前加上 lain.',
                   value: _follow,
                   onChanged: (v) => setState(() => _follow = v),
                 ),
@@ -662,7 +657,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                     key: const ValueKey<String>('network-test-connectivity'),
                     label: _testingConnectivity ? '检测中…' : '测试 Bangumi 连通性',
                     icon: Icons.network_check_rounded,
-                    onPressed: _testingConnectivity
+                    onPressed: _testingConnectivity || !_store.canRequestBangumi
                         ? null
                         : () => unawaited(_runConnectivityTest()),
                   ),

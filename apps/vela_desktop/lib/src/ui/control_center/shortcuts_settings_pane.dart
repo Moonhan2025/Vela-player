@@ -189,7 +189,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
         ControlCenterSectionTitle(
           title: '快捷键绑定',
           trailing: ControlCenterActionButton(
-            variant: ControlCenterActionVariant.text,
+            variant: ControlCenterActionVariant.danger,
             label: '全部恢复默认',
             onPressed: () {
               _finishRecording();
@@ -238,7 +238,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
           _slotButton(action, true, binding.secondary, tokens),
           if (_recording?.action == action)
             ControlCenterActionButton(
-              variant: ControlCenterActionVariant.text,
+              variant: ControlCenterActionVariant.warning,
               label: '清除绑定',
               onPressed: () => unawaited(_applyChord(null)),
             ),
@@ -279,9 +279,15 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
         shape: const RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
         ),
-        side: BorderSide(
-          color: active ? tokens.focusRingColor : tokens.hairlineBorderColor,
-        ),
+      ).copyWith(
+        side: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.focused)) {
+            return BorderSide(color: tokens.focusRingColor, width: 2);
+          }
+          return BorderSide(
+            color: active ? tokens.focusRingColor : tokens.hairlineBorderColor,
+          );
+        }),
       ),
       onPressed: () => _startRecording(action, isSecondary),
       child: Text('$label · $value'),

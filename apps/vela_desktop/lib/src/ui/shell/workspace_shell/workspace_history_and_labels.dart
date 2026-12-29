@@ -12,6 +12,20 @@ import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../../workspace/workspace.dart';
 
+typedef WorkspaceHistoryRow = ({
+  String rowKey, String? workId, int? season, String episodeKey, int? episodeNumber,
+  bool online, String? locator, List<SourceItemRef> sources, int? revision, String? sourceRevision,
+  String title, String detail, String rawQuery, DateTime at, int? positionMs, int? durationMs,
+  bool? completed, String? disabledReason, Future<void> Function()? open,
+});
+
+extension WorkspaceHistoryAction on WorkspaceHistoryRow {
+  ({String rowKey, String intent, String target, String page, double scrollPx, String? focus})
+      actionKey({required String intent, required String target, required String page,
+          required double scrollPx, required String? focus}) =>
+      (rowKey: rowKey, intent: intent, target: target, page: page, scrollPx: scrollPx, focus: focus);
+}
+
 /// Reconciles legacy history, online favorites and local episode identities.
 final class WorkspaceHistory {
   WorkspaceHistory({
@@ -69,88 +83,63 @@ final class WorkspaceHistory {
   }
 
   void reset() {
+    _binding++;
+    _streamFavorites = const [];
     _historyTitles?.dispose();
     _historyTitles = null;
     _onlineSubjects = const {};
   }
 
-  /// Legacy local entries are joined by exact path only. Ambiguous paths
-  /// remain independent. No guesses by title, no mutation of resume state.
+  int _binding = 0;
+
+  /// Offline projection for history and explicit search. Read the shell's
+  /// supplied catalog only. A profile change invalidates outstanding actions.
+  Future<List<WorkspaceHistoryRow>> projectedRows() async {
+    final owner = controller();
+    final binding = _binding;
+    final library = owner.workspaceLibrary;
+    final data = catalog();
+    final revision = library.catalogRevisionListenable.value;
+    final activity = library.activityListenable.value;
+    bool current() => !isDisposed() && binding == _binding && identical(owner, controller());
+    final rows = await StreamHistoryTitles.projectRows(
+      library: library, catalog: data, recents: owner.recentWatch,
+      names: {for (final card in libraryItems()) card.canonicalId: card.title},
+      subjects: _onlineSubjects, entryTitle: entryTitle, current: current,
+      openRecent: owner.openRecentEntry,
+      openLogical: (key, old) async {
+        await owner.openLogicalEpisode(key, legacyBookmark: old == null ? null :
+            (positionMs: old.lastPosition.inMilliseconds, at: old.lastOpenedAt));
+      },
+    );
+    if (!current() || !identical(data, catalog()) ||
+        revision != library.catalogRevisionListenable.value ||
+        activity != library.activityListenable.value) {
+      return const [];
+    }
+    return rows;
+  }
+
   Future<List<({String title, String detail, DateTime at, VoidCallback open})>>
       historyRows() async {
-    final result = <String, ({String title, String detail, DateTime at, VoidCallback open})>{};
-    final library = controller().workspaceLibrary;
-    final openedAt = await library.openedSnapshot();
-    final paths = <String, Set<LogicalEpisodeKey>>{};
+    final binding = _binding;
     if (catalog() == null) await refresh();
+    if (isDisposed() || binding != _binding) return const [];
     if (controller().recentWatch.any((e) => e.streamSubjectId != null && e.seriesTitle == null)) {
       await restoreTitles();
     }
-    final data = catalog();
-    final legacy = controller().recentWatch;
-    final exact = <LogicalEpisodeKey, RecentWatchEntry>{};
-    final names = {for (final card in libraryItems()) card.canonicalId: card.title};
-    for (final entry in sources()) {
-      for (final source in entry.value) {
-        if (source.kind != MediaSourceKind.localFile || source.locator == null ||
-            source.episodeKey == null || !LogicalEpisodeKey.isValid(entry.key, source.episodeKey!)) {
-          continue;
+    if (isDisposed() || binding != _binding) return const [];
+    return [for (final row in await projectedRows()) (
+      title: row.title, detail: row.detail, at: row.at,
+      open: () {
+        if (isDisposed() || binding != _binding) return;
+        if (row.disabledReason case final reason?) {
+          controller().pushToast(reason);
+        } else {
+          unawaited(row.open?.call());
         }
-        (paths[normalizeTitleLocator(source.locator!)] ??= {}).add(
-            LogicalEpisodeKey(entry.key, source.episodeKey!));
-      }
-    }
-    for (final item in legacy) {
-      if (isStreamRecentLocator(item.locator)) {
-        final parsed = parseStreamRecentLocator(item.locator);
-        if (parsed == null || parsed.episodeKey != item.episodeKey) continue;
-        final id = item.streamSubjectId;
-        final subject = _onlineSubjects[id];
-        final title = entryTitle(item) ?? (subject == null ? null : streamSubjectTitle(subject)) ??
-            (id != null ? 'Bangumi #$id' : parsed.seriesId);
-        final number = item.episodeNumber;
-        final detail = [
-          if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
-            '第 $number 集',
-          if (item.episodeTitle.isNotEmpty && item.episodeTitle != title) item.episodeTitle,
-          if (item.duration > Duration.zero) '${(item.progress * 100).round()}%',
-        ].join(' · ');
-        result[item.locator] = (title: title, detail: detail, at: item.lastOpenedAt,
-          open: () => unawaited(controller().openRecentEntry(item)));
-        continue;
-      }
-      final path = normalizeTitleLocator(item.locator);
-      final key = paths[path]?.singleOrNull;
-      if (key != null) {
-        exact.putIfAbsent(key, () => item);
-      } else if (p.isAbsolute(item.locator)) {
-        result[path] = (title: item.bangumiChineseTitle ?? item.displayTitle,
-          detail: '本地视频', at: item.lastOpenedAt,
-          open: () => unawaited(controller().openRecentEntry(item)));
-      }
-    }
-    if (data != null) {
-      for (final entry in data.episodesByResolvedSeries.entries) {
-        for (final ep in entry.value) {
-          if (!LogicalEpisodeKey.isValid(entry.key, ep.episodeKey)) continue;
-          final key = LogicalEpisodeKey(entry.key, ep.episodeKey);
-          final old = exact[key];
-          final dates = [ep.lastWatchedAt, old?.lastOpenedAt, openedAt(key)]
-              .whereType<DateTime>().toList()..sort();
-          if (dates.isEmpty) continue;
-          final n = ep.episodeNumber;
-          final season = ep.seasonNumber;
-          final detail = n == null ? ep.title :
-              '${season == null ? '' : '第 $season 季 · '}第 $n 集';
-          result['${entry.key.length}:${entry.key}${ep.episodeKey}'] = (
-            title: names[entry.key] ?? ep.title, detail: detail, at: dates.last,
-            open: () => unawaited(controller().openLogicalEpisode(key,
-              legacyBookmark: ep.lastWatchedAt == null && old != null && old.lastPosition > Duration.zero
-                ? (positionMs: old.lastPosition.inMilliseconds, at: old.lastOpenedAt) : null)));
-        }
-      }
-    }
-    return result.values.toList()..sort((a,b) => b.at.compareTo(a.at));
+      },
+    )];
   }
 
   Future<void> showHistory(BuildContext context) async {

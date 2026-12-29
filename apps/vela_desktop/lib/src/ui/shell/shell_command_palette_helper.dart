@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart' show ValueChanged, immutable;
+import 'package:flutter/foundation.dart' show ValueChanged, VoidCallback, immutable;
 import 'package:vela_core/vela_core.dart'
-    show CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
+    show BangumiSubjectCandidate, CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
 
 import '../../app/playback_orchestrator/index.dart';
 import '../../media/bangumi/index.dart' show RecentWatchEntry;
 import '../../config/index.dart' show VelaProfileBackupService, VelaProfileTransferResult, VelaProfileExportInspection;
 import '../control_center/control_center.dart';
+import '../workspace/search/search_result_projection.dart';
+import 'shell_stream_palette.dart';
+import 'workspace_shell/workspace_history_and_labels.dart' show WorkspaceHistoryAction;
 
 /// Optional workspace series item surfaced inside the Ctrl+K command palette.
 @immutable
@@ -61,23 +64,29 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
       const <WorkspaceCommandPaletteSource>[],
   Iterable<CommandPaletteEntry> extraEntries = const <CommandPaletteEntry>[],
 }) {
-  String recentTitle(RecentWatchEntry entry) {
-    if (!isStreamRecentLocator(entry.locator)) return entry.displayTitle;
-    return entry.seriesTitle ?? streamWorkTitle(entry.episodeTitle) ?? '网络媒体';
+  CommandPaletteEntry recentCommand(RecentWatchEntry entry) {
+    final online = isStreamRecentLocator(entry.locator);
+    final file = online ? '' : MediaTitleSanitizer.stripDirectory(entry.locator);
+    final chinese = entry.bangumiChineseTitle?.trim() ?? '';
+    final title = online
+        ? entry.seriesTitle ?? streamWorkTitle(entry.episodeTitle) ?? '网络媒体'
+        : chinese.isNotEmpty ? chinese : entry.displayTitle.trim();
+    final detail = online
+        ? (entry.seriesTitle == null ? '' : streamWorkTitle(entry.episodeTitle) ?? '')
+        : file;
+    final label = title.isEmpty ? file : title;
+    return _bindRecent(entry, CommandPaletteEntry(
+      id: 'recent:${entry.locator}',
+      kind: CommandPaletteEntryKind.recentWatch,
+      title: '继续观看 · $label',
+      subtitle: detail.toLowerCase() == label.toLowerCase() ? '' : detail,
+      keywords: ['续播', '最近观看', if (file.isNotEmpty) file],
+    ));
   }
 
   final activeSpec = controller.activeSlotSpec;
   return [
-    for (final entry in controller.recentWatch.take(8))
-      CommandPaletteEntry(
-        id: 'recent:${entry.locator}',
-        kind: CommandPaletteEntryKind.recentWatch,
-        title: '继续观看 · ${recentTitle(entry)}',
-        subtitle: isStreamRecentLocator(entry.locator)
-            ? (entry.seriesTitle == null ? '' : streamWorkTitle(entry.episodeTitle) ?? '')
-            : MediaTitleSanitizer.stripDirectory(entry.locator),
-        keywords: const ['续播', '最近观看'],
-      ),
+    for (final entry in controller.recentWatch.take(8)) recentCommand(entry),
     for (final series in seriesItems)
       CommandPaletteEntry(
         id: 'series:${series.canonicalId}',
@@ -138,33 +147,218 @@ void handleShellCommandPaletteSelected({
   ValueChanged<String>? onOpenSource,
   ValueChanged<CommandPaletteEntry>? onUnhandledEntry,
 }) {
-  final id = entry.id;
-  if (id.startsWith('recent:')) {
-    final locator = id.substring('recent:'.length);
-    final recent = controller.recentEntryForLocator(locator);
-    if (recent != null) unawaited(controller.openRecentEntry(recent));
-  } else if (id.startsWith('series:')) {
-    final canonicalId = id.substring('series:'.length);
-    if (canonicalId.isNotEmpty) onOpenSeries?.call(canonicalId);
-  } else if (id.startsWith('source:')) {
-    final endpointId = id.substring('source:'.length);
-    if (endpointId.isNotEmpty) onOpenSource?.call(endpointId);
-  } else if (id.startsWith('custom-slot:')) {
-    final customId = id.substring('custom-slot:'.length);
-    if (customId.isNotEmpty) unawaited(controller.selectCustomSlot(customId));
-  } else if (id.startsWith('slot:')) {
-    final index = int.tryParse(id.substring('slot:'.length));
-    if (index != null) unawaited(controller.switchQualitySlot(index));
-  } else if (id.startsWith('section:')) {
-    final name = id.substring('section:'.length);
-    for (final section in ControlCenterSection.values) {
-      if (section.name == name) {
-        onOpenControlCenter(section);
-        break;
-      }
+  unawaited(_runPaletteAction(controller, () => _resolvePaletteAction(
+    controller, entry,
+    openSection: onOpenControlCenter,
+    openSeries: onOpenSeries == null ? null : (id) async { onOpenSeries(id); },
+    openSource: onOpenSource == null ? null : (id) async { onOpenSource(id); },
+    other: onUnhandledEntry == null ? null : () async { onUnhandledEntry(entry); },
+  )));
+}
+
+typedef _Action = Future<void> Function();
+
+Future<void> _runPaletteAction(
+  VelaPlayerController controller,
+  _Action? Function() resolve,
+) async {
+  try {
+    final action = resolve();
+    if (action == null) {
+      controller.pushToast('目标已失效或暂不可用');
+      return;
     }
-  } else {
-    onUnhandledEntry?.call(entry);
+    await action();
+  } catch (_) {
+    controller.pushToast('操作失败，请重试');
+  }
+}
+
+// CommandPaletteEntry is final. Attach the original immutable evidence to
+// its lifetime without putting version data in the ID or searchable fields.
+final _recentEvidence = Expando<RecentWatchEntry>();
+
+CommandPaletteEntry _bindRecent(RecentWatchEntry recent, CommandPaletteEntry entry) {
+  _recentEvidence[entry] = recent;
+  return entry;
+}
+
+_Action? _resolvePaletteAction(
+  VelaPlayerController controller,
+  CommandPaletteEntry entry, {
+  required ValueChanged<ControlCenterSection> openSection,
+  required Future<void> Function(String)? openSeries,
+  required Future<void> Function(String)? openSource,
+  required _Action? other,
+}) {
+  final id = entry.id;
+  final colon = id.indexOf(':');
+  final target = id.substring(colon + 1);
+  if (target.trim().isEmpty) return null;
+  switch (colon < 0 ? '' : id.substring(0, colon)) {
+    case 'recent':
+      final original = _recentEvidence[entry];
+      final recent = controller.recentEntryForLocator(target);
+      if (original == null || recent == null ||
+          (isStreamRecentLocator(target) && recent.hasStreamIdentityConflict) ||
+          recent.locator != target || recent.episodeKey != original.episodeKey ||
+          recent.seriesKey != original.seriesKey ||
+          recent.localFileRevision != original.localFileRevision ||
+          recent.strongVersionKey != original.strongVersionKey) {
+        return null;
+      }
+      return () => controller.openRecentEntry(recent);
+    case 'series':
+      return openSeries == null ? null : () => openSeries(target);
+    case 'source':
+      return openSource == null ? null : () => openSource(target);
+    case 'custom-slot':
+      if (!controller.qualitySlots.any((s) => s.customSlotId == target)) return null;
+      return () => controller.selectCustomSlot(target);
+    case 'slot':
+      final slot = controller.qualitySlots.where(
+        (s) => s.customSlotId == null && s.slotIndex.toString() == target,
+      ).firstOrNull;
+      return slot == null ? null : () => controller.enhancementCoordinator
+          .switchQualitySlot(slot.slotIndex, shortcut: false);
+    case 'section':
+      final section = ControlCenterSection.values.where((s) => s.name == target).firstOrNull;
+      return section == null ? null : () async { openSection(section); };
+    case 'stream':
+      if (controller.mediaVisible || !streamPaletteEntries.any((e) => e.id == id)) {
+        return null;
+      }
+  }
+  return other;
+}
+
+typedef SearchReturnPoint = ({
+  String rowKey, String intent, String target, String page,
+  double scrollPx, String? focus,
+});
+
+/// Keep one instance per shell, outside build. B14 owns the query and IME,
+/// B17 supplies live navigation callbacks and consumes the return point.
+final class ShellSearchActions {
+  ShellSearchActions({
+    required this.controller,
+    required this.openSeries,
+    required this.openSource,
+    required this.openSettings,
+    required this.openSubject,
+    required this.openDiscoveryTab,
+    required this.openOnlineSourcesSegment,
+  });
+
+  final VelaPlayerController controller;
+  final Future<void> Function(String) openSeries;
+  final Future<void> Function(String) openSource;
+  final void Function(SettingsMatch, int serial) openSettings;
+  final ValueChanged<BangumiSubjectCandidate> openSubject;
+  final VoidCallback openDiscoveryTab;
+  final VoidCallback openOnlineSourcesSegment;
+  int _serial = 0;
+  bool _disposed = false;
+  Completer<void>? _pending;
+  SearchReturnPoint? _returnPoint;
+
+  SearchReturnPoint? takeReturnPoint() {
+    final point = _returnPoint;
+    _returnPoint = null;
+    return point;
+  }
+
+  /// Invalidate outstanding UI work on a new query, profile change or exit.
+  /// Playback already admitted by the controller belongs to its session.
+  void cancel() {
+    _pending?.complete();
+    _pending = null;
+    _returnPoint = null;
+  }
+
+  void dispose() {
+    _disposed = true;
+    cancel();
+  }
+
+  _Action? _resolve(SearchResult result) {
+    if (result.history case final row?) return row.open;
+    if (result.setting case final match?) {
+      return () async { openSettings(match, ++_serial); };
+    }
+    if (result.subject case final subject?) {
+      return () async { openSubject(subject); };
+    }
+    final entry = result.entry!;
+    final stream = streamPaletteAction(entry,
+      openDiscoveryTab: openDiscoveryTab,
+      openOnlineSourcesSegment: openOnlineSourcesSegment,
+    );
+    return _resolvePaletteAction(controller, entry,
+      openSeries: openSeries, openSource: openSource,
+      openSection: (section) => openSettings(
+        (section: section, target: section.label, fallback: null), ++_serial,
+      ),
+      other: stream == null ? null : () async { stream(); },
+    );
+  }
+
+  /// Explicit selection only. Use the current visible objects, never a new
+  /// search by ID. isCurrent checks generation, binding and catalog activity.
+  Future<bool> activate(
+    SearchResult result, {
+    required List<SearchResult> visible,
+    required bool Function() isCurrent,
+    required bool composing,
+    required double scrollPx,
+    required String? focus,
+    bool repeat = false,
+    String page = 'search',
+  }) async {
+    if (_disposed || composing || repeat) return false;
+    if (_pending != null) {
+      if (_returnPoint?.rowKey != result.id.rowKey ||
+          _returnPoint?.target != result.id.target ||
+          _returnPoint?.intent != result.id.intent) {
+        controller.pushToast('正在处理上一个操作，请稍后重试');
+      }
+      return false;
+    }
+    if (!isCurrent() || !visible.contains(result) || controller.mediaVisible) {
+      controller.pushToast('搜索结果已更新，请重新选择');
+      return false;
+    }
+    if (result.disabledReason case final reason?) {
+      controller.pushToast(reason);
+      return false;
+    }
+    final pending = _pending = Completer<void>();
+    bool current() => identical(_pending, pending) && isCurrent();
+    try {
+      final action = _resolve(result);
+      if (action == null) {
+        controller.pushToast('目标已失效或暂不可用');
+        return false;
+      }
+      final id = result.id;
+      _returnPoint = result.history?.actionKey(
+        intent: id.intent, target: id.target, page: page,
+        scrollPx: scrollPx, focus: focus,
+      ) ?? (
+        rowKey: id.rowKey, intent: id.intent, target: id.target,
+        page: page, scrollPx: scrollPx, focus: focus,
+      );
+      await Future.any([action(), pending.future]).timeout(const Duration(seconds: 30));
+      return current();
+    } catch (error) {
+      if (current()) {
+        _returnPoint = null;
+        controller.pushToast(error is TimeoutException ? '操作超时，请重试' : '操作失败，请重试');
+      }
+      return false;
+    } finally {
+      if (identical(_pending, pending)) _pending = null;
+    }
   }
 }
 

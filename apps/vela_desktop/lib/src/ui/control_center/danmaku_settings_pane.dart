@@ -99,6 +99,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
 
   List<DanmakuSourceStatusSnapshot>? _loadedSnapshots;
   List<DanmakuSourceStatusSnapshot>? _snapshotsOverride;
+  String? _sourceFailure;
 
   VelaPlayerController get controller => widget.controller;
 
@@ -143,7 +144,9 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         widget.offlineArchiveMaxBytes != null) {
       _localArchiveMaxBytes = null;
     }
-    if (oldWidget.sourceStatusSnapshots != widget.sourceStatusSnapshots) {
+    if (oldWidget.sourceStatusSnapshots != widget.sourceStatusSnapshots ||
+        oldWidget.controller != controller) {
+      _sourceFailure = null;
       _snapshotsOverride = null;
     }
   }
@@ -244,10 +247,13 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       } else {
         await controller.danmakuSettings.setOfflineArchiveMaxBytes(maxBytes);
       }
-      await _loadArchiveStats();
+      if (mounted) await _loadArchiveStats();
     } catch (_) {
       if (mounted) {
-        setState(() => _archiveNotice = '容量上限保存失败，请稍后重试');
+        setState(() {
+          if (_localArchiveMaxBytes == maxBytes) _localArchiveMaxBytes = null;
+          _archiveNotice = '容量上限保存失败，请稍后重试';
+        });
       }
     }
   }
@@ -265,7 +271,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
       } else {
         await controller.danmakuSettings.clearOfflineArchive();
       }
-      await _loadArchiveStats();
+      if (mounted) await _loadArchiveStats();
       if (mounted) setState(() => _archiveNotice = '离线弹幕缓存已清理');
     } catch (_) {
       if (mounted) {
@@ -289,21 +295,21 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     final callback = widget.onSourceEnabledChanged;
     if (!prepareDanmakuSourceToggle(controller.danmakuPipeline, snapshot, hasCallback: callback != null)) return;
     final current = _effectiveSnapshots;
-    final updated = <DanmakuSourceStatusSnapshot>[
-      for (final item in current)
-        if (item.sourceKey == snapshot.sourceKey)
-          item.copyWith(
-            enabled: enabled,
-            state: enabled
-                ? (item.state == DanmakuSourceHealthState.disabled
-                      ? DanmakuSourceHealthState.unqueried
-                      : item.state)
-                : DanmakuSourceHealthState.disabled,
-          )
-        else
-          item,
-    ];
-    setState(() => _snapshotsOverride = updated);
+    final index = current.indexWhere((row) => row.sourceKey == snapshot.sourceKey);
+    if (index < 0) return;
+    final previous = current[index];
+    final pending = previous.copyWith(
+      enabled: enabled,
+      state: !enabled
+          ? DanmakuSourceHealthState.disabled
+          : previous.state == DanmakuSourceHealthState.disabled
+          ? DanmakuSourceHealthState.unqueried
+          : previous.state,
+    );
+    setState(() {
+      _sourceFailure = null;
+      _snapshotsOverride = [...current]..[index] = pending;
+    });
     try {
       if (callback != null) {
         await callback(snapshot.sourceKey, enabled);
@@ -316,7 +322,14 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         await controller.toggleSourceEnabled(snapshot.sourceKey, enabled);
       }
     } catch (_) {
-      if (mounted) setState(() => _snapshotsOverride = current);
+      if (!mounted) return;
+      final latest = _effectiveSnapshots;
+      final position = latest.indexWhere((row) => identical(row, pending));
+      if (position < 0) return;
+      setState(() {
+        _snapshotsOverride = [...latest]..[position] = previous;
+        _sourceFailure = '未能更改弹幕来源「${previous.displayName}」，请重试';
+      });
     }
   }
 
@@ -440,9 +453,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
   }
 
   static String _speedLabel(double speed) {
-    if (speed < 0.85) return '慢';
-    if (speed > 1.2) return '快';
-    return '适中';
+    final label = speed < 0.85 ? '慢' : speed > 1.2 ? '快' : '适中';
+    return '$label ${speed.toStringAsFixed(2)}×';
   }
 
   static String _formatBytes(int bytes) {
@@ -890,6 +902,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             const ControlCenterSectionTitle(title: '弹幕服务与来源'),
             DanmakuExternalServiceCard(controls: _fallbackControls),
             const SizedBox(height: 12),
+            if (_sourceFailure != null) Text(_sourceFailure!),
             DanmakuSourceStatusPanel(
               key: const ValueKey<String>('danmaku-source-status-panel'),
               snapshots: snapshots,

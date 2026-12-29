@@ -213,7 +213,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
   }) {
     final radius = BorderRadius.circular(VelaVisualTokens.radiusControl);
     final accent = tokens.osdAccent;
-    return Padding(
+    final tile = Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: InkWell(
         borderRadius: radius,
@@ -252,5 +252,6 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
         ),
       ),
     );
+    return Semantics(selected: selected, enabled: onTap != null, button: true, child: tile);
   }
 }

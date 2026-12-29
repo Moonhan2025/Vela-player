@@ -115,6 +115,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
           else
             for (final t in audioTracks)
               _TrackOptionTile(
+                key: ValueKey<String>('osd-audio-track-${t.id}'),
                 title: _trackLabel(t),
                 selected: t.isSelected,
                 onTap: () => unawaited(controller.selectTrack(TrackType.audio, t.id)),
@@ -643,10 +644,12 @@ class _TrackOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return InkWell(
+    final tile = InkWell(
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       onTap: onTap,
-      child: Padding(
+      child: Container(
+        decoration: selected ? BoxDecoration(color: tokens.statusBg(tokens.osdAccent),
+            borderRadius: VelaVisualTokensFlutterX.controlRadius) : null,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         child: Row(
           children: <Widget>[
@@ -662,7 +665,7 @@ class _TrackOptionTile extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: selected ? tokens.textPrimaryColor : tokens.textSecondaryColor,
+                  color: selected ? tokens.statusFg(tokens.osdAccent) : tokens.textSecondaryColor,
                   fontSize: VelaTypographyTokens.label,
                 ),
               ),
@@ -671,5 +674,6 @@ class _TrackOptionTile extends StatelessWidget {
         ),
       ),
     );
+    return Semantics(selected: selected, button: true, child: tile);
   }
 }

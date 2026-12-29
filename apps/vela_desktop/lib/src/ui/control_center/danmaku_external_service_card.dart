@@ -57,7 +57,8 @@ class _DanmakuExternalServiceCardState
   String? _statusMessage;
   bool _statusIsError = false;
   bool _saving = false;
-  final Set<String> _testingIds = <String>{};
+  int _binding = 0;
+  final _probes = <String, Object>{};
   final Map<String, ({bool ok, String text})> _probeResults =
       <String, ({bool ok, String text})>{};
 
@@ -66,33 +67,34 @@ class _DanmakuExternalServiceCardState
     super.initState();
     _nameInput = TextEditingController();
     _urlInput = TextEditingController();
+    _loadBinding();
+  }
+
+  void _loadBinding() {
     final cfg = widget.initialConfig ?? VelaRuntimeConfig.load();
     _configPath = widget.configFilePath?.trim().isNotEmpty == true
         ? widget.configFilePath!.trim()
         : cfg.resolvePersistPath();
     _servers = List<DanmakuSourcePreset>.from(cfg.danmakuSourcePresets);
     _activeEndpoint = _normalizeEndpoint(cfg.danmuApiEndpoint);
-    if (_activeEndpoint.isEmpty) {
-      _activeEndpoint = _normalizeEndpoint(_local.endpointUrl);
-    }
+    if (_activeEndpoint.isEmpty) _activeEndpoint = _normalizeEndpoint(_local.endpointUrl);
   }
 
   @override
   void didUpdateWidget(DanmakuExternalServiceCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.configFilePath != oldWidget.configFilePath &&
-        widget.configFilePath?.trim().isNotEmpty == true) {
-      _configPath = widget.configFilePath!.trim();
+    if (widget.configFilePath == oldWidget.configFilePath &&
+        widget.initialConfig == oldWidget.initialConfig) {
+      return;
     }
-    if (widget.initialConfig != oldWidget.initialConfig &&
-        widget.initialConfig != null) {
-      final cfg = widget.initialConfig!;
-      _servers = List<DanmakuSourcePreset>.from(cfg.danmakuSourcePresets);
-      _activeEndpoint = _normalizeEndpoint(cfg.danmuApiEndpoint);
-      if (_activeEndpoint.isEmpty) {
-        _activeEndpoint = _normalizeEndpoint(_local.endpointUrl);
-      }
-    }
+    _binding++;
+    _probes.clear();
+    _probeResults.clear();
+    _statusMessage = _formError = null;
+    _saving = false;
+    _nameInput.clear();
+    _urlInput.clear();
+    _loadBinding();
   }
 
   @override
@@ -139,36 +141,65 @@ class _DanmakuExternalServiceCardState
       _statusMessage = null;
       _statusIsError = false;
     });
+    final binding = _binding;
+    final path = _configPath;
+    final previous = _activeEndpoint;
+    final servers = _servers;
+    final controls = widget.controls;
+    final change = widget.onActiveChanged;
+    var persisted = false;
     try {
       await VelaRuntimeConfig.persistDanmakuServices(
-        filePath: _configPath,
-        activeEndpoint: nextActive,
-        servers: nextServers,
+        filePath: path, activeEndpoint: nextActive, servers: nextServers,
       );
+      persisted = true;
+      if (binding != _binding) return;
       if (switchClient) {
-        if (widget.onActiveChanged != null) {
-          await widget.onActiveChanged!(nextActive, nextServers);
+        if (change != null) {
+          await change(nextActive, nextServers);
         } else {
-          await widget.controls?.switchActiveEndpoint(nextActive, nextServers);
+          await controls?.switchActiveEndpoint(nextActive, nextServers);
         }
       }
-      if (!mounted) return;
-      setState(() {
-        _activeEndpoint = nextActive;
-        _servers = nextServers;
-        _statusMessage = successMessage;
-        _statusIsError = false;
-      });
-      widget.onServicesChanged?.call(List.unmodifiable(nextServers));
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _statusMessage = '保存服务配置失败，请检查目录写入权限';
-        _statusIsError = true;
-      });
+      if (binding != _binding) return;
+      var message = '保存服务配置失败，请检查目录写入权限';
+      if (persisted) {
+        // The sidecar can change its server list before reconfiguration fails.
+        message = '切换失败，已恢复原服务配置';
+        try {
+          await VelaRuntimeConfig.persistDanmakuServices(
+            filePath: path, activeEndpoint: previous, servers: servers,
+          );
+        } catch (_) {
+          message = '切换失败，无法恢复原服务配置，请检查写入权限';
+        }
+        if (change == null && controls != null && binding == _binding) {
+          try {
+            await controls.switchActiveEndpoint(previous, servers);
+          } catch (_) {
+            message = '切换失败，无法确认当前服务，请检查配置后重试';
+          }
+        }
+      }
+      if (mounted && binding == _binding) {
+        setState(() {
+          _statusMessage = message;
+          _statusIsError = true;
+        });
+      }
+      return;
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted && binding == _binding) setState(() => _saving = false);
     }
+    if (!mounted || binding != _binding) return;
+    setState(() {
+      _activeEndpoint = nextActive;
+      _servers = nextServers;
+      _statusMessage = successMessage;
+      _statusIsError = false;
+    });
+    widget.onServicesChanged?.call(List.unmodifiable(nextServers));
   }
 
   Future<void> _addService() async {
@@ -206,13 +237,14 @@ class _DanmakuExternalServiceCardState
     ];
     final nextServers = DanmakuSourcePreset.parse(nextRows);
     setState(() => _formError = null);
+    final binding = _binding;
     await _persistAndNotify(
       _activeEndpoint,
       nextServers,
       switchClient: false,
       successMessage: '已添加外置弹幕服务：$displayName',
     );
-    if (mounted && !_statusIsError) {
+    if (mounted && binding == _binding && !_statusIsError) {
       _nameInput.clear();
       _urlInput.clear();
     }
@@ -240,6 +272,7 @@ class _DanmakuExternalServiceCardState
         ? _normalizeEndpoint(_local.endpointUrl)
         : _activeEndpoint;
     _probeResults.remove(preset.id);
+    _probes.remove(preset.id);
     await _persistAndNotify(
       nextActive,
       nextServers,
@@ -249,38 +282,36 @@ class _DanmakuExternalServiceCardState
   }
 
   Future<void> _testService(DanmakuSourcePreset preset) async {
-    if (_testingIds.contains(preset.id)) return;
+    if (_saving || _probes.containsKey(preset.id)) return;
+    final request = Object();
+    final failure = preset.isDefault
+        ? '内置弹幕服务未响应，请重新搜索弹幕后再测试'
+        : '外置弹幕服务连接失败，请检查地址和网络后重试';
+    bool current() => mounted && identical(_probes[preset.id], request);
     setState(() {
-      _testingIds.add(preset.id);
+      _probes[preset.id] = request;
       _probeResults.remove(preset.id);
     });
     try {
-      final ({bool ok, int latencyMs, String? message}) result;
-      if (widget.onTestEndpoint != null) {
-        result = await widget.onTestEndpoint!(preset.endpointUrl);
-      } else if (widget.controls != null) {
-        result = await widget.controls!.testExternalEndpoint(preset.endpointUrl);
-      } else {
-        result = (ok: false, latencyMs: 0, message: '当前无法执行连通性测试');
-      }
-      if (!mounted) return;
+      final test = widget.onTestEndpoint ?? widget.controls?.testExternalEndpoint;
+      final result = await test?.call(preset.endpointUrl);
+      if (!current()) return;
       setState(() {
-        _probeResults[preset.id] = (
-          ok: result.ok,
-          text:
-              result.message ??
-              (result.ok
-                  ? '连通成功（${result.latencyMs} ms）'
-                  : '连接失败，请检查地址与网络'),
-        );
+        // Endpoint messages can contain private URLs or local launcher errors.
+        _probeResults[preset.id] = result == null
+            ? (ok: false, text: '暂时无法测试弹幕服务，请稍后重试')
+            : (
+                ok: result.ok,
+                text: result.ok ? '连通成功（${result.latencyMs} ms）' : failure,
+              );
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
-        _probeResults[preset.id] = (ok: false, text: '连接失败，请检查地址与网络');
+        _probeResults[preset.id] = (ok: false, text: failure);
       });
     } finally {
-      if (mounted) setState(() => _testingIds.remove(preset.id));
+      if (current()) setState(() => _probes.remove(preset.id));
     }
   }
 
@@ -374,7 +405,7 @@ class _DanmakuExternalServiceCardState
   }) {
     final active = _isActive(preset);
     final badge = VelaAppearanceScope.of(context).statusColors(accent);
-    final testing = _testingIds.contains(preset.id);
+    final testing = _probes.containsKey(preset.id);
     final probe = _probeResults[preset.id];
     final title = preset.isDefault ? '内置弹幕服务' : preset.name;
     final subtitle = preset.isDefault ? '随应用自动管理' : preset.endpointUrl;
@@ -463,7 +494,7 @@ class _DanmakuExternalServiceCardState
                 ),
                 variant: ControlCenterActionVariant.secondary,
                 label: testing ? '测试中…' : '测试连通性',
-                onPressed: testing ? null : () => unawaited(_testService(preset)),
+                onPressed: _saving || testing ? null : () => unawaited(_testService(preset)),
               ),
               if (!preset.isDefault)
                 ControlCenterActionButton(

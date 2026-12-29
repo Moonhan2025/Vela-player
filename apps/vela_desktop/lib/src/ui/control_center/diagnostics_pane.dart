@@ -36,7 +36,8 @@ class DiagnosticsPane extends StatefulWidget {
   final ValueListenable<EnhancementStatus> enhancementStatus;
   final ValueListenable<double>? uiFps;
   final bool embedded;
-  final ValueChanged<Uri>? onOpenLink;
+  /// Only true confirms opening. A launcher without a receipt returns null.
+  final FutureOr<bool?> Function(Uri)? onOpenLink;
   /// Test seam; production uses [StartupEnvironmentProbe].
   final Future<StartupEnvironmentSnapshot> Function()? snapshotLoader;
   final Future<({bool installed, String? version, String label, String diagnosticsLine})> Function()? webViewRuntimeProbe;
@@ -50,6 +51,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   @override
   void initState() {
     super.initState();
+    _refreshSnapshot();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.controller.setDiagnosticsVisible(true);
     });
@@ -59,6 +61,9 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   void didUpdateWidget(DiagnosticsPane oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      _copying = false;
+      _copyMessage = null;
+      _refreshSnapshot();
       scheduleMicrotask(() {
         oldWidget.controller.setDiagnosticsVisible(false);
         if (mounted) widget.controller.setDiagnosticsVisible(true);
@@ -74,10 +79,24 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   }
 
   bool _copying = false;
+  bool _failed = false;
   String? _copyMessage;
   ({bool installed, String? version, String label, String diagnosticsLine})? _webViewCache;
-  late final Future<StartupEnvironmentSnapshot> _snapshot = _loadSnapshot();
-  late final Future<String> _libmpvHash = _snapshot.then(StartupDiagnosticsSummary.libmpvHashFor);
+  late Future<StartupEnvironmentSnapshot> _snapshot;
+  late Future<String> _libmpvHash;
+  bool _probeFailed = false;
+
+  void _refreshSnapshot() {
+    _probeFailed = false;
+    final request = _snapshot = Future.sync(_loadSnapshot);
+    _libmpvHash = request.then(
+      StartupDiagnosticsSummary.libmpvHashFor,
+      onError: (Object error) {
+        if (mounted && request == _snapshot) _probeFailed = true;
+        return '';
+      },
+    );
+  }
   late final Future<({bool installed, String? version, String label, String diagnosticsLine})>
       _webViewRuntime = _loadWebViewRuntime();
 
@@ -98,11 +117,20 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   }
 
   Future<void> _installWebViewRuntime() async {
-    final ok = await (widget.onInstallWebViewRuntime ?? WebViewPrewarmScheduler.openOfficialInstaller)();
-    if (!mounted) return;
-    setState(() => _copyMessage = ok
-        ? '已打开 Microsoft 官方 WebView2 下载页，安装完成后请重启应用'
-        : '无法打开下载页，请访问 go.microsoft.com 获取官方运行组件');
+    final request = _snapshot;
+    bool ok;
+    try {
+      ok = await (widget.onInstallWebViewRuntime ?? WebViewPrewarmScheduler.openOfficialInstaller)();
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted || request != _snapshot) return;
+    setState(() {
+      _failed = !ok;
+      _copyMessage = ok
+          ? '已打开 Microsoft 官方 WebView2 下载页，安装完成后请重启应用'
+          : '无法打开下载页，请访问 go.microsoft.com 获取官方运行组件';
+    });
   }
 
   Future<StartupEnvironmentSnapshot> _loadSnapshot() {
@@ -116,9 +144,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   Future<String> _buildSummaryText(
     EnhancementStatus status, {bool report = false}
   ) async {
-    final snapshot = await _snapshot;
+    final request = _snapshot;
+    final snapshot = await request;
+    if (!mounted || request != _snapshot) return '';
     if (report) return IssueFeedbackHelper.buildRedactedIssueSummary(snapshot);
-    if (!mounted) return '';
     final base = await StartupDiagnosticsSummary.buildFor(
       snapshot,
       // Redacted kind only: never a proxy host/port. A controller without a
@@ -128,12 +157,12 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       managedRuntimeDisplay:
           widget.controller.managedRuntimeState.value.managedRootDisplay,
     );
-    if (!mounted) return '';
+    if (!mounted || request != _snapshot) return '';
     final webView = _webViewCache ?? await _webViewRuntime.timeout(
       const Duration(milliseconds: 100),
       onTimeout: () => (installed: false, version: null, label: '检测中', diagnosticsLine: 'WebView2 Runtime = pending'),
     );
-    if (!mounted) return '';
+    if (!mounted || request != _snapshot) return '';
     final extra = StringBuffer()
       ..writeln('installer = ${widget.controller.selfUpdate.installerFailure?.summary ?? 'none'}')
       ..writeln(webView.diagnosticsLine)
@@ -170,33 +199,47 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     if (_copying) return;
     setState(() {
       _copying = true;
+      if (_probeFailed) _refreshSnapshot();
       _copyMessage = null;
     });
+    final request = _snapshot;
+    var copied = false;
+    bool? opened;
     try {
       final text = await _buildSummaryText(widget.enhancementStatus.value, report: report);
-      if (!mounted) return;
+      if (!mounted || request != _snapshot) return;
       await Clipboard.setData(ClipboardData(text: text));
-      if (mounted && report) {
+      if (!mounted || request != _snapshot) return;
+      copied = true;
+      if (report) {
         final uri = IssueFeedbackHelper.buildGitHubIssueUri(
           appVersion: kAppVersion, environmentSummary: text,
         );
         final open = widget.onOpenLink;
         if (open != null) {
-          open(uri);
+          opened = await open(uri);
         } else {
           await widget.controller.openProjectLink(uri);
         }
       }
-      if (!mounted) return;
+      if (!mounted || request != _snapshot) return;
       setState(() {
+        _failed = opened == false;
         _copying = false;
-        _copyMessage = report ? '已复制脱敏诊断摘要并打开反馈页' : '已复制诊断摘要（本机路径与用户名已隐藏）';
+        _copyMessage = !report ? '已复制诊断摘要（本机路径与用户名已隐藏）' : switch (opened) {
+          true => '已复制脱敏诊断摘要，已打开反馈页',
+          null => '已复制脱敏诊断摘要，已尝试打开反馈页',
+          false => '已复制脱敏诊断摘要，反馈页打开失败，请重试',
+        };
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _snapshot) return;
       setState(() {
+        _failed = true;
         _copying = false;
-        _copyMessage = report ? '反馈未完成，请重试' : '复制失败，请重试';
+        _copyMessage = !report ? '复制失败，请重试' : copied
+            ? '已复制脱敏诊断摘要，反馈页打开失败，请重试'
+            : '复制诊断摘要失败，未打开反馈页，请重试';
       });
     }
   }
@@ -533,10 +576,17 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               if (_copyMessage != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    _copyMessage!,
-                    key: const ValueKey<String>('diagnostics-copy-status'),
-                    style: TextStyle(color: VelaAppearanceScope.of(context).focusRingColor, fontSize: 12, height: 1.5),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _copyMessage!,
+                      key: const ValueKey<String>('diagnostics-copy-status'),
+                      style: controlCenterTextTheme(context).bodySmall!.copyWith(
+                        color: _failed
+                            ? VelaAppearanceScope.of(context).statusFg(kControlCenterDanger)
+                            : VelaAppearanceScope.of(context).accentTextColor,
+                      ),
+                    ),
                   ),
                 ),
             ],

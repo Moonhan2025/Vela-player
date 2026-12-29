@@ -346,6 +346,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       children: <Widget>[
                         _PlaybackChoice<PlanBHwdecMode>(
                           label: '解码器',
+                          description: prefs.hwdecEnabled ? null : '开启硬件解码后可选择解码器',
                           value: prefs.hwdecMode,
                           values: PlanBHwdecMode.values,
                           displayLabel: (mode) => mode.displayLabel,
@@ -516,10 +517,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               const SizedBox(height: 8),
               Text(
                 '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
-                style: TextStyle(
-                  color: VelaAppearanceScope.of(context).textMutedColor,
-                  fontSize: VelaTypographyTokens.label,
-                ),
+                style: controlCenterTextTheme(context).bodySmall,
               ),
             ],
             if (all || widget.page == PlaybackPage.subtitles) ...[
@@ -556,10 +554,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               const SizedBox(height: 8),
               Text(
                 '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
-                style: TextStyle(
-                  color: VelaAppearanceScope.of(context).textMutedColor,
-                  fontSize: VelaTypographyTokens.label,
-                ),
+                style: controlCenterTextTheme(context).bodySmall,
               ),
             ],
         ];
@@ -585,6 +580,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
 class _PlaybackChoice<T> extends StatelessWidget {
   const _PlaybackChoice({
     required this.label,
+    this.description,
     required this.value,
     required this.values,
     required this.displayLabel,
@@ -592,6 +588,7 @@ class _PlaybackChoice<T> extends StatelessWidget {
   });
 
   final String label;
+  final String? description;
   final T value;
   final List<T> values;
   final String Function(T) displayLabel;
@@ -601,6 +598,7 @@ class _PlaybackChoice<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     return VelaSettingRow(
       label: label,
+      description: description,
       control: ControlCenterDropdown<T>(
         label: label,
         value: value,

@@ -60,7 +60,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                       math.min(_panelWidth, constraints.maxWidth * 0.86);
                   return TweenAnimationBuilder<double>(
                     tween: Tween<double>(begin: 1.0, end: 0.0),
-                    duration: const Duration(milliseconds: 200),
+                    duration: tokens.effectiveDuration(const Duration(milliseconds: 200)),
                     curve: Curves.easeOutCubic,
                     builder: (context, t, child) {
                       return Transform.translate(
@@ -321,7 +321,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
         ? '续播 ${_formatClock(recent!.lastPosition)} · $percent%'
         : '未观看';
 
-    return MouseRegion(
+    final target = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -330,17 +330,17 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
         onTap: widget.onTap,
         onLongPress: () => unawaited(_openRenameDialog()),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: current
-                ? tokens.accentColor.withValues(alpha: 0.14)
+                ? badge.bg
                 : (_hovered ? tokens.controlHoverFillColor : Colors.transparent),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: current
-                  ? tokens.accentColor.withValues(alpha: 0.53)
+                  ? badge.border
                   : (_hovered ? tokens.hairlineBorderColor : Colors.transparent),
             ),
           ),
@@ -452,6 +452,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
         ),
       ),
     );
+    return VelaFocusableButton(onActivate: widget.onTap, selected: current, child: target);
   }
 
   static String _formatClock(Duration d) {

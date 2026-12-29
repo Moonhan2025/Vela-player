@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/rendering.dart' show RenderTransform;
+import 'package:flutter/rendering.dart'
+    show RenderFractionalTranslation, RenderOffstage, RenderOpacity, RenderTransform, RenderView;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -66,7 +67,37 @@ Rect? _globalRect(BuildContext context, {bool landing = false}) {
     resting ?? box.getTransformTo(null),
     Offset.zero & box.size,
   );
-  return rect.isFinite && !rect.isEmpty ? rect : null;
+  if (!rect.isFinite || rect.isEmpty) return null;
+
+  // The drawer wraps the target in opposite translations. The inner
+  // transform moves its child, not its own bounds. Test viewport clips in
+  // the moving drawer, then map the surviving area back to the anchor.
+  var visible = rect;
+  Offset? toAnchor;
+  if (landing && box is RenderOpacity && box.parent is RenderTransform) {
+    final inner = box.child;
+    if (inner is RenderTransform && inner.child != null) {
+      final poster = inner.child!;
+      visible = MatrixUtils.transformRect(poster.getTransformTo(null), Offset.zero & poster.size);
+      toAnchor = rect.topLeft - visible.topLeft;
+    }
+  }
+  RenderObject child = box;
+  for (var parent = child.parent; parent != null; parent = child.parent) {
+    if (parent is RenderView) return rect.overlaps(Offset.zero & parent.size) ? rect : null;
+    if (parent is RenderOffstage && parent.offstage) return null;
+    if (parent is RenderFractionalTranslation && toAnchor != null) {
+      visible = visible.shift(toAnchor);
+      toAnchor = null;
+    }
+    final clip = parent.describeApproximatePaintClip(child);
+    if (clip != null) {
+      visible = visible.intersect(MatrixUtils.transformRect(parent.getTransformTo(null), clip));
+      if (visible.isEmpty) return null;
+    }
+    child = parent;
+  }
+  return null;
 }
 
 class VelaPosterFlightController extends ChangeNotifier
@@ -120,6 +151,7 @@ class VelaPosterFlightController extends ChangeNotifier
         keys.contains(LogicalKeyboardKey.space) ||
         workKey.isEmpty ||
         !sourceContext.mounted ||
+        !TickerMode.valuesOf(sourceContext).enabled ||
         !VelaMotionPolicy.of(sourceContext).allowMatchedFlight) {
       cancelActiveFlight();
       return 0;
@@ -139,6 +171,10 @@ class VelaPosterFlightController extends ChangeNotifier
         VelaAppearanceScope.of(sourceContext).cardSurfaceColor;
     WidgetsBinding.instance.addObserver(this);
     _insertFrozenSourceOverlay(sourceContext);
+    if (_overlay == null) {
+      cancelActiveFlight();
+      return 0;
+    }
     if (!_transitioning.value) _transitioning.value = true;
     _deadline = Timer(const Duration(milliseconds: 420), cancelActiveFlight);
     notifyListeners();
@@ -221,6 +257,14 @@ class VelaPosterFlightController extends ChangeNotifier
     _overlay?.dispose();
     _overlay = null;
     final progress = _progress = AnimationController(vsync: overlay);
+    // Scrolling and ancestor clips can change without rebuilding the target.
+    // Follow the flight's existing ticks only, after layout has committed.
+    progress.addListener(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_generation != generation || _target != target || !target.mounted) return;
+        if (_globalRect(target.context, landing: true) == null) cancelActiveFlight();
+      });
+    });
     final entry = _overlay = OverlayEntry(
       builder: (_) => Positioned(
         left: 0,

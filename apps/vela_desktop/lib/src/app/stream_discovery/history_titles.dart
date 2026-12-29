@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
 
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
 import '../../quality/network_settings.dart';
 import '../../storage/index.dart';
+import '../playback_orchestrator/workspace_catalog_and_sources.dart' show WorkspaceCatalogData;
+import '../workspace_library_coordinator.dart' show WorkspaceLibraryCoordinator;
 import 'session_models.dart';
 
 BangumiSubjectCandidate? streamFavoriteSubject(StreamFavorite favorite) {
@@ -87,9 +93,152 @@ Future<BangumiSubjectDetail?> streamSubjectDetail(
       : Future.any([flight, abortTrigger.then((_) => null)]);
 }
 
+typedef HistoryEpisodeRow = ({
+  String rowKey, String? workId, int? season, String episodeKey, int? episodeNumber,
+  bool online, String? locator, List<SourceItemRef> sources, int? revision, String? sourceRevision,
+  String title, String detail, String rawQuery, DateTime at, int? positionMs, int? durationMs,
+  bool? completed, String? disabledReason, Future<void> Function()? open,
+});
+
 /// One workspace snapshot. All durable changes go through the existing
 /// ordered compare-and-replace in LocalWatchHistoryStore.
 final class StreamHistoryTitles {
+  /// Take one read-only snapshot. No title lookup, write or network request.
+  /// A logical row keeps all sources, never infers a preferred one from order.
+  static Future<List<HistoryEpisodeRow>> projectRows({
+    required WorkspaceLibraryCoordinator library,
+    required WorkspaceCatalogData? catalog,
+    required List<RecentWatchEntry> recents,
+    required Map<String, String> names,
+    required Map<int, BangumiSubjectCandidate> subjects,
+    required String? Function(RecentWatchEntry) entryTitle,
+    required Future<void> Function(RecentWatchEntry) openRecent,
+    required Future<void> Function(LogicalEpisodeKey, RecentWatchEntry?) openLogical,
+    required bool Function() current,
+  }) async {
+    final openedAt = await library.openedSnapshot();
+    if (!current()) return const [];
+    final rows = <HistoryEpisodeRow>[];
+    final paths = <String, Set<LogicalEpisodeKey>>{};
+    final byEpisode = <LogicalEpisodeKey, List<SourceItemRef>>{};
+    final engine = IdentityResolutionEngine(catalog?.overrides ?? const []);
+    final endpoints = {for (final e in catalog?.endpoints ?? const <MediaSourceEndpoint>[])
+      if (e.enabled) e.endpointId};
+    final selection = SourceSelectionPolicy(identity: engine, facts: catalog?.facts ?? const {});
+    for (final source in catalog?.allSourceItems ?? const <SourceItemRef>[]) {
+      final root = engine.resolve(source);
+      final key = source.episodeKey;
+      if (root == null || key == null || !LogicalEpisodeKey.isValid(root, key)) continue;
+      final logical = LogicalEpisodeKey(root, key);
+      (byEpisode[logical] ??= []).add(source);
+      final path = source.locator;
+      if (source.kind == MediaSourceKind.localFile && path != null && p.isAbsolute(path)) {
+        (paths[localPathKey(path)] ??= {}).add(logical);
+      }
+    }
+
+    Future<bool> exists(String? path) async {
+      if (path == null || !p.isAbsolute(path)) return false;
+      try {
+        return await File(path).exists();
+      } on FileSystemException {
+        return false;
+      }
+    }
+
+    final exact = <LogicalEpisodeKey, RecentWatchEntry>{};
+    for (final item in recents) {
+      if (!current()) return const [];
+      final online = isStreamRecentLocator(item.locator);
+      final parsed = parseStreamRecentLocator(item.locator);
+      if (!online && p.isAbsolute(item.locator)) {
+        final key = paths[localPathKey(item.locator)]?.singleOrNull;
+        if (key != null && catalog!.episodesByResolvedSeries[key.resolvedSeriesId]
+            ?.any((e) => e.episodeKey == key.episodeKey) == true) {
+          exact.putIfAbsent(key, () => item);
+          continue;
+        }
+      }
+      final id = item.streamSubjectId;
+      final subject = subjects[id];
+      final title = online
+          ? entryTitle(item) ?? (subject == null ? null : streamSubjectTitle(subject)) ??
+              (id != null ? 'Bangumi #$id' : parsed?.seriesId ?? item.displayTitle)
+          : item.bangumiChineseTitle ?? item.displayTitle;
+      final number = item.episodeNumber;
+      final valid = online ? !item.hasStreamIdentityConflict : await exists(item.locator);
+      final detail = online ? [
+        if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
+          '第 $number 集',
+        if (item.episodeTitle.isNotEmpty && item.episodeTitle != title) item.episodeTitle,
+        if (item.duration > Duration.zero) '${(item.progress * 100).round()}%',
+      ].join(' · ') : '本地视频';
+      rows.add((
+        rowKey: jsonEncode([online ? 'stream' : 'file', item.locator, item.episodeKey, item.localFileRevision, item.normalizedStrongVersionKey]),
+        workId: online ? parsed?.seriesId : item.seriesKey,
+        season: parsed == null ? null : provisionalEpisode(parsed.seriesId, item.episodeKey)?.season,
+        episodeKey: item.episodeKey, episodeNumber: number, online: online,
+        locator: item.locator, sources: const <SourceItemRef>[],
+        revision: null, sourceRevision: item.localFileRevision,
+        title: title, detail: detail, rawQuery: item.displayTitle,
+        at: item.lastOpenedAt, positionMs: item.lastPosition.inMilliseconds,
+        durationMs: item.duration > Duration.zero ? item.duration.inMilliseconds : null,
+        completed: null, disabledReason: valid ? null : online ? '在线记录身份不符' : '本地文件不可用',
+        open: valid ? () async { if (current()) await openRecent(item); } : null,
+      ));
+    }
+    if (catalog != null) {
+      for (final entry in catalog.episodesByResolvedSeries.entries) {
+        for (final ep in entry.value) {
+          if (!current()) return const [];
+          if (!LogicalEpisodeKey.isValid(entry.key, ep.episodeKey)) continue;
+          final key = LogicalEpisodeKey(entry.key, ep.episodeKey);
+          final old = exact[key];
+          final dates = [ep.lastWatchedAt, old?.lastOpenedAt, openedAt(key)]
+              .whereType<DateTime>().toList()..sort();
+          if (dates.isEmpty) continue;
+          final resume = library.resumeEpisode(ep);
+          final legacy = ep.lastWatchedAt == null && old != null &&
+              old.lastPosition > Duration.zero ? old : null;
+          final position = resume.lastWatchedAt != null ? resume.lastPositionMs :
+              old?.lastPosition.inMilliseconds;
+          final duration = resume.durationMs > 0 ? resume.durationMs : old?.duration.inMilliseconds;
+          final n = ep.episodeNumber;
+          final season = ep.seasonNumber;
+          final refs = List<SourceItemRef>.unmodifiable(byEpisode[key] ?? const []);
+          var valid = false;
+          for (final ref in selection.candidates(key, refs)) {
+            if (!endpoints.contains(ref.endpointId)) continue;
+            if (ref.kind != MediaSourceKind.localFile || await exists(ref.locator)) {
+              valid = true;
+              break;
+            }
+          }
+          rows.add((
+            rowKey: jsonEncode(['episode', entry.key, season, ep.episodeKey]),
+            workId: entry.key, season: season, episodeKey: ep.episodeKey, episodeNumber: n,
+            online: false, locator: old?.locator ?? refs.singleOrNull?.locator,
+            sources: refs, revision: ep.revision, sourceRevision: old?.localFileRevision,
+            title: names[entry.key] ?? ep.title,
+            detail: n == null ? ep.title : '${season == null ? '' : '第 $season 季 · '}第 $n 集',
+            rawQuery: [ep.title, ?old?.displayTitle, for (final ref in refs)
+              if (ref.kind == MediaSourceKind.localFile && ref.locator != null)
+                p.basename(ref.locator!)].join(' '),
+            at: dates.last, positionMs: position, durationMs: (duration ?? 0) > 0 ? duration : null,
+            completed: resume.lastWatchedAt == null ? null : resume.completed,
+            disabledReason: valid ? null : '暂无可用片源',
+            open: valid ? () async { if (current()) await openLogical(key, legacy); } : null,
+          ));
+        }
+      }
+    }
+    rows.sort((a, b) {
+      final byDate = b.at.compareTo(a.at);
+      return byDate != 0 ? byDate : a.rowKey.compareTo(b.rowKey);
+    });
+    return current() ? List.unmodifiable(rows) : const [];
+  }
+
   StreamHistoryTitles(
     this.store, {
     required this.discovery,

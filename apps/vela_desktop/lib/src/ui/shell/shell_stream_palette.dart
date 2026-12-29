@@ -32,9 +32,18 @@ void handleStreamPaletteEntry(
   required VoidCallback openDiscoveryTab,
   required VoidCallback openOnlineSourcesSegment,
 }) {
-  if (entry.id == 'stream:discovery') {
-    openDiscoveryTab();
-  } else if (entry.id == 'stream:rules') {
-    openOnlineSourcesSegment();
-  }
+  streamPaletteAction(entry,
+    openDiscoveryTab: openDiscoveryTab,
+    openOnlineSourcesSegment: openOnlineSourcesSegment,
+  )?.call();
 }
+
+VoidCallback? streamPaletteAction(
+  CommandPaletteEntry entry, {
+  required VoidCallback openDiscoveryTab,
+  required VoidCallback openOnlineSourcesSegment,
+}) => switch (entry.id) {
+  'stream:discovery' => openDiscoveryTab,
+  'stream:rules' => openOnlineSourcesSegment,
+  _ => null,
+};

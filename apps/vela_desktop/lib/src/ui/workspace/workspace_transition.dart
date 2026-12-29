@@ -60,6 +60,9 @@ class _WorkspaceEntranceState extends State<WorkspaceEntrance>
   void _startEntrance() {
     final flightActive =
         VelaPosterFlightScope.readOf(context)?.isTransitioning ?? false;
+    // One main-stage tree: retire the previous page immediately. On a quick
+    // reversal keep the live spring instead of flashing back to transparent.
+    if (_progress.isAnimating && !_skipScale && !flightActive) return;
     _skipScale = flightActive;
     _enter(
       _progress,

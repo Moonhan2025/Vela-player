@@ -222,7 +222,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
           ),
           foregroundColor: tokens.textPrimaryColor,
-          disabledForegroundColor: tokens.textMutedColor,
+          disabledForegroundColor: tokens.textDisabledColor,
           textStyle: controlCenterTextTheme(context).labelLarge!,
         ).copyWith(
           animationDuration: controlCenterDuration(
@@ -244,7 +244,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
                 : tokens.surfaceColor.withAlpha(0),
           ),
           side: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.focused)) {
+            if (states.contains(WidgetState.focused) && !states.contains(WidgetState.disabled)) {
               return BorderSide(
                 color: tokens.isLight ? tokens.actionAccentColor : accent,
                 width: 2,
@@ -360,7 +360,13 @@ class ControlCenterDropdown<T> extends StatelessWidget {
         ),
       ],
     );
-    if (context.mounted && selected != null) onChanged?.call(selected.value);
+    if (!context.mounted || selected == null) return;
+    // The same element can rebuild with new devices or permissions mid-menu.
+    final current = context.widget as ControlCenterDropdown<T>;
+    final option = current.items
+        .where((item) => item.enabled && item.value == selected.value)
+        .firstOrNull;
+    if (option != null) current.onChanged?.call(option.value);
   }
 }
 
@@ -1004,11 +1010,12 @@ class ControlCenterSliderRow extends StatelessWidget {
     final clamped = value.clamp(min, max).toDouble();
     final tokens = VelaAppearanceScope.of(context);
     final accent = activeColor ?? (tokens.isLight ? tokens.actionAccentColor : tokens.accentColor);
-    final slider = SliderTheme(
+    final themedSlider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
         activeTrackColor: accent,
         thumbColor: accent,
-        inactiveTrackColor: VelaAppearanceScope.of(context).controlHoverFillColor,
+        inactiveTrackColor: tokens.controlHoverFillColor,
+        disabledThumbColor: tokens.textDisabledColor,
         overlayColor: accent.withValues(alpha: 0.14),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
@@ -1020,12 +1027,13 @@ class ControlCenterSliderRow extends StatelessWidget {
         min: min,
         max: max,
         divisions: divisions,
-        label: sliderLabel,
+        label: sliderLabel ?? displayValue,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         onChanged: enabled ? onChanged : null,
-        onChangeEnd: enabled ? onChangeEnd : null,
+        onChangeEnd: enabled && onChanged != null ? onChangeEnd : null,
       ),
     );
+    final slider = Semantics(label: label, child: themedSlider);
     final scaledWidth = valueWidth * MediaQuery.textScalerOf(context).scale(12) / 12;
     final valueText = SizedBox(
       width: scaledWidth,
@@ -1126,7 +1134,7 @@ class ControlCenterActionButton extends StatelessWidget {
     switch (variant) {
       case ControlCenterActionVariant.primary:
         final style = FilledButton.styleFrom(
-          disabledForegroundColor: tokens.textMutedColor,
+          disabledForegroundColor: tokens.textDisabledColor,
           backgroundColor: backgroundColor ?? tokens.actionAccentColor,
           foregroundColor: foregroundColor ?? tokens.onActionAccentColor,
           padding: padding,
@@ -1142,7 +1150,7 @@ class ControlCenterActionButton extends StatelessWidget {
         );
       case ControlCenterActionVariant.tonal:
         final style = FilledButton.styleFrom(
-          disabledForegroundColor: tokens.textMutedColor,
+          disabledForegroundColor: tokens.textDisabledColor,
           backgroundColor: backgroundColor ?? tokens.accentSelectedBgColor,
           foregroundColor: foregroundColor ?? tokens.focusRingColor,
           padding: padding,
@@ -1172,14 +1180,24 @@ class ControlCenterActionButton extends StatelessWidget {
           _ => tokens.hairlineBorderColor,
         };
         final style = OutlinedButton.styleFrom(
-          disabledForegroundColor: tokens.textMutedColor,
+          disabledForegroundColor: tokens.textDisabledColor,
           foregroundColor: foregroundColor ?? defaultFg,
           backgroundColor: backgroundColor,
-          side: BorderSide(color: borderColor ?? defaultBorder),
           padding: padding,
           minimumSize: minimumSize,
           shape: shape,
-        ).copyWith(animationDuration: duration);
+        ).copyWith(
+          animationDuration: duration,
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return BorderSide(color: tokens.hairlineBorderColor);
+            }
+            if (states.contains(WidgetState.focused)) {
+              return BorderSide(color: tokens.focusRingColor, width: 2);
+            }
+            return BorderSide(color: borderColor ?? defaultBorder);
+          }),
+        );
         return OutlinedButton.icon(
           key: buttonKey,
           style: style,
@@ -1189,7 +1207,7 @@ class ControlCenterActionButton extends StatelessWidget {
         );
       case ControlCenterActionVariant.text:
         final style = TextButton.styleFrom(
-          disabledForegroundColor: tokens.textMutedColor,
+          disabledForegroundColor: tokens.textDisabledColor,
           foregroundColor: foregroundColor ?? tokens.focusRingColor,
           backgroundColor: backgroundColor,
           padding: padding,

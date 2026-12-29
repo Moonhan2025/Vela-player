@@ -37,12 +37,11 @@ class EnhancementSlotBindingCard extends StatelessWidget {
     final selected = options.where((option) => option.id == optionId).firstOrNull;
     final current = selected?.origin == activeOrigin ? selected : null;
     final missing = optionId != null && current == null;
-    final usesRife = current?.usesRife ??
-        (!missing && slot != EnhancementConfigurableSlot.upscale);
+    final hasOptions = options.any((option) => option.origin == activeOrigin);
     final origin = current?.origin ?? activeOrigin;
     final summary = current?.modelSummary ?? '';
     final color = missing ? VelaAppearanceScope.of(context).statusFg(kControlCenterWarning) : VelaAppearanceScope.of(context).textSecondaryColor;
-    final canChoose = onChanged != null && (options.isNotEmpty || optionId != null);
+    final canChoose = onChanged != null && (hasOptions || optionId != null);
 
     return ControlCenterCard(
       padding: const EdgeInsets.all(16),
@@ -74,13 +73,16 @@ class EnhancementSlotBindingCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
           ],
+          if (!missing && !hasOptions)
+            Text(activeOrigin == null ? '请先选择组件来源' : '当前来源没有可选链', style: TextStyle(color: color)),
           if (!missing && origin != null) ...[
             Wrap(
               spacing: 6,
               runSpacing: 4,
               children: <Widget>[
                 _SlotBadge(label: _originLabel(origin)),
-                _SlotBadge(label: usesRife ? 'RIFE 已启用' : 'RIFE 已关闭'),
+                if (current != null)
+                  _SlotBadge(label: current.usesRife ? 'RIFE 已启用' : 'RIFE 已关闭'),
               ],
             ),
             const SizedBox(height: 8),

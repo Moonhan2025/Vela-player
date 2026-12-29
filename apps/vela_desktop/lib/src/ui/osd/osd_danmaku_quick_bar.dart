@@ -40,23 +40,26 @@ Widget _danmakuSegment(
   double fontSize = 12,
 }) {
   return Expanded(
-    child: GestureDetector(
-      key: key,
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        height: height,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? tokens.accentColor : tokens.controlFillColor,
-          borderRadius: VelaVisualTokensFlutterX.controlRadius,
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: active ? tokens.onAccentColor : tokens.textPrimaryColor,
-            fontSize: fontSize,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+    child: VelaFocusableButton(
+      onActivate: onTap, selected: active,
+      child: GestureDetector(
+        key: key,
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: height,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? tokens.accentColor : tokens.controlFillColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? tokens.onAccentColor : tokens.textPrimaryColor,
+              fontSize: fontSize,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+            ),
           ),
         ),
       ),
@@ -109,7 +112,7 @@ class _OsdGlassIconButtonState extends State<_OsdGlassIconButton> {
     final color = widget.active
         ? tokens.statusFg(accent)
         : (widget.embedded ? tokens.iconSecondaryColor : tokens.iconPrimaryColor);
-    return VelaTooltip(
+    final target = VelaTooltip(
       message: widget.tooltip,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -133,6 +136,7 @@ class _OsdGlassIconButtonState extends State<_OsdGlassIconButton> {
         ),
       ),
     );
+    return VelaFocusableButton(onActivate: widget.onTap, selected: widget.active, child: target);
   }
 }
 
@@ -185,26 +189,29 @@ class _DanmakuSendCapsuleState extends State<_DanmakuSendCapsule> {
                 ),
               ),
             ),
-            MouseRegion(
-              cursor: SystemMouseCursors.click,
-              onEnter: (_) => setState(() => _sendHovered = true),
-              onExit: (_) => setState(() => _sendHovered = false),
-              child: GestureDetector(
-                key: const ValueKey<String>('osd-danmaku-send-button'),
-                behavior: HitTestBehavior.opaque, onTap: widget.onSubmit,
-                child: AnimatedContainer(
-                  duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
-                  height: 29, margin: const EdgeInsets.all(2.5), padding: const EdgeInsets.symmetric(horizontal: 11),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: sendAlpha),
-                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl - 2),
-                    border: Border.all(color: accent.withValues(alpha: hasText || _sendHovered ? 0.52 : 0.42)),
+            VelaFocusableButton(
+              onActivate: hasText ? widget.onSubmit : null,
+              child: MouseRegion(
+                cursor: hasText ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                onEnter: (_) => setState(() => _sendHovered = true),
+                onExit: (_) => setState(() => _sendHovered = false),
+                child: GestureDetector(
+                  key: const ValueKey<String>('osd-danmaku-send-button'),
+                  excludeFromSemantics: true, behavior: HitTestBehavior.opaque, onTap: widget.onSubmit,
+                  child: AnimatedContainer(
+                    duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+                    height: 29, margin: const EdgeInsets.all(2.5), padding: const EdgeInsets.symmetric(horizontal: 11),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: sendAlpha),
+                      borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl - 2),
+                      border: Border.all(color: accent.withValues(alpha: hasText || _sendHovered ? 0.52 : 0.42)),
+                    ),
+                    child: Text('发送', style: TextStyle(
+                      color: hasText || _sendHovered ? tokens.playbackForeground : tokens.textPrimaryColor,
+                      fontSize: 12, fontWeight: FontWeight.w600,
+                    )),
                   ),
-                  child: Text('发送', style: TextStyle(
-                    color: hasText || _sendHovered ? tokens.playbackForeground : tokens.textPrimaryColor,
-                    fontSize: 12, fontWeight: FontWeight.w600,
-                  )),
                 ),
               ),
             ),
@@ -1002,11 +1009,11 @@ class _DanmakuFilterChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final badge = tokens.statusColors(tokens.accentColor);
-    return InkWell(
+    final chip = InkWell(
       borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
+        duration: tokens.effectiveDuration(const Duration(milliseconds: 160)),
         curve: Curves.easeOutCubic,
         width: 56,
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1032,5 +1039,6 @@ class _DanmakuFilterChip extends StatelessWidget {
         ),
       ),
     );
+    return Semantics(selected: active, enabled: onTap != null, button: true, child: chip);
   }
 }

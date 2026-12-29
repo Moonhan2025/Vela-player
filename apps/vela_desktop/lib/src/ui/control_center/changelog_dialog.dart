@@ -48,9 +48,15 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
               padding: const EdgeInsets.fromLTRB(20, 8, 10, 8),
               child: Row(
                 children: [
-                  Expanded(child: Text('更新日志', style: type.titleLarge)),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text('更新日志', style: type.titleLarge),
+                    ),
+                  ),
                   IconButton(
                     key: const ValueKey('changelog-close'),
+                    autofocus: true,
                     tooltip: '关闭',
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close, size: 19),
@@ -94,9 +100,10 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                       label: const Text('在 GitHub 查看'),
                     ),
                   ),
-                  FilledButton(
+                  ControlCenterActionButton(
+                    variant: ControlCenterActionVariant.primary,
+                    label: '完成',
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('完成'),
                   ),
                 ],
               ),

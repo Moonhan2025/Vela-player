@@ -9,6 +9,7 @@ import '../config/index.dart' show kAppVersion;
 import '../app/playback_orchestrator/index.dart';
 import '../update/index.dart' show VelaReleaseInfo, isLaunchableReleaseUrl;
 import 'appearance_tokens_ext.dart';
+import 'control_center/control_center_widgets.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/workspace_transition.dart';
 
@@ -104,19 +105,13 @@ Future<void> showUpdateNoticeDialog(
   VelaReleaseInfo release, {
   VoidCallback? onOpenInAppUpdate,
 }) {
+  if (ModalRoute.of(context)?.isCurrent == false) return Future<void>.value();
   final tokens = VelaAppearanceScope.of(context);
-  final primaryStyle = FilledButton.styleFrom(
-    backgroundColor: tokens.accentColor,
-    foregroundColor: tokens.onAccentColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: VelaVisualTokensFlutterX.controlRadius,
-    ),
-    textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
-  );
-  return showDialog<void>(
+  return showControlCenterDialog<void>(
     context: context,
     builder: (BuildContext dialogContext) {
       return AlertDialog(
+        scrollable: true,
         backgroundColor: tokens.surfaceColor,
         shape: RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
@@ -148,45 +143,36 @@ Future<void> showUpdateNoticeDialog(
           ],
         ),
         actions: <Widget>[
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('稍后'),
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            onPressed: () => Navigator.pop(dialogContext),
+            label: '稍后',
           ),
-          FilledButton(
-            style: onOpenInAppUpdate == null
-                ? primaryStyle
-                : FilledButton.styleFrom(
-                    foregroundColor: tokens.textPrimaryColor,
-                    backgroundColor: tokens.insetSurfaceColor,
-                    side: BorderSide(color: tokens.hairlineBorderColor),
-                    shape: const RoundedRectangleBorder(
-                      borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                    ),
-                    textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
-                  ),
+          ControlCenterActionButton(
+            variant: onOpenInAppUpdate == null
+                ? ControlCenterActionVariant.primary
+                : ControlCenterActionVariant.secondary,
+            label: '前往发布页',
             onPressed: () async {
-              final messenger = ScaffoldMessenger.maybeOf(dialogContext);
+              if (ModalRoute.of(dialogContext)?.isCurrent != true) return;
+              Navigator.pop(dialogContext);
               final opened = await openTrustedReleaseUrl(release.htmlUrl);
-              if (!opened) {
-                messenger?.showSnackBar(
+              if (!opened && context.mounted) {
+                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                   const SnackBar(content: Text('无法打开浏览器，请手动访问 Release 页面。')),
                 );
               }
-              if (dialogContext.mounted) {
-                Navigator.of(dialogContext).pop();
-              }
             },
-            child: const Text('前往发布页'),
           ),
           if (onOpenInAppUpdate != null)
-            FilledButton(
-              style: primaryStyle,
+            ControlCenterActionButton(
+              variant: ControlCenterActionVariant.primary,
+              label: '应用内更新',
               onPressed: () {
-                Navigator.of(dialogContext).pop();
+                if (ModalRoute.of(dialogContext)?.isCurrent != true) return;
+                Navigator.pop(dialogContext);
                 onOpenInAppUpdate();
               },
-              child: const Text('应用内更新'),
             ),
         ],
       );
@@ -508,8 +494,8 @@ class _UpdateCardState extends State<_UpdateCard> {
                 TextButton(onPressed: busy ? widget.onCancel : _dismiss,
                   child: Text(busy ? '取消下载' : '稍后', style: small)),
               if (!busy || preview)
-                FilledButton(style: FilledButton.styleFrom(backgroundColor: accent,
-                    foregroundColor: tokens.onAccentColor),
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: tokens.actionAccentColor,
+                    foregroundColor: tokens.onActionAccentColor),
                   onPressed: widget.onPrimary, child: Text(ready ? '重启并安装' :
                       failed ? '更新与诊断' : busy ? '下一步' : '立即更新')),
               if (busy && !preview)

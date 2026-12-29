@@ -137,18 +137,34 @@ class StartupErrorPage extends StatefulWidget {
 
 class _StartupErrorPageState extends State<StartupErrorPage> {
   bool _retrying = false;
+  bool _copying = false;
   String _copyState = '';
+  bool _failed = false;
+
+  @override
+  void didUpdateWidget(StartupErrorPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.snapshot != oldWidget.snapshot) {
+      _copyState = '';
+      _copying = false;
+    }
+  }
 
   Future<void> _retry() async {
-    if (_retrying) {
-      return;
-    }
+    if (_retrying || _copying) return;
     setState(() {
       _retrying = true;
       _copyState = '';
     });
     try {
       await widget.onRetry();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _copyState = '检测失败，请重试或复制诊断摘要';
+        });
+      }
     } finally {
       if (mounted) {
         setState(() => _retrying = false);
@@ -157,18 +173,26 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   }
 
   Future<void> _copySummary() async {
+    if (_copying || _retrying) return;
+    final snapshot = widget.snapshot;
+    bool current() => mounted && widget.snapshot == snapshot;
+    setState(() {
+      _copyState = '';
+      _copying = true;
+    });
     try {
-      final text = await StartupDiagnosticsSummary.buildFor(widget.snapshot);
+      final text = await StartupDiagnosticsSummary.buildFor(snapshot);
+      if (!current()) return;
       await Clipboard.setData(ClipboardData(text: text));
-      if (!mounted) {
-        return;
-      }
-      setState(() => _copyState = '已复制脱敏诊断摘要，可直接粘贴反馈');
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _copyState = '复制失败：$error');
+      if (!current()) return;
+      _failed = false;
+      _copyState = '已复制脱敏诊断摘要，可直接粘贴反馈';
+    } catch (_) {
+      if (!current()) return;
+      _failed = true;
+      _copyState = '复制失败，请检查剪贴板权限后重试';
+    } finally {
+      if (current()) setState(() => _copying = false);
     }
   }
 
@@ -199,7 +223,7 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                       _header(copy.title),
                       const SizedBox(height: 10),
                       Text(
-                        snapshot.detail.isEmpty ? copy.detail : snapshot.detail,
+                        StartupDiagnosticsSummary.redact(snapshot.detail),
                         style: TextStyle(
                           color: tokens.textSecondaryColor,
                           fontSize: 13,
@@ -245,11 +269,14 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                       _facts(snapshot),
                       if (_copyState.isNotEmpty) ...<Widget>[
                         const SizedBox(height: 12),
-                        Text(
-                          _copyState,
-                          style: TextStyle(
-                            color: tokens.statusFg(tokens.accentColor),
-                            fontSize: 12,
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _copyState,
+                            style: TextStyle(
+                              color: _failed ? tokens.statusFg(tokens.dangerColor) : tokens.accentTextColor,
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ],
@@ -258,30 +285,28 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                         spacing: 12,
                         runSpacing: 10,
                         children: <Widget>[
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: tokens.accentColor,
-                              foregroundColor: tokens.onAccentColor,
-                            ),
-                            onPressed: _copySummary,
-                            icon: const Icon(Icons.copy_rounded, size: 16),
-                            label: const Text('复制诊断摘要'),
-                          ),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: tokens.textSecondaryColor,
-                              side: BorderSide(
-                                color: tokens.hairlineBorderColor,
-                              ),
+                              side: BorderSide(color: tokens.hairlineBorderColor),
                             ),
-                            onPressed: _retrying ? null : _retry,
+                            onPressed: _copying || _retrying ? null : _copySummary,
+                            icon: const Icon(Icons.copy_rounded, size: 16),
+                            label: Text(_copying ? '正在生成…' : '复制诊断摘要'),
+                          ),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: tokens.actionAccentColor,
+                              foregroundColor: tokens.onActionAccentColor,
+                            ),
+                            onPressed: _retrying || _copying ? null : _retry,
                             icon: _retrying
                                 ? SizedBox(
                                     width: 14,
                                     height: 14,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: tokens.textSecondaryColor,
+                                      color: tokens.textDisabledColor,
                                     ),
                                   )
                                 : const Icon(Icons.refresh_rounded, size: 16),

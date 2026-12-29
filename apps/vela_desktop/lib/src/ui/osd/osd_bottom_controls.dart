@@ -40,7 +40,7 @@ class _OsdBottomControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) => VelaDarkroomOverride(
     active: true,
-    child: Builder(builder: _buildControls),
+    child: ExcludeFocus(excluding: !showControls, child: Builder(builder: _buildControls)),
   );
 
   Widget _buildControls(BuildContext context) {
@@ -292,6 +292,7 @@ class _OsdBottomControls extends StatelessWidget {
                     key: const ValueKey<String>('osd-settings'),
                     child: _OsdIconButton(
                       tooltip: '播放设置',
+                      enabled: onOpenSettings != null,
                       icon: Icons.settings_rounded,
                       rotateOnHoverDegrees: -45.0,
                       active: settingsDrawerOpen,
@@ -317,6 +318,7 @@ class _OsdBottomControls extends StatelessWidget {
                 KeyedSubtree(
                   key: const ValueKey<String>('osd-fullscreen'),
                   child: _OsdIconButton(
+                    active: ctrl.windowState.isFullscreen,
                     tooltip: ctrl.windowState.isFullscreen
                         ? '退出全屏 (F11)'
                         : '全屏 (F11)',

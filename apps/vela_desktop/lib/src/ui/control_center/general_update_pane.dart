@@ -46,6 +46,8 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
   VelaSelfUpdateController get _update => widget.controller ?? _ownedController!;
   bool _profileBusy = false;
   VelaProfileTransferResult? _profileResult;
+  bool _picking = false;
+  String? _notice;
 
   @override
   void initState() {
@@ -66,9 +68,10 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
     super.dispose();
   }
 
-  Future<void> _migrationGuide() => showDialog<void>(
+  Future<void> _migrationGuide() => showControlCenterDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: const Text('迁回当前用户目录'),
       content: const SelectableText(
         '先打开安装包目录，再关闭 Vela。保留原目录和用户配置、弹幕及观看数据。\n\n'
@@ -77,40 +80,72 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
         '\n\n确认新版从该目录启动，且安装登记已指向新目录后，再按支持的方式处理旧安装。请勿直接移动或删除旧目录。',
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('知道了')),
+        ControlCenterActionButton(
+          variant: ControlCenterActionVariant.primary,
+          label: '知道了',
+          onPressed: () => Navigator.pop(context),
+        ),
       ],
     ),
   );
 
   Future<void> _import() async {
-    final pick = widget.pickPackage;
-    final path = pick == null
-        ? (await openFile(acceptedTypeGroups: const [
-            XTypeGroup(label: 'Vela 更新包', extensions: ['exe', 'zip']),
-          ]))?.path
-        : await pick();
-    if (mounted && path != null) await _update.importPackage(path);
+    if (_picking) return;
+    setState(() {
+      _picking = true;
+      _notice = null;
+    });
+    try {
+      final pick = widget.pickPackage;
+      final path = pick == null
+          ? (await openFile(acceptedTypeGroups: const [
+              XTypeGroup(label: 'Vela 更新包', extensions: ['exe', 'zip']),
+            ]))?.path
+          : await pick();
+      if (mounted && path != null) await _update.importPackage(path);
+    } catch (_) {
+      _notice = '无法导入安装包，请检查文件权限后重试';
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  Future<void> _copyLink(String url) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (mounted) setState(() => _notice = '已复制发布页链接');
+    } catch (_) {
+      if (mounted) setState(() => _notice = '复制失败，请手动选择发布页链接');
+    }
   }
 
   Future<void> _openDirectory(Directory directory) async {
     final open = widget.openDirectory;
-    if (open != null) return open(directory);
     try {
-      await Process.start('explorer.exe', [directory.path]);
-    } on ProcessException {
-      // Best-effort affordance; the summary keeps the retained location.
+      if (open == null) {
+        await Process.start('explorer.exe', [directory.path]);
+      } else {
+        await open(directory);
+      }
+      if (mounted) setState(() => _notice = null);
+    } catch (_) {
+      if (mounted) setState(() => _notice = '无法打开安装包目录，请检查访问权限');
     }
   }
 
   Future<void> _transferProfile({required bool importing}) async {
     final callback = importing ? widget.onImportProfile : widget.onExportProfile;
     if (_profileBusy || callback == null) return;
-    setState(() => _profileBusy = true);
+    setState(() {
+      _profileBusy = true;
+      _profileResult = null;
+    });
     try {
       if (importing) {
         final confirmed = await showControlCenterDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
+            scrollable: true,
             title: const Text('导入配置备份'),
             content: const Text('导入会更新备份中包含的设置。保存正在进行的操作后再继续。'),
             actions: [
@@ -213,7 +248,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
         UpdatePhase.staging || UpdatePhase.applying => true,
         _ => false,
       };
-      const metaPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 4);
+      const metaPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
       return ControlCenterPanelBody(
         key: const ValueKey<String>('control-center-general-pane'),
         embedded: widget.embedded,
@@ -223,18 +258,11 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             children: [
               Padding(
                 padding: metaPadding,
-                child: _UpdateMetaRow(
-                  label: '当前版本',
-                  value: widget.currentVersion,
-                  highlight: true,
-                ),
+                child: _UpdateMetaRow(label: '当前版本', value: widget.currentVersion, highlight: true),
               ),
               Padding(
                 padding: metaPadding,
-                child: _UpdateMetaRow(
-                  label: '发布渠道',
-                  value: widget.channel,
-                ),
+                child: _UpdateMetaRow(label: '发布渠道', value: widget.channel),
               ),
               ControlCenterSwitchRow(
                 switchKey: const ValueKey('general-prerelease-channel'),
@@ -245,15 +273,9 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                   horizontal: 16,
                   vertical: 2,
                 ),
-                onChanged: busy
-                    ? null
-                    : (enabled) => unawaited(
-                          _update.setChannel(
-                            enabled
-                                ? UpdateChannel.prerelease
-                                : UpdateChannel.stable,
-                          ),
-                        ),
+                onChanged: busy || _picking ? null : (enabled) => unawaited(
+                  _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
@@ -266,13 +288,16 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                       variant: ControlCenterActionVariant.primary,
                       icon: Icons.refresh_rounded,
                       label: '检查更新',
-                      onPressed: busy ? null : () => unawaited(_update.check()),
+                      onPressed: busy || _picking ? null : () {
+                        setState(() => _notice = null);
+                        unawaited(_update.check());
+                      },
                     ),
                     ControlCenterActionButton(
                       buttonKey: const ValueKey('general-import-update'),
                       variant: ControlCenterActionVariant.secondary,
                       label: '导入本地安装包',
-                      onPressed: busy ? null : () => unawaited(_import()),
+                      onPressed: busy || _picking ? null : _import,
                     ),
                     if (isWorkspaceBuild)
                       ControlCenterActionButton(
@@ -285,6 +310,8 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
               ),
             ],
           ),
+          if (_notice != null)
+            Semantics(liveRegion: true, child: Text(_notice!, style: controlCenterTextTheme(context).bodySmall)),
           if (progress.phase != UpdatePhase.idle) ...[
             const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '更新状态'),
@@ -325,9 +352,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                             ),
                           ),
                           icon: const Icon(Icons.content_copy_rounded, size: 14),
-                          onPressed: () => unawaited(
-                            Clipboard.setData(ClipboardData(text: release.htmlUrl)),
-                          ),
+                          onPressed: () => _copyLink(release.htmlUrl),
                         ),
                       ],
                     ),
@@ -354,7 +379,11 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                           buttonKey: const ValueKey('general-update-migrate'),
                           variant: ControlCenterActionVariant.secondary,
                           label: '迁回当前用户目录',
-                          onPressed: _migrationGuide,
+                          onPressed: () {
+                            if (ModalRoute.of(context)?.isCurrent != false) {
+                              unawaited(_migrationGuide());
+                            }
+                          },
                         ),
                       ],
                     ),
@@ -685,43 +714,17 @@ class _UpdateMetaRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = VelaAppearanceScope.of(context).focusRingColor;
-    final labelText = Text(label, style: controlCenterSettingLabel);
-    final valueText = Text(
-      value.isEmpty ? 'n/a' : value,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      style: controlCenterTextTheme(context).bodySmall!.copyWith(
-        color: highlight ? accent : VelaAppearanceScope.of(context).textSecondaryColor,
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 220) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                labelText,
-                const SizedBox(height: 2),
-                valueText,
-              ],
-            );
-          }
-          return Row(
-            children: [
-              labelText,
-              const SizedBox(width: 12),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: valueText,
-                ),
-              ),
-            ],
-          );
-        },
+    final tokens = VelaAppearanceScope.of(context);
+    return VelaSettingRow(
+      label: label,
+      control: Text(
+        value.isEmpty ? 'n/a' : value,
+        textAlign: TextAlign.end,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: controlCenterTextTheme(context).bodySmall!.copyWith(
+          color: highlight ? tokens.accentTextColor : tokens.textSecondaryColor,
+        ),
       ),
     );
   }

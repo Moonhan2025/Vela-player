@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 // ignore: deprecated_member_use
@@ -565,6 +566,7 @@ void main() {
       expect(tester.binding.transientCallbackCount, 0);
 
       final events = <String>[];
+      final clipboard = Completer<void>();
       String? copied;
       Uri? issue;
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -572,6 +574,7 @@ void main() {
         if (call.method == 'Clipboard.setData') {
           copied = (call.arguments as Map)['text'] as String;
           events.add('copy');
+          await clipboard.future;
         }
         return null;
       });
@@ -584,6 +587,7 @@ void main() {
             onOpenLink: (uri) {
               issue = uri;
               events.add('open');
+              return null;
             },
             snapshotLoader: () async => const StartupEnvironmentSnapshot(
               nativeError: 'https://alice:private@example.invalid token=secret',
@@ -596,13 +600,82 @@ void main() {
       final feedback = find.byKey(const ValueKey('diagnostics-report-issue'));
       await tester.ensureVisible(feedback);
       await tester.tap(feedback);
+      await tester.pump();
+      expect(events, ['copy']);
+      expect(issue, isNull);
+      clipboard.complete();
       await tester.pumpAndSettle();
       expect(events, ['copy', 'open']);
       expect(copied, contains('检测结果: ready'));
       expect(copied, isNot(contains('alice')));
       expect(issue?.queryParameters['environment'], copied);
-      expect(find.text('已复制脱敏诊断摘要并打开反馈页'), findsOneWidget);
+      expect(find.text('已复制脱敏诊断摘要，已尝试打开反馈页'), findsOneWidget);
+      expect(issue.toString(), isNot(contains('secret')));
+      expect(issue.toString(), isNot(contains('private')));
       expect(tester.takeException(), isNull);
     });
+
+    for (final outcome in ['copy only', 'copy error', 'open error', 'confirmed', 'rejected']) {
+      testWidgets('diagnostics feedback preserves clipboard outcome on $outcome', (tester) async {
+        final controller = createControlCenterTestController();
+        final status = ValueNotifier(testEnhancementStatus());
+        addTearDown(controller.dispose);
+        addTearDown(status.dispose);
+        final events = <String>[];
+        String? copied;
+        Uri? issue;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            events.add('copy');
+            if (outcome == 'copy error') throw PlatformException(code: 'denied');
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+        bool open(Uri uri) {
+          events.add('open');
+          issue = uri;
+          if (outcome == 'open error') throw StateError('private-note');
+          return outcome == 'confirmed';
+        }
+        await tester.pumpWidget(_wrapWithTokens(DiagnosticsPane(
+          controller: controller,
+          enhancementStatus: status,
+          onOpenLink: open,
+          snapshotLoader: () async => const StartupEnvironmentSnapshot(
+            status: StartupStatus.ready, nativeError: 'token=private-note',
+          ),
+        )));
+        await tester.pumpAndSettle();
+        final button = find.byKey(ValueKey(outcome == 'copy only'
+            ? 'diagnostics-copy-summary' : 'diagnostics-report-issue'));
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        if (outcome == 'copy only') {
+          expect(events, ['copy']);
+          expect(issue, isNull);
+          expect(copied, isNotEmpty);
+          expect(copied, isNot(contains('private-note')));
+          expect(find.text('已复制诊断摘要（本机路径与用户名已隐藏）'), findsOneWidget);
+        } else if (outcome == 'copy error') {
+          expect(events, ['copy']);
+          expect(issue, isNull);
+          expect(find.text('复制诊断摘要失败，未打开反馈页，请重试'), findsOneWidget);
+        } else {
+          expect(events, ['copy', 'open']);
+          expect(copied, contains('检测结果: ready'));
+          expect(copied, isNot(contains('private-note')));
+          expect(issue?.queryParameters['environment'], copied);
+          expect(find.text(outcome == 'confirmed'
+              ? '已复制脱敏诊断摘要，已打开反馈页'
+              : '已复制脱敏诊断摘要，反馈页打开失败，请重试'), findsOneWidget);
+        }
+        expect(find.textContaining('private-note'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 }

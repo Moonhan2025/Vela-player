@@ -156,7 +156,7 @@ ThemeData buildControlCenterTheme(
       outlineVariant: tokens.hairlineBorderColor,
       surfaceTint: tokens.surfaceColor.withAlpha(0),
     ),
-    disabledColor: tokens.textMutedColor,
+    disabledColor: tokens.textDisabledColor,
     focusColor: actionAccent.withValues(alpha: tokens.isLight ? 0.22 : 0.26),
     hoverColor: tokens.accentHoverBgColor,
     splashFactory: tokens.reduceMotion
