@@ -650,12 +650,13 @@ class PlaybackSession {
     if (_disposed || enhancementCoordinator.busy) return;
     final provider = mediaProvider;
     if (provider is LocalFileMediaSourceProvider) {
-      final generation = _generation, revision = playbackQueueCoordinator.beginSelection();
-      _cancelPendingSelection();
-      final path = await provider.pickLocalVideoPath();
-      if (path != null && isCurrent(generation) && revision == _launchRevision) {
-        await _openMediaItem(provider.createLocalPlaybackItem(path));
-      }
+      await playbackQueueCoordinator.runSelection((revision) async {
+        final generation = _generation;
+        final path = await provider.pickLocalVideoPath();
+        if (path != null && isCurrent(generation) && revision == _launchRevision) {
+          await _openMediaItem(provider.createLocalPlaybackItem(path));
+        }
+      });
     }
   }
 
@@ -756,13 +757,9 @@ class PlaybackSession {
     return run();
   }
 
-  // Each sealed variant fixes T. Return the original future without adding
-  // an async turn before admission, generation assignment or error handling.
-  Future<T> launch<T>(PlaybackLaunchIntent<T> intent) {
-    playbackQueueCoordinator.beginSelection();
-    // Stream attempts handle lease cancellation themselves.
+  // Admission stays synchronous. Stream attempts manage their own leases.
+  Future<T> launch<T>(PlaybackLaunchIntent<T> intent) => playbackQueueCoordinator.runSelection<T>((_) {
     if (intent case StreamPlayIntent(automatic: false)) multiSourcePlaybackCoordinator.cancelPendingOpen();
-    if (intent case MediaLaunch() || SeriesLaunch() || EpisodeLaunch(automatic: false)) _cancelPendingSelection();
     return (switch (intent) {
       MediaLaunch m => _openMediaItem(m.item, preferredSlot: m.preferredSlot, showToast: m.showToast,
           recent: m.recent, localQueue: m.localQueue),
@@ -773,7 +770,10 @@ class PlaybackSession {
           legacyBookmark: e.legacyBookmark, legacySourceKey: e.legacySourceKey),
       StreamPlayIntent stream => _launchStream(stream),
     }) as Future<T>;
-  }
+  }, cancelPending: intent is! StreamPlayIntent, automatic: switch (intent) {
+    StreamPlayIntent(:final automatic) || EpisodeLaunch(:final automatic) => automatic,
+    _ => false,
+  });
 
   Future<void> openMediaItem(MediaItem item, {int? preferredSlot, bool showToast = true}) =>
       launch(PlaybackLaunchIntent.media(item, preferredSlot: preferredSlot, showToast: showToast));
@@ -806,18 +806,21 @@ class PlaybackSession {
     return result;
   }
 
-  Future<StreamSessionResult> retryStreamPlay() async {
-    playbackQueueCoordinator.beginSelection();
+  Future<T> selectStream<T>(Future<T> Function() start) => playbackQueueCoordinator.runSelection((_) {
+    multiSourcePlaybackCoordinator.cancelPendingOpen();
+    return start();
+  }, cancelPending: false);
+
+  Future<StreamSessionResult> retryStreamPlay() => selectStream(() async {
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
-    multiSourcePlaybackCoordinator.cancelPendingOpen();
     final result = await streamSessionBinding.retryLast();
     if (!_disposed && !result.opened) {
       _reportStreamOpenFailure(result, retry: true);
     }
     return result;
-  }
+  });
 
   void cancelPendingStreamPlay() => streamSessionBinding.cancelPending();
 

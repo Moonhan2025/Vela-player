@@ -96,16 +96,28 @@ class PlaybackQueueCoordinator {
   int? _dropGeneration; // Unbound while a queued open is assigning its own generation.
   int _navigationRequest = 0;
   int get selectionRevision => _navigationRequest;
-  int beginSelection({bool preparing = false}) {
-    _pendingLogical = null;
-    _manualNavigationGeneration = preparing ? _mediaSessionGeneration : null;
+  int beginSelection({bool preparing = false, bool folder = false, bool cancelPending = true}) {
     final request = ++_navigationRequest;
-    if (preparing) _cancelPendingOpen?.call();
+    if (!folder) _dropId++; // A scanned folder must not invalidate the next queued folder.
+    _pendingLogical = null;
+    if (preparing && cancelPending) _cancelPendingOpen?.call();
+    if (request == _navigationRequest) _manualNavigationGeneration = preparing ? _mediaSessionGeneration : null;
     return request;
   }
-  void _finishSelection(int? request) {
-    if (request == _navigationRequest) _manualNavigationGeneration = null;
+  Future<T> runSelection<T>(Future<T> Function(int) start, {bool cancelPending = true, bool automatic = false}) async {
+    final request = beginSelection(preparing: !automatic, cancelPending: cancelPending);
+    try {
+      return await start(request);
+    } finally {
+      _finishSelection(request);
+    }
   }
+  void _finishSelection(int? request) {
+    if (request != _navigationRequest) return;
+    _pendingLogical = null;
+    _manualNavigationGeneration = null;
+  }
+  int? _scanningDrop;
   int? _manualNavigationGeneration;
   (int, LogicalEpisodeKey)? _pendingLogical;
   VoidCallback? onLogicalNavigation;
@@ -234,31 +246,36 @@ class PlaybackQueueCoordinator {
 
   Future<void> _enqueue(List<String> rawPaths, bool expandFolders, {required bool launch}) {
     if (_disposed || rawPaths.isEmpty) return Future<void>.value();
+    final paths = rawPaths.map((p) => p.trim()).toList();
+    final video = paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath);
+    int? request = video ? beginSelection(preparing: true) : null;
     final submitted = _mediaSessionGeneration;
     if (_localDropTail != null && _dropGeneration != null && _dropGeneration != submitted) {
       _localDropTail = null;
       _dropId++;
     }
-    final paths = rawPaths.map((p) => p.trim()).toList();
-    final video = paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath);
-    final id = expandFolders && video ? ++_dropId : _dropId;
-    // Attachments share the preceding video's owner. A folder is only a
-    // selection if expansion actually found playable files.
-    final submittedRevision = video ? beginSelection(preparing: true) : _navigationRequest;
-    int? request = video ? submittedRevision : null;
+    final id = _dropId;
     Future<int?> consume(int? owner) async {
       // Only a successful preceding drop may transfer a request to a newer session.
       if (_disposed || id != _dropId) return null;
       final generation = _mediaSessionGeneration;
       if (submitted != generation && owner != generation) return null;
       _dropGeneration = generation;
-      final scan = paths.length != 1 || _mediaProvider is LocalFileMediaSourceProvider ||
-          (!video && !_externalAudioExtensions.contains(p.extension(paths.single).toLowerCase()));
-      final selection = expandFolders && scan ? await expandDroppedPaths(paths) : null;
+      final scan = expandFolders && (paths.length != 1 || _mediaProvider is LocalFileMediaSourceProvider ||
+          !video && !_externalAudioExtensions.contains(p.extension(paths.single).toLowerCase()));
+      if (scan && !launch && !video && paths.any((path) {
+        final ext = p.extension(path).toLowerCase();
+        return path.isNotEmpty && !LocalFileMediaSourceProvider.isSupportedDanmakuPath(path) &&
+            !LocalFileMediaSourceProvider.subtitleExtensions.contains(ext) && !_externalAudioExtensions.contains(ext);
+      })) {
+        _scanningDrop = id;
+      }
+      final selection = scan ? await expandDroppedPaths(paths).whenComplete(() {
+        if (_scanningDrop == id) _scanningDrop = null;
+      }) : null;
       if (!_isCurrentMediaSession(generation) || id != _dropId) return null;
-      if (video || selection != null && selection.paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath)) {
-        if (submittedRevision != _navigationRequest) return null;
-        request ??= beginSelection(preparing: true);
+      if (!video && selection != null && selection.paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath)) {
+        request = beginSelection(preparing: true, folder: true);
       }
       return _openLocalSelection(selection?.paths ?? paths, owner,
           selection?.expandedDirectory ?? false, launch);
@@ -353,14 +370,12 @@ class PlaybackQueueCoordinator {
 
   Future<void> _openRecentEntry(RecentWatchEntry entry) async {
     if (_disposed) return;
-    final generation = _mediaSessionGeneration, request = beginSelection(preparing: true);
-    try {
+    await runSelection((request) async {
+      final generation = _mediaSessionGeneration;
       if (isStreamRecentLocator(entry.locator)) return await _openStreamRecentEntry?.call(entry);
       final item = await _localPlaybackItem(entry.locator, recent: entry);
       if (_isCurrentMediaSession(generation) && request == _navigationRequest) await _openMediaItem(item, recent: entry);
-    } finally {
-      _finishSelection(request);
-    }
+    });
   }
 
   Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
@@ -526,25 +541,27 @@ class PlaybackQueueCoordinator {
       );
 
   /// Opens an entry by index while retaining the active queue across folders.
-  Future<void> playLocalQueueIndex(int index) => _playLocalPlaylistIndex(index);
+  Future<void> playLocalQueueIndex(int index) => index == _queue.value.currentIndex &&
+      (_openDroppedMedia == null || _hasCurrentMedia(_mediaSessionGeneration))
+      ? Future<void>.value() : _playLocalPlaylistIndex(index);
 
   Future<void> _playLocalPlaylistIndex(
     int? target, {bool silent = false, bool automatic = false}
   ) async {
     if (_disposed || target == null || target < 0 || target >= _queue.value.length) return;
-    if (target == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration)) return;
-    if (automatic && _manualNavigationGeneration == _mediaSessionGeneration) return;
+    final manual = _manualNavigationGeneration;
+    if (automatic && (_scanningDrop == _dropId || manual != null && _hasCurrentMedia(manual))) return;
     final entry = _queue.value.entries[target];
     final logical = entry.logicalEpisodeKey;
     if (logical != null && _pendingLogical == (_mediaSessionGeneration, logical)) return;
-    final request = beginSelection(preparing: !automatic);
+    final source = _sourceChapters;
     var pending = _pendingManualSwitch?.call();
-    if (pending != null) {
-      final generation = _mediaSessionGeneration;
-      // The shell emits completion only once. Keep one navigation intent
-      // through a burst of manual slot changes, preferring explicit input.
-      final index = _queue.value.currentIndex;
-      try {
+    final request = beginSelection();
+    if (!automatic && logical == null && source?.handlesNavigation != true) _cancelPendingOpen?.call();
+    try {
+      if (pending != null) {
+        final generation = _mediaSessionGeneration, index = _queue.value.currentIndex;
+        if (!automatic) _manualNavigationGeneration = generation;
         while (pending != null) {
           await pending;
           if (!_isCurrentMediaSession(generation) || request != _navigationRequest || !_hasCurrentMedia(generation)) return;
@@ -561,36 +578,22 @@ class PlaybackQueueCoordinator {
             target != nextAutoPlayIndex())) {
           return;
         }
-      } finally {
-        _finishSelection(request);
       }
-    } else {
-      _manualNavigationGeneration = null;
-    }
-    if (_isOpeningBlocked()) return;
-    final source = _sourceChapters;
-    if (source != null && source.handlesNavigation) {
-      await (automatic
-          ? source.autoNext((index: target, item: entry.item))
-          : source.select(target));
-      return;
-    }
-    if (logical != null) {
-      final generation = _mediaSessionGeneration;
-      if (!automatic) _manualNavigationGeneration = generation;
-      _pendingLogical = (generation, logical);
-      try {
+      if (_isOpeningBlocked()) return;
+      if (source != null && source.handlesNavigation) {
+        await (automatic ? source.autoNext((index: target, item: entry.item)) : source.select(target));
+      } else if (logical != null) {
+        final generation = _mediaSessionGeneration;
+        if (!automatic) _manualNavigationGeneration = generation;
+        _pendingLogical = (generation, logical);
         if (isStreamRecentLocator(entry.item.locator)) onLogicalNavigation?.call();
         await _openLogicalEpisode?.call(logical, showToast: !silent, automatic: automatic);
-      } finally {
-        if (request == _navigationRequest) {
-          _pendingLogical = null;
-          _manualNavigationGeneration = null;
-        }
+      } else {
+        await _openMediaItem(entry.item, showToast: !silent, localQueue: localQueueSnapshot());
       }
-      return;
+    } finally {
+      _finishSelection(request);
     }
-    await _openMediaItem(entry.item, showToast: !silent, localQueue: localQueueSnapshot());
   }
 
   void maybePersistProgress() {

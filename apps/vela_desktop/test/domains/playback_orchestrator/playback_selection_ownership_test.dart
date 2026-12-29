@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
+import 'package:vela_desktop/src/app/playback_orchestrator/index.dart'
+    show shellEpisodeNavigation, StreamPlayIntent;
 import 'package:vela_desktop/src/app/stream_session_binding.dart' show encodeStreamRecentLocator;
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
@@ -259,4 +261,265 @@ void main() {
       expect(errors, isEmpty);
     });
   }
+
+  group('handoff and selection ownership', () {
+    late _PickerLocal provider;
+    late StreamPlayIntent intent;
+    late void Function(Completer<void>?) blockServer;
+    late void Function() serveSecond;
+
+    setUp(() async {
+      final h = await f.start();
+      addTearDown(h.close);
+      provider = _PickerLocal(history);
+      intent = f.intent(rules: [f.rule(name: 'Alpha Rule', host: 'alpha')]);
+      blockServer = (gate) => h.server.gate = gate;
+      serveSecond = () => h.server.episodeName = '第二季 第2集';
+      await initialize(VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig, playerBackend: backend,
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: provider, identityResolver: ControlCenterFakeMediaProvider(), historyStore: history,
+        settingsStore: AppSettingsStore(persistToDisk: false),
+        catalogRepository: h.repo, dataDir: h.dataDir,
+        streamHttpClient: h.server, streamLeaseFactory: h.leases.open,
+      ));
+    });
+
+    Future<void> recent(String path) => player.openRecentEntry(RecentWatchEntry(
+      locator: path, episodeKey: path, displayTitle: 'Local', lastPosition: Duration.zero,
+      duration: backend.defaultDuration, lastOpenedAt: DateTime.utc(2026),
+    ));
+    Future<void> waitForStream(int count) => f.wait(
+      () => getUris().length == count && getUris().last.startsWith('http'),
+      reason: 'online backend open #$count',
+    );
+    void confirm() {
+      final request = backend.openRequests.last;
+      backend.emitState(f.video(request.uri, request.startPosition + const Duration(seconds: 1)));
+    }
+    int revision() => player.playbackQueueCoordinator.selectionRevision;
+    Future<void> folder(String path) => player.handleDroppedPaths([File(path).parent.path]);
+
+    for (final mode in ['history', 'single video', 'multiple videos', 'picker']) {
+      test('unconfirmed stream yields to $mode even after late output', () async {
+        final b = await create('B/01'), c = await create('B/02');
+        final stream = player.openStreamPlay(intent);
+        await waitForStream(1);
+        final old = getUris().single;
+        expect(player.streamPlaybackSession.streamSessionBinding.hasPendingOpen, isTrue);
+        provider.picked.complete(b);
+        await switch (mode) {
+          'history' => recent(b),
+          'picker' => player.pickAndOpenLocalVideo(),
+          _ => player.handleDroppedPaths([b, if (mode == 'multiple videos') c]),
+        };
+        expect((await stream).opened, isFalse);
+        expect(getUris(), [old, b]);
+        backend.emitState(f.video(old, const Duration(seconds: 2)));
+        await pumpEventQueue();
+        expect(player.playbackState.currentUri, b);
+        expect(player.currentItem?.locator, b);
+        expect(player.localQueueSnapshot().current?.item.locator, b);
+        expect(player.localQueueSnapshot().next?.item.locator, c);
+        expect(errors, isEmpty);
+      });
+    }
+
+    test('manual next during first frame transfer keeps the online queue', () async {
+      final first = player.openStreamPlay(intent);
+      await waitForStream(1);
+      serveSecond();
+      confirm();
+      expect(player.streamPlaybackSession.streamSessionBinding.hasPendingOpen, isTrue);
+      final next = player.playNextLocalEpisode(silent: true);
+      expect((await first).opened, isTrue);
+      await waitForStream(2);
+      confirm();
+      await next;
+      expect(player.localQueueSnapshot().current?.logicalEpisodeKey, intent.chapters.last.episode);
+      expect(player.playbackState.currentUri, getUris().last);
+      expect(errors, isEmpty);
+    });
+
+    for (final subtitle in [false, true]) {
+      test('two queued directories keep B and its subtitle=$subtitle', () async {
+        final a = await create('A/01'), b = await create('B/01');
+        final sub = await File.fromUri(root.uri.resolve('b.ass')).create();
+        final owners = <String?>[];
+        player.toastListenable.addListener(() {
+          final toast = player.activeToast;
+          if (toast?.title == '已加载外挂字幕' && toast?.subtitle == 'b.ass') {
+            owners.add(player.currentItem?.locator);
+          }
+        });
+        await Future.wait([folder(a), folder(b), if (subtitle) player.handleDroppedPaths([sub.path])]);
+        expect(getUris(), [a, b]);
+        expect(player.currentItem?.locator, b);
+        expect(player.localQueueSnapshot().current?.item.locator, b);
+        expect(owners, [if (subtitle) b]);
+        expect(errors, isEmpty);
+      });
+    }
+
+    for (final mode in ['history', 'online', 'video']) {
+      test('new $mode supersedes both queued directory scans', () async {
+        final a = await create('A/01'), b = await create('B/01'), c = await create('C/01');
+        final pending = Future.wait([folder(a), folder(b)]);
+        if (mode == 'online') {
+          final opening = player.openStreamPlay(intent);
+          await pending;
+          await waitForStream(1);
+          confirm();
+          expect((await opening).opened, isTrue);
+          expect(getUris(), [startsWith('http')]);
+        } else {
+          await Future.wait([pending, mode == 'history' ? recent(c) : player.handleDroppedPaths([c])]);
+          expect(getUris(), [c]);
+        }
+      });
+    }
+
+    test('empty folder and sidecars do not revoke an unconfirmed stream', () async {
+      final empty = await Directory.fromUri(root.uri.resolve('empty')).create();
+      final stream = player.openStreamPlay(intent);
+      await waitForStream(1);
+      final before = revision();
+      await player.handleDroppedPaths([empty.path]);
+      await player.handleDroppedPaths(['b.ass', 'b.xml', 'b.flac']);
+      expect(revision(), before);
+      confirm();
+      expect((await stream).opened, isTrue);
+      expect(getUris(), [startsWith('http')]);
+    });
+
+    for (final mode in ['retry', 'source', 'replay', 'chapter']) {
+      test('shell $mode invalidates earlier history stat immediately', () async {
+        final path = await create('A/01');
+        final first = player.openStreamPlay(intent);
+        await waitForStream(1);
+        confirm();
+        expect((await first).opened, isTrue);
+        final shell = shellEpisodeNavigation(player);
+        final disk = holdStat(path, () => recent(path));
+        await entered.future.timeout(const Duration(seconds: 3));
+        final before = revision();
+        final gate = Completer<void>();
+        addTearDown(() { if (!gate.isCompleted) gate.complete(); });
+        blockServer(gate);
+        if (mode == 'chapter') serveSecond();
+        final request = switch (mode) {
+          'retry' => shell.navigate(intent).then((result) => result.opened),
+          'source' => shell.navigate(f.intent(
+            rules: intent.rules, manualRuleId: intent.rules.single.document.id,
+            autoSelectSource: false,
+          )).then((result) => result.opened),
+          _ => shell.openLogicalEpisode(mode == 'chapter' ? intent.chapters.last.episode : intent.selectedEpisode),
+        };
+        final submitted = revision();
+        release.complete();
+        await disk;
+        gate.complete();
+        expect(getUris(), isNot(contains(path)));
+        expect(submitted, before + 1);
+        await waitForStream(2);
+        confirm();
+        expect(await request, isTrue);
+        expect(player.playbackState.currentUri, getUris().last);
+        expect(errors, isEmpty);
+      });
+    }
+
+    test('shell navigation supersedes an unfinished multi-source lookup', () async {
+      final old = player.openLogicalEpisode(LogicalEpisodeKey('missing', 'ep1'));
+      final stream = shellEpisodeNavigation(player).navigate(intent);
+      final outcome = (await old).outcome;
+      await waitForStream(1);
+      confirm();
+      expect((await stream).opened, isTrue);
+      expect(outcome, MultiSourcePlaybackOutcome.cancelled);
+      expect(errors, isEmpty);
+    });
+
+    test('close after cancelling a handoff still fences slow history', () async {
+      final b = await create('B/01');
+      final first = player.openStreamPlay(intent);
+      await waitForStream(1);
+      final disk = holdStat(b, () => recent(b));
+      await entered.future.timeout(const Duration(seconds: 3));
+      await player.closeCurrentMedia();
+      release.complete();
+      await disk;
+      expect((await first).opened, isFalse);
+      expect(getUris(), [startsWith('http')]);
+      expect(player.currentItem, isNull);
+    });
+
+    for (final mode in ['picker', 'folder', 'subtitle', 'launch', 'retry']) {
+      test('late B02 after EOF while preparing $mode', () async {
+        final b = await create('B/B01'), b2 = await create('B/B02'), c = await create('C/C01');
+        // Finish the OS stat before releasing it so the queue can publish B02
+        // in microtasks while the folder worker still owes its first event.
+        final caller = Zone.current;
+        final pending = IOOverrides.runZoned(
+          () => player.openMediaItem(provider.createLocalPlaybackItem(b)),
+          stat: (path) async {
+            final stat = await caller.run(() => FileStat.stat(path));
+            if (path == b2 && !entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            }
+            return stat;
+          },
+        );
+        await entered.future.timeout(const Duration(seconds: 3));
+        await f.wait(() => player.currentItem?.locator == b && !player.openingMediaNotifier.value.isOpening);
+        final live = backend.currentState;
+        backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+        expect(player.playbackEndState!.canAutoAdvance, isFalse);
+        final gate = Completer<void>();
+        addTearDown(() { if (!gate.isCompleted) gate.complete(); });
+        blockServer(gate);
+        final online = mode == 'launch' || mode == 'retry';
+        final previous = mode == 'retry' ? player.openStreamPlay(intent) : null;
+        final ready = Completer<void>();
+        player.queueListenable.addListener(() {
+          if (!ready.isCompleted && player.playbackEndState?.canAutoAdvance == true) ready.complete();
+        });
+        final before = revision();
+        var opened = false;
+        final choice = switch (mode) {
+          'picker' => player.pickAndOpenLocalVideo(),
+          'folder' => folder(c),
+          'launch' || 'retry' => (mode == 'retry' ? player.retryStreamPlay() : player.openStreamPlay(intent))
+              .then<void>((result) { opened = result.opened; }),
+          _ => player.handleDroppedPaths(['b.ass']),
+        };
+        release.complete();
+        await ready.future.timeout(const Duration(seconds: 3));
+        expect(player.playbackEndState?.next?.item.locator, b2);
+        if (mode == 'folder') expect(revision(), before, reason: 'still scanning');
+        await player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+        provider.picked.complete(c);
+        gate.complete();
+        if (online) {
+          expect(getUris(), [b]);
+          await waitForStream(2);
+          confirm();
+        }
+        await Future.wait([choice, pending]);
+        if (previous != null) expect((await previous).opened, isFalse);
+        if (online) expect(opened, isTrue);
+        expect(getUris(), [b, mode == 'subtitle' ? b2 : online ? startsWith('http') : c]);
+      });
+    }
+  });
+}
+
+class _PickerLocal extends _Local {
+  _PickerLocal(super.history);
+  final picked = Completer<String?>();
+
+  @override
+  Future<String?> pickLocalVideoPath({String? initialDirectory}) => picked.future;
 }

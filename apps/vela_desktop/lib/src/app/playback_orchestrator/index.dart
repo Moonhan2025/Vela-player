@@ -84,7 +84,8 @@ ThumbnailPreviewService createShellThumbnailService(String? libmpvPath) =>
   Future<void> Function() openWebViewChallengeWindow,
   VoidCallback dismissNavigationResult,
 }) shellEpisodeNavigation(VelaPlayerController controller) {
-  final binding = controller.streamPlaybackSession.streamSessionBinding;
+  final session = controller.streamPlaybackSession;
+  final binding = session.streamSessionBinding;
   return (
     navigationResult: binding.navigationResult,
     challenge: binding.challenge,
@@ -92,8 +93,8 @@ ThumbnailPreviewService createShellThumbnailService(String? libmpvPath) =>
     confirmedIntent: () => binding.confirmedIntent,
     attempt: () => binding.attempt,
     readEnabledRules: () => binding.readEnabledRules,
-    navigate: binding.navigate,
-    openLogicalEpisode: (episode) => binding.openLogicalEpisode(episode, automatic: false),
+    navigate: (intent) => session.selectStream(() => binding.navigate(intent)),
+    openLogicalEpisode: (episode) => session.selectStream(() => binding.openLogicalEpisode(episode, automatic: false)),
     openWebViewChallengeWindow: binding.openWebViewChallengeWindow,
     dismissNavigationResult: binding.dismissNavigationResult,
   );
