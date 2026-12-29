@@ -114,6 +114,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   final GlobalKey _topBrandKey = GlobalKey();
   bool _discoveryTabMounted = false;
   WorkspaceTab? _detailReturnTab;
+  int _settingsSerial = 0;
+  ({SettingsMatch match, int serial})? _settingsRequest;
+  late ShellSearchActions _actions;
+
   final StreamWorkspaceController _discoveryStreamController =
       StreamWorkspaceController();
   final WebViewPrewarmScheduler _webViewPrewarm = WebViewPrewarmScheduler();
@@ -251,6 +255,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         onCloseControlCenter: _closeControlCenter,
         onCloseSeriesDrawer: _closeSeriesDrawer,
         onEscapeStreamWorkspace: () =>
+            !widget.controller.mediaVisible && _workspaceCoordinator.navigation.back() ||
             !widget.controller.mediaVisible &&
             _workspaceCoordinator.activeTab == WorkspaceTab.discovery &&
             _discoveryStreamController.handleEscape(),
@@ -308,10 +313,14 @@ class _VelaShellPageState extends State<VelaShellPage>
   @override
   void initState() {
     super.initState();
+    _actions = _bindSearch();
     unawaited(_shortcuts.load());
     unawaited(_appearance.load());
     _mediaVisibleNotifier.addListener(() {
-      if (_mediaVisibleNotifier.value) _posterFlight.cancelActiveFlight();
+      if (_mediaVisibleNotifier.value) {
+        _workspaceCoordinator.navigation.saveSearch();
+        _posterFlight.cancelActiveFlight();
+      }
     });
     _workspaceCoordinator.attach();
     _workspaceCoordinator.addListener(_syncAmbient);
@@ -486,6 +495,11 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     if (oldWidget.controller != widget.controller ||
         oldWidget.appearanceStore != widget.appearanceStore) {
+      _workspaceCoordinator.navigation.resetPages();
+      _actions.dispose();
+      _settingsRequest = null;
+      _detailReturnTab = null;
+      _actions = _bindSearch();
       _workspaceCoordinator.rebind(
         controller: widget.controller,
         appearanceStore: _appearance,
@@ -582,6 +596,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _isPausedNotifier.dispose();
     _inlineInteractionSuppressed.dispose();
     _displayHdrState.dispose();
+    _actions.dispose();
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.playbackQueueCoordinator.onLogicalNavigation = null;
     widget.controller.displayInfoListenable
@@ -1224,113 +1239,128 @@ class _VelaShellPageState extends State<VelaShellPage>
     storeFactory: widget.streamStoreFactory,
     pickRuleJsonFiles: widget.streamRuleJsonPicker,
     localBinding: _streamLocalBinding,
-    webViewChallengeListenable: widget
-        .controller
-        .streamPlaybackSession
-        .streamWebViewChallenge,
-    onOpenWebViewChallenge: () => unawaited(
-      widget.controller.streamPlaybackSession.openStreamWebViewChallenge(),
-    ),
-    onCancelWebViewChallenge: () =>
-        widget.controller.cancelPendingStreamPlay(),
-    playPhaseListenable: widget
-        .controller
-        .streamPlaybackSession
-        .streamPlayPhase,
-    onCancelPlayPhase: () => widget.controller.cancelPendingStreamPlay(),
+    webViewChallengeListenable: widget.controller.streamPlaybackSession.streamWebViewChallenge,
+    onOpenWebViewChallenge: widget.controller.streamPlaybackSession.openStreamWebViewChallenge,
+    onCancelWebViewChallenge: widget.controller.cancelPendingStreamPlay,
+    playPhaseListenable: widget.controller.streamPlaybackSession.streamPlayPhase,
+    onCancelPlayPhase: widget.controller.cancelPendingStreamPlay,
     returnRefreshListenable: _streamWorkspaceRefresh,
   );
 
-  /// Opens the centered "Vela 控制中心" on [section].
-  ///
-  /// Mirrors the old drawer handshake: the floating OSD card and the episode
-  /// queue are single-modal layers, so they collapse before the centre mounts;
-  /// the danmaku capsule releases focus (and its IME session) instead of eating
-  /// the first Escape. Only the centre's own autofocus scope takes the keyboard
-  /// afterwards; the shell keeps [FocusNode] in the ancestor chain but
-  /// [_handleKeyEvent] swallows playback shortcuts while it is open.
-  void _openControlCenter(
-    ControlCenterSection section, {
-    bool showDiagnostics = false,
-  }) {
+  ShellSearchActions _bindSearch() => ShellSearchActions(
+    controller: widget.controller,
+    openSeries: (id) {
+      _workspaceCoordinator.navigation.saveSearch();
+      return _workspaceCoordinator.openSeriesFromCommandPalette(id);
+    },
+    openSource: _workspaceCoordinator.openSourceFromCommandPalette,
+    openSubject: _showSubject,
+    openDiscoveryTab: () => _navigate(WorkspaceTab.discovery),
+    openOnlineSourcesSegment: () {
+      _navigate(WorkspaceTab.sources);
+      _openOnlineSourcesSegment();
+    },
+    openSettings: (match, _) => _openControlCenter(match.section, match: match),
+  );
+
+  void _navigate(WorkspaceTab tab) {
+    final ws = _workspaceCoordinator;
+    _detailReturnTab = null;
+    if (ws.activeTab == WorkspaceTab.discovery && tab != ws.activeTab) {
+      widget.controller.cancelPendingStreamPlay();
+    }
+    if (ws.navigation.page != null || ws.navigation.inDetail) {
+      _posterFlight.cancelActiveFlight();
+      ws.navigation.resetPages(notify: true);
+    }
+    ws.selectTab(tab);
+  }
+
+  void _showSubject(BangumiSubjectCandidate subject) {
+    final ws = _workspaceCoordinator;
+    final origin = ws.activeTab;
+    ws.navigation.saveSearch();
+    ws.navigation.inDetail = ws.navigation.page != null;
+    _openDiscoverySubject(subject);
+    if (ws.navigation.inDetail) setState(() => _detailReturnTab = origin);
+  }
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    final ws = _workspaceCoordinator;
+    if (_commandPaletteOpen) {
+      _closeCommandPalette();
+    } else if (_controlCenterOpen) {
+      _closeControlCenter();
+    } else if (widget.controller.mediaVisible) {
+      return false;
+    } else if (ws.isDrawerOpen) {
+      _closeSeriesDrawer();
+    } else {
+      return ws.navigation.back() ||
+          (ws.activeTab == WorkspaceTab.discovery && _discoveryStreamController.handleEscape());
+    }
+    return true;
+  }
+
+  void _openControlCenter(ControlCenterSection section,
+      {bool showDiagnostics = false, SettingsMatch? match}) {
     _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
+    _workspaceCoordinator.navigation.saveSearch();
+    _settingsRequest = match == null ? null : (match: match, serial: ++_settingsSerial);
+    _controlCenterSection = section;
+    _showControlCenterDiagnostics = showDiagnostics;
+    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) _dismissTextInput();
+    _openPanel(() => _controlCenterOpen = true);
+  }
+
+  void _openPanel(VoidCallback open) {
     _osdPopover.close();
-    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
-      _dismissTextInput();
-    }
     _osdHideTimer?.cancel();
-    if (_queueDrawerOpen) {
-      _queueDrawerOpen = false;
-    }
-    setState(() {
-      _controlCenterOpen = true;
-      _controlCenterSection = section;
-      _showControlCenterDiagnostics = showDiagnostics;
-      _osdVisible.value = true;
-    });
+    _queueDrawerOpen = false;
+    setState(open);
+    _osdVisible.value = true;
     _syncOsdSubtitleOcclusion();
     _syncPlaybackCursor();
   }
 
-  /// Closes the control centre and hands the keyboard back to the shell so the
-  /// next Space / arrow key reaches the player again.
-  void _closeControlCenter() {
-    if (!_controlCenterOpen) return;
-    setState(() => _controlCenterOpen = false);
+  void _closePanel(VoidCallback close) {
+    setState(close);
     _syncOsdSubtitleOcclusion();
-    if (mounted) {
-      _bumpOsdVisibility();
-      _shellFocusNode.requestFocus();
-    }
+    if (!mounted) return;
+    _bumpOsdVisibility();
+    _shellFocusNode.requestFocus();
   }
 
-  /// Ctrl+Shift+D: open the diagnostics section, or close the centre if it is
-  /// already showing (the old "toggle" habit, now with a single entry point).
-  void _toggleDiagnosticsCenter() {
-    if (_controlCenterOpen) {
-      _closeControlCenter();
-      return;
-    }
-    _openControlCenter(ControlCenterSection.updatesAndDiagnostics, showDiagnostics: true);
+  void _closeControlCenter() {
+    _settingsRequest = null;
+    if (_controlCenterOpen) _closePanel(() => _controlCenterOpen = false);
   }
 
-  /// Ctrl+K command palette. Mounted as the shell Stack top layer only while
-  /// open (zero resident cost); it owns its own FocusScope and search field.
+  void _toggleDiagnosticsCenter() => _controlCenterOpen ? _closeControlCenter()
+      : _openControlCenter(ControlCenterSection.updatesAndDiagnostics, showDiagnostics: true);
+
   void _openCommandPalette() {
     if (_commandPaletteOpen) return;
-    _clearAltModifierAndSelection();
+    final quick = widget.controller.mediaVisible || _controlCenterOpen || _workspaceCoordinator.isDrawerOpen;
+    if (quick) _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
-    _osdPopover.close();
-    if (_queueDrawerOpen) {
-      _queueDrawerOpen = false;
+    if (quick) {
+      _openPanel(() => _commandPaletteOpen = true);
+    } else {
+      _posterFlight.cancelActiveFlight();
+      _workspaceCoordinator.navigation.browse(WorkspacePage.search);
     }
-    _osdHideTimer?.cancel();
-    setState(() {
-      _commandPaletteOpen = true;
-      _osdVisible.value = true;
-    });
-    _syncOsdSubtitleOcclusion();
-    _syncPlaybackCursor();
   }
 
   void _closeCommandPalette() {
-    if (!_commandPaletteOpen) return;
-    setState(() => _commandPaletteOpen = false);
-    _syncOsdSubtitleOcclusion();
-    if (mounted) {
-      _bumpOsdVisibility();
-      _shellFocusNode.requestFocus();
-    }
+    if (_commandPaletteOpen) _closePanel(() => _commandPaletteOpen = false);
   }
 
-  void _toggleCommandPalette() {
-    if (_commandPaletteOpen) {
-      _closeCommandPalette();
-    } else {
-      _openCommandPalette();
-    }
-  }
+  void _toggleCommandPalette() =>
+      _commandPaletteOpen ? _closeCommandPalette() : _openCommandPalette();
 
   late final _profileActions = ProfileTransferActions(
     controller: () => widget.controller,
@@ -1688,31 +1718,26 @@ class _VelaShellPageState extends State<VelaShellPage>
                       _appearance.preferencesListenable,
                     ]),
                     builder: (context, _) {
-                      final discoveryActive = !ctrl.mediaVisible &&
-                          _workspaceCoordinator.activeTab ==
-                              WorkspaceTab.discovery;
-                      if (discoveryActive) {
-                        _discoveryTabMounted = true;
-                      }
-                      if (!_discoveryTabMounted) {
-                        return const SizedBox.shrink();
-                      }
+                      final ws = _workspaceCoordinator;
+                      final discoveryActive = !ctrl.mediaVisible && ws.navigation.page == null &&
+                          ws.activeTab == WorkspaceTab.discovery;
+                      if (discoveryActive) _discoveryTabMounted = true;
+                      if (!_discoveryTabMounted) return const SizedBox.shrink();
                       final prefs = _appearance.preferences;
-                      final isSidebar =
-                          prefs.navLayout == WorkspaceNavLayout.sidebar;
+                      final isSidebar = prefs.navLayout == WorkspaceNavLayout.sidebar;
                       final streamWidget = StreamWorkspace(
-                        key: const ValueKey<String>(
-                          'stream-workspace-discovery',
-                        ),
-                        initialDestination:
-                            StreamWorkspaceDestination.discovery,
+                        key: const ValueKey<String>('stream-workspace-discovery'),
+                        initialDestination: StreamWorkspaceDestination.discovery,
                         embedded: true,
                         leftSafeInset: isSidebar ? WorkspaceSidebar.barWidth : 0,
                         topSafeInset: isSidebar
                             ? WorkspaceWindowChromeStrip.barHeight
                             : 0.0,
                         controller: _discoveryStreamController,
-                        onWorkBack: _handleDiscoveryWorkBack,
+                        onWorkBack: () {
+                          _handleDiscoveryWorkBack();
+                          if (ws.navigation.inDetail) setState(() => ws.navigation.inDetail = false);
+                        },
                         onOpenOnlineSources: _openOnlineSourcesSegment,
                         repositoryResolver: _resolveStreamRepository,
                         storeFactory: widget.streamStoreFactory,
@@ -1730,18 +1755,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                             .controller
                             .streamPlaybackSession
                             .streamWebViewChallenge,
-                        onOpenWebViewChallenge: () => unawaited(
-                          widget.controller.streamPlaybackSession
-                              .openStreamWebViewChallenge(),
-                        ),
-                        onCancelWebViewChallenge: () =>
-                            widget.controller.cancelPendingStreamPlay(),
-                        playPhaseListenable: widget
-                            .controller
-                            .streamPlaybackSession
-                            .streamPlayPhase,
-                        onCancelPlayPhase: () =>
-                            widget.controller.cancelPendingStreamPlay(),
+                        onOpenWebViewChallenge: ctrl.streamPlaybackSession.openStreamWebViewChallenge,
+                        onCancelWebViewChallenge: ctrl.cancelPendingStreamPlay,
+                        playPhaseListenable: ctrl.streamPlaybackSession.streamPlayPhase,
+                        onCancelPlayPhase: ctrl.cancelPendingStreamPlay,
                         returnRefreshListenable: _streamWorkspaceRefresh,
                         onFavoritesChanged: () =>
                             unawaited(_workspaceCoordinator.refresh()),
@@ -1754,6 +1771,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                           child: ExcludeFocus(
                             excluding: !discoveryActive,
                             child: Padding(
+                              key: ObjectKey(ctrl),
                               padding: EdgeInsets.only(
                                 top: isSidebar || prefs.minimalHideTopBar
                                     ? 0 : WorkspaceTopBar.barHeight,
@@ -1771,55 +1789,28 @@ class _VelaShellPageState extends State<VelaShellPage>
                     child: ValueListenableBuilder<AppearancePreferences>(
                       valueListenable: _appearance.preferencesListenable,
                       builder: (context, appearance, _) {
-                        void handleTabSelected(WorkspaceTab tab) {
-                          _detailReturnTab = null;
-                          if (_workspaceCoordinator.activeTab ==
-                                  WorkspaceTab.discovery &&
-                              tab != WorkspaceTab.discovery &&
-                              !ctrl.mediaVisible) {
-                            widget.controller.cancelPendingStreamPlay();
-                          }
-                          if (tab == WorkspaceTab.discovery) {
-                            _discoveryTabMounted = true;
-                          }
-                          _workspaceCoordinator.selectTab(tab);
-                        }
-
-                        final hideBrand =
-                            !_splashDone &&
-                            !appearance.minimalHideTopBar &&
-                            (ctrl.library != null ||
-                                ctrl.workspaceLibrary.currentRepository !=
-                                    null);
+                        final ws = _workspaceCoordinator;
+                        final hideBrand = !_splashDone && !appearance.minimalHideTopBar &&
+                            (ctrl.library != null || ctrl.workspaceLibrary.currentRepository != null);
                         return ListenableBuilder(
                           listenable: _workspaceCoordinator,
                           builder: (context, _) => WorkspaceNavigationChrome(
                             layout: appearance.navLayout,
-                            activeTab: _workspaceCoordinator.activeTab,
+                            activeTab: ws.activeTab, page: ws.navigation.page,
+                            onHistory: () => ws.navigation.browse(WorkspacePage.history),
                             brandTarget: _topBrandKey,
                             hideBrand: hideBrand,
-                            onTabSelected: handleTabSelected,
+                            onTabSelected: _navigate,
                             onSearchTap: _openCommandPalette,
-                            onImportTap: () => unawaited(
-                              _workspaceCoordinator.openImportDialog(
-                                context,
-                              ),
-                            ),
-                            onOpenSettings: () => _openControlCenter(
-                              ControlCenterSection.playback,
-                            ),
-                            onBeginWindowDrag: () =>
-                                unawaited(ctrl.beginWindowDrag()),
-                            onMinimizeWindow: () =>
-                                unawaited(ctrl.minimizeWindow()),
-                            onToggleMaximize: () =>
-                                unawaited(ctrl.toggleMaximizeWindow()),
-                            onCloseWindow: () =>
-                                unawaited(ctrl.closeWindow()),
+                            onImportTap: () => unawaited(ws.openImportDialog(context)),
+                            onOpenSettings: () => _openControlCenter(ControlCenterSection.playback),
+                            onBeginWindowDrag: ctrl.beginWindowDrag,
+                            onMinimizeWindow: ctrl.minimizeWindow,
+                            onToggleMaximize: ctrl.toggleMaximizeWindow,
+                            onCloseWindow: ctrl.closeWindow,
                             isMaximized: ctrl.windowState.isMaximized,
                             isFullscreen: ctrl.windowState.isFullscreen,
-                            minimalHideTopBar:
-                                appearance.minimalHideTopBar,
+                            minimalHideTopBar: appearance.minimalHideTopBar,
                           ),
                         );
                       },
@@ -1836,6 +1827,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                         return true;
                       },
                       child: ControlCenterOverlay(
+                        settingsRequest: _settingsRequest,
+                        onSettingsConsumed: (serial) {
+                          if (_settingsRequest?.serial == serial) setState(() => _settingsRequest = null);
+                        },
                         onHistory: () {
                           _closeControlCenter();
                           unawaited(_workspaceCoordinator.showHistory(context));
@@ -1938,16 +1933,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                         controller: ctrl,
                         entry: entry,
                         onOpenControlCenter: _openControlCenter,
-                        onOpenSeries: (canonicalId) => unawaited(
-                          _workspaceCoordinator.openSeriesFromCommandPalette(
-                            canonicalId,
-                          ),
-                        ),
-                        onOpenSource: (endpointId) => unawaited(
-                          _workspaceCoordinator.openSourceFromCommandPalette(
-                            endpointId,
-                          ),
-                        ),
+                        onOpenSeries: _workspaceCoordinator.openSeriesFromCommandPalette,
+                        onOpenSource: _workspaceCoordinator.openSourceFromCommandPalette,
                         onUnhandledEntry: (entry) => handleStreamPaletteEntry(
                           entry,
                           openDiscoveryTab: _openDiscoveryTab,
@@ -2053,7 +2040,8 @@ class _VelaShellPageState extends State<VelaShellPage>
               onOpenCommandPalette: _openCommandPalette,
               onImportTap: () =>
                   unawaited(_workspaceCoordinator.openImportDialog(context)),
-              onOpenDiscoverySubject: _openDiscoverySubject,
+              searchActions: _actions, blocked: _controlCenterOpen || _commandPaletteOpen,
+              onOpenDiscoverySubject: _showSubject,
               onlineSourcesBuilder: _buildOnlineSourcesWorkspace,
             );
           },
@@ -2124,51 +2112,53 @@ class _VelaShellPageState extends State<VelaShellPage>
                     ValueListenableBuilder<bool>(
                       valueListenable: _inlineInteractionSuppressed,
                       builder: (context, suppressed, _) =>
-                          DanmakuCanvasOverlay(
-                            key: const ValueKey<String>(
-                              'danmaku-canvas-overlay',
+                          ValueListenableBuilder<String?>(
+                            valueListenable: ctrl.secondarySubtitleTrackIdNotifier,
+                            builder: (context, secondary, _) => DanmakuCanvasOverlay(
+                              key: const ValueKey<String>('danmaku-canvas-overlay'),
+                              secondarySubtitleActive: secondary != null,
+                              repaintListenable: _frameClock,
+                              pipeline: ctrl.danmakuPipeline,
+                              positionProvider: () => ctrl.interpolatedPosition,
+                              visible: ctrl.danmakuVisible,
+                              opacity: ctrl.danmakuOpacity,
+                              displayAreaFraction: ctrl.danmakuDisplayArea,
+                              fontScale: ctrl.danmakuFontScale,
+                              scrollSpeed: ctrl.danmakuScrollSpeed,
+                              scaleWithScreen: ctrl.danmakuScaleWithScreen,
+                              avoidSubtitles: ctrl.danmakuAvoidSubtitles,
+                              fontFamily: ctrl.danmakuFontFamily,
+                              bold: ctrl.danmakuBold,
+                              strokeStyle: ctrl.danmakuStrokeStyle,
+                              topFadeHeight: ctrl.mediaVisible
+                                  ? CustomTitleBar.playbackScrimHeight
+                                  : 0.0,
+                              topFadeVisibleListenable: _osdVisible,
+                              topPadding: ctrl.windowState.isFullscreen
+                                  ? 12.0
+                                  : 28.0,
+                              maxVisibleLanes:
+                                  ctrl.danmakuSessionCoordinator.sourceSettings.maxVisibleLanes,
+                              inlineInteractionEnabled:
+                                  ctrl
+                                      .danmakuSessionCoordinator
+                                      .inlineInteractionEnabled &&
+                                  !suppressed,
+                              isPaused: !state.isPlaying,
+                              isPausedListenable: _isPausedNotifier,
+                              isAltModifierListenable: _altModifierPressed,
+                              displayHdrState: displayHdrState,
+                              hdrAdaptiveEnabled: ctrl
+                                  .danmakuSessionCoordinator
+                                  .hdrAdaptiveEnabled,
+                              hdrAdaptiveStrength: ctrl
+                                  .danmakuSessionCoordinator
+                                  .hdrAdaptiveStrength,
+                              selectionController: _inlineSelectionController,
+                              onBlockKeyword: _handleInlineBlockKeyword,
+                              onBlockSimilar: _handleInlineBlockSimilar,
+                              onCopyText: _handleInlineCopyText,
                             ),
-                            repaintListenable: _frameClock,
-                            pipeline: ctrl.danmakuPipeline,
-                            positionProvider: () => ctrl.interpolatedPosition,
-                            visible: ctrl.danmakuVisible,
-                            opacity: ctrl.danmakuOpacity,
-                            displayAreaFraction: ctrl.danmakuDisplayArea,
-                            fontScale: ctrl.danmakuFontScale,
-                            scrollSpeed: ctrl.danmakuScrollSpeed,
-                            scaleWithScreen: ctrl.danmakuScaleWithScreen,
-                            avoidSubtitles: ctrl.danmakuAvoidSubtitles,
-                            fontFamily: ctrl.danmakuFontFamily,
-                            bold: ctrl.danmakuBold,
-                            strokeStyle: ctrl.danmakuStrokeStyle,
-                            topFadeHeight: ctrl.mediaVisible
-                                ? CustomTitleBar.playbackScrimHeight
-                                : 0.0,
-                            topFadeVisibleListenable: _osdVisible,
-                            topPadding: ctrl.windowState.isFullscreen
-                                ? 12.0
-                                : 28.0,
-                            maxVisibleLanes:
-                                ctrl.danmakuSessionCoordinator.sourceSettings.maxVisibleLanes,
-                            inlineInteractionEnabled:
-                                ctrl
-                                    .danmakuSessionCoordinator
-                                    .inlineInteractionEnabled &&
-                                !suppressed,
-                            isPaused: !state.isPlaying,
-                            isPausedListenable: _isPausedNotifier,
-                            isAltModifierListenable: _altModifierPressed,
-                            displayHdrState: displayHdrState,
-                            hdrAdaptiveEnabled: ctrl
-                                .danmakuSessionCoordinator
-                                .hdrAdaptiveEnabled,
-                            hdrAdaptiveStrength: ctrl
-                                .danmakuSessionCoordinator
-                                .hdrAdaptiveStrength,
-                            selectionController: _inlineSelectionController,
-                            onBlockKeyword: _handleInlineBlockKeyword,
-                            onBlockSimilar: _handleInlineBlockSimilar,
-                            onCopyText: _handleInlineCopyText,
                           ),
                     ),
               ),

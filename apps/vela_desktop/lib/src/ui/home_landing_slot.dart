@@ -13,6 +13,12 @@ import 'appearance_tokens_ext.dart';
 import 'chromatic_mist_background.dart';
 import 'empty_stage_home.dart';
 import 'shell/workspace_shell_coordinator.dart';
+import 'shell/shell_command_palette_helper.dart';
+import 'shell/shell_stream_palette.dart';
+import 'workspace/history/history_sections.dart';
+import 'workspace/history/history_thumbnail.dart';
+import 'workspace/history/workspace_history_page.dart';
+import 'workspace/search/workspace_search_page.dart';
 import 'workspace/package_review_binding.dart';
 import 'workspace/workspace.dart';
 import 'workspace/workspace_transition.dart';
@@ -36,6 +42,7 @@ class HomeLandingSlot extends StatelessWidget {
     this.onOpenCommandPalette,
     this.onOpenDiscoverySubject,
     this.onlineSourcesBuilder,
+    this.searchActions, this.blocked = false,
   });
 
   final VelaPlayerController controller;
@@ -51,6 +58,8 @@ class HomeLandingSlot extends StatelessWidget {
   final VoidCallback? onOpenCommandPalette;
   final ValueChanged<BangumiSubjectCandidate>? onOpenDiscoverySubject;
   final WidgetBuilder? onlineSourcesBuilder;
+  final ShellSearchActions? searchActions;
+  final bool blocked;
 
   Future<void> _addLocalDirectory(WorkspaceShellCoordinator ws) async {
     ws.selectSourcesSegment(WorkspaceSourcesSegment.local);
@@ -147,21 +156,23 @@ class HomeLandingSlot extends StatelessWidget {
       valueListenable: appearance,
       builder: (context, prefs, _) {
         final ws = workspaceCoordinator;
-        if (ws == null) {
-          return _buildLegacyEmptyHome(prefs);
+        if (ws == null) return _buildLegacyEmptyHome(prefs);
+        void show(String id, BangumiSubjectCandidate? subject, {bool play = false}) {
+          if (subject != null) {
+            onOpenDiscoverySubject?.call(subject);
+          } else {
+            unawaited(play ? ws.playSeries(id) : ws.openSeriesDrawer(id));
+          }
         }
+        void details(WorkspaceSeriesCardModel item) => show(item.canonicalId, item.discoverySubject);
         ws.onOpenDiscoverySubject = onOpenDiscoverySubject;
         return ListenableBuilder(
           listenable: ws,
           builder: (context, _) {
-            // A standalone player still needs a blank canvas below discovery.
-            if (standalone && ws.activeTab != WorkspaceTab.discovery) {
-              return _buildLegacyEmptyHome(prefs);
-            }
-            if (ws.activeTab == WorkspaceTab.home &&
-                ws.isCatalogEmpty &&
-                ws.heroItems.isEmpty &&
-                controller.recentWatch.isNotEmpty) {
+            final page = ws.navigation.page;
+            if (page == null && ((standalone && ws.activeTab != WorkspaceTab.discovery) ||
+                (ws.activeTab == WorkspaceTab.home && ws.isCatalogEmpty &&
+                 ws.heroItems.isEmpty && controller.recentWatch.isNotEmpty))) {
               return _buildLegacyEmptyHome(prefs);
             }
             final inheritedScope = context
@@ -184,7 +195,7 @@ class HomeLandingSlot extends StatelessWidget {
                 ws.libraryItems.isEmpty &&
                 ws.continueItems.isEmpty &&
                 ws.heroItems.isEmpty;
-            final content = switch (ws.activeTab) {
+            final content = page != null ? const SizedBox.shrink() : switch (ws.activeTab) {
               WorkspaceTab.home when !awaitingCards => WorkspaceHomeView(
                 immersive: isSidebar,
                 leadingInset: isSidebar ? WorkspaceSidebar.barWidth : 0.0,
@@ -205,54 +216,14 @@ class HomeLandingSlot extends StatelessWidget {
                 heroItems: ws.heroItems,
                 selectedHeroIndex: ws.selectedHeroIndex,
                 onSelectHeroIndex: ws.selectHeroIndex,
-                onPlayContinue: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null && item.isOnlineOnly) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.playSeries(item.seriesCanonicalId));
-                },
-                onOpenContinueDrawer: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.seriesCanonicalId));
-                },
-                onPlaySeries: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.canonicalId));
-                },
-                onOpenSeriesDrawer: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.canonicalId));
-                },
-                onPlayHero: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null && item.isOnlineOnly) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.playSeries(item.seriesCanonicalId));
-                },
-                onOpenHeroDrawer: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.seriesCanonicalId));
-                },
+                onPlayContinue: (c) => show(c.seriesCanonicalId,
+                    c.isOnlineOnly ? c.discoverySubject : null, play: true),
+                onOpenContinueDrawer: (c) => show(c.seriesCanonicalId, c.discoverySubject),
+                onPlaySeries: details,
+                onOpenSeriesDrawer: details,
+                onPlayHero: (c) => show(c.seriesCanonicalId,
+                    c.isOnlineOnly ? c.discoverySubject : null, play: true),
+                onOpenHeroDrawer: (c) => show(c.seriesCanonicalId, c.discoverySubject),
                 onRetryUnavailable: (item) => unawaited(ws.retryUnavailableSeries(item)),
                 onHistory: () => unawaited(ws.showHistory(context)),
                 onViewAllLibrary: () => ws.selectTab(WorkspaceTab.library),
@@ -272,22 +243,8 @@ class HomeLandingSlot extends StatelessWidget {
                 onSortChanged: ws.setLibrarySort,
                 viewMode: ws.libraryViewMode,
                 onViewModeChanged: ws.setLibraryViewMode,
-                onPlaySeries: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.canonicalId));
-                },
-                onOpenDrawer: (item) {
-                  final subject = item.discoverySubject;
-                  if (subject != null) {
-                    onOpenDiscoverySubject?.call(subject);
-                    return;
-                  }
-                  unawaited(ws.openSeriesDrawer(item.canonicalId));
-                },
+                onPlaySeries: details,
+                onOpenDrawer: details,
                 onRetryUnavailable: (item) => unawaited(ws.retryUnavailableSeries(item)),
                 onImportTap: onImportTap,
                 onPackageReview: (item) => unawaited(_openPackageReview(context, item)),
@@ -304,7 +261,7 @@ class HomeLandingSlot extends StatelessWidget {
                   onRemoveEndpoint: (id) => unawaited(ws.removeEndpoint(id)),
                   onToggleEndpointEnabled: (id, enabled) =>
                       unawaited(ws.toggleEndpointEnabled(id, enabled)),
-                  onTestConnection: (id) => unawaited(ws.testEndpointConnection(id)),
+                  onTestConnection: ws.testEndpointConnection,
                   onScanEndpoint: (id) => unawaited(ws.scanEndpoint(id)),
                   onCancelScan: (id) => unawaited(ws.cancelEndpointScan(id)),
                   onScanAll: ws.endpointModels.isEmpty
@@ -313,14 +270,7 @@ class HomeLandingSlot extends StatelessWidget {
                   onPickLocalDirectory: ws.pickLocalDirectory,
                   onPlayPreviewSeries: (item) =>
                       unawaited(ws.playSeries(item.canonicalId, isMovie: item.isMovie)),
-                  onOpenPreviewDrawer: (item) {
-                    final subject = item.discoverySubject;
-                    if (subject != null) {
-                      onOpenDiscoverySubject?.call(subject);
-                      return;
-                    }
-                    unawaited(ws.openSeriesDrawer(item.canonicalId));
-                  },
+                  onOpenPreviewDrawer: details,
                   onViewLibraryForEndpoint: ws.viewLibraryForEndpoint,
                   onOpenOnlineSources: onlineSourcesBuilder == null
                       ? null
@@ -329,7 +279,7 @@ class HomeLandingSlot extends StatelessWidget {
               ),
             };
             final isImmersiveHome =
-                isSidebar && ws.activeTab == WorkspaceTab.home && !awaitingCards;
+                page == null && isSidebar && ws.activeTab == WorkspaceTab.home && !awaitingCards;
             final masked = ColoredBox(
               key: const ValueKey<String>('workspace-stage-mask'),
               color: tokens.canvasColor,
@@ -348,8 +298,10 @@ class HomeLandingSlot extends StatelessWidget {
                     child: Focus(
                       skipTraversal: true,
                       child: _TabStage(
-                        key: ObjectKey(ws),
-                        tab: ws.activeTab,
+                        key: ObjectKey(controller),
+                        tab: page ?? ws.activeTab,
+                        ws: ws, actions: searchActions,
+                        blocked: blocked || ws.isDrawerOpen || controller.mediaVisible,
                         content: isSidebar && !isImmersiveHome
                             ? KeyedSubtree(
                                 key: const ValueKey('workspace-sidebar-inset-stage'),
@@ -409,20 +361,6 @@ class _UnifiedSourcesPane extends StatefulWidget {
 class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
   bool _localBuilt = false;
   bool _onlineBuilt = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _onlineBuilt = widget.segment == WorkspaceSourcesSegment.online;
-  }
-
-  @override
-  void didUpdateWidget(covariant _UnifiedSourcesPane oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.segment == WorkspaceSourcesSegment.online) {
-      _onlineBuilt = true;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -589,14 +527,52 @@ class _SegmentPillButton extends StatelessWidget {
 }
 
 class _TabStage extends StatefulWidget {
-  const _TabStage({super.key, required this.tab, required this.content});
-  final WorkspaceTab tab;
+  const _TabStage({super.key, required this.tab, required this.content,
+    required this.ws, required this.actions, required this.blocked});
+  final Object tab;
+  final WorkspaceShellCoordinator ws;
+  final ShellSearchActions? actions;
+  final bool blocked;
   final Widget content;
   @override
   State<_TabStage> createState() => _TabStageState();
 }
 
 class _TabStageState extends State<_TabStage> {
+  ({Object version, List<HistorySection>? history})? _search;
+  Timer? _deadline;
+  Object get _version {
+    final ws = widget.ws, c = ws.controller, lib = c.workspaceLibrary;
+    return (c, c.library, lib.catalogRevisionListenable.value, lib.activityListenable.value,
+      ws.paletteSeries, ws.paletteSources, Object.hashAll(c.recentWatch), c.qualitySlots,
+      c.activeSlot, c.activeSlotSpec.customSlotId);
+  }
+
+  void _syncSearch() {
+    final next = widget.tab == WorkspacePage.search && !widget.blocked ? _version : null;
+    if (_search?.version == next) return;
+    _deadline?.cancel();
+    _search = next == null ? null : (version: next, history: null);
+    if (next == null) return;
+    void failed() => widget.ws.controller.pushToast('未能加载观看记录，请重新进入搜索');
+    final timer = _deadline = Timer(const Duration(seconds: 15), failed);
+    unawaited(widget.ws.projectedRows().then<void>((rows) {
+      if (mounted && timer.isActive) setState(() => _search = (version: next, history: historySections(rows, now: DateTime.now())));
+    }, onError: (Object _) { if (timer.isActive) failed(); }).whenComplete(timer.cancel));
+  }
+
+  @override
+  void dispose() {
+    _deadline?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSearch();
+  }
+
   Widget? sources;
   Key? _returnControl;
 
@@ -615,6 +591,7 @@ class _TabStageState extends State<_TabStage> {
   @override
   void didUpdateWidget(_TabStage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncSearch();
     if (oldWidget.tab == widget.tab) return;
     final page = Focus.of(context, createDependency: false);
     final target = _returnControl;
@@ -632,14 +609,37 @@ class _TabStageState extends State<_TabStage> {
     }
   }
 
+  Widget _content() {
+    final ws = widget.ws, c = ws.controller, nav = ws.navigation;
+    if (widget.tab == WorkspacePage.history) {
+      return WorkspaceHistoryPage(binding: c, revision: _version, active: !widget.blocked,
+        load: ws.projectedRows, onBack: nav.back,
+        lookup: (r) => lookupHistoryFrame(r, cache: c.workspaceLibrary.thumbCache,
+            recentEntryForLocator: c.recentEntryForLocator),
+        detailsFor: (row) {
+          final card = ws.libraryItems.where((i) => i.canonicalId == row.workId).firstOrNull;
+          if (card == null) return null;
+          final subject = card.discoverySubject;
+          if (subject != null) return () async => ws.onOpenDiscoverySubject?.call(subject);
+          return row.online ? null : () => ws.openSeriesDrawer(card.canonicalId);
+        });
+    }
+    final search = _search;
+    if (search == null) return widget.content;
+    return WorkspaceSearchPage(key: nav.searchKey, actions: widget.actions!, restore: nav.location,
+      version: search, history: search.history, onClose: nav.back,
+      isCurrent: () => mounted && nav.page == WorkspacePage.search && !widget.blocked && search.version == _version,
+      entries: buildShellCommandPaletteEntries(c, seriesItems: ws.paletteSeries,
+          sourceItems: ws.paletteSources, extraEntries: streamPaletteEntries));
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = widget.tab == WorkspaceTab.sources;
-    final page = KeyedSubtree(key: PageStorageKey(widget.tab), child: widget.content);
+    final page = KeyedSubtree(key: PageStorageKey(widget.tab), child: _content());
     if (active) sources = page;
-    return WorkspaceTransition(
+    return WorkspaceEntrance(
       identity: widget.tab,
-      index: widget.tab.index,
       child: Stack(
         fit: StackFit.expand,
         children: [

@@ -8,6 +8,7 @@ import '../../../config/index.dart' show VersionedFileStore;
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../../workspace/workspace.dart';
+import '../../workspace/search/workspace_search_page.dart';
 import 'workspace_history_and_labels.dart';
 
 /// Selection and edited preferences survive asynchronous startup reads.
@@ -33,9 +34,7 @@ final class WorkspaceNavigation {
   WorkspaceLibrarySort _librarySort = WorkspaceLibrarySort.lastWatched;
   WorkspaceLibraryViewMode _libraryViewMode = WorkspaceLibraryViewMode.grid;
   final _editedPreferences = <String>{};
-  Future<void>? _pendingPreferences;
-  Future<void>? _savingPreferences;
-  Future<void>? _savingFilter;
+  Future<void>? _pendingPreferences, _savingPreferences, _savingFilter;
 
   Future<void> flushWorkspacePreferences() async {
     await _pendingPreferences;
@@ -52,14 +51,9 @@ final class WorkspaceNavigation {
   SourceItemKey? _drawerSelectedSourceKey;
 
   WorkspaceTab get activeTab => _activeTab;
-  WorkspaceSourcesSegment get activeSourcesSegment {
-    final selected = _userSelectedSourcesSegment;
-    if (selected != null) return selected;
-    if (endpointCount() > 0 && !_hasOnlineStreamRules) {
-      return WorkspaceSourcesSegment.local;
-    }
-    return WorkspaceSourcesSegment.online;
-  }
+  WorkspaceSourcesSegment get activeSourcesSegment => _userSelectedSourcesSegment ??
+      (endpointCount() > 0 && !_hasOnlineStreamRules
+          ? WorkspaceSourcesSegment.local : WorkspaceSourcesSegment.online);
   WorkspaceSourceFilter get libraryFilter => _libraryFilter;
   WorkspaceLibrarySort get librarySort => _librarySort;
   WorkspaceLibraryViewMode get libraryViewMode => _libraryViewMode;
@@ -78,13 +72,7 @@ final class WorkspaceNavigation {
   }
 
   void applyDefaultTab(WorkspaceTab startTab) {
-    if (isDisposed() || _userSelectedTab) return;
-    if (_activeTab != startTab) {
-      _activeTab = startTab;
-      schedule();
-      publish();
-      onChanged();
-    }
+    if (!isDisposed() && !_userSelectedTab) _activate(startTab);
   }
 
   Future<bool> loadPreferences() async {
@@ -110,28 +98,17 @@ final class WorkspaceNavigation {
   void preferencesChanged() {
     if (isDisposed()) return;
     final lib = controller().library;
-    if (lib == null) return;
-    _applyWorkspacePreferences(lib.workspacePreferences);
+    if (lib != null) _applyWorkspacePreferences(lib.workspacePreferences);
   }
 
   void _applyWorkspacePreferences(ProfileWorkspacePreferences prefs) {
-    final filter = WorkspaceSourceFilter.values
-        .where((value) => value.name == prefs.libraryFilter)
-        .firstOrNull;
-    final sort = WorkspaceLibrarySort.values
-        .where((value) => value.name == prefs.librarySort)
-        .firstOrNull;
-    final viewMode = WorkspaceLibraryViewMode.values
-        .where((value) => value.name == prefs.libraryViewMode)
-        .firstOrNull;
-    if (filter == null && sort == null && viewMode == null) return;
-    final nextFilter = _editedPreferences.contains('filter') ? _libraryFilter : filter ?? _libraryFilter;
-    final nextSort = _editedPreferences.contains('sort') ? _librarySort : sort ?? _librarySort;
-    final nextViewMode = _editedPreferences.contains('view') ? _libraryViewMode : viewMode ?? _libraryViewMode;
-    if (_libraryFilter == nextFilter && _librarySort == nextSort &&
-        _libraryViewMode == nextViewMode) {
-      return;
-    }
+    T resolve<T extends Enum>(String field, T current, List<T> choices, String? name) =>
+        _editedPreferences.contains(field) ? current :
+        choices.where((item) => item.name == name).firstOrNull ?? current;
+    final nextFilter = resolve('filter', _libraryFilter, WorkspaceSourceFilter.values, prefs.libraryFilter);
+    final nextSort = resolve('sort', _librarySort, WorkspaceLibrarySort.values, prefs.librarySort);
+    final nextViewMode = resolve('view', _libraryViewMode, WorkspaceLibraryViewMode.values, prefs.libraryViewMode);
+    if ((_libraryFilter, _librarySort, _libraryViewMode) == (nextFilter, nextSort, nextViewMode)) return;
     _libraryFilter = nextFilter;
     _librarySort = nextSort;
     _libraryViewMode = nextViewMode;
@@ -181,8 +158,64 @@ final class WorkspaceNavigation {
     onChanged();
   }
 
+  // Transient pages never participate in WorkspaceStartTab serialization.
+  final _pages = <WorkspacePage>[];
+  bool inDetail = false;
+  WorkspacePage? get page => inDetail ? null : _pages.lastOrNull;
+  FocusNode? _priorFocus;
+  var searchKey = GlobalKey<WorkspaceSearchPageState>();
+  WorkspaceSearchLocation? location;
+
+  void saveSearch() {
+    final saved = searchKey.currentState?.leave();
+    if (saved == null) return;
+    location = saved;
+    searchKey = GlobalKey<WorkspaceSearchPageState>();
+  }
+
+  void browse(WorkspacePage next) {
+    if (page == next) {
+      if (next == WorkspacePage.search) searchKey.currentState?.focusSearch();
+      return;
+    }
+    _userSelectedTab = true;
+    saveSearch();
+    if (inDetail) resetPages();
+    if (_pages.isEmpty) _priorFocus = FocusManager.instance.primaryFocus;
+    _pages..remove(next)..add(next);
+    onChanged();
+  }
+
+  bool back() {
+    if (page == null) return false;
+    if (_pages.removeLast() == WorkspacePage.search) {
+      saveSearch();
+      location = null;
+    }
+    if (_pages.isEmpty) {
+      final focus = _priorFocus;
+      _priorFocus = null;
+      if (focus != null && focus.context != null && focus.canRequestFocus) focus.requestFocus();
+    }
+    onChanged();
+    return true;
+  }
+
+  void resetPages({bool notify = false}) {
+    saveSearch();
+    _pages.clear();
+    inDetail = false;
+    location = null;
+    _priorFocus = null;
+    if (notify) onChanged();
+  }
+
   void selectTab(WorkspaceTab tab) {
     _userSelectedTab = true;
+    _activate(tab);
+  }
+
+  void _activate(WorkspaceTab tab) {
     if (_activeTab == tab) return;
     _activeTab = tab;
     schedule();
@@ -191,9 +224,7 @@ final class WorkspaceNavigation {
   }
 
   void selectSourcesSegment(WorkspaceSourcesSegment segment) {
-    if (_userSelectedSourcesSegment == segment && activeSourcesSegment == segment) {
-      return;
-    }
+    if (_userSelectedSourcesSegment == segment) return;
     _userSelectedSourcesSegment = segment;
     onChanged();
   }
@@ -201,9 +232,7 @@ final class WorkspaceNavigation {
   void setHasOnlineStreamRules(bool value) {
     if (_hasOnlineStreamRules == value) return;
     _hasOnlineStreamRules = value;
-    if (_userSelectedSourcesSegment == null) {
-      onChanged();
-    }
+    if (_userSelectedSourcesSegment == null) onChanged();
   }
 
   void setLibraryFilter(WorkspaceSourceFilter filter) {
@@ -257,26 +286,23 @@ final class WorkspaceNavigation {
     await reloadDrawer(seriesCanonicalId);
   }
 
+  Future<bool> _closeForCommand() async {
+    final owner = controller();
+    await (onRequestCloseMediaForPalette?.call() ?? owner.closeCurrentMedia());
+    return !isDisposed() && owner == controller();
+  }
+
   Future<void> openSeriesFromCommandPalette(String canonicalId) async {
-    if (isDisposed()) return;
-    if (controller().mediaVisible) {
-      await (onRequestCloseMediaForPalette?.call() ??
-          controller().closeCurrentMedia());
-    }
-    if (isDisposed()) return;
-    if (_activeTab == WorkspaceTab.sources) {
+    if (isDisposed() || (controller().mediaVisible && !await _closeForCommand())) return;
+    if (_activeTab == WorkspaceTab.sources && page == null) {
       selectTab(WorkspaceTab.library);
     }
     await openSeriesDrawer(canonicalId);
   }
 
   Future<void> openSourceFromCommandPalette(String endpointId) async {
-    if (isDisposed()) return;
-    if (controller().mediaVisible) {
-      await (onRequestCloseMediaForPalette?.call() ??
-          controller().closeCurrentMedia());
-    }
-    if (isDisposed()) return;
+    if (isDisposed() || (controller().mediaVisible && !await _closeForCommand())) return;
+    resetPages(notify: true);
     closeDrawer();
     _selectedEndpointId = endpointId;
     _userSelectedSourcesSegment = WorkspaceSourcesSegment.local;
@@ -322,57 +348,28 @@ final class WorkspaceNavigation {
       context: context,
       builder: (dialogContext) {
         final tokens = VelaAppearanceScope.of(dialogContext);
+        final nav = Navigator.of(dialogContext);
+        const shape = RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius);
         return AlertDialog(
           backgroundColor: tokens.surfaceColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-            side: BorderSide(color: tokens.hairlineBorderColor),
-          ),
-          title: const Text(
-            '导入媒体',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: VelaTypographyTokens.display,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          content: const Text(
-            '选择直接打开本地视频文件，或前往片源管理添加本地目录与网络媒体库。',
-            style: TextStyle(
-              color: Colors.white70,
-              fontSize: VelaTypographyTokens.body,
-              height: 1.45,
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
+          shape: RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+              side: BorderSide(color: tokens.hairlineBorderColor)),
+          title: const Text('导入媒体', style: TextStyle(color: Colors.white,
+              fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700)),
+          content: const Text('选择直接打开本地视频文件，或前往片源管理添加本地目录与网络媒体库。',
+              style: TextStyle(color: Colors.white70, fontSize: VelaTypographyTokens.body, height: 1.45)),
+          actions: [
+            TextButton(onPressed: () => nav.pop(), child: const Text('取消')),
             OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: BorderSide(color: tokens.hairlineBorderColor),
-                shape: const RoundedRectangleBorder(
-                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                ),
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop('sources'),
-              icon: const Icon(Icons.folder_copy_outlined, size: 16),
-              label: const Text('管理片源'),
-            ),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.white,
+                  side: BorderSide(color: tokens.hairlineBorderColor), shape: shape),
+              onPressed: () => nav.pop('sources'),
+              icon: const Icon(Icons.folder_copy_outlined, size: 16), label: const Text('管理片源')),
             FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: tokens.accentColor,
-                foregroundColor: tokens.onAccentColor,
-                shape: const RoundedRectangleBorder(
-                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                ),
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop('file'),
-              icon: const Icon(Icons.video_file_outlined, size: 16),
-              label: const Text('打开本地视频'),
-            ),
+              style: FilledButton.styleFrom(backgroundColor: tokens.accentColor,
+                  foregroundColor: tokens.onAccentColor, shape: shape),
+              onPressed: () => nav.pop('file'),
+              icon: const Icon(Icons.video_file_outlined, size: 16), label: const Text('打开本地视频')),
           ],
         );
       },
@@ -381,6 +378,7 @@ final class WorkspaceNavigation {
     if (choice == 'file') {
       await controller().pickAndOpenLocalVideo();
     } else if (choice == 'sources') {
+      resetPages(notify: true);
       selectTab(WorkspaceTab.sources);
     }
   }

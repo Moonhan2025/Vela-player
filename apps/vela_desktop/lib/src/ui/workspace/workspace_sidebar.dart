@@ -12,8 +12,8 @@ import 'workspace_transition.dart';
 /// Frameless 68px narrow left sidebar navigation rail (default layout in v1.2.0).
 ///
 /// Vertical hierarchy:
-/// 1. Top: Vela Logo + pinned Search icon button (triggers Ctrl+K command palette).
-/// 2. Middle: `首页` -> `发现` -> `番剧库` -> `片源` with rounded pill highlight.
+/// 1. Top: Vela Logo + pinned Search icon button.
+/// 2. Middle: the four start destinations and optional watch history.
 /// 3. Bottom: Settings gear icon button only (no `+ 导入` button in nav chrome).
 class WorkspaceSidebar extends StatelessWidget {
   const WorkspaceSidebar({
@@ -21,6 +21,8 @@ class WorkspaceSidebar extends StatelessWidget {
     required this.activeTab,
     required this.onTabSelected,
     this.onSearchTap,
+    this.page,
+    this.onHistory,
     this.onOpenSettings,
     this.onBeginWindowDrag,
     this.onToggleMaximize,
@@ -33,14 +35,15 @@ class WorkspaceSidebar extends StatelessWidget {
   final WorkspaceTab activeTab;
   final ValueChanged<WorkspaceTab> onTabSelected;
   final VoidCallback? onSearchTap;
+  final WorkspacePage? page;
+  final VoidCallback? onHistory;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onBeginWindowDrag;
   final VoidCallback? onToggleMaximize;
   final GlobalKey? brandTarget;
   final bool hideBrand;
 
-  static const List<({WorkspaceTab tab, IconData icon, IconData activeIcon})>
-  _navItems = <({WorkspaceTab tab, IconData icon, IconData activeIcon})>[
+  static const _navItems = <({WorkspaceTab? tab, IconData icon, IconData activeIcon})>[
     (
       tab: WorkspaceTab.home,
       icon: Icons.home_outlined,
@@ -56,6 +59,7 @@ class WorkspaceSidebar extends StatelessWidget {
       icon: Icons.video_library_outlined,
       activeIcon: Icons.video_library_rounded,
     ),
+    (tab: null, icon: Icons.history_outlined, activeIcon: Icons.history_rounded),
     (
       tab: WorkspaceTab.sources,
       icon: Icons.dns_outlined,
@@ -66,6 +70,10 @@ class WorkspaceSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final items = _navItems.where((item) => item.tab != null || onHistory != null).toList();
+    final search = page == WorkspacePage.search;
+    final selected = items.indexWhere((item) =>
+        page == WorkspacePage.history ? item.tab == null : item.tab == activeTab);
     return SizedBox(
       key: const ValueKey<String>('workspace-sidebar'),
       width: barWidth,
@@ -98,7 +106,7 @@ class WorkspaceSidebar extends StatelessWidget {
                 key: const ValueKey<String>('workspace-sidebar-search'),
                 icon: Icons.search_rounded,
                 label: '搜索',
-                active: false,
+                active: search,
                 tokens: tokens,
                 onTap: onSearchTap,
               ),
@@ -110,13 +118,11 @@ class WorkspaceSidebar extends StatelessWidget {
                 physics: const ClampingScrollPhysics(),
                 child: Stack(
                   children: [
-                    Positioned.fill(
+                    if (!search && selected >= 0) Positioned.fill(
                       child: WorkspacePill(
                         vertical: true,
-                        count: _navItems.length,
-                        index: _navItems.indexWhere(
-                          (item) => item.tab == activeTab,
-                        ),
+                        count: items.length,
+                        index: selected,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 5,
                           vertical: 3,
@@ -137,7 +143,7 @@ class WorkspaceSidebar extends StatelessWidget {
                     Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        for (final item in _navItems)
+                        for (final item in items)
                           Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 5,
@@ -145,15 +151,14 @@ class WorkspaceSidebar extends StatelessWidget {
                             ),
                             child: _SidebarNavItem(
                               key: ValueKey<String>(
-                                'workspace-sidebar-tab-${item.tab.name}',
+                                'workspace-sidebar-tab-${item.tab?.name ?? 'history'}',
                               ),
-                              tab: item.tab,
-                              icon: activeTab == item.tab
-                                  ? item.activeIcon
-                                  : item.icon,
-                              active: activeTab == item.tab,
+                              label: item.tab?.label ?? '观看历史',
+                              icon: !search && selected >= 0 && item == items[selected]
+                                  ? item.activeIcon : item.icon,
+                              active: !search && selected >= 0 && item == items[selected],
                               tokens: tokens,
-                              onTap: () => onTabSelected(item.tab),
+                              onTap: item.tab == null ? onHistory! : () => onTabSelected(item.tab!),
                             ),
                           ),
                       ],
@@ -263,14 +268,14 @@ class WorkspaceWindowChromeStrip extends StatelessWidget {
 class _SidebarNavItem extends StatefulWidget {
   const _SidebarNavItem({
     super.key,
-    required this.tab,
+    required this.label,
     required this.icon,
     required this.active,
     required this.tokens,
     required this.onTap,
   });
 
-  final WorkspaceTab tab;
+  final String label;
   final IconData icon;
   final bool active;
   final VelaVisualTokens tokens;
@@ -296,11 +301,11 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
               : tokens.statusFg(tokens.accentColor))
         : (_hovered ? tokens.iconPrimaryColor : tokens.iconSecondaryColor);
 
-    return Semantics(
-      label: widget.tab.label,
-      button: true,
+    return VelaFocusableButton(
+      label: widget.label,
+      onActivate: widget.onTap,
       selected: active,
-      child: MouseRegion(
+      child: ExcludeSemantics(child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -321,7 +326,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                 Icon(widget.icon, size: 20, color: fgColor),
                 const SizedBox(height: 3),
                 Text(
-                  widget.tab.label,
+                  widget.label,
                   maxLines: 1,
                   overflow: TextOverflow.clip,
                   style: TextStyle(
@@ -341,7 +346,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }
@@ -371,12 +376,12 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = _hovered
-        ? widget.tokens.controlHoverFillColor
-        : Colors.transparent;
-    return Semantics(
+    final bgColor = widget.active ? widget.tokens.accentSelectedBgColor
+        : _hovered ? widget.tokens.controlHoverFillColor : Colors.transparent;
+    return VelaFocusableButton(
       label: widget.label,
-      button: true,
+      selected: widget.active,
+      onActivate: widget.onTap,
       child: MouseRegion(
         cursor: widget.onTap != null
             ? SystemMouseCursors.click
@@ -385,6 +390,7 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: VelaMotionPolicy.of(context).hoverDuration,
@@ -398,7 +404,7 @@ class _SidebarIconPillState extends State<_SidebarIconPill> {
             child: Icon(
               widget.icon,
               size: 18,
-              color: _hovered
+              color: _hovered || widget.active
                   ? widget.tokens.iconPrimaryColor
                   : widget.tokens.iconSecondaryColor,
             ),

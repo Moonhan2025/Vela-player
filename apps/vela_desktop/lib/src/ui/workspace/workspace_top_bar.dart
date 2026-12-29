@@ -24,6 +24,8 @@ class WorkspaceNavigationChrome extends StatelessWidget {
     required this.onSearchTap,
     required this.onImportTap,
     required this.onOpenSettings,
+    this.page,
+    this.onHistory,
     required this.onBeginWindowDrag,
     required this.onMinimizeWindow,
     required this.onToggleMaximize,
@@ -38,6 +40,8 @@ class WorkspaceNavigationChrome extends StatelessWidget {
   final GlobalKey brandTarget;
   final ValueChanged<WorkspaceTab> onTabSelected;
   final VoidCallback onSearchTap, onImportTap, onOpenSettings;
+  final WorkspacePage? page;
+  final VoidCallback? onHistory;
   final VoidCallback onBeginWindowDrag,
       onMinimizeWindow,
       onToggleMaximize,
@@ -58,6 +62,8 @@ class WorkspaceNavigationChrome extends StatelessWidget {
             width: WorkspaceSidebar.barWidth,
             child: WorkspaceSidebar(
               activeTab: activeTab,
+              page: page,
+              onHistory: onHistory,
               brandTarget: brandTarget,
               hideBrand: hideBrand,
               onTabSelected: onTabSelected,
@@ -82,6 +88,8 @@ class WorkspaceNavigationChrome extends StatelessWidget {
                 )
               : WorkspaceTopBar(
                   activeTab: activeTab,
+                  page: page,
+                  onHistory: onHistory,
                   brandTarget: brandTarget,
                   hideBrand: hideBrand,
                   onTabSelected: onTabSelected,
@@ -107,6 +115,8 @@ class WorkspaceTopBar extends StatefulWidget {
   const WorkspaceTopBar({
     super.key,
     required this.activeTab,
+    this.page,
+    this.onHistory,
     required this.onTabSelected,
     this.onSearchTap,
     this.onImportTap,
@@ -128,6 +138,8 @@ class WorkspaceTopBar extends StatefulWidget {
 
   final WorkspaceTab activeTab;
   final ValueChanged<WorkspaceTab> onTabSelected;
+  final WorkspacePage? page;
+  final VoidCallback? onHistory;
   final VoidCallback? onSearchTap;
   final VoidCallback? onImportTap;
   final VoidCallback? onOpenSettings;
@@ -161,6 +173,12 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final barVisible = !widget.minimalHideTopBar || _hoveringBar;
+    final tabs = <WorkspaceTab?>[
+      WorkspaceTab.home, WorkspaceTab.discovery, WorkspaceTab.library,
+      if (widget.onHistory != null) null, WorkspaceTab.sources,
+    ];
+    final selected = tabs.indexOf(widget.page == WorkspacePage.history ? null : widget.activeTab);
+    final search = widget.page == WorkspacePage.search;
     final bar = SizedBox(
       key: const ValueKey<String>('workspace-top-bar-surface'),
       height: WorkspaceTopBar.barHeight,
@@ -172,7 +190,7 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
               : 0.0;
           final actions = controls + 42;
           final unit = MediaQuery.textScalerOf(context).scale(14);
-          final desired = 4 * (unit * 3 + 30);
+          final desired = tabs.length * (unit * (tabs.length == 4 ? 3 : 4) + 30);
           final brand = width > 630
               ? 96.0
               : width > 440
@@ -245,14 +263,14 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: SizedBox(
-                        width: tabsWidth.clamp(4 * (unit * 3 + 12), desired),
+                        width: tabsWidth.clamp(tabs.length * (unit * (tabs.length == 4 ? 3 : 4) + 12), desired),
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            WorkspacePill(
+                            if (!search && selected >= 0) WorkspacePill(
                               vertical: false,
-                              count: WorkspaceTab.values.length,
-                              index: widget.activeTab.index,
+                              count: tabs.length,
+                              index: selected,
                               padding: const EdgeInsets.all(3),
                               decoration: BoxDecoration(
                                 color: tokens.controlActiveFillColor,
@@ -266,16 +284,16 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
                             ),
                             Row(
                               children: [
-                                for (final tab in WorkspaceTab.values)
+                                for (final tab in tabs)
                                   Expanded(
                                     child: KeyedSubtree(
                                       key: ValueKey(
-                                        'workspace-tab-underline-${tab.name}',
+                                        'workspace-tab-underline-${tab?.name ?? 'history'}',
                                       ),
                                       child: _WorkspaceTopTab(
-                                        tab: tab,
-                                        selected: widget.activeTab == tab,
-                                        onTap: () => widget.onTabSelected(tab),
+                                        label: tab?.label ?? '观看历史',
+                                        selected: !search && selected >= 0 && tabs[selected] == tab,
+                                        onTap: tab == null ? widget.onHistory! : () => widget.onTabSelected(tab),
                                       ),
                                     ),
                                   ),
@@ -292,7 +310,7 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
                   right: actions,
                   top: 5,
                   width: searchWidth,
-                  child: _WorkspaceSearchTrigger(onTap: widget.onSearchTap),
+                  child: _WorkspaceSearchTrigger(onTap: widget.onSearchTap, active: search),
                 ),
               Positioned(
                 right: 0,
@@ -380,12 +398,12 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
 
 class _WorkspaceTopTab extends StatefulWidget {
   const _WorkspaceTopTab({
-    required this.tab,
+    required this.label,
     required this.selected,
     required this.onTap,
   });
 
-  final WorkspaceTab tab;
+  final String label;
   final bool selected;
   final VoidCallback onTap;
 
@@ -424,7 +442,7 @@ class _WorkspaceTopTabState extends State<_WorkspaceTopTab> {
                       ? FontWeight.w700
                       : FontWeight.w500,
                 ),
-                child: Text(widget.tab.label, maxLines: 1, softWrap: false),
+                child: Text(widget.label, maxLines: 1, softWrap: false),
               ),
             ),
           ),
@@ -435,7 +453,8 @@ class _WorkspaceTopTabState extends State<_WorkspaceTopTab> {
 }
 
 class _WorkspaceSearchTrigger extends StatefulWidget {
-  const _WorkspaceSearchTrigger({this.onTap});
+  const _WorkspaceSearchTrigger({this.onTap, required this.active});
+  final bool active;
 
   final VoidCallback? onTap;
 
@@ -462,7 +481,7 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
         onTap: widget.onTap,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: _hovered
+            color: widget.active ? tokens.accentSelectedBgColor : _hovered
                 ? tokens.controlHoverFillColor
                 : tokens.insetSurfaceColor.withValues(alpha: 0.9),
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -547,6 +566,7 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
     );
     return VelaFocusableButton(
       label: _label,
+      selected: widget.active,
       onActivate: widget.onTap,
       child: Semantics(hint: 'Ctrl+K', excludeSemantics: true, child: button),
     );

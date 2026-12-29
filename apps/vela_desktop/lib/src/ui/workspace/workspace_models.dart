@@ -31,6 +31,8 @@ enum WorkspaceTab {
   };
 }
 
+enum WorkspacePage { search, history }
+
 /// Segmented sub-views inside the unified [WorkspaceTab.sources] tab.
 enum WorkspaceSourcesSegment {
   online('在线片源'),

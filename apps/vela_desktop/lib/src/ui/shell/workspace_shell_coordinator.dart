@@ -153,7 +153,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   List<WorkspaceSourceEndpointModel> get endpointModels => _actions.endpointModels;
   List<WorkspaceCommandPaletteSeries> get paletteSeries => _presentation.paletteSeries;
   List<WorkspaceCommandPaletteSource> get paletteSources => _presentation.paletteSources;
-
+  WorkspaceNavigation get navigation => _nav;
   Future<void> flushWorkspacePreferences() => _nav.flushWorkspacePreferences();
   void selectTab(WorkspaceTab tab) => _nav.selectTab(tab);
   void selectSourcesSegment(WorkspaceSourcesSegment segment) => _nav.selectSourcesSegment(segment);
@@ -170,10 +170,13 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   Future<void> openSourceFromCommandPalette(String endpointId) => _nav.openSourceFromCommandPalette(endpointId);
   Future<void> openImportDialog(BuildContext context) => _nav.openImportDialog(context);
   void viewLibraryForEndpoint(String endpointId) => _nav.viewLibraryForEndpoint(_cards.endpoint(endpointId));
-
+  Future<List<WorkspaceHistoryRow>> projectedRows() => _history.projectedRows();
   Future<List<({String title, String detail, DateTime at, VoidCallback open})>>
       historyRows() => _history.historyRows();
-  Future<void> showHistory(BuildContext context) => _history.showHistory(context);
+  Future<void> showHistory(BuildContext context) async {
+    if (_controller.mediaVisible) return _history.showHistory(context);
+    _nav.browse(WorkspacePage.history);
+  }
   Future<void> playSeries(String seriesCanonicalId, {bool? isMovie}) =>
       _actions.playSeries(seriesCanonicalId, isMovie: isMovie);
   Future<void> retryUnavailableSeries(WorkspaceSeriesCardModel item) => _actions.retryUnavailableSeries(item);
@@ -239,7 +242,6 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _publishBridgeState();
   }
 
-  /// Attaches listeners without touching SQLite, files, or network.
   void attach() {
     if (_disposed || _attached) return;
     _attached = true;
@@ -254,7 +256,6 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     );
   }
 
-  /// Schedules the deferred post-frame catalog sync (M2-R10).
   void scheduleInitialSync() {
     if (_disposed) return;
     unawaited(_deferredInitialRefresh());
