@@ -513,6 +513,123 @@ void main() {
         expect(getUris(), [b, mode == 'subtitle' ? b2 : online ? startsWith('http') : c]);
       });
     }
+
+    List<String?> attachmentOwners(String name, String title) {
+      final owners = <String?>[];
+      player.toastListenable.addListener(() {
+        final toast = player.activeToast;
+        if (toast?.title == title && toast?.subtitle == name) {
+          owners.add(player.currentItem?.locator);
+        }
+      });
+      return owners;
+    }
+
+    for (final (id, inputs) in [
+      ('01A', ['b.ass']),
+      ('01B', ['b.xml', 'b.flac']),
+      ('01C', ['empty']),
+      ('01D', ['close']),
+    ]) {
+      test('R3-$id unconfirmed stream to folder during stat: $inputs', () async {
+        final expected = <Object>[];
+        final current = <String?>[], queued = <String?>[], targets = <String?>[];
+        final subtitles = attachmentOwners('b.ass', '已加载外挂字幕');
+        final audio = attachmentOwners('b.flac', '已加载外挂音轨');
+        for (final input in inputs) {
+          entered = Completer<void>();
+          release = Completer<void>();
+          final b = await create('B-$input/01');
+          final uri = root.uri.resolve(input);
+          final extra = switch (input) {
+            'close' => null,
+            'empty' => (await Directory.fromUri(uri).create()).path,
+            _ => (await File.fromUri(uri).create()).path,
+          };
+          final count = backend.openRequests.length;
+          final stream = player.openStreamPlay(intent);
+          await waitForStream(count + 1);
+          expect(player.streamPlaybackSession.streamSessionBinding.hasPendingOpen, isTrue);
+          final before = revision();
+          final disk = holdStat(b, () => folder(b));
+          await entered.future.timeout(const Duration(seconds: 3));
+          expect(revision(), before + 1, reason: 'folder claimed selection before stat');
+          final follow = extra == null ? player.closeCurrentMedia() : player.handleDroppedPaths([extra]);
+          if (extra == null) await follow;
+          release.complete();
+          await Future.wait([disk, follow]);
+          expect((await stream).opened, isFalse);
+          expected.addAll([startsWith('http'), if (extra != null) b]);
+          targets.add(extra == null ? null : b);
+          current.add(player.currentItem?.locator);
+          queued.add(player.localQueueSnapshot().current?.item.locator);
+        }
+        expect(getUris(), expected);
+        expect(current, targets);
+        expect(queued, targets);
+        if (inputs.contains('b.ass')) expect(subtitles, [targets.single]);
+        if (inputs.contains('b.flac')) expect(audio, [targets.last]);
+        expect(errors, isEmpty);
+      });
+    }
+
+    for (final (id, mode) in [
+      ('02A', 'queued folder'),
+      ('02B', 'queued folder and subtitle'),
+      ('02C', 'subtitle only'),
+      ('02D', 'launch folder scanning'),
+    ]) {
+      test('R3-$id late sibling after EOF: $mode', () async {
+        final b = await create('B/B01'), b2 = await create('B/B02'), c = await create('C/C01');
+        final sub = await File.fromUri(root.uri.resolve('c.ass')).create();
+        final owners = attachmentOwners('c.ass', '已加载外挂字幕');
+        final launch = id == '02D', onlySubtitle = id == '02C';
+        // Keep the drop tail busy for A-C. D needs an idle tail so the launch
+        // actually enters the scanner before the sibling is published.
+        final caller = Zone.current;
+        final pending = IOOverrides.runZoned(
+          () => launch ? player.openMediaItem(provider.createLocalPlaybackItem(b))
+              : player.handleDroppedPaths([b]),
+          stat: (path) async {
+            final stat = await caller.run(() => FileStat.stat(path));
+            if (path == b2 && !entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            }
+            return stat;
+          },
+        );
+        await entered.future.timeout(const Duration(seconds: 3));
+        await f.wait(() => player.currentItem?.locator == b && !player.openingMediaNotifier.value.isOpening);
+        expect(player.localQueueSnapshot().entries.single.item.locator, b);
+        final live = backend.currentState;
+        backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+        expect(player.playbackEndState!.canAutoAdvance, isFalse);
+        final ready = Completer<void>();
+        player.queueListenable.addListener(() {
+          if (!ready.isCompleted && player.playbackEndState?.canAutoAdvance == true) ready.complete();
+        });
+        final before = revision();
+        final choices = [
+          if (launch)
+            player.playbackQueueCoordinator.enqueueLocalPaths([File(c).parent.path], expandFolders: true)
+          else if (!onlySubtitle) folder(c),
+          if (id == '02B' || onlySubtitle) player.handleDroppedPaths([sub.path]),
+        ];
+        release.complete();
+        await ready.future.timeout(const Duration(seconds: 3));
+        expect(player.playbackEndState?.next?.item.locator, b2);
+        expect(revision(), before, reason: 'no folder selection yet');
+        await player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+        await Future.wait([pending, ...choices]);
+        final target = onlySubtitle ? b2 : c;
+        expect(getUris(), [b, target]);
+        expect(player.currentItem?.locator, target);
+        expect(player.localQueueSnapshot().current?.item.locator, target);
+        if (id == '02B') expect(owners, [c]);
+        expect(errors, isEmpty);
+      });
+    }
   });
 }
 
