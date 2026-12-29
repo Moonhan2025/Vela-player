@@ -278,15 +278,16 @@ class PlaybackQueueCoordinator {
       if (_pendingFolder == (id, paths)) _pendingFolder = null;
       return _openLocalSelection(selection?.paths ?? paths, owner, selection?.expandedDirectory ?? false, launch);
     }
-    // Only the successful open can grant ownership to queued sidecars.
-    final next = _localDropTail?.then(consume) ?? consume(submitted);
-    final settled = next.catchError((Object _) => null);
-    _localDropTail = settled;
-    return next.whenComplete(() {
+    // Release the candidate before EOF or queued sidecars can resume, even on scan failure.
+    final next = (_localDropTail?.then(consume) ?? consume(submitted)).whenComplete(() {
       if (_pendingFolder == (id, paths)) _pendingFolder = null;
       _finishSelection(request);
+    });
+    final settled = _localDropTail = next.catchError((Object _) => null);
+    settled.whenComplete(() {
       if (identical(_localDropTail, settled)) _localDropTail = null;
     });
+    return next;
   }
 
   Future<int?> _openLocalSelection(List<String> rawPaths, int? owner, bool expandedDirectory, bool launch) async {
@@ -521,21 +522,15 @@ class PlaybackQueueCoordinator {
   int? nextAutoPlayIndex() => localQueueSnapshot().nextPlayableIndex(skipNonMainFeature: _skipNonMainFeatureOnAutoNext());
   PlaybackQueueEntry? nextAutoPlayEntry() => localQueueSnapshot().nextPlayable(skipNonMainFeature: _skipNonMainFeatureOnAutoNext());
 
-  PlaybackEndState buildCompletedEndState({String message = ''}) =>
-      PlaybackEndState.completed(
-        queue: localQueueSnapshot(),
-        skipNonMainFeature: _skipNonMainFeatureOnAutoNext(),
-        message: message,
-      );
+  PlaybackEndState buildCompletedEndState({String message = ''}) => PlaybackEndState.completed(
+    queue: localQueueSnapshot(), skipNonMainFeature: _skipNonMainFeatureOnAutoNext(), message: message,
+  );
 
   /// Manual navigation includes every entry. Completion uses the live preference.
-  Future<void> playNextLocalEpisode({
-    bool silent = false,
-    bool respectSkipNonMainFeature = false,
-  }) => _playLocalPlaylistIndex(
+  Future<void> playNextLocalEpisode({bool silent = false, bool respectSkipNonMainFeature = false}) =>
+      _playLocalPlaylistIndex(
         respectSkipNonMainFeature ? nextAutoPlayIndex() : _queue.value.currentIndex + 1,
-        silent: silent,
-        automatic: respectSkipNonMainFeature,
+        silent: silent, automatic: respectSkipNonMainFeature,
       );
 
   /// Opens an entry by index while retaining the active queue across folders.
@@ -548,11 +543,14 @@ class PlaybackQueueCoordinator {
     final manual = _manualNavigationGeneration;
     if (automatic && manual != null && _hasCurrentMedia(manual)) return;
     if (automatic && _pendingFolder?.$1 == _dropId) {
-      // An empty folder or invalid launch argument must not consume EOF.
       final revision = _navigationRequest, generation = _mediaSessionGeneration;
-      await _localDropTail;
-      if (!_isCurrentMediaSession(generation) || revision != _navigationRequest) return;
-      if (_pendingFolder?.$1 == _dropId || !_canResumeAutoNext(target)) return;
+      while (_pendingFolder?.$1 == _dropId) {
+        final wait = _localDropTail;
+        if (wait == null) break;
+        await wait;
+        if (!_isCurrentMediaSession(generation) || revision != _navigationRequest) return;
+      }
+      if (!_canResumeAutoNext(target)) return;
     }
     final entry = _queue.value.entries[target];
     final logical = entry.logicalEpisodeKey;
@@ -565,8 +563,10 @@ class PlaybackQueueCoordinator {
       if (pending != null) {
         final generation = _mediaSessionGeneration, index = _queue.value.currentIndex;
         if (!automatic) _manualNavigationGeneration = generation;
-        while (pending != null) {
-          await pending;
+        while (pending != null || automatic && _pendingFolder?.$1 == _dropId) {
+          final wait = pending ?? _localDropTail;
+          if (wait == null) break;
+          await wait;
           if (!_isCurrentMediaSession(generation) || request != _navigationRequest || !_hasCurrentMedia(generation)) return;
           pending = _pendingManualSwitch?.call();
         }

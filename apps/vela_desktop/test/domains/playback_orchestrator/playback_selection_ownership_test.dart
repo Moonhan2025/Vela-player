@@ -631,6 +631,173 @@ void main() {
       });
     }
   });
+
+  group('R4 deferred EOF', () {
+    late String b, b2, c, dirC;
+    late Completer<void> quality;
+
+    setUp(() async {
+      await initialize(VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig, playerBackend: backend,
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: local, identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: history, settingsStore: AppSettingsStore(persistToDisk: false),
+      ));
+      b = await create('B/B01');
+      b2 = await create('B/B02');
+      c = await create('C/C01');
+      dirC = File(c).parent.path;
+      await player.handleDroppedPaths([b, b2]);
+      expect(player.localQueueSnapshot().next?.item.locator, b2);
+      quality = Completer<void>();
+      addTearDown(() { if (!quality.isCompleted) quality.complete(); });
+    });
+
+    // Isolate.run does not inherit IOOverrides. Hold the caller's microtasks
+    // (including delivery of the scan result), leaving other zones free to run.
+    Future<void> hold(Completer<void> gate, Future<void> Function() start) {
+      final caller = Zone.current;
+      return runZoned(start, zoneSpecification: ZoneSpecification(
+        scheduleMicrotask: (_, parent, zone, task) {
+          void submit() => parent.scheduleMicrotask(zone, task);
+          if (gate.isCompleted) {
+            submit();
+          } else {
+            if (gate == release && !entered.isCompleted) entered.complete();
+            caller.run(() => gate.future.then((_) => submit()));
+          }
+        },
+      ));
+    }
+
+    Future<void> eof() {
+      final live = backend.currentState;
+      backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+      expect(player.playbackEndState?.canAutoAdvance, isTrue);
+      return player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+    }
+
+    Future<void> switchAndAdvance() {
+      final switching = hold(quality, () => player.switchQualitySlot(1));
+      expect(player.busy, isTrue);
+      final revision = player.playbackQueueCoordinator.selectionRevision;
+      final next = eof();
+      expect(player.playbackQueueCoordinator.selectionRevision, revision + 1);
+      expect(getUris(), [b]);
+      return Future.wait([switching, next]).then<void>((_) {});
+    }
+
+    void check(String? target) {
+      expect(getUris(), [b, if (target != null && target != b) target]);
+      expect(player.currentItem?.locator, target);
+      expect(player.localQueueSnapshot().current?.item.locator, target);
+      expect(errors, isEmpty);
+    }
+
+    Future<String> empty(String name) async =>
+        (await Directory.fromUri(root.uri.resolve(name)).create()).path;
+
+    for (final (id, mode) in [
+      ('01A', 'folder'),
+      ('01B', 'folder then subtitle'),
+      ('01C', 'subtitle then queued folder'),
+      ('01D', 'launch folder'),
+      ('01E', 'subtitle only'),
+      ('02A', 'two empty folders during switch'),
+      ('02A', 'invalid launch during switch'),
+    ]) {
+      test('R4-$id quality first: $mode', () async {
+        final sub = await File.fromUri(root.uri.resolve(id == '01B' ? 'c.ass' : 'b.ass')).create();
+        final owners = <String?>[];
+        player.toastListenable.addListener(() {
+          final toast = player.activeToast;
+          if (toast?.title == '已加载外挂字幕' && toast?.subtitle == 'c.ass') {
+            owners.add(player.currentItem?.locator);
+          }
+        });
+        final invalid = mode.startsWith('invalid');
+        final first = invalid ? File.fromUri(root.uri.resolve('missing')).path
+            : id == '02A' ? await empty('E1')
+            : id == '01C' || id == '01E' ? sub.path : dirC;
+        final second = id == '01C' ? dirC : id == '01B' ? sub.path
+            : id == '02A' && !invalid ? await empty('E2') : null;
+        final advance = switchAndAdvance();
+        final revision = player.playbackQueueCoordinator.selectionRevision;
+        final pending = hold(release, () => id == '01D' || invalid
+            ? player.playbackQueueCoordinator.enqueueLocalPaths([first], expandFolders: true)
+            : player.handleDroppedPaths([first]));
+        await entered.future.timeout(const Duration(seconds: 3));
+        final queued = second == null ? null : player.handleDroppedPaths([second]);
+        expect(player.playbackQueueCoordinator.selectionRevision, revision);
+        quality.complete();
+        if (id == '01E') {
+          await advance.timeout(const Duration(seconds: 3));
+          check(b2);
+        } else {
+          await f.wait(() => !player.busy);
+          await pumpEventQueue();
+        }
+        final beforeRelease = getUris().toList();
+        release.complete();
+        await Future.wait([advance, pending, ?queued]);
+        check(id == '01E' || id == '02A' ? b2 : c);
+        expect(beforeRelease, [b, if (id == '01E') b2]);
+        if (id == '01B') expect(owners, [c]);
+      });
+    }
+
+    for (final action in ['close', 'resume', 'disable', 'select']) {
+      test('R4-01F quality wait cancelled by $action', () async {
+        final advance = switchAndAdvance();
+        Future<void>? selection;
+        switch (action) {
+          case 'close':
+            await player.closeCurrentMedia();
+          case 'resume':
+            backend.emitState(backend.currentState.copyWith(status: PlaybackStatus.playing));
+          case 'disable':
+            await player.setAutoNextEnabled(false);
+          case 'select':
+            selection = player.handleDroppedPaths([c]);
+        }
+        quality.complete();
+        await advance;
+        await selection;
+        check(action == 'close' ? null : action == 'select' ? c : b);
+      });
+    }
+
+    for (final valid in [false, true]) {
+      test('R4-02A empty folder then EOF then valid folder=$valid', () async {
+        final e1 = await empty('E1'), second = valid ? dirC : await empty('E2');
+        final pending = hold(release, () => player.handleDroppedPaths([e1]));
+        await entered.future.timeout(const Duration(seconds: 3));
+        final revision = player.playbackQueueCoordinator.selectionRevision;
+        final next = eof();
+        expect(player.playbackQueueCoordinator.selectionRevision, revision);
+        final queued = player.handleDroppedPaths([second]);
+        release.complete();
+        await Future.wait([pending, next, queued]);
+        check(valid ? c : b2);
+      });
+    }
+
+    test('R4-02B scanner error reaches caller and preserves this EOF', () async {
+      final dir = await empty('fault');
+      final failed = runZoned(
+        () => player.handleDroppedPaths(_ScanFault([dir])),
+        zoneValues: {#scanCaller: true},
+      );
+      final caught = expectLater(failed, throwsA(isA<StateError>().having(
+        (e) => e.message, 'message', 'scan worker fault',
+      )));
+      await Future.wait([eof(), caught]);
+      check(b2);
+      await player.handleDroppedPaths([dirC]);
+      expect(getUris(), [b, b2, c]);
+    });
+  });
 }
 
 class _PickerLocal extends _Local {
@@ -639,4 +806,32 @@ class _PickerLocal extends _Local {
 
   @override
   Future<String?> pickLocalVideoPath({String? initialDirectory}) => picked.future;
+}
+
+// Preserve the input across trim/map/toList, then fail only when the worker
+// isolate iterates it. Unlike FileSystemException, this escapes the scanner.
+class _ScanFault<T> extends Iterable<T> implements List<T> {
+  _ScanFault(this.values);
+  final List<T> values;
+
+  @override
+  int get length => values.length;
+
+  @override
+  List<R> cast<R>() => values.cast<R>();
+
+  @override
+  Iterator<T> get iterator {
+    if (Zone.current[#scanCaller] != true) throw StateError('scan worker fault');
+    return values.iterator;
+  }
+
+  @override
+  Iterable<R> map<R>(R Function(T) convert) => _ScanFault(values.map(convert).toList());
+
+  @override
+  List<T> toList({bool growable = true}) => this;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
