@@ -33,6 +33,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
     this.approvedPublicReferences = const <String>{},
     this.sharePolicies = const <String, StreamShareSourcePolicy>{},
     this.onContinueOriginalIntent,
+    this.onMissingSourceCancelledChanged,
     this.clock,
     this.onTabChanged,
     this.initialTab = StreamRepositoryTab.discover,
@@ -57,6 +58,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
   final Set<String> approvedPublicReferences;
   final Map<String, StreamShareSourcePolicy> sharePolicies;
   final VoidCallback? onContinueOriginalIntent;
+  final ValueChanged<bool>? onMissingSourceCancelledChanged;
   final DateTime Function()? clock;
   final ValueChanged<StreamRepositoryTab>? onTabChanged;
   final StreamRepositoryTab initialTab;
@@ -129,6 +131,50 @@ Future<({StreamSourceSnapshotDocument? document, String? error})>
 
 class _StreamRepositoryBindingViewState extends RepositoryBindingState
     with InstallPreviewActions, RepositoryManagement, DirectImportActions {
+  Object? _importOwner;
+
+  Future<void> _import(Future<void> Function() run) async {
+    if (_importOwner != null || repoBusy || repoLoading || !repoActive) return;
+    final owner = _importOwner = Object();
+    try {
+      await run();
+    } finally {
+      if (_importOwner == owner) _importOwner = null;
+    }
+  }
+
+  @override
+  Future<bool?> confirmScope(
+    List<StreamRepositoryLocation> locations, {
+    String? title,
+  }) async {
+    final owner = _importOwner;
+    final confirmed = await super.confirmScope(locations, title: title);
+    return owner == _importOwner && !repoDisposed && confirmed == true;
+  }
+
+  void _leaveImport() {
+    if (_importOwner == null) return;
+    // An accepted CAS cannot be cancelled once the write has started.
+    if (repoBusy && repoCancellation == null) return;
+    _importOwner = null;
+    repoGeneration++;
+    repoCancellation?.cancel();
+    finishBusy();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!repoActive) _leaveImport();
+  }
+
+  @override
+  void didUpdateWidget(StreamRepositoryBindingView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) _leaveImport();
+  }
+
   // ------------------------------------------------------------- unified share
 
   Future<void> _openShare() async {
@@ -156,15 +202,17 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
   }
 
   void _addSourceAndContinue() {
+    widget.onMissingSourceCancelledChanged?.call(false);
     repoContinueAfterSourceAdded = true;
     setState(() {
       repoInstallResult = null;
-      repoNoticeMessage = '请添加播放来源；保存成功后将继续原请求。';
+      repoNoticeMessage = '请添加播放来源。保存后点击「添加并继续」才会播放原集。';
       forceTab(StreamRepositoryTab.manage);
     });
   }
 
   void _cancelMissingSource() {
+    widget.onMissingSourceCancelledChanged?.call(true);
     repoContinueAfterSourceAdded = false;
     if (mounted) {
       setState(() {
@@ -501,9 +549,9 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
             child: const Text('一键停用已下架来源'),
           ),
       ]),
-      onReviewHttpsRepository: (value) => unawaited(reviewHttps(value)),
-      onPickDirectRuleFiles: () => unawaited(repoPickDirectRuleFiles()),
-      onPasteDirectRuleText: () => unawaited(repoPasteDirectRuleText()),
+      onReviewHttpsRepository: (value) => unawaited(_import(() => reviewHttps(value))),
+      onPickDirectRuleFiles: () => unawaited(_import(() => readDirect(files: true))),
+      onPasteDirectRuleText: () => unawaited(_import(() => readDirect(files: false))),
       onRefreshRepository: (id) => unawaited(refreshRepository(id)),
       onToggleRepositoryEnabled: (id, enabled) =>
           unawaited(toggleRepository(id, enabled)),
@@ -533,12 +581,16 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
           : (ref, toIndex) => unawaited(moveItem(ref, toIndex)),
       onOpenShare: () => unawaited(_openShare()),
       onExportShare: () => unawaited(_openShare()),
-      onRetryNetwork: () => unawaited(retryNetwork()),
+      onRetryNetwork: () => unawaited(_import(retryNetwork)),
       onAddSourceAndContinue: _addSourceAndContinue,
       onCancelMissingSource: _cancelMissingSource,
       onCancelLoading: cancellation == null
           ? null
-          : () => unawaited(cancelLoading(cancellation)),
+          : () {
+              if (cancellation != repoCancellation) return;
+              _importOwner = null;
+              unawaited(cancelLoading(cancellation));
+            },
       onContinueResult: () => unawaited(continueFromResult()),
       onDismissResult: () => unawaited(dismissResult()),
     );

@@ -7,14 +7,23 @@ import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
 
 import 'models.dart';
+import 'view.dart' show WorkDetailView;
+
+typedef _PickerPolicy = ({bool canAdd, WorkSourceMode mode});
 
 Future<SourcePickerResult?> showSourcePicker({
   required BuildContext context,
   required WidgetBuilder builder,
 }) {
   final tokens = VelaAppearanceScope.of(context);
+  // The dialog route lives outside the detail subtree. Carry only its capabilities.
+  final owner = context.widget;
+  final policy = owner is WorkDetailView
+      ? (canAdd: owner.onAddPlaySource != null, mode: owner.model.sourceMode)
+      : null;
   return showDialog<SourcePickerResult>(
     context: context,
+    routeSettings: RouteSettings(arguments: policy),
     barrierColor: tokens.scrimColor,
     animationStyle: AnimationStyle.noAnimation,
     builder: (context) => VelaAppearanceScope(
@@ -145,6 +154,9 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final args = ModalRoute.settingsOf(context)?.arguments;
+    final policy = args is _PickerPolicy ? args : null;
+    final noSource = !widget.sources.any(_sourceUsable);
     final size = MediaQuery.sizeOf(context);
     final displacement =
         (widget.anchor ?? size.bottomCenter(Offset.zero)) -
@@ -197,16 +209,21 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              if (widget.sources.isEmpty)
+                              if (noSource)
                                 Text(
                                   '当前没有符合来源策略的可用来源',
                                   style: controlCenterSecondaryText.copyWith(
                                     color: tokens.textSecondaryColor,
                                   ),
-                                )
-                              else ...<Widget>[
+                                ),
+                              if (noSource && policy?.mode == WorkSourceMode.localOnly)
                                 Text(
-                                  '来源',
+                                  '仅本地模式下不会使用在线来源',
+                                  style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
+                                ),
+                              if (widget.sources.isNotEmpty) ...<Widget>[
+                                Text(
+                                  policy == null ? '来源' : '来源 · ${policy.mode.label}',
                                   style: TextStyle(
                                     color: tokens.textSecondaryColor,
                                     fontSize: VelaTypographyTokens.label,
@@ -219,6 +236,8 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                   _buildSourceTile(tokens, source),
                                   const SizedBox(height: 6),
                                 ],
+                              ],
+                              if (!noSource) ...<Widget>[
                                 const SizedBox(height: 6),
                                 Text(
                                   '线路',
@@ -339,7 +358,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                     alignment: MainAxisAlignment.end,
                     spacing: 8,
                     children: <Widget>[
-                      if (widget.sources.isEmpty)
+                      if (noSource && policy?.canAdd == true)
                         TextButton(
                           key: const ValueKey<String>(
                             'work-detail-dialog-add-source',
@@ -401,7 +420,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
         source.detailLabel!.trim(),
       source.availabilityLabel,
     ];
-    return InkWell(
+    final tile = InkWell(
       key: ValueKey<String>('work-detail-source-option-${source.sourceId}'),
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
       onTap: usable ? () => _chooseSource(source) : null,
@@ -467,5 +486,6 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
         ),
       ),
     );
+    return Semantics(button: true, enabled: usable, selected: selected, child: tile);
   }
 }

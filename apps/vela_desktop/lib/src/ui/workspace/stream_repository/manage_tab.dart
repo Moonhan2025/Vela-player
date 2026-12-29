@@ -14,37 +14,28 @@ mixin RepositoryManageTab on RepositoryViewState {
     VelaVisualTokens tokens,
     StreamRepositoryViewModel model,
   ) {
-    final children = <Widget>[];
-    if (model.repositories.isEmpty) {
-      children.add(
-        Container(
-          key: const ValueKey<String>('repository-empty-help'),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: tokens.surfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
-          ),
-          child: Text(
-            '尚未配置来源仓库，可输入 HTTPS 仓库地址，或通过文件/粘贴直导播放来源。',
-            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
-          ),
-        ),
-      );
-      children.add(const SizedBox(height: 12));
-    } else {
-      for (final repository in model.repositories) {
-        children.add(_buildRepositoryCard(tokens, repository));
-        children.add(const SizedBox(height: 8));
-      }
-    }
-    if (widget.healthPanel != null) children.add(widget.healthPanel!);
-    children.add(buildAddRepositoryCard(tokens));
-    children.add(const SizedBox(height: 14));
-    children.add(_buildShareCard(tokens));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: children,
+      children: [
+        buildAddRepositoryCard(tokens),
+        const SizedBox(height: 16),
+        if (model.repositories.isEmpty)
+          Text(
+            '尚未配置来源仓库。单站文件直导后可在「本地规则」中启用。',
+            key: const ValueKey('repository-empty-help'),
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
+          )
+        else ...[
+          const ControlCenterSectionTitle(title: '我的仓库'),
+          for (final repository in model.repositories) ...[
+            _buildRepositoryCard(tokens, repository),
+            const SizedBox(height: 8),
+          ],
+        ],
+        const SizedBox(height: 12),
+        if (widget.healthPanel != null) widget.healthPanel!,
+        _buildShareCard(tokens),
+      ],
     );
   }
 
@@ -129,7 +120,8 @@ mixin RepositoryManageTab on RepositoryViewState {
                 ),
                 style: secondaryStyle(tokens),
                 onPressed:
-                    repository.status == StreamRepositoryStatus.refreshing ||
+                    widget.model.isLoading ||
+                        repository.status == StreamRepositoryStatus.refreshing ||
                         widget.onRefreshRepository == null
                     ? null
                     : () =>
@@ -139,7 +131,7 @@ mixin RepositoryManageTab on RepositoryViewState {
               if (widget.onEditSubscription != null &&
                   repository.locationLabel.startsWith('https://'))
                 TextButton(
-                  onPressed: () =>
+                  onPressed: widget.model.isLoading ? null : () =>
                       widget.onEditSubscription!(repository.repositoryId),
                   child: const Text('编辑订阅'),
                 ),
@@ -148,7 +140,7 @@ mixin RepositoryManageTab on RepositoryViewState {
                   'repository-toggle-${repository.repositoryId}',
                 ),
                 style: secondaryStyle(tokens),
-                onPressed: widget.onToggleRepositoryEnabled == null
+                onPressed: widget.model.isLoading || widget.onToggleRepositoryEnabled == null
                     ? null
                     : () => widget.onToggleRepositoryEnabled!(
                         repository.repositoryId,
@@ -162,7 +154,7 @@ mixin RepositoryManageTab on RepositoryViewState {
                     'repository-rollback-${repository.repositoryId}',
                   ),
                   style: secondaryStyle(tokens),
-                  onPressed: widget.onRollbackRepository == null
+                  onPressed: widget.model.isLoading || widget.onRollbackRepository == null
                       ? null
                       : () => widget.onRollbackRepository!(
                           repository.repositoryId,
@@ -185,7 +177,7 @@ mixin RepositoryManageTab on RepositoryViewState {
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
                   ),
                 ),
-                onPressed: widget.onRemoveRepository == null
+                onPressed: widget.model.isLoading || widget.onRemoveRepository == null
                     ? null
                     : () => unawaited(confirmRemove(repository)),
                 child: const Text('移除'),
@@ -198,109 +190,184 @@ mixin RepositoryManageTab on RepositoryViewState {
   }
 
   Widget buildAddRepositoryCard(VelaVisualTokens tokens) {
-    return Container(
+    final busy = widget.model.isLoading;
+    final helpStyle = controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
+    final direct = _inputPanel(
+      tokens,
+      icon: Icons.file_open_outlined,
+      title: '文件与粘贴',
+      children: [
+        Text('先预览规则，再确认保存。仅在点击粘贴时读取剪贴板。', style: helpStyle),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey<String>('repository-direct-pick-file'),
+              style: secondaryStyle(tokens),
+              onPressed: busy ? null : widget.onPickDirectRuleFiles,
+              icon: const Icon(Icons.folder_open_rounded, size: 16),
+              label: const Text('选择播放来源文件直导'),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('repository-direct-paste'),
+              style: secondaryStyle(tokens),
+              onPressed: busy ? null : widget.onPasteDirectRuleText,
+              icon: const Icon(Icons.content_paste_rounded, size: 16),
+              label: const Text('粘贴直导'),
+            ),
+          ],
+        ),
+      ],
+    );
+    final address = _inputPanel(
+      tokens,
+      icon: Icons.link_rounded,
+      title: 'HTTPS 地址',
+      children: [
+        Text('确认访问范围后读取目录、索引或单站文件。订阅后会自动检查更新。', style: helpStyle),
+        const SizedBox(height: 10),
+        TextField(
+          key: const ValueKey<String>('repository-https-field'),
+          controller: repoHttpsController,
+          enabled: !busy,
+          textInputAction: TextInputAction.done,
+          onSubmitted: busy || widget.onReviewHttpsRepository == null
+              ? null
+              : (_) => submitHttps(),
+          onChanged: (_) {
+            if (repoHttpsError != null) setState(() => repoHttpsError = null);
+          },
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
+            fontSize: VelaTypographyTokens.body,
+          ),
+          cursorColor: tokens.accentColor,
+          decoration: InputDecoration(
+            hintText: 'HTTPS 目录或 .json 文件地址',
+            hintStyle: TextStyle(
+              color: tokens.textMutedColor,
+              fontSize: VelaTypographyTokens.label,
+            ),
+            filled: true,
+            fillColor: tokens.insetSurfaceColor,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 11,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              borderSide: BorderSide(color: tokens.hairlineBorderColor),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              borderSide: BorderSide(color: tokens.accentColor),
+            ),
+          ),
+        ),
+        if (repoHttpsError != null) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            repoHttpsError!,
+            key: const ValueKey<String>('repository-https-error'),
+            style: TextStyle(
+              color: tokens.statusFg(kControlCenterWarning),
+              fontSize: VelaTypographyTokens.caption,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            OutlinedButton.icon(
+              key: const ValueKey<String>('repository-https-review'),
+              style: accentOutlinedStyle(tokens),
+              onPressed: busy || widget.onReviewHttpsRepository == null
+                  ? null
+                  : submitHttps,
+              icon: const Icon(Icons.travel_explore_rounded, size: 16),
+              label: const Text('确认范围并读取'),
+            ),
+            if (widget.onSubscribe != null)
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.actionAccentColor,
+                  foregroundColor: tokens.onActionAccentColor,
+                ),
+                onPressed: busy ? null : () =>
+                    widget.onSubscribe!(repoHttpsController.text.trim()),
+                child: const Text('添加订阅'),
+              ),
+            TextButton(
+              key: const ValueKey<String>('repository-help-toggle'),
+              onPressed: () =>
+                  setState(() => repoHelpExpanded = !repoHelpExpanded),
+              child: Text(repoHelpExpanded ? '收起仓库帮助' : '查看仓库帮助'),
+            ),
+          ],
+        ),
+        if (repoHelpExpanded) _buildHelpPanel(tokens),
+      ],
+    );
+    return LayoutBuilder(
       key: const ValueKey<String>('repository-add-card'),
+      builder: (context, box) {
+        if (box.maxWidth < 60 * MediaQuery.textScalerOf(context).scale(13)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [address, const SizedBox(height: 10), direct],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(flex: 3, child: address),
+            const SizedBox(width: 12),
+            Expanded(flex: 2, child: direct),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _inputPanel(
+    VelaVisualTokens tokens, {
+    required IconData icon,
+    required String title,
+    required List<Widget> children,
+  }) {
+    return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: tokens.surfaceColor,
+        color: tokens.cardSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(color: tokens.hairlineBorderColor),
+        boxShadow: tokens.cardDropShadows,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const ControlCenterSectionTitle(title: '添加来源仓库 / 直导播放来源'),
-          Text(
-            '输入 HTTPS 仓库目录、索引或单站 .json；仅在明确确认访问范围后才会发起网络请求。'
-            '也可选择播放来源文件或显式粘贴直导。不会自动读取剪贴板。',
-            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            key: const ValueKey<String>('repository-https-field'),
-            controller: repoHttpsController,
-            style: TextStyle(
-              color: tokens.textPrimaryColor,
-              fontSize: VelaTypographyTokens.body,
-            ),
-            cursorColor: tokens.accentColor,
-            decoration: InputDecoration(
-              hintText: 'HTTPS 目录或 .json 文件地址',
-              hintStyle: TextStyle(
-                color: tokens.textMutedColor,
-                fontSize: VelaTypographyTokens.label,
-              ),
-              filled: true,
-              fillColor: tokens.insetSurfaceColor,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 11,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                borderSide: BorderSide(color: tokens.hairlineBorderColor),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                borderSide: BorderSide(color: tokens.accentColor),
-              ),
-            ),
-          ),
-          if (repoHttpsError != null) ...<Widget>[
-            const SizedBox(height: 6),
-            Text(
-              repoHttpsError!,
-              key: const ValueKey<String>('repository-https-error'),
-              style: TextStyle(
-                color: tokens.statusFg(kControlCenterWarning),
-                fontSize: VelaTypographyTokens.caption,
-              ),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const ValueKey<String>('repository-https-review'),
-                style: accentOutlinedStyle(tokens),
-                onPressed: widget.onReviewHttpsRepository == null
-                    ? null
-                    : submitHttps,
-                icon: const Icon(Icons.travel_explore_rounded, size: 16),
-                label: const Text('确认范围并读取'),
-              ),
-              if (widget.onSubscribe != null)
-                FilledButton(
-                  onPressed: () =>
-                      widget.onSubscribe!(repoHttpsController.text),
-                  child: const Text('添加订阅'),
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: tokens.focusRingColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: tokens.textPrimaryColor,
+                    fontSize: VelaTypographyTokens.title,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('repository-direct-pick-file'),
-                style: secondaryStyle(tokens),
-                onPressed: widget.onPickDirectRuleFiles,
-                icon: const Icon(Icons.folder_open_rounded, size: 16),
-                label: const Text('选择播放来源文件直导'),
-              ),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('repository-direct-paste'),
-                style: secondaryStyle(tokens),
-                onPressed: widget.onPasteDirectRuleText,
-                icon: const Icon(Icons.content_paste_rounded, size: 16),
-                label: const Text('粘贴直导'),
-              ),
-              TextButton(
-                key: const ValueKey<String>('repository-help-toggle'),
-                onPressed: () =>
-                    setState(() => repoHelpExpanded = !repoHelpExpanded),
-                child: Text(repoHelpExpanded ? '收起仓库帮助' : '查看仓库帮助'),
               ),
             ],
           ),
-          if (repoHelpExpanded) _buildHelpPanel(tokens),
+          const SizedBox(height: 6),
+          ...children,
         ],
       ),
     );
@@ -375,7 +442,7 @@ mixin RepositoryManageTab on RepositoryViewState {
                 child: OutlinedButton.icon(
                   key: const ValueKey<String>('repository-export-share'),
                   style: secondaryStyle(tokens),
-                  onPressed: widget.onOpenShare ?? widget.onExportShare,
+                  onPressed: widget.model.isLoading ? null : widget.onOpenShare ?? widget.onExportShare,
                   icon: const Icon(Icons.ios_share_rounded, size: 16),
                   label: const Text('打开分享与接收'),
                 ),

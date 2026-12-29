@@ -277,10 +277,11 @@ abstract class WorkHeroState extends WorkControlsState {
               label: Text('从 ${formatWorkTime(nearby)} 附近继续'),
             ),
           );
-    final favoriteBtn = OutlinedButton.icon(
+    final favorite = OutlinedButton.icon(
       key: const ValueKey<String>('work-detail-favorite'),
       style: OutlinedButton.styleFrom(
-        foregroundColor: model.isFavorite ? tokens.focusRingColor : tokens.textPrimaryColor,
+        foregroundColor: model.isFavorite ? tokens.accentTextColor : tokens.textPrimaryColor,
+        disabledForegroundColor: tokens.textDisabledColor,
         backgroundColor: model.isFavorite
             ? (tokens.isLight ? tokens.accentSelectedBgColor : tokens.accentColor.withValues(alpha: 0.14))
             : secondaryBg,
@@ -303,6 +304,7 @@ abstract class WorkHeroState extends WorkControlsState {
         style: const TextStyle(fontSize: VelaTypographyTokens.label, fontWeight: FontWeight.w600),
       ),
     );
+    final favoriteBtn = Semantics(toggled: model.isFavorite, child: favorite);
     final probeBtn = widget.onOpenSourceProbeSheet == null
         ? null
         : OutlinedButton(
@@ -383,7 +385,7 @@ abstract class WorkHeroState extends WorkControlsState {
           case 'series-guide':
             widget.onOpenSeriesGuide?.call();
           case 'add-source':
-            unawaited(handleAddPlaySource());
+            unawaited(addSourceFromHero());
           case 'correction-correct':
             widget.onCorrect?.call();
           case 'correction-lock':
@@ -414,6 +416,7 @@ abstract class WorkHeroState extends WorkControlsState {
         ),
         child: Icon(
           Icons.more_horiz_rounded,
+          key: heroMenuIcon,
           semanticLabel: '更多操作',
           size: 18,
           color: tokens.textSecondaryColor,

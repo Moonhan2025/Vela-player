@@ -148,10 +148,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   static int _rank(StreamSearchMatch match) {
     if (match.tier == StreamMatchTier.exactAllowed) return 0;
-    if (match.tier == StreamMatchTier.rejected) {
-      return 2;
-    }
-    return 1;
+    return match.tier == StreamMatchTier.rejected ? 2 : 1;
   }
 
   int _relatedCount(StreamSourceProbeUpdate update) =>
@@ -181,6 +178,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   final Map<String, StreamRequestCancellation> _singleCancellations =
       <String, StreamRequestCancellation>{};
   String? _preferredRuleId;
+  bool _savingPreference = false;
+  bool _preferenceFailed = false;
   bool _autoExpandedFirstHit = false;
   late final TextEditingController _searchController;
   late List<String> _activeKeywords;
@@ -393,8 +392,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   ) async {
     if (widget.allowProbe?.call() == false) return;
     final ruleId = rule.document.id;
+    if (_singleCancellations.containsKey(ruleId)) return;
     _retried.add(ruleId);
-    _singleCancellations.remove(ruleId)?.cancel();
     _showUnrelated.remove(ruleId);
     final cancel = StreamRequestCancellation();
     _singleCancellations[ruleId] = cancel;
@@ -479,6 +478,7 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
     final effectiveKeyword = (keyword != null && keyword.isNotEmpty)
         ? keyword
         : fallbackKeyword;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     _cancelAllInFlight();
     Navigator.of(context).pop();
     widget.onPlayItem(
@@ -496,18 +496,19 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
   }
 
   Future<void> _handleSetPreferred(String ruleId, String ruleName) async {
-    setState(() => _preferredRuleId = ruleId);
-    final callback = widget.onSetPreferredRule;
-    if (callback != null) {
-      await callback(ruleId, ruleName);
+    final save = widget.onSetPreferredRule;
+    if (save == null || _savingPreference || widget.allowProbe?.call() == false) return;
+    setState(() => _savingPreference = true);
+    try {
+      await save(ruleId, ruleName).timeout(const Duration(seconds: 30));
+      if (!mounted || widget.allowProbe?.call() == false) return;
+      _preferredRuleId = ruleId;
+      _preferenceFailed = false;
+    } catch (_) {
+      if (mounted) _preferenceFailed = true;
+    } finally {
+      if (mounted) setState(() => _savingPreference = false);
     }
-  }
-
-  CompiledStreamRule? _findRule(String ruleId) {
-    for (final rule in widget.rules) {
-      if (rule.document.id == ruleId) return rule;
-    }
-    return null;
   }
 
   static String _ruleDisplayName(CompiledStreamRule rule) {
@@ -556,6 +557,13 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _buildHeader(tokens, subtitle, isProbing),
+              if (_savingPreference || _preferenceFailed)
+                Text(
+                  _savingPreference ? '正在保存偏好…' : '未确认偏好保存结果，请重试',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _savingPreference ? tokens.textSecondaryColor
+                      : tokens.statusFg(kControlCenterWarning), fontSize: 12),
+                ),
               _routeBar(tokens),
               _buildSearchBar(tokens),
               if (isProbing)
@@ -668,8 +676,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
               key: const ValueKey<String>('work-source-probe-search-submit'),
               onPressed: _submitManualSearch,
               style: FilledButton.styleFrom(
-                backgroundColor: tokens.accentColor,
-                foregroundColor: tokens.onAccentColor,
+                backgroundColor: tokens.actionAccentColor,
+                foregroundColor: tokens.onActionAccentColor,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 shape: const RoundedRectangleBorder(
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -868,35 +876,32 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                     ),
                     color: tokens.surfaceColor,
                     onSelected: (action) {
-                      switch (action) {
-                        case _SourceRowMenuAction.setPreferred:
-                          unawaited(
-                            _handleSetPreferred(update.ruleId, update.ruleName),
-                          );
-                          break;
-                        case _SourceRowMenuAction.retryRule:
-                          final rule = _findRule(update.ruleId);
-                          if (rule != null) {
-                            unawaited(
-                              _retrySingleRule(rule, update.priorityIndex),
-                            );
-                          }
-                          break;
+                      if (action == _SourceRowMenuAction.setPreferred) {
+                        unawaited(_handleSetPreferred(update.ruleId, update.ruleName));
+                      } else {
+                        final rule = widget.rules.where((r) => r.document.id == update.ruleId).singleOrNull;
+                        if (rule != null && rule.document.version == update.ruleVersion) {
+                          unawaited(_retrySingleRule(rule, update.priorityIndex));
+                        }
                       }
                     },
                     itemBuilder: (_) => <PopupMenuEntry<_SourceRowMenuAction>>[
                       PopupMenuItem<_SourceRowMenuAction>(
                         value: _SourceRowMenuAction.setPreferred,
+                        enabled: !_savingPreference && widget.onSetPreferredRule != null,
                         child: Text(
                           '设为本作品偏好来源',
-                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
+                          style: TextStyle(color: _savingPreference || widget.onSetPreferredRule == null
+                              ? tokens.textDisabledColor : tokens.textPrimaryColor, fontSize: 13),
                         ),
                       ),
                       PopupMenuItem<_SourceRowMenuAction>(
                         value: _SourceRowMenuAction.retryRule,
+                        enabled: !_singleCancellations.containsKey(update.ruleId),
                         child: Text(
                           '重新检索该源',
-                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: 13),
+                          style: TextStyle(color: _singleCancellations.containsKey(update.ruleId)
+                              ? tokens.textDisabledColor : tokens.textPrimaryColor, fontSize: 13),
                         ),
                       ),
                     ],

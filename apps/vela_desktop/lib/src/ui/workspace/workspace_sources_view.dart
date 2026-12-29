@@ -297,7 +297,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                       const SizedBox(width: 14),
                       Flexible(
                         child: Text(
-                          '已连接 ${widget.endpoints.length} 个片源 · 共索引 $totalSeries 部番剧',
+                          '已配置 ${widget.endpoints.length} 个片源 · 共索引 $totalSeries 部番剧',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

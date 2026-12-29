@@ -27,7 +27,17 @@ enum WorkSourcePickScope {
   final String label;
 }
 
-enum WorkSourceImportOutcome { succeeded, failed, cancelled }
+enum WorkSourceImportOutcome {
+  /// Only the explicit continue action is allowed to request playback.
+  succeeded(null),
+  saved('已保存播放来源，已返回原位置。'),
+  returned('已返回原位置。'),
+  failed('添加播放来源失败，已返回原位置。'),
+  cancelled('已取消添加播放来源，已返回原位置。');
+
+  const WorkSourceImportOutcome(this.notice);
+  final String? notice;
+}
 
 enum WorkPlayReason {
   chapterTap,

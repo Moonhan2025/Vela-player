@@ -266,13 +266,27 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     });
   }
 
+  late (int, int) _importRevisions;
+  bool _importCancelled = false;
+
+  void onMissingSourceCancelledChanged(bool cancelled) {
+    if (pane == StreamPane.rules && pendingRuleImport != null) _importCancelled = cancelled;
+  }
+
   void backFromRules() {
+    if (pendingRuleImport != null && rulesReturn == StreamPane.work &&
+        _importRevisions != (rulesViewRevision, repositoryViewRevision)) {
+      unawaited(_returnFromImport(play: false));
+      return;
+    }
     cancelGraph();
     workAbort?.complete();
     workAbort = null;
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
-    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    completePendingRuleImport(
+      _importCancelled ? WorkSourceImportOutcome.cancelled : WorkSourceImportOutcome.returned,
+    );
     final target = rulesReturn;
     if (target == null) {
       widget.onClose?.call();
@@ -867,59 +881,68 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     }
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     armedAutoContinue = null;
+    cancelGraph();
+    workAbort?.complete();
+    workAbort = null;
     pendingWorkImportRequest = request;
+    _importCancelled = false;
     final completer = pendingRuleImport = Completer<WorkSourceImportOutcome>();
     openRules(returnTo: StreamPane.work, tab: SourcesTab.discover);
+    _importRevisions = (rulesViewRevision, repositoryViewRevision);
     return completer.future;
   }
 
-  void onRepositoryContinueIntent() {
-    unawaited(_handleContinueOriginalIntent());
+  VoidCallback get onRepositoryContinueIntent {
+    final owner = pendingRuleImport;
+    return () {
+      if (owner != null && pendingRuleImport == owner && pane == StreamPane.rules) {
+        unawaited(_returnFromImport(play: true));
+      }
+    };
   }
 
-  Future<void> _handleContinueOriginalIntent() async {
+  Future<void> _returnFromImport({required bool play}) async {
     final request = pendingWorkImportRequest;
     final pending = pendingRuleImport;
-    if (request == null || pending == null || pending.isCompleted) return;
-    if (!mounted || pane != StreamPane.rules || rulesReturn != StreamPane.work ||
-        request.generation != workGeneration || activeSubject == null ||
-        workModel?.chapterByKey(request.chapterKey) == null) {
+    final subject = activeSubject;
+    if (!mounted || request == null || pending == null || pending.isCompleted) return;
+    final generation = request.generation;
+    bool matches() => generation == workGeneration && workModel?.workId == request.workId &&
+        workModel?.chapterByKey(request.chapterKey) != null &&
+        workModel?.seasonKeyOfChapter(request.chapterKey) == request.seasonKey;
+    if (subject == null || !matches() || rulesReturn != StreamPane.work) {
       completePendingRuleImport(WorkSourceImportOutcome.cancelled);
       return;
     }
-    final subject = activeSubject!;
-    final generation = request.generation;
-    cancelGraph();
-    workAbort?.complete();
-    final abort = workAbort = Completer<void>();
-    final loaded = await loadWorkDetail(subject, generation, abort);
-    if (!mounted || generation != workGeneration || pendingWorkImportRequest != request ||
-        pendingRuleImport != pending || pending.isCompleted) {
-      if (mounted && pendingWorkImportRequest == request && pendingRuleImport == pending && !pending.isCompleted) {
-        completePendingRuleImport(WorkSourceImportOutcome.cancelled);
-      }
-      return;
-    }
-    if (loaded == null) {
-      setState(() {
-        pane = StreamPane.work;
-        rulesReturn = null;
-      });
-      completePendingRuleImport(WorkSourceImportOutcome.failed);
-      return;
-    }
-    final token = armedAutoContinue = AutoContinueToken(
-      generation: generation, workId: request.workId, chapterKey: request.chapterKey,
-    );
+    // Commit only to the retained detail. Leaving rules synchronously also
+    // consumes a repeated confirmation before either reload can race.
     setState(() {
       pane = StreamPane.work;
       rulesReturn = null;
+      selectedWorkChapterKey = request.chapterKey;
     });
+    final attempt = playAttempt;
+    final abort = workAbort = Completer<void>();
+    final loaded = await loadWorkDetail(subject, generation, abort, selectedChapterKey: request.chapterKey);
+    if (!mounted || pendingRuleImport != pending) return;
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || pendingWorkImportRequest != request || pendingRuleImport != pending || pending.isCompleted) {
-      if (identical(armedAutoContinue, token)) armedAutoContinue = null;
+    if (!mounted || pendingRuleImport != pending) return;
+    if (abort.isCompleted || pane != StreamPane.work || !matches() ||
+        selectedWorkChapterKey != request.chapterKey || playAttempt != attempt ||
+        !TickerMode.valuesOf(context).enabled) {
+      completePendingRuleImport(WorkSourceImportOutcome.cancelled);
       return;
     }
-    completePendingRuleImport(WorkSourceImportOutcome.succeeded);
+    if (loaded == null || loaded.workId != request.workId) {
+      completePendingRuleImport(WorkSourceImportOutcome.failed);
+      return;
+    }
+    // WorkDetailView dispatches playback only for succeeded.
+    if (play) {
+      armedAutoContinue = AutoContinueToken(
+        generation: generation, workId: request.workId, chapterKey: request.chapterKey,
+      );
+    }
+    completePendingRuleImport(play ? WorkSourceImportOutcome.succeeded : WorkSourceImportOutcome.saved);
   }
 }

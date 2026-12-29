@@ -733,10 +733,12 @@ class _StreamShareViewState extends State<StreamShareView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 6,
+              spacing: 8,
               children: <Widget>[
-                Expanded(
-                  child: Text(
+                  Text(
                     '分享来源',
                     style: TextStyle(
                       color: tokens.textPrimaryColor,
@@ -744,7 +746,6 @@ class _StreamShareViewState extends State<StreamShareView> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
                 _tabButton(
                   tokens,
                   key: const ValueKey<String>('stream-share-tab-send'),
@@ -752,7 +753,6 @@ class _StreamShareViewState extends State<StreamShareView> {
                   selected: _tab == StreamShareTab.send,
                   onTap: () => setState(() => _tab = StreamShareTab.send),
                 ),
-                const SizedBox(width: 8),
                 _tabButton(
                   tokens,
                   key: const ValueKey<String>('stream-share-tab-receive'),
@@ -792,10 +792,10 @@ class _StreamShareViewState extends State<StreamShareView> {
     );
     final style = ButtonStyle(
       backgroundColor: WidgetStatePropertyAll<Color>(
-        selected ? tokens.accentColor : tokens.insetSurfaceColor,
+        selected ? tokens.controlActiveFillColor : tokens.insetSurfaceColor,
       ),
       foregroundColor: WidgetStatePropertyAll<Color>(
-        selected ? tokens.onAccentColor : tokens.textSecondaryColor,
+        selected ? tokens.focusRingColor : tokens.textSecondaryColor,
       ),
       shape: const WidgetStatePropertyAll<OutlinedBorder>(
         RoundedRectangleBorder(
@@ -803,7 +803,10 @@ class _StreamShareViewState extends State<StreamShareView> {
         ),
       ),
     );
-    return TextButton(key: key, style: style, onPressed: onTap, child: child);
+    return Semantics(
+      selected: selected,
+      child: TextButton(key: key, style: style, onPressed: onTap, child: child),
+    );
   }
 
   Widget _buildSendTab(
@@ -813,7 +816,9 @@ class _StreamShareViewState extends State<StreamShareView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 4,
           children: <Widget>[
             Text(
               '分享范围',
@@ -855,7 +860,7 @@ class _StreamShareViewState extends State<StreamShareView> {
               onPressed: () => setState(() => _selectedIds = <String>{}),
               child: const Text('清空'),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             Text(
               '携带启停状态',
               style: TextStyle(

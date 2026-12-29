@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
@@ -541,14 +542,19 @@ void main() {
       root.deleteSync(recursive: true);
     });
     final folder = Directory(dir.child('stream_covers'))..createSync(recursive: true);
-    final file = File.fromUri(folder.uri.resolve('${deriveThumbnailCacheKey(url)}.jpg'))..createSync();
+    final file = File.fromUri(folder.uri.resolve('${deriveThumbnailCacheKey(url)}.jpg'));
+    final image = await t.runAsync(() async {
+      final still = await createTestImage(width: 16, height: 9);
+      final png = (await still.toByteData(format: ImageByteFormat.png))!;
+      await file.writeAsBytes(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes));
+      return still;
+    });
     expect((await t.runAsync(() => cache.resolve(url)))?.path, file.path);
     final provider = ResizeImage(FileImage(file), width: 400);
     final key = await provider.obtainKey(ImageConfiguration.empty);
     final decoded = Completer<ImageInfo>();
     imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(decoded.future));
     addTearDown(() => imageCache.evict(key));
-    final image = await t.runAsync(() => createTestImage(width: 16, height: 9));
     final model = WorkDetailViewModel(
       workId: 'demo',
       title: 'Still',

@@ -773,6 +773,7 @@ class StreamRuleBindingController extends ChangeNotifier {
     }
 
     for (final conflict in pending.conflicts.values) {
+      if (_orderGroups.containsKey(conflict.document.id)) return _manageOwner();
       final existingIndex = indexById[conflict.document.id];
       if (existingIndex == null) continue;
       final existing = rules[existingIndex];
@@ -818,7 +819,7 @@ class StreamRuleBindingController extends ChangeNotifier {
       ],
       recentPlayback: _pruneRecentPlayback(_snapshot.recentPlayback, rules),
     );
-    return _persist(next, importResult: true, clearPreview: true);
+    return _persist(next, importResult: true);
   }
 
   Future<bool> setRuleEnabled(String ruleId, bool enabled) async {
@@ -828,11 +829,7 @@ class StreamRuleBindingController extends ChangeNotifier {
     final existing = rules[index];
     if (existing.enabled == enabled) return false;
     rules[index] = existing.copyWith(enabled: enabled);
-    return _persist(
-      _snapshot.copyWith(rules: rules),
-      importResult: false,
-      clearPreview: true,
-    );
+    return _persist(_snapshot.copyWith(rules: rules));
   }
 
   Future<bool> moveRule(int fromIndex, int toIndex) async {
@@ -849,14 +846,18 @@ class StreamRuleBindingController extends ChangeNotifier {
     final rules = List<StreamRuleStoredRule>.from(_snapshot.rules);
     final item = rules.removeAt(fromIndex);
     rules.insert(toIndex, item);
-    return _persist(
-      _snapshot.copyWith(rules: rules),
-      importResult: false,
-      clearPreview: true,
-    );
+    return _persist(_snapshot.copyWith(rules: rules));
+  }
+
+  bool _manageOwner() {
+    _errorMessage = '请前往所属仓库管理安装项，检查集合状态和授权。';
+    _notify();
+    return false;
   }
 
   Future<bool> deleteRule(String ruleId) async {
+    final owner = _orderGroups[ruleId];
+    if (owner != null && owner.$1.isNotEmpty) return _manageOwner();
     final rules = List<StreamRuleStoredRule>.from(_snapshot.rules);
     final index = rules.indexWhere((rule) => rule.document.id == ruleId);
     if (index < 0) return false;
@@ -866,8 +867,7 @@ class StreamRuleBindingController extends ChangeNotifier {
         rules: rules,
         recentPlayback: _pruneRecentPlayback(_snapshot.recentPlayback, rules),
       ),
-      importResult: false,
-      clearPreview: true,
+      deleteDirectId: owner == null ? null : ruleId,
     );
   }
 
@@ -889,8 +889,6 @@ class StreamRuleBindingController extends ChangeNotifier {
         rules: rules,
         recentPlayback: _pruneRecentPlayback(_snapshot.recentPlayback, rules),
       ),
-      importResult: false,
-      clearPreview: true,
     );
   }
 
@@ -898,7 +896,6 @@ class StreamRuleBindingController extends ChangeNotifier {
     if (_snapshot.autoSelectSource == value) return false;
     return _persist(
       _snapshot.copyWith(autoSelectSource: value),
-      importResult: false,
       clearPreview: false,
     );
   }
@@ -917,13 +914,14 @@ class StreamRuleBindingController extends ChangeNotifier {
       playedAt: playedAt,
     );
     if (identical(next, _snapshot)) return false;
-    return _persist(next, importResult: false, clearPreview: false);
+    return _persist(next, clearPreview: false);
   }
 
   Future<bool> _persist(
     StreamRuleBindingSnapshot next, {
-    required bool importResult,
-    required bool clearPreview,
+    bool importResult = false,
+    bool clearPreview = true,
+    String? deleteDirectId,
   }) async {
     if (_saving || _disposed || _isLoading) return false;
     _saving = true;
@@ -935,12 +933,13 @@ class StreamRuleBindingController extends ChangeNotifier {
     final RuleEditorOperation operation = (
       base: _editorBase,
       capture: (base) => committed = base,
-      reject: (code) => failureCode = firstRuleSaveFailure(failureCode, code),
+      reject: (code) => failureCode = code == 'manage_owner'
+          ? code : firstRuleSaveFailure(failureCode, code),
     );
     var ok = false;
     try {
       ok = await runZoned(() => writeSnapshot(next.toJsonString()),
-          zoneValues: {#velaRuleEditor: operation});
+          zoneValues: {#velaRuleEditor: operation, #velaDeleteDirectRule: deleteDirectId});
     } catch (error) {
       operation.reject(ruleSaveFailureCode(error));
     } finally {
@@ -948,11 +947,13 @@ class StreamRuleBindingController extends ChangeNotifier {
     }
     if (_disposed || token != _loadToken) return false;
     if (!ok) {
+      if (failureCode == 'manage_owner') return _manageOwner();
       _errorMessage = ruleSaveMessage(failureCode);
       _notify();
       return false;
     }
     if (committed != null) _editorBase = committed;
+    if (deleteDirectId != null) _orderGroups.remove(deleteDirectId);
     _snapshot = next;
     if (clearPreview) _pendingImport = null;
     _errorMessage = null;

@@ -161,6 +161,13 @@ class StreamRuleView extends StatefulWidget {
 class _StreamRuleViewState extends State<StreamRuleView> {
   final TextEditingController _pasteController = TextEditingController();
   String? _inputError;
+  int _pickerRequest = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) _pickerRequest++;
+  }
 
   @override
   void dispose() {
@@ -171,17 +178,18 @@ class _StreamRuleViewState extends State<StreamRuleView> {
   Future<void> _pickJsonFiles() async {
     final picker = widget.onPickJsonFiles;
     if (picker == null || widget.model.isLoading) return;
+    final request = ++_pickerRequest;
     List<String>? payloads;
     try {
       payloads = await picker();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _pickerRequest) return;
       setState(() {
         _inputError = '选择 JSON 文件失败，请重试。';
       });
       return;
     }
-    if (!mounted) return;
+    if (!mounted || request != _pickerRequest || widget.model.isLoading) return;
     if (payloads == null || payloads.isEmpty) return;
     setState(() {
       _inputError = null;
@@ -191,6 +199,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
 
   void _previewPaste() {
     if (widget.model.isLoading) return;
+    _pickerRequest++;
     final text = _pasteController.text.trim();
     if (text.isEmpty) {
       setState(() {
@@ -250,7 +259,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
         ],
       ),
     );
-    if (confirmed == true && mounted) {
+    if (confirmed == true && mounted && TickerMode.valuesOf(context).enabled &&
+        widget.model.rules.contains(rule)) {
       widget.onDeleteRule?.call(rule.ruleId);
     }
   }
@@ -355,36 +365,18 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Icon(
-              Icons.playlist_add_check_rounded,
-              size: 20,
-              color: tokens.accentColor,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '播放来源管理',
-                    style: TextStyle(
-                      color: tokens.textPrimaryColor,
-                      fontSize: VelaTypographyTokens.display,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '管理自行导入的播放来源规则。',
-                    style: _secondary(tokens),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        Text(
+          '播放来源管理',
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
+            fontSize: VelaTypographyTokens.display,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '文件或粘贴导入后，可在这里测试规则、启停来源和调整组内顺序。',
+          style: _secondary(tokens),
         ),
         const SizedBox(height: 12),
         Container(
@@ -416,7 +408,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               Switch(
                 key: const ValueKey<String>('stream-rule-auto-source'),
                 value: model.autoSelectSource,
-                onChanged: widget.onAutoSelectSourceChanged,
+                onChanged: model.isLoading ? null : widget.onAutoSelectSourceChanged,
                 activeThumbColor: tokens.accentColor,
                 activeTrackColor: tokens.accentColor.withValues(alpha: 0.28),
                 inactiveThumbColor: tokens.textSecondaryColor,
@@ -514,46 +506,23 @@ class _StreamRuleViewState extends State<StreamRuleView> {
   }
 
   Widget _buildEmptyGuide(VelaVisualTokens tokens) {
-    return Container(
+    return Column(
       key: const ValueKey<String>('stream-rule-empty-guide'),
-      padding: const EdgeInsets.all(20),
-      decoration: _card(tokens),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Icon(
-            Icons.playlist_add_rounded,
-            size: 34,
-            color: tokens.accentColor,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '还没有播放来源规则',
+          style: TextStyle(
+            color: tokens.textPrimaryColor,
+            fontSize: VelaTypographyTokens.title,
+            fontWeight: FontWeight.w700,
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '还没有播放来源规则',
-                  style: TextStyle(
-                    color: tokens.textPrimaryColor,
-                    fontSize: VelaTypographyTokens.title,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '选择本地 JSON 文件，或粘贴规则内容后批量预览并导入。\n'
-                  '本页不内置任何站点规则或示例内容。',
-                  style: TextStyle(
-                    color: tokens.textSecondaryColor,
-                    fontSize: VelaTypographyTokens.label,
-                    height: 1.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+        Text(
+          '本页不内置任何站点规则。已有仓库地址可前往「管理仓库」。',
+          style: _secondary(tokens),
+        ),
+      ],
     );
   }
 
@@ -565,16 +534,19 @@ class _StreamRuleViewState extends State<StreamRuleView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const ControlCenterSectionTitle(title: '导入规则'),
-          Text(
-            '支持选择一个或多个 JSON 文件，或直接粘贴规则内容；导入前会先批量预览。',
-            style: _secondary(tokens),
-          ),
-          const SizedBox(height: 10),
           Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8,
-            runSpacing: 8,
             children: <Widget>[
+              Text(
+                '导入规则',
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
+                  fontWeight: FontWeight.w600,
+                  fontSize: VelaTypographyTokens.title,
+                ),
+              ),
               OutlinedButton.icon(
                 key: const ValueKey<String>('stream-rule-pick-json'),
                 style: _secondaryOutlinedStyle(tokens),
@@ -593,7 +565,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
             controller: _pasteController,
             maxLines: 4,
             minLines: 3,
-            hintText: '粘贴 JSON 规则内容',
+            hintText: '粘贴 JSON 规则内容，预览并确认后才会保存',
             outline: true,
             onChanged: (_) {
               if (_inputError != null) {
@@ -703,8 +675,8 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                     ),
                     const SizedBox(height: 8),
                   ],
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  Wrap(
+                    alignment: WrapAlignment.end,
                     children: <Widget>[
                       TextButton(
                         key: const ValueKey<String>(
@@ -878,6 +850,13 @@ class _StreamRuleViewState extends State<StreamRuleView> {
     StreamRuleEntryViewData rule,
     int index,
   ) {
+    final group = rule.orderGroup;
+    final fromRepository = group != null && group.$1.isNotEmpty;
+    final owner = switch (group) {
+      null => '本地规则',
+      ('', '') => '直导来源',
+      (final repository, final collection) => '仓库 $repository · 集合 $collection',
+    };
     final recentLabel = rule.lastPlayedAt == null
         ? '暂无实播'
         : '最近实播 ${_formatDateTime(rule.lastPlayedAt!)}';
@@ -922,7 +901,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
               Switch(
                 key: ValueKey<String>('stream-rule-toggle-${rule.ruleId}'),
                 value: rule.enabled,
-                onChanged: widget.onToggleRule == null
+                onChanged: widget.model.isLoading || widget.onToggleRule == null
                     ? null
                     : (value) => widget.onToggleRule!(rule.ruleId, value),
                 activeThumbColor: tokens.accentColor,
@@ -931,6 +910,12 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                 inactiveTrackColor: tokens.insetSurfaceColor,
               ),
             ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$owner · 组内顺序 ${index - bounds.$1 + 1}/${bounds.$2 - bounds.$1 + 1}',
+            key: ValueKey('stream-rule-owner-${rule.ruleId}'),
+            style: _secondary(tokens),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -980,7 +965,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                 first: bounds.$1,
                 last: bounds.$2,
                 style: _secondaryOutlinedStyle(tokens),
-                onMove: widget.onMoveRule == null
+                onMove: widget.model.isLoading || widget.onMoveRule == null
                     ? null
                     : (target) => widget.onMoveRule!(index, target),
               ),
@@ -992,7 +977,7 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                     : () => unawaited(_openDiagnostic(rule)),
                 child: const Text('测试'),
               ),
-              if (rule.canRollback)
+              if (rule.canRollback && group == null)
                 OutlinedButton(
                   key: ValueKey<String>(
                     'stream-rule-rollback-${rule.ruleId}',
@@ -1003,25 +988,19 @@ class _StreamRuleViewState extends State<StreamRuleView> {
                       : () => widget.onRollbackRule!(rule.ruleId),
                   child: const Text('回滚更新'),
                 ),
-              OutlinedButton(
-                key: ValueKey<String>('stream-rule-delete-${rule.ruleId}'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: tokens.statusFg(kControlCenterDanger),
-                  side: BorderSide(
-                    color: tokens.statusBorder(kControlCenterDanger),
+              if (fromRepository)
+                Text('单项可暂停，移除请前往「管理仓库」', style: _secondary(tokens))
+              else
+                OutlinedButton(
+                  key: ValueKey<String>('stream-rule-delete-${rule.ruleId}'),
+                  style: _secondaryOutlinedStyle(tokens).copyWith(
+                    foregroundColor: WidgetStatePropertyAll(tokens.statusFg(tokens.dangerColor)),
                   ),
-                  minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  ),
+                  onPressed: widget.onDeleteRule == null || widget.model.isLoading
+                      ? null
+                      : () => unawaited(_confirmDelete(rule)),
+                  child: const Text('删除'),
                 ),
-                onPressed: widget.onDeleteRule == null
-                    ? null
-                    : () => unawaited(_confirmDelete(rule)),
-                child: const Text('删除'),
-              ),
             ],
           ),
         ],

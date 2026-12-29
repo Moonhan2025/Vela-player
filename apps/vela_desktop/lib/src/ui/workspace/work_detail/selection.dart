@@ -622,9 +622,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       handlingImport = false;
       _selectedSeasonKey = originalSeasonKey;
       _selectedChapterKey = originalChapterKey;
-      localNotice = outcome == WorkSourceImportOutcome.cancelled
-          ? '已取消添加播放来源，已返回原位置。'
-          : '添加播放来源失败，已返回原位置。';
+      localNotice = outcome.notice;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;

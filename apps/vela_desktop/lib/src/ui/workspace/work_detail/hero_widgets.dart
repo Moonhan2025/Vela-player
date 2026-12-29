@@ -248,7 +248,6 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
               fit: BoxFit.cover,
               alignment: const Alignment(0, -0.25),
               filterQuality: FilterQuality.medium,
-              gaplessPlayback: true,
               errorBuilder: (_, _, _) => const SizedBox.shrink(),
             ),
           )

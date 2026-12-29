@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -68,12 +70,39 @@ class ProtocolTag extends StatelessWidget {
   }
 }
 
+SourceItemAvailability _displayAvailability(WorkspaceSourceEndpointModel item) {
+  if (!item.endpoint.enabled) return SourceItemAvailability.disabled;
+  if (!item.effectiveProtocol.isNetwork) return item.availability;
+  // A previous scan can populate the index without a current probe.
+  return switch (item.connectionReport?.ok) {
+    true => SourceItemAvailability.available,
+    false => SourceItemAvailability.offline,
+    null when item.availability == SourceItemAvailability.available => SourceItemAvailability.unknown,
+    null => item.availability,
+  };
+}
+
 String availabilityLabel(WorkspaceSourceEndpointModel item) {
-  if (!item.endpoint.enabled) return SourceItemAvailability.disabled.displayLabel;
-  if (item.connectionReport?.status == ConnectionStatus.forbidden) {
-    return '无访问权限';
+  if (!item.endpoint.enabled || !item.effectiveProtocol.isNetwork) {
+    return _displayAvailability(item).displayLabel;
   }
-  return item.availability.displayLabel;
+  final report = item.connectionReport;
+  if (report == null) {
+    return item.availability == SourceItemAvailability.unknown
+        ? '未连接'
+        : _displayAvailability(item).displayLabel;
+  }
+  return switch (report.status) {
+    ConnectionStatus.forbidden => '无访问权限',
+    ConnectionStatus.authFailed => '需要认证',
+    ConnectionStatus.ok when item.scanProgress != null => '已连接 · 扫描中',
+    ConnectionStatus.ok when item.endpoint.lastScannedAt == null &&
+        item.seriesCount == 0 && item.episodeCount == 0 => '已连接 · 尚未扫描',
+    ConnectionStatus.ok when item.seriesCount == 0 && item.episodeCount == 0 =>
+      '已连接 · 暂无索引',
+    ConnectionStatus.ok => '已连接',
+    _ => '连接失败',
+  };
 }
 
 class AvailabilityPill extends StatelessWidget {
@@ -84,10 +113,7 @@ class AvailabilityPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final availability = item.endpoint.enabled
-        ? item.availability
-        : SourceItemAvailability.disabled;
-    final color = switch (availability) {
+    final color = switch (_displayAvailability(item)) {
       SourceItemAvailability.available => Color(VelaAccentPalette.emeraldMint.primaryArgb),
       SourceItemAvailability.authenticationRequired ||
       SourceItemAvailability.offline ||
@@ -121,10 +147,12 @@ class ConnectionReportBanner extends StatelessWidget {
   const ConnectionReportBanner({
     super.key,
     required this.report,
+    this.hasIndex = false,
     required this.tokens,
   });
 
   final ConnectionReport report;
+  final bool hasIndex;
   final VelaVisualTokens tokens;
 
   @override
@@ -134,6 +162,10 @@ class ConnectionReportBanner extends StatelessWidget {
     );
     final parts = <String>[
       report.safeMessage,
+      if (!report.ok && hasIndex) '当前显示已有索引',
+      if (report.status == ConnectionStatus.authFailed) '请检查账号或令牌',
+      if (report.status == ConnectionStatus.timeout ||
+          report.status == ConnectionStatus.unreachable) '请检查网络和服务器地址',
       if (report.serverName != null) report.serverName!,
       if (report.serverVersion != null) report.serverVersion!,
       if (report.latencyMs != null) '${report.latencyMs} ms',
@@ -215,6 +247,87 @@ class StatCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// A synchronous host reports completion only through a new connection report.
+class ConnectionTestButton extends StatefulWidget {
+  const ConnectionTestButton({
+    super.key,
+    required this.item,
+    required this.onTest,
+  });
+
+  final WorkspaceSourceEndpointModel item;
+  final ValueChanged<String> onTest;
+
+  @override
+  State<ConnectionTestButton> createState() => _ConnectionTestButtonState();
+}
+
+class _ConnectionTestButtonState extends State<ConnectionTestButton> {
+  Timer? _pending;
+  String? _notice;
+
+  @override
+  void didUpdateWidget(ConnectionTestButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget.item;
+    final item = widget.item;
+    if (!identical(old.connectionReport, item.connectionReport) ||
+        old.endpoint.baseUri != item.endpoint.baseUri ||
+        old.endpoint.enabled != item.endpoint.enabled ||
+        old.endpoint.credentialRef != item.endpoint.credentialRef ||
+        old.effectiveProtocol != item.effectiveProtocol) {
+      _pending?.cancel();
+      _pending = null;
+      _notice = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _test() async {
+    if (!mounted || _pending != null || !widget.item.endpoint.enabled) return;
+    final test = widget.onTest;
+    final id = widget.item.endpoint.endpointId;
+    late final Timer request;
+    void stop(String message) {
+      if (!mounted || _pending != request) return;
+      request.cancel();
+      setState(() {
+        _pending = null;
+        _notice = message;
+      });
+    }
+
+    request = Timer(const Duration(seconds: 30), () => stop('未收到结果，重试'));
+    setState(() => _pending = request);
+    try {
+      if (test is Future<void> Function(String)) {
+        await test(id);
+      } else {
+        test(id);
+      }
+    } catch (_) {
+      stop('测试失败，重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final retry = widget.item.connectionReport?.ok == false;
+    return OutlinedButton.icon(
+      key: const ValueKey<String>('workspace-sources-test-connection'),
+      style: secondaryOutlinedStyle(VelaAppearanceScope.of(context)),
+      onPressed: _pending == null && widget.item.endpoint.enabled ? _test : null,
+      icon: const Icon(Icons.wifi_tethering_rounded, size: 16),
+      label: Text(_pending != null ? '测试中…' : _notice ?? (retry ? '重试连接' : '测试连接')),
     );
   }
 }

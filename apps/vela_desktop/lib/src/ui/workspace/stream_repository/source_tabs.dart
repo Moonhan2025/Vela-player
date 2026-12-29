@@ -28,23 +28,13 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
   ) {
     final children = <Widget>[];
     if (state == StreamRepositorySourceState.noConfiguration) {
-      children.add(buildAddRepositoryCard(tokens));
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      );
+      return buildAddRepositoryCard(tokens);
     }
     if (state == StreamRepositorySourceState.allDisabled) {
-      children.add(
-        emptyCard(
-          tokens,
-          key: const ValueKey<String>('repository-discover-all-disabled'),
-          text: '所有仓库已停用，启用后会在这里展示索引条目。',
-        ),
-      );
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
+      return emptyCard(
+        tokens,
+        key: const ValueKey<String>('repository-discover-all-disabled'),
+        text: '所有仓库已停用，启用后会在这里展示索引条目。',
       );
     }
 
@@ -75,9 +65,17 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
         emptyCard(
           tokens,
           key: const ValueKey<String>('repository-discover-empty'),
-          text: '当前启用的仓库没有发现条目。',
+          text: '当前没有索引条目。可在「管理仓库」中添加或刷新仓库。',
         ),
       );
+      children.add(Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('repository-discover-manage'),
+          onPressed: () => selectRepositoryTab(StreamRepositoryTab.manage),
+          child: const Text('前往管理仓库'),
+        ),
+      ));
     } else {
       children.add(_buildSelectionBar(tokens, candidates));
       children.add(const SizedBox(height: 8));
@@ -126,8 +124,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
         FilledButton(
           key: const ValueKey<String>('repository-preview-selected'),
           style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.onAccentColor,
+            backgroundColor: tokens.actionAccentColor,
+            foregroundColor: tokens.onActionAccentColor,
             shape: const RoundedRectangleBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
             ),
@@ -160,11 +158,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
       key: ValueKey<String>('repository-candidate-$key'),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: tokens.surfaceColor,
+        color: selected ? tokens.controlActiveFillColor : tokens.cardSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(
-          color: selected ? tokens.accentColor : tokens.hairlineBorderColor,
-        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -214,7 +209,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                     Text(
                       '仓库：${source.repositoryName}'
                       '${source.collectionName.isEmpty ? '' : ' · 集合：${source.collectionName}'}'
-                      ' · 索引更新：${source.entry.lastUpdate ?? ''}',
+                      ' · 索引更新：${source.entry.lastUpdate ?? ''}'
+                      '\n${ownerLabel(source)}',
                       style: TextStyle(
                         color: tokens.textSecondaryColor,
                         fontSize: VelaTypographyTokens.caption,
@@ -389,7 +385,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
           text: '尚未安装任何来源。',
         ),
       );
-    } else {
+    } else if (collections.isNotEmpty) {
       children.add(
         Wrap(
           spacing: 8,
@@ -436,15 +432,13 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
       children.add(const SizedBox(height: 4));
     }
     if (items.isNotEmpty) {
-      final counts = {
+      final groups = {
         for (final group in collections)
-          (group.repositoryId, group.collectionId): group.itemCount,
+          (group.repositoryId, group.collectionId): group,
       };
       for (final item in items) {
-        final total = counts[(item.repositoryId, item.collectionId)] ?? 0;
-        children.add(
-          _buildInstalledItemCard(tokens, item, item.entry.sourceOrder, total),
-        );
+        final group = groups[(item.repositoryId, item.collectionId)];
+        children.add(_buildInstalledItemCard(tokens, item, group));
         children.add(const SizedBox(height: 8));
       }
     }
@@ -470,39 +464,28 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
         border: Border.all(color: tokens.hairlineBorderColor),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: <Widget>[
-                    Text(
-                      collection.name,
-                      style: TextStyle(
-                        color: tokens.textPrimaryColor,
-                        fontSize: VelaTypographyTokens.body,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    tag(tokens, '仓库：${collection.repositoryName}'),
-                    tag(
-                      tokens,
-                      collection.paused ? '已暂停' : '启用中',
-                      color: collection.paused
-                          ? kControlCenterWarning
-                          : Color(VelaAccentPalette.emeraldMint.primaryArgb),
-                    ),
-                    tag(tokens, '${collection.itemCount} 项'),
-                  ],
-                ),
-              ],
+          Text(
+            collection.name,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
+              fontSize: VelaTypographyTokens.body,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(width: 8),
+          tag(tokens, '仓库：${collection.repositoryName} · ${collection.repositoryId}'),
+          tag(tokens, '${collection.itemCount} 项'),
+          tag(
+            tokens,
+            !collection.enabled ? '仓库已停用' : collection.paused ? '已暂停' : '启用中',
+            color: !collection.enabled || collection.paused
+                ? kControlCenterWarning
+                : Color(VelaAccentPalette.emeraldMint.primaryArgb),
+          ),
           OutlinedButton(
             key: ValueKey<String>('repository-collection-toggle-${ref.key}'),
             style: secondaryStyle(tokens),
@@ -515,7 +498,6 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                   ),
             child: Text(collection.paused ? '恢复集合' : '暂停集合'),
           ),
-          const SizedBox(width: 6),
           OutlinedButton(
             key: ValueKey<String>('repository-collection-update-${ref.key}'),
             style: secondaryStyle(tokens),
@@ -535,9 +517,11 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
   Widget _buildInstalledItemCard(
     VelaVisualTokens tokens,
     StreamRepositorySourceViewData item,
-    int index,
-    int total,
+    StreamRepositoryCollectionViewData? group,
   ) {
+    final total = group?.itemCount ?? 0;
+    final index = item.entry.sourceOrder;
+    final statusLabel = installedStatus(item, group);
     final key = item.installedKey;
     final ref = item.itemRef;
     final manage = item.manageable && ref != null && !item.readOnly;
@@ -617,26 +601,28 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 ),
               if (item.healthLabel case final label?)
                 tag(tokens, label, key: ValueKey('repository-health-$key')),
-              tag(
-                tokens,
-                item.repositoryName.isEmpty
-                    ? '直导'
-                    : '仓库：${item.repositoryName}',
-              ),
-              if (item.collectionName.isNotEmpty)
+              if (!item.readOnly) tag(tokens, '仓库：${item.repositoryName}'),
+              if (!item.readOnly && item.collectionName.isNotEmpty)
                 tag(tokens, '集合：${item.collectionName}'),
               tag(
                 tokens,
-                item.paused ? '已暂停' : '启用中',
-                color: item.paused
+                statusLabel,
+                color: item.paused || item.blocked || !item.repositoryEnabled ||
+                    group?.paused == true || group?.enabled == false
                     ? kControlCenterWarning
                     : Color(VelaAccentPalette.emeraldMint.primaryArgb),
               ),
               if (item.preferred)
                 tag(tokens, '已覆盖', color: tokens.focusRingColor),
-              if (item.readOnly) tag(tokens, '直导播放来源'),
+
               if (manage && total > 0) tag(tokens, '集合排序 ${index + 1}/$total'),
             ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            ownerLabel(item),
+            key: ValueKey('repository-installed-owner-$key'),
+            style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
           ),
           const SizedBox(height: 8),
           _buildFourColumns(
@@ -655,7 +641,9 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 OutlinedButton(
                   key: ValueKey<String>('repository-installed-toggle-$key'),
                   style: secondaryStyle(tokens),
-                  onPressed: widget.onToggleInstalledPaused == null
+                  onPressed: widget.onToggleInstalledPaused == null ||
+                      item.blocked || !item.repositoryEnabled ||
+                      group?.paused == true || group?.enabled == false
                       ? null
                       : () =>
                             widget.onToggleInstalledPaused!(ref, !item.paused),
@@ -664,7 +652,7 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 OutlinedButton(
                   key: ValueKey<String>('repository-installed-override-$key'),
                   style: secondaryStyle(tokens),
-                  onPressed: widget.onOverrideInstalled == null
+                  onPressed: widget.onOverrideInstalled == null || item.blocked
                       ? null
                       : () => widget.onOverrideInstalled!(ref),
                   child: const Text('单项覆盖'),

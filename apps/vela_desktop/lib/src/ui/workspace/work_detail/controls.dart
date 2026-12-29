@@ -14,20 +14,53 @@ import 'models.dart';
 import 'selection.dart';
 
 abstract class WorkControlsState extends WorkSelectionState {
+  final _selectedSourceIcon = GlobalKey();
+  final heroMenuIcon = GlobalKey();
+
+  @override
+  Future<void> handleAddPlaySource() => _addSource(_selectedSourceIcon);
+
+  Future<void> addSourceFromHero() => _addSource(heroMenuIcon);
+
+  Future<void> _addSource(GlobalKey<State<StatefulWidget>> origin) async {
+    if (handlingImport || selectedChapter == null || widget.onAddPlaySource == null) return;
+    final model = widget.model;
+    final chapter = selectedChapterKey;
+    await super.handleAddPlaySource();
+    // The owner restores the selection and scroll position before focus returns.
+    if (!mounted || localNotice == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || handlingImport || activePlayPhaseForWork != null ||
+          widget.model.workId != model.workId || widget.model.generation != model.generation ||
+          widget.model.challenge != null || selectedChapterKey != chapter ||
+          !TickerMode.valuesOf(context).enabled || ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      final target = origin.currentContext;
+      if (target == null) return;
+      final node = Focus.maybeOf(target);
+      if (node != null && node.canRequestFocus) node.requestFocus();
+    });
+  }
+
   Widget buildSourceButton(
     VelaVisualTokens tokens,
     WorkChapterViewData chapter, {
     required bool grid,
   }) {
     final size = grid ? 26.0 : 32.0;
-    return Builder(
-      builder: (trigger) => IconButton(
+    final selected = chapter.chapterKey == selectedChapterKey;
+    final source = selected ? resolveSelection(chapter)?.source : null;
+    return Semantics(
+      selected: selected,
+      value: selected ? source?.displayName ?? '暂无可用来源' : null,
+      child: Builder(builder: (trigger) => IconButton(
         key: ValueKey('work-detail-chapter-more-${chapter.chapterKey}'),
         tooltip: '选择来源与线路',
         iconSize: grid ? 16 : 18,
         padding: EdgeInsets.zero,
         constraints: BoxConstraints(minWidth: size, minHeight: size),
-        onPressed: () {
+        onPressed: handlingImport ? null : () {
           final box = trigger.findRenderObject() as RenderBox;
           openSourcePicker(
             chapter,
@@ -36,9 +69,10 @@ abstract class WorkControlsState extends WorkSelectionState {
         },
         icon: Icon(
           Icons.more_horiz_rounded,
+          key: selected ? _selectedSourceIcon : null,
           color: grid ? tokens.playbackForeground : tokens.iconSecondaryColor,
         ),
-      ),
+      )),
     );
   }
 
@@ -75,6 +109,7 @@ abstract class WorkControlsState extends WorkSelectionState {
             children: <Widget>[
               IconButton(
                 key: const ValueKey<String>('work-detail-view-grid'),
+                isSelected: episodeGridView,
                 tooltip: '网格视图',
                 iconSize: 16,
                 constraints: const BoxConstraints(
@@ -82,9 +117,7 @@ abstract class WorkControlsState extends WorkSelectionState {
                   minHeight: 30,
                 ),
                 padding: EdgeInsets.zero,
-                color: episodeGridView
-                    ? tokens.focusRingColor
-                    : tokens.textMutedColor,
+                style: _viewStyle(tokens, episodeGridView),
                 onPressed: () {
                   if (!episodeGridView) {
                     setState(() => episodeGridView = true);
@@ -94,6 +127,7 @@ abstract class WorkControlsState extends WorkSelectionState {
               ),
               IconButton(
                 key: const ValueKey<String>('work-detail-view-list'),
+                isSelected: !episodeGridView,
                 tooltip: '列表视图',
                 iconSize: 16,
                 constraints: const BoxConstraints(
@@ -101,9 +135,7 @@ abstract class WorkControlsState extends WorkSelectionState {
                   minHeight: 30,
                 ),
                 padding: EdgeInsets.zero,
-                color: !episodeGridView
-                    ? tokens.focusRingColor
-                    : tokens.textMutedColor,
+                style: _viewStyle(tokens, !episodeGridView),
                 onPressed: () {
                   if (episodeGridView) {
                     setState(() => episodeGridView = false);
@@ -143,6 +175,12 @@ abstract class WorkControlsState extends WorkSelectionState {
     );
   }
 
+  ButtonStyle _viewStyle(VelaVisualTokens tokens, bool selected) => IconButton.styleFrom(
+    foregroundColor: selected ? tokens.accentTextColor : tokens.iconSecondaryColor,
+    backgroundColor: selected ? tokens.controlActiveFillColor : null,
+    shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+  );
+
   Widget _segments<T extends Enum>(
     VelaVisualTokens tokens,
     String group,
@@ -168,6 +206,7 @@ abstract class WorkControlsState extends WorkSelectionState {
               Expanded(
                 child: Semantics(
                   selected: item == selected,
+                  enabled: onSelect != null,
                   button: true,
                   child: InkWell(
                     key: ValueKey('work-detail-$group-${item.name}'),
@@ -410,10 +449,11 @@ abstract class WorkControlsState extends WorkSelectionState {
       cacheWidth: cacheWidth,
       fit: BoxFit.cover,
       alignment: Alignment.topCenter,
-      gaplessPlayback: true,
+      gaplessPlayback: false,
       borderRadius: VelaVisualTokensFlutterX.posterRadius,
       onDecoded: (image) {
-        if (mounted && recoveredPoster != (image, posterUrl)) {
+        if (mounted && widget.model.workId == model.workId &&
+            widget.model.generation == model.generation && recoveredPoster != (image, posterUrl)) {
           setState(() => recoveredPoster = (image, posterUrl));
         }
       },
@@ -424,7 +464,6 @@ abstract class WorkControlsState extends WorkSelectionState {
         image: canonicalPosterFileProvider(FileImage(file), cacheWidth),
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
-        gaplessPlayback: true,
         filterQuality: FilterQuality.medium,
         errorBuilder: (_, _, _) => remotePoster(),
       );

@@ -131,6 +131,8 @@ Widget buildDetailPane(
                           ),
                         Text(
                           formatPublicLocation(ep),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: tokens.textMutedColor,
                             fontSize: VelaTypographyTokens.caption,
@@ -157,14 +159,10 @@ Widget buildDetailPane(
             runSpacing: 8,
             children: <Widget>[
               if (onTestConnection != null && protocol.isNetwork)
-                OutlinedButton.icon(
-                  key: const ValueKey<String>(
-                    'workspace-sources-test-connection',
-                  ),
-                  style: secondaryOutlinedStyle(tokens),
-                  onPressed: () => onTestConnection(ep.endpointId),
-                  icon: const Icon(Icons.wifi_tethering_rounded, size: 16),
-                  label: const Text('测试连接'),
+                ConnectionTestButton(
+                  key: ValueKey(ep.endpointId),
+                  item: selected,
+                  onTest: onTestConnection,
                 ),
               if (scan == null && onScanEndpoint != null)
                 OutlinedButton.icon(
@@ -208,9 +206,18 @@ Widget buildDetailPane(
               ),
             ],
           ),
-          if (report != null) ...<Widget>[
+          if (report != null && ep.enabled) ...<Widget>[
             const SizedBox(height: 12),
-            _buildConnectionReport(report, tokens),
+            Semantics(
+              liveRegion: true,
+              child: report.ok
+                  ? _buildConnectionReport(report, tokens)
+                  : ConnectionReportBanner(
+                      report: report,
+                      tokens: tokens,
+                      hasIndex: selected.seriesCount > 0 || selected.episodeCount > 0,
+                    ),
+            ),
           ],
           if (scan != null) ...<Widget>[
             const SizedBox(height: 14),
@@ -312,9 +319,6 @@ Widget buildDetailPane(
 }
 
 Widget _buildConnectionReport(ConnectionReport report, VelaVisualTokens tokens) {
-  if (!report.ok) {
-    return ConnectionReportBanner(report: report, tokens: tokens);
-  }
   final parts = <String>[
     report.safeMessage,
     if (report.serverName != null) report.serverName!,

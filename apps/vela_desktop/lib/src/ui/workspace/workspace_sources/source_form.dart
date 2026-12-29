@@ -22,6 +22,8 @@ Widget buildFormPane(
   required VoidCallback? pickFolder,
 }) {
   final isNetwork = formProtocol.isNetwork;
+  // Validation rebuilds this form. A successful submission removes it.
+  var submitted = false;
 
   return Container(
     key: const ValueKey<String>('workspace-sources-form-pane'),
@@ -77,7 +79,13 @@ Widget buildFormPane(
                   animationStyle: controlCenterChipAnimation(tokens),
                   onSelected: isEdit
                       ? null
-                      : (_) => onProtocolChanged(protocol),
+                      : (_) {
+                          if (!protocol.isNetwork && isNetwork) {
+                            usernameController.clear();
+                            secretController.clear();
+                          }
+                          onProtocolChanged(protocol);
+                        },
                 ),
             ],
           ),
@@ -130,6 +138,7 @@ Widget buildFormPane(
                 'workspace-source-username-field',
               ),
               controller: usernameController,
+              obscureText: true,
               label: '用户名（可选）',
               hintText: isEdit ? '同一服务器可留空保留原凭据' : '输入访问账号',
             ),
@@ -173,7 +182,7 @@ Widget buildFormPane(
               OutlinedButton(
                 key: const ValueKey<String>('workspace-sources-save-button'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: tokens.focusRingColor,
+                  foregroundColor: tokens.accentTextColor,
                   side: BorderSide(color: tokens.accentColor),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
@@ -183,7 +192,11 @@ Widget buildFormPane(
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
                   ),
                 ),
-                onPressed: submitForm,
+                onPressed: () {
+                  if (submitted) return;
+                  submitted = true;
+                  submitForm();
+                },
                 child: const Text('保存片源'),
               ),
             ],
@@ -243,7 +256,7 @@ Widget _buildTextField({
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            borderSide: BorderSide(color: tokens.accentColor),
+            borderSide: BorderSide(color: tokens.focusRingColor, width: 2),
           ),
         ),
       ),

@@ -733,8 +733,9 @@ class PackageReviewView extends StatefulWidget {
 }
 
 class _PackageReviewViewState extends State<PackageReviewView> {
-  final Map<String, PackageReviewEdit> _edits =
-      <String, PackageReviewEdit>{};
+  final _edits = <String, PackageReviewEdit>{};
+  int _generation = 0;
+  bool _dialogOpen = false;
   bool _busy = false;
   String? _errorMessage;
   String? _successMessage;
@@ -746,6 +747,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
     if (oldWidget.input.packageId != widget.input.packageId ||
         oldWidget.input.workId != widget.input.workId ||
         oldWidget.input.revision != widget.input.revision) {
+      _generation++;
       _edits.clear();
       _busy = false;
       _errorMessage = null;
@@ -859,8 +861,14 @@ class _PackageReviewViewState extends State<PackageReviewView> {
     );
   }
 
+  void _finishDialog<T>(BuildContext context, T? result) {
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop(result);
+  }
+
   Future<void> _openModifyDialog(PackageReviewOutputItem item) async {
-    if (_busy || item.manualProtected || item.locked) return;
+    if (_busy || _dialogOpen || item.manualProtected || item.locked) return;
+    final generation = _generation;
+    _dialogOpen = true;
     final tokens = VelaAppearanceScope.of(context);
     var value = item.target?.chapterKey ?? '';
     final result = await showDialog<String>(
@@ -903,35 +911,33 @@ class _PackageReviewViewState extends State<PackageReviewView> {
         actions: <Widget>[
           TextButton(
             key: const ValueKey<String>('package-review-modify-cancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(),
+            onPressed: () => _finishDialog<String>(dialogContext, null),
             child: const Text('取消'),
           ),
           FilledButton(
             key: const ValueKey<String>('package-review-modify-confirm'),
             style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentColor,
-              foregroundColor: tokens.onAccentColor,
+              backgroundColor: tokens.actionAccentColor,
+              foregroundColor: tokens.onActionAccentColor,
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(value.trim()),
+            onPressed: () => _finishDialog(dialogContext, value.trim()),
             child: const Text('确定'),
           ),
         ],
       ),
-    );
-    if (!mounted || result == null || result.trim().isEmpty) return;
-    PackageReviewOutputItem? current;
-    for (final entry in _currentOutput().items) {
-      if (entry.sourceId == item.sourceId) {
-        current = entry;
-        break;
-      }
-    }
+    ).whenComplete(() => _dialogOpen = false);
+    if (!mounted || generation != _generation || result == null || result.trim().isEmpty) return;
+    final current = _currentOutput().items
+        .where((entry) => entry.sourceId == item.sourceId)
+        .firstOrNull;
     if (current == null || current.manualProtected || current.locked) return;
     _applyModifiedTarget(current, _resolveTarget(result));
   }
 
   Future<void> _confirmApply(PackageReviewOutput output) async {
-    if (_busy) return;
+    if (_busy || _dialogOpen || _appliedRevision != null) return;
+    final generation = _generation;
+    _dialogOpen = true;
     final tokens = VelaAppearanceScope.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -962,30 +968,30 @@ class _PackageReviewViewState extends State<PackageReviewView> {
         actions: <Widget>[
           TextButton(
             key: const ValueKey<String>('package-review-confirm-cancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
+            onPressed: () => _finishDialog(dialogContext, false),
             child: const Text('取消'),
           ),
           FilledButton(
             key: const ValueKey<String>('package-review-confirm-apply'),
             style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentColor,
-              foregroundColor: tokens.onAccentColor,
+              backgroundColor: tokens.actionAccentColor,
+              foregroundColor: tokens.onActionAccentColor,
               shape: const RoundedRectangleBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
+            onPressed: () => _finishDialog(dialogContext, true),
             child: const Text('确认应用'),
           ),
         ],
       ),
-    );
-    if (confirmed != true || !mounted) return;
+    ).whenComplete(() => _dialogOpen = false);
+    if (confirmed != true || !mounted || generation != _generation) return;
     await _commit(output);
   }
 
   Future<void> _commit(PackageReviewOutput output) async {
-    if (_busy) return;
+    final generation = _generation;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -1000,7 +1006,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           output: output,
         ),
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _busy = false;
         _appliedRevision = result.revision;
@@ -1008,7 +1014,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
             result.message ?? '已应用映射（修订 ${result.revision}）';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _busy = false;
         _errorMessage = '提交失败，已保留原状，请重试';
@@ -1019,7 +1025,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
   Future<void> _revert() async {
     final callback = widget.onRevertRevision;
     final revision = _appliedRevision;
-    if (_busy || callback == null || revision == null) return;
+    if (_busy || _dialogOpen || callback == null || revision == null) return;
+    final generation = _generation;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -1034,14 +1041,14 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           baseRevision: widget.input.revision,
         ),
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _busy = false;
         _appliedRevision = null;
         _successMessage = '已撤回上次提交';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _busy = false;
         _errorMessage = '撤回失败，已保留当前状态，请重试';
@@ -1053,7 +1060,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final output = _currentOutput();
-    final canApply = !_busy &&
+    final canApply = !_busy && _appliedRevision == null &&
         (output.hasCommitActions ||
             output.changeCount > 0 ||
             _edits.isNotEmpty);
@@ -1274,11 +1281,9 @@ class _PackageReviewViewState extends State<PackageReviewView> {
       if (item.isSpecial)
         _specialTypeLabel(media.specialType),
     ];
-    final excludeEnabled =
-        !_busy && !item.manualProtected && !item.locked;
-    final lockEnabled = !_busy && !item.manualProtected;
-    final modifyEnabled =
-        !_busy && !item.manualProtected && !item.locked;
+    final lockEnabled = !_busy && _appliedRevision == null && !item.manualProtected;
+    final excludeEnabled = lockEnabled && !item.locked;
+    final modifyEnabled = excludeEnabled;
     return Container(
       key: ValueKey<String>('package-review-item-${item.sourceId}'),
       padding: const EdgeInsets.all(12),
@@ -1486,8 +1491,8 @@ class _PackageReviewViewState extends State<PackageReviewView> {
         FilledButton(
           key: const ValueKey<String>('package-review-apply'),
           style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.onAccentColor,
+            backgroundColor: tokens.actionAccentColor,
+            foregroundColor: tokens.onActionAccentColor,
             shape: const RoundedRectangleBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
             ),
@@ -1495,7 +1500,7 @@ class _PackageReviewViewState extends State<PackageReviewView> {
           onPressed: canApply
               ? () => unawaited(_confirmApply(output))
               : null,
-          child: const Text('应用映射'),
+          child: Text(_appliedRevision == null ? '应用映射' : '已应用映射'),
         ),
       ],
     );

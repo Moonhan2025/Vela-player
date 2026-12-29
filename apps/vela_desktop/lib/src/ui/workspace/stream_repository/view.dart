@@ -98,44 +98,6 @@ class StreamRepositoryView extends StatefulWidget {
 
 class _StreamRepositoryViewState extends RepositoryViewState
     with RepositoryManageTab, RepositorySourceTabs, RepositoryInstallStage {
-  List<Widget> _buildChrome(
-    VelaVisualTokens tokens,
-    StreamRepositoryViewModel model,
-    StreamRepositorySourceState state, {
-    required bool includeSourceBanner,
-  }) => <Widget>[
-    _buildHeader(tokens),
-    if (TickerMode.valuesOf(context).enabled)
-      ValueListenableBuilder(
-        valueListenable: VelaNetworkSettingsStore.instance.listenable,
-        builder: (_, settings, _) => Text(switch (settings.streamRuleRoute) {
-          VelaProxyMode.direct => '片源默认直连',
-          VelaProxyMode.system => '片源默认跟随系统网络设置',
-          VelaProxyMode.custom => '片源默认使用自定义代理',
-        }, style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor)),
-      ),
-    const SizedBox(height: 12),
-    if (widget.onTabChanged == null) _buildTabs(tokens),
-    if (model.isLoading) ...<Widget>[
-      const SizedBox(height: 12),
-      _buildLoadingCard(tokens, model),
-    ],
-    if (model.actionErrorMessage != null) ...<Widget>[
-      const SizedBox(height: 12),
-      _feedbackBanner(tokens, model.actionErrorMessage!, error: true),
-    ],
-    if (model.actionErrorMessage == null &&
-        model.actionNoticeMessage != null) ...<Widget>[
-      const SizedBox(height: 12),
-      _feedbackBanner(tokens, model.actionNoticeMessage!, error: false),
-    ],
-    if (includeSourceBanner &&
-        state != StreamRepositorySourceState.ready) ...<Widget>[
-      const SizedBox(height: 12),
-      _buildSourceStateBanner(tokens, state),
-    ],
-  ];
-
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
@@ -143,49 +105,91 @@ class _StreamRepositoryViewState extends RepositoryViewState
     final state = model.sourceState;
     final preview = model.installPreview;
     final result = model.installResult;
-    if (preview != null || result != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+    final message = model.actionErrorMessage ?? model.actionNoticeMessage;
+    final stage = preview != null || result != null;
+    final body = stage
+        ? _review(tokens, model)
+        : SingleChildScrollView(
+            key: ValueKey(repoTab),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _buildChrome(
-                tokens,
-                model,
-                state,
-                includeSourceBanner: false,
+              children: [
+                _buildHeader(tokens),
+                const SizedBox(height: 14),
+                if (state != StreamRepositorySourceState.ready &&
+                    !(repoTab == StreamRepositoryTab.manage &&
+                        state == StreamRepositorySourceState.noConfiguration)) ...[
+                  _buildSourceStateBanner(tokens, state),
+                  const SizedBox(height: 12),
+                ],
+                switch (repoTab) {
+                  StreamRepositoryTab.discover => buildDiscoverTab(tokens, model, state),
+                  StreamRepositoryTab.installed => buildInstalledTab(tokens, model),
+                  StreamRepositoryTab.manage => buildManageTab(tokens, model),
+                },
+              ],
+            ),
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.onTabChanged == null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+            child: _buildTabs(tokens),
+          ),
+        if (model.isLoading || message != null)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: (MediaQuery.sizeOf(context).height * .22).clamp(72.0, 144.0).toDouble(),
+            ),
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+              child: Semantics(
+                liveRegion: true,
+                child: Column(
+                  children: [
+                    if (model.isLoading) _buildLoadingCard(tokens, model),
+                    if (message != null)
+                      _feedbackBanner(
+                        tokens,
+                        message,
+                        error: model.actionErrorMessage != null,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-          Expanded(
-            child: preview != null
-                ? buildPreviewStage(tokens, preview)
-                : buildResultStage(tokens, result!),
+        Expanded(
+          child: ExcludeFocus(
+            excluding: model.isLoading,
+            child: IgnorePointer(ignoring: model.isLoading, child: body),
           ),
-        ],
-      );
-    }
-    return SingleChildScrollView(
-      key: ValueKey(repoTab),
-      padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          ..._buildChrome(tokens, model, state, includeSourceBanner: true),
-          const SizedBox(height: 14),
-          switch (repoTab) {
-            StreamRepositoryTab.discover => buildDiscoverTab(
-              tokens,
-              model,
-              state,
-            ),
-            StreamRepositoryTab.installed => buildInstalledTab(tokens, model),
-            StreamRepositoryTab.manage => buildManageTab(tokens, model),
-          },
-        ],
-      ),
+        ),
+      ],
+    );
+  }
+
+  // Keep review actions pinned when they fit. A short or zoomed viewport
+  // needs an outer scroll range as well as the independent entry list.
+  Widget _review(VelaVisualTokens tokens, StreamRepositoryViewModel model) {
+    final preview = model.installPreview;
+    if (preview == null) return buildResultStage(tokens, model.installResult!);
+    final stage = buildPreviewStage(tokens, preview);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+        final narrow = box.maxWidth < 540 * scale;
+        final height = (narrow ? 780.0 : 390.0) * scale;
+        if (box.maxHeight >= height) return stage;
+        return SingleChildScrollView(
+          primary: false,
+          child: SizedBox(height: height, child: stage),
+        );
+      },
     );
   }
 
@@ -271,30 +275,52 @@ class _StreamRepositoryViewState extends RepositoryViewState
   }
 
   Widget _buildHeader(VelaVisualTokens tokens) {
-    return Row(
+    final model = widget.model;
+    final (title, hint) = switch (repoTab) {
+      StreamRepositoryTab.discover => (
+        '发现来源 · ${model.sources.where((s) => s.repositoryEnabled).length} 项',
+        '从仓库索引中选择来源，预览变更后再安装。',
+      ),
+      StreamRepositoryTab.installed => (
+        '已安装 · ${model.installed.length} 项',
+        '按集合暂停、更新或排序。直导来源请在「本地规则」中管理。',
+      ),
+      StreamRepositoryTab.manage => (
+        '管理仓库 · ${model.repositories.length} 个',
+        '导入单个来源，或订阅仓库并跟踪更新。',
+      ),
+    };
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Icon(Icons.inventory_2_outlined, size: 20, color: tokens.accentColor),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                '播放来源仓库',
-                style: TextStyle(
-                  color: tokens.textPrimaryColor,
-                  fontSize: VelaTypographyTokens.display,
-                  fontWeight: FontWeight.w700,
-                ),
+      children: [
+        Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                color: tokens.textPrimaryColor,
+                fontSize: VelaTypographyTokens.display,
+                fontWeight: FontWeight.w700,
               ),
-              SizedBox(height: 4),
-              Text(
-                '发现来源、已安装与管理仓库；不提供默认仓库或推荐，不发起外站请求。',
-                style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
+            ),
+            if (TickerMode.valuesOf(context).enabled)
+              ValueListenableBuilder(
+                valueListenable: VelaNetworkSettingsStore.instance.listenable,
+                builder: (_, settings, _) => tag(tokens, switch (settings.streamRuleRoute) {
+                  VelaProxyMode.direct => '片源默认直连',
+                  VelaProxyMode.system => '片源默认跟随系统网络设置',
+                  VelaProxyMode.custom => '片源默认使用自定义代理',
+                }),
               ),
-            ],
-          ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          hint,
+          style: controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor),
         ),
       ],
     );
@@ -306,11 +332,18 @@ class _StreamRepositoryViewState extends RepositoryViewState
       runSpacing: 8,
       children: <Widget>[
         for (final tab in StreamRepositoryTab.values)
-          tokens.choiceChip(
+          ChoiceChip(
             key: ValueKey<String>('repository-tab-${tab.name}'),
-            label: tab.label,
+            label: Text(tab.label),
+            showCheckmark: false,
+            side: BorderSide.none,
+            selectedColor: tokens.controlActiveFillColor,
+            backgroundColor: tokens.controlFillColor,
+            labelStyle: TextStyle(
+              color: repoTab == tab ? tokens.focusRingColor : tokens.textSecondaryColor,
+            ),
             selected: repoTab == tab,
-            animationStyle: controlCenterChipAnimation(tokens),
+            chipAnimationStyle: controlCenterChipAnimation(tokens),
             onSelected: (_) => selectRepositoryTab(tab),
           ),
       ],
@@ -330,7 +363,17 @@ class _StreamRepositoryViewState extends RepositoryViewState
           tokens: tokens,
           icon: Icons.inventory_2_outlined,
           title: '尚未配置来源仓库',
-          body: '请输入 HTTPS 仓库目录、索引或单站 .json，或通过文件/粘贴直导播放来源。',
+          body: repoTab == StreamRepositoryTab.installed
+              ? '前往「发现来源」，选择文件、粘贴规则或读取仓库索引。'
+              : '没有仓库地址也可通过文件或粘贴导入播放来源。',
+          actions: [
+            if (repoTab == StreamRepositoryTab.installed)
+              TextButton(
+                key: const ValueKey('repository-empty-discover'),
+                onPressed: () => selectRepositoryTab(StreamRepositoryTab.discover),
+                child: const Text('前往发现来源'),
+              ),
+          ],
         );
       case StreamRepositorySourceState.allDisabled:
         return _stateBanner(
@@ -359,7 +402,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
             if (widget.onRetryNetwork != null)
               OutlinedButton(
                 key: const ValueKey<String>('repository-retry-network'),
-                onPressed: widget.onRetryNetwork,
+                onPressed: widget.model.isLoading ? null : widget.onRetryNetwork,
                 child: const Text('重试'),
               ),
           ],
@@ -372,13 +415,13 @@ class _StreamRepositoryViewState extends RepositoryViewState
           tokens: tokens,
           icon: Icons.link_off_rounded,
           title: '本集暂无可用来源',
-          body: '可明确添加来源后继续播放，或取消返回；取消不会触发播放。',
+          body: '保存后可返回原集。只有在结果页点击「添加并继续」才会继续播放。',
           actions: <Widget>[
             FilledButton(
               key: const ValueKey<String>('repository-add-and-continue'),
               style: FilledButton.styleFrom(
-                backgroundColor: tokens.accentColor,
-                foregroundColor: tokens.onAccentColor,
+                backgroundColor: tokens.actionAccentColor,
+                foregroundColor: tokens.onActionAccentColor,
                 shape: const RoundedRectangleBorder(
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 ),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
+import '../../vela_micro_widgets.dart' show VelaFocusableButton;
 import '../../control_center/control_center_widgets.dart';
 import '../workspace_library_view.dart' show WorkspaceOptionMenu;
 import '../workspace_models.dart';
@@ -174,17 +175,18 @@ class _SourceListTile extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
           decoration: BoxDecoration(
             color: selected
-                ? tokens.accentColor.withValues(alpha: 0.14)
+                ? tokens.accentSelectedBgColor
                 : tokens.insetSurfaceColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: selected
-                  ? tokens.accentColor.withValues(alpha: 0.72)
+                  ? tokens.accentSubtleBorderColor
                   : tokens.hairlineBorderColor,
             ),
           ),
@@ -193,34 +195,38 @@ class _SourceListTile extends StatelessWidget {
               Icon(
                 protocolIcon(item.effectiveProtocol),
                 size: 18,
-                color: selected ? tokens.focusRingColor : tokens.textSecondaryColor,
+                color: selected ? tokens.accentTextColor : tokens.textSecondaryColor,
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      ep.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textPrimaryColor,
-                        fontSize: VelaTypographyTokens.body,
-                        fontWeight: FontWeight.w600,
+                child: VelaFocusableButton(
+                  onActivate: onTap,
+                  selected: selected,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        ep.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimaryColor,
+                          fontSize: VelaTypographyTokens.body,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${item.effectiveProtocol.shortLabel} · ${availabilityLabel(item)} · ${item.seriesCount} 部',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textMutedColor,
-                        fontSize: VelaTypographyTokens.caption,
+                      const SizedBox(height: 3),
+                      Text(
+                        '${item.effectiveProtocol.shortLabel} · ${availabilityLabel(item)} · ${item.seriesCount} 部',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textMutedColor,
+                          fontSize: VelaTypographyTokens.caption,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               WorkspaceOptionMenu<String>(

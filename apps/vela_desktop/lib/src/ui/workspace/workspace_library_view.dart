@@ -11,6 +11,7 @@ import '../motion/vela_smooth_wheel_scroll.dart';
 import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';
+import '../vela_micro_widgets.dart' show VelaFocusableButton;
 import 'workspace_models.dart';
 import 'workspace_sources/source_status.dart' show ProtocolTag;
 import 'stream_cover_image.dart';
@@ -121,8 +122,8 @@ Future<void> showWorkspaceUnavailableDialog(
         if (onRetry != null)
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentColor,
-              foregroundColor: tokens.onAccentColor,
+              backgroundColor: tokens.actionAccentColor,
+              foregroundColor: tokens.onActionAccentColor,
               shape: const RoundedRectangleBorder(
                 borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
@@ -309,20 +310,15 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final activeFilter = widget.activeFilter;
-    final onFilterChanged = widget.onFilterChanged;
-    final sort = widget.sort;
-    final onSortChanged = widget.onSortChanged;
     final viewMode = widget.viewMode;
-    final onViewModeChanged = widget.onViewModeChanged;
     final onImportTap = widget.onImportTap;
     final onPackageReview = widget.onPackageReview;
     final catalog = _catalog;
     final visibleFilters = _visibleFilters;
-    final effectiveFilter = visibleFilters.contains(activeFilter)
-        ? activeFilter
+    final effectiveFilter = visibleFilters.contains(widget.activeFilter)
+        ? widget.activeFilter
         : WorkspaceSourceFilter.all;
-    final filteredItems = _index.project(widget.items, sort, effectiveFilter.protocol, _filter, _search.text);
+    final filteredItems = _index.project(widget.items, widget.sort, effectiveFilter.protocol, _filter, _search.text);
 
     const posterRatio = 2 / 3;
     Widget buildItem(BuildContext context, int index) {
@@ -495,12 +491,12 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       for (final filter in visibleFilters)
-                        TextButton(
+                        Semantics(selected: filter == effectiveFilter, child: TextButton(
                           key: ValueKey('workspace-library-filter-${filter.name}'),
-                          onPressed: () => onFilterChanged(filter),
+                          onPressed: () => widget.onFilterChanged(filter),
                           style: TextButton.styleFrom(
                             foregroundColor: filter == effectiveFilter
-                                ? tokens.focusRingColor : tokens.textSecondaryColor,
+                                ? tokens.accentTextColor : tokens.textSecondaryColor,
                             backgroundColor: filter == effectiveFilter
                                 ? tokens.controlActiveFillColor : tokens.controlFillColor,
                             shape: const RoundedRectangleBorder(
@@ -512,7 +508,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                           child: Text(filter.label),
-                        ),
+                        )),
                     ],
                   ),
                   Row(
@@ -521,12 +517,12 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       SizedBox(
                         width: 126,
                         child: WorkspaceOptionMenu<WorkspaceLibrarySort>(
-                          value: sort,
+                          value: widget.sort,
                           items: <ControlCenterOption<WorkspaceLibrarySort>>[
                             for (final s in WorkspaceLibrarySort.values)
                               ControlCenterOption(s, s.label),
                           ],
-                          onChanged: onSortChanged,
+                          onChanged: widget.onSortChanged,
                           label: '排序方式',
                         ),
                       ),
@@ -552,7 +548,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       const SizedBox(width: 8),
                       _ViewModeToggle(
                         viewMode: viewMode,
-                        onChanged: onViewModeChanged,
+                        onChanged: widget.onViewModeChanged,
                       ),
                     ],
                   ),
@@ -600,7 +596,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                           OutlinedButton(
                             style: tokens.workspaceActionStyle,
                             onPressed: onImportTap,
-                            child: const Text('导入媒体或扫描片源'),
+                            child: const Text('导入媒体或扫描片源', maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                         ],
                       ],
@@ -741,10 +737,11 @@ class _ViewModeToggle extends StatelessWidget {
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         for (final mode in WorkspaceLibraryViewMode.values)
           IconButton(
+            isSelected: viewMode == mode,
             tooltip: mode == WorkspaceLibraryViewMode.grid ? '海报墙' : '列表',
             onPressed: () => onChanged(mode),
             style: IconButton.styleFrom(
-              foregroundColor: viewMode == mode ? tokens.focusRingColor : tokens.iconSecondaryColor,
+              foregroundColor: viewMode == mode ? tokens.accentTextColor : tokens.iconSecondaryColor,
               backgroundColor: viewMode == mode ? tokens.controlActiveFillColor : null,
               shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
               minimumSize: const Size.square(36),
@@ -776,7 +773,7 @@ class _LibraryListRow extends StatelessWidget {
       color: tokens.insetSurfaceColor,
       child: Icon(Icons.movie_outlined, size: 18, color: tokens.iconMutedColor),
     );
-    return MouseRegion(
+    final row = MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -803,7 +800,7 @@ class _LibraryListRow extends StatelessWidget {
                           image: canonicalPosterFileProvider(FileImage(item.posterFile!), cacheWidth),
                           fit: BoxFit.cover,
                           filterQuality: FilterQuality.medium,
-                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => placeholder,
                         )
                       : (item.remoteCoverUrl?.trim().isNotEmpty == true
                             ? StreamCoverImage(
@@ -873,5 +870,6 @@ class _LibraryListRow extends StatelessWidget {
         ),
       ),
     );
+    return VelaFocusableButton(onActivate: onTap, child: row);
   }
 }

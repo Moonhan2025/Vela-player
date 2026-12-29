@@ -218,6 +218,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                   child: FocusScope(
                     node: _focusScopeNode,
                     autofocus: widget.isOpen,
+                    descendantsAreFocusable: widget.isOpen,
                     onKeyEvent: _handleKey,
                     child: AbsorbPointer(
                       absorbing: !widget.isOpen,
@@ -460,8 +461,8 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         FilledButton.icon(
           key: const ValueKey<String>('workspace-drawer-primary-play'),
           style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.onAccentColor,
+            backgroundColor: tokens.actionAccentColor,
+            foregroundColor: tokens.onActionAccentColor,
             disabledBackgroundColor: tokens.controlFillColor,
             disabledForegroundColor: tokens.textDisabledColor,
             minimumSize: const Size.fromHeight(40),
@@ -489,7 +490,6 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         image: canonicalPosterFileProvider(
           FileImage(file), canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context))),
         fit: BoxFit.cover,
-        gaplessPlayback: true,
         errorBuilder: (_, _, _) => _posterFallback(spec, tokens),
       );
     }
@@ -988,7 +988,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
       );
     }
 
-    return MouseRegion(
+    final row = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -999,12 +999,12 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
             color: ep.isCurrent
-                ? tokens.accentColor.withValues(alpha: 0.14)
+                ? tokens.accentSelectedBgColor
                 : (_hovered ? tokens.controlHoverFillColor : tokens.insetSurfaceColor),
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: ep.isCurrent
-                  ? tokens.accentColor.withValues(alpha: 0.55)
+                  ? tokens.accentSubtleBorderColor
                   : tokens.hairlineBorderColor,
             ),
           ),
@@ -1078,8 +1078,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                     padding: const EdgeInsets.only(top: 5, left: 34),
                     child: VelaTooltip(
                       message: version.$2.summaryLabel,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
+                      child: InkWell(
+                        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                         onTap: widget.onVersion == null
                             ? null
                             : () => widget.onVersion!(version.$2.sourceKey),
@@ -1112,5 +1112,6 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
         ),
       ),
     );
+    return VelaFocusableButton(onActivate: widget.onTap, selected: ep.isCurrent, child: row);
   }
 }

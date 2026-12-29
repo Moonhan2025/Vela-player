@@ -1,3 +1,4 @@
+import 'dart:async' show Zone;
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -17,7 +18,6 @@ const String _sourceCollectionKey = 'sourceCollection';
 const String _workPreferencesKey = 'workPreferences';
 const String _projectedRecentKey = 'projectedRecentPlayback';
 const String _projectedRulePrefix = 'srcp_';
-final RegExp _projectedRulePattern = RegExp(r'^srcp_[0-9a-f]{24}$');
 const Set<String> _dangerousRuleCodes = <String>{
   'secret_field',
   'dangerous_field',
@@ -473,9 +473,28 @@ final class StreamSourceSnapshotBinding {
 
   Future<StreamRuleSnapshotSaveResult> _confirm(
     WorkspaceRuleSnapshots repo,
-    StreamSourceSnapshotPreview preview,
-  ) async {
+    StreamSourceSnapshotPreview preview, {
+    StreamRuleBindingSnapshot? expected,
+  }) async {
     final encoded = StreamSourceSnapshotCodec.encodeMap(preview.aggregate);
+    if (expected != null && (currentRuleEditor != null ||
+        expected.rules.length > preview.aggregate.ruleBinding.rules.length)) {
+      // Verify the exact projection that will be committed, including effective
+      // state. Legacy saves may interleave owners; editors preserve group order.
+      final rows = encoded['rules'] as List;
+      final byId = {for (final row in expected.rules) row.ruleId: row};
+      if (rows.length != byId.length) throw _manageOwner;
+      for (var i = preview.aggregate.ruleBinding.rules.length; i < rows.length; i++) {
+        final row = rows[i] as Map;
+        final document = row['document'] as Map;
+        final requested = byId[document['id']];
+        if (requested == null || requested.version != document['version'] ||
+            requested.enabled != row['enabled'] ||
+            currentRuleEditor != null && expected.rules[i] != requested) {
+          throw _manageOwner;
+        }
+      }
+    }
     final canonical = _canonicalJson(encoded);
     final digest = _sha256Hex(canonical);
     final latest =
@@ -624,6 +643,7 @@ final class StreamSourceSnapshotBinding {
           baseSnapshotId: base?.snapshotId,
           aggregate: candidate,
         ),
+        expected: incoming,
       );
       if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
         _readToken++;
@@ -703,10 +723,14 @@ final class StreamSourceSnapshotBinding {
     StreamSourceSnapshotAggregate latest,
     StreamRuleBindingSnapshot incoming,
   ) {
-    final nativeRules = <StreamRuleStoredRule>[
-      for (final rule in incoming.rules)
-        if (!_projectedRulePattern.hasMatch(rule.document.id)) rule,
-    ];
+    // Classify by the owner's full identity. Native IDs can also start with srcp_.
+    final remaining = {for (final row in incoming.rules) row.ruleId: row};
+    final orderedCollection = _applyProjectedChanges(
+      latest.collection,
+      remaining,
+      latest.ruleBinding.rules.map((row) => row.ruleId).toSet(),
+    );
+    final nativeRules = remaining.values.toList();
     final allowedVersions = <String, Set<String>>{};
     for (final rule in nativeRules) {
       final versions = allowedVersions.putIfAbsent(
@@ -735,17 +759,11 @@ final class StreamSourceSnapshotBinding {
       autoSelectSource: incoming.autoSelectSource,
       recentPlayback: nativeRecent,
     );
-    final projectedOrder = <String>[
-      for (final rule in incoming.rules)
-        if (_projectedRulePattern.hasMatch(rule.document.id)) rule.document.id,
-    ];
-    final orderedCollection = _applyProjectedRuleOrder(
-      latest.collection,
-      projectedOrder,
-    );
     var candidate = latest.copyWith(
       ruleBinding: nativeBinding,
       collection: orderedCollection,
+      projectedRecentPlayback: Map.of(latest.projectedRecentPlayback)
+        ..remove(Zone.current[#velaDeleteDirectRule]),
     );
     for (final idEntry in incoming.recentPlayback.entries) {
       if (allowedVersions.containsKey(idEntry.key)) continue;
@@ -762,90 +780,101 @@ final class StreamSourceSnapshotBinding {
     return candidate;
   }
 
-  StreamSourceCollectionSnapshot _applyProjectedRuleOrder(
+  StreamSourceCollectionSnapshot _applyProjectedChanges(
     StreamSourceCollectionSnapshot collection,
-    List<String> orderedRuleIds,
+    Map<String, StreamRuleStoredRule> remaining,
+    Set<String> nativeIds,
   ) {
-    if (orderedRuleIds.isEmpty) return collection;
-    final rank = <String, int>{
-      for (var i = 0; i < orderedRuleIds.length; i++)
-        orderedRuleIds[i]: i,
-    };
+    final rank = {for (final (i, id) in remaining.keys.indexed) id: i};
+    var omitted = false;
     var updated = collection;
-    for (final repository in collection.repositories) {
-      for (final sourceCollection in repository.collections) {
-        final current = sourceCollection.orderedItems;
-        if (current.length < 2) continue;
-        final ruleIdByItemId = <String, String>{
-          for (final item in current)
-            item.itemId: StreamSourceSnapshotCodec.projectedRepositoryRuleId(
-              repositoryId: repository.repositoryId,
-              collectionId: sourceCollection.collectionId,
-              itemId: item.itemId,
-            ),
-        };
-        final rows = <({String itemId, int? rank, int order})>[
-          for (var i = 0; i < current.length; i++)
-            (
-              itemId: current[i].itemId,
-              rank: rank[ruleIdByItemId[current[i].itemId]],
-              order: i,
-            ),
-        ];
-        rows.sort((a, b) {
-          if (a.rank != null && b.rank != null) {
-            final byRank = a.rank!.compareTo(b.rank!);
-            if (byRank != 0) return byRank;
-          } else if (a.rank != null) {
-            return -1;
-          } else if (b.rank != null) {
-            return 1;
+    for (final repo in collection.repositories) {
+      for (final group in repo.collections) {
+        final current = group.orderedItems;
+        final order = <String, int>{};
+        for (final item in current) {
+          final id = StreamSourceSnapshotCodec.projectedRepositoryRuleId(
+            repositoryId: repo.repositoryId,
+            collectionId: group.collectionId,
+            itemId: item.itemId,
+          );
+          if (nativeIds.contains(id)) throw _manageOwner;
+          final row = remaining.remove(id);
+          if (row == null) {
+            omitted = true;
+            continue;
           }
-          return a.order.compareTo(b.order);
-        });
-        final desired = rows.map((row) => row.itemId).toList(growable: false);
-        if (_sameOrder(desired, current.map((item) => item.itemId))) continue;
-        updated = reorderSourceCollection(
-          updated,
-          repository.repositoryId,
-          sourceCollection.collectionId,
-          desired,
-        );
+          if (row.history.isNotEmpty) throw _manageOwner;
+          order[item.itemId] = rank[id]!;
+          // A parent switch masks the item. An unrelated save must not write
+          // that effective false back over the item's own preference.
+          if (!repo.enabled || group.paused || item.isBlocked ||
+              collection.blockForIdentity(repositoryId: repo.repositoryId,
+                  upstreamId: item.upstreamId, itemId: item.itemId) != null) {
+            if (row.enabled) throw _manageOwner;
+          } else if (row.enabled != item.enabled) {
+            updated = setSourceItemEnabled(updated, repo.repositoryId,
+                group.collectionId, item.itemId, row.enabled);
+          }
+        }
+        final desired = order.keys.toList()
+          ..sort((a, b) => order[a]!.compareTo(order[b]!));
+        if (!_sameOrder(desired, current.map((item) => item.itemId))) {
+          updated = reorderSourceCollection(
+            updated, repo.repositoryId, group.collectionId, desired,
+          );
+        }
       }
     }
-    final direct = collection.directItems;
-    if (direct.length >= 2) {
-      final rows = <({StreamSourceItem item, int? rank, int order})>[
-        for (var i = 0; i < direct.length; i++)
-          (
-            item: direct[i],
-            rank: rank[
-              StreamSourceSnapshotCodec.projectedDirectRuleId(direct[i].itemId)
-            ],
-            order: i,
-          ),
-      ];
-      rows.sort((a, b) {
-        if (a.rank != null && b.rank != null) {
-          final byRank = a.rank!.compareTo(b.rank!);
-          if (byRank != 0) return byRank;
-        } else if (a.rank != null) {
-          return -1;
-        } else if (b.rank != null) {
-          return 1;
+    final direct = <StreamSourceItem>[];
+    final priority = <String, int>{};
+    var changed = false;
+    for (final item in collection.directItems) {
+      final id = StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId);
+      if (nativeIds.contains(id)) throw _manageOwner;
+      final row = remaining.remove(id);
+      if (row == null) {
+        if (Zone.current[#velaDeleteDirectRule] == id) {
+          changed = true;
+        } else {
+          omitted = true;
         }
-        return a.order.compareTo(b.order);
-      });
-      final desired = rows.map((row) => row.item).toList(growable: false);
-      if (!_sameOrder(
-        desired.map((item) => item.itemId),
-        direct.map((item) => item.itemId),
-      )) {
-        updated = updated.copyWith(directItems: desired);
+        continue;
       }
+      if (row.history.isNotEmpty) throw _manageOwner;
+      priority[item.itemId] = rank[id]!;
+      final blocked = item.isBlocked || collection.blockForIdentity(
+        repositoryId: null, upstreamId: item.upstreamId, itemId: item.itemId,
+      ) != null;
+      if (blocked && row.enabled) throw _manageOwner;
+      if (!blocked && row.enabled != item.enabled) {
+        direct.add(item.copyWith(enabled: row.enabled));
+        changed = true;
+      } else {
+        direct.add(item);
+      }
+    }
+    if (omitted) {
+      // U2 clients can submit native rules alone, without a projection list.
+      // Preserve every owner. Editors and partial projection lists must fail.
+      if (currentRuleEditor == null && rank.length == remaining.length) {
+        return collection;
+      }
+      throw _manageOwner;
+    }
+    direct.sort((a, b) => priority[a.itemId]!.compareTo(priority[b.itemId]!));
+    if (changed || !_sameOrder(direct.map((item) => item.itemId), priority.keys)) {
+      updated = updated.copyWith(
+        revision: updated.revision + 1,
+        directItems: direct,
+      );
     }
     return updated;
   }
+
+  static const _manageOwner = StreamSourceCollectionException(
+    'manage_owner', '请前往所属仓库管理安装项，检查集合状态和授权。',
+  );
 
   bool _sameOrder(Iterable<String> a, Iterable<String> b) {
     final left = a.iterator;

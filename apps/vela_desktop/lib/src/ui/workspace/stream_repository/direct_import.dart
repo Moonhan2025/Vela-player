@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -10,6 +12,8 @@ import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
+import '../stream_share_view.dart' show SystemStreamShareClipboardAdapter;
+import '../stream_workspace/store.dart' show normalizeDirectRuleText;
 import '../stream_source_snapshot_binding.dart';
 import 'binding_state.dart';
 
@@ -60,38 +64,73 @@ final class _PendingDirectImport {
 }
 
 mixin DirectImportActions on RepositoryBindingState {
-  // ------------------------------------------------------------- direct import
+  static const _maxBytes = 256 * 1024;
+  static const _maxBatch = 1024 * 1024;
+  static const _tooLarge = '超出直导大小限制（单文件 256 KiB，合计 1 MiB）。';
 
-  Future<void> repoPickDirectRuleFiles() async {
-    final picker = widget.pickDirectRuleFiles;
-    if (picker == null || repoBusy) return;
-    List<String>? payloads;
-    try {
-      payloads = await picker();
-    } catch (_) {
-      if (mounted) setState(() => repoErrorMessage = '读取播放来源文件失败，请重试。');
-      return;
+  Future<List<String>?> _pickFiles() async {
+    final token = repoGeneration;
+    final files = await openFiles(acceptedTypeGroups: const [
+      XTypeGroup(label: '播放来源规则 JSON', extensions: ['json']),
+    ]);
+    final result = <String>[];
+    var total = 0;
+    for (final file in files) {
+      if (token != repoGeneration) return null;
+      final length = await file.length();
+      if (token != repoGeneration) return null;
+      total += length;
+      if (length > _maxBytes || total > _maxBatch) throw const FormatException(_tooLarge);
+      result.add(await utf8.decoder.bind(file.openRead(0, length)).join());
     }
-    if (!mounted || payloads == null || payloads.isEmpty) return;
-    await previewDirectImport(payloads);
+    return result;
   }
 
-  Future<void> repoPasteDirectRuleText() async {
-    final reader = widget.pasteDirectRuleText;
-    if (reader == null || repoBusy) return;
-    String? text;
+  Future<List<String>?> _paste() async {
+    final read = widget.pasteDirectRuleText ??
+        const SystemStreamShareClipboardAdapter().readText;
+    final text = await read();
+    return text == null ? null : [text];
+  }
+
+  Future<void> readDirect({required bool files}) async {
+    final token = ++repoGeneration;
+    setState(() {
+      repoBusy = true;
+      repoCancellation = StreamRequestCancellation();
+      repoErrorMessage = repoNoticeMessage = null;
+      repoLoadingStage = '正在读取播放来源…';
+    });
     try {
-      text = await reader();
-    } catch (_) {
-      if (mounted) setState(() => repoErrorMessage = '读取粘贴内容失败，请重试。');
-      return;
+      final useDefault = files
+          ? widget.pickDirectRuleFiles == null
+          : widget.pasteDirectRuleText == null;
+      final read = files ? widget.pickDirectRuleFiles ?? _pickFiles : _paste;
+      final inputs = await read();
+      if (repoDisposed || token != repoGeneration) return;
+      if (inputs == null || inputs.isEmpty) {
+        finishBusy();
+        return;
+      }
+      var total = 0;
+      for (final text in inputs) {
+        if (text.length > _maxBytes) throw const FormatException(_tooLarge);
+        final length = utf8.encode(text).length;
+        total += length;
+        if (length > _maxBytes || total > _maxBatch) throw const FormatException(_tooLarge);
+      }
+      if (inputs.every((s) => s.trim().isEmpty)) {
+        finishBusy(error: '播放来源内容为空，请重试。');
+        return;
+      }
+      await previewDirectImport(useDefault
+          ? inputs.map(normalizeDirectRuleText).toList()
+          : List.unmodifiable(inputs));
+    } catch (error) {
+      if (repoDisposed || token != repoGeneration) return;
+      finishBusy(error: error is FormatException && error.message == _tooLarge
+          ? _tooLarge : '读取播放来源失败，请重试。');
     }
-    if (!mounted) return;
-    if (text == null || text.trim().isEmpty) {
-      setState(() => repoErrorMessage = '未获取到粘贴的播放来源内容，未写入配置。');
-      return;
-    }
-    await previewDirectImport(<String>[text.trim()]);
   }
 
   String _ruleVersionLabel(StreamRuleDocument document) =>
@@ -247,11 +286,6 @@ mixin DirectImportActions on RepositoryBindingState {
       rawByIndex['${entry.sourceIndex}:${entry.ruleIndex}'] = document;
     }
     final entries = <_DirectPreviewEntry>[];
-    var added = 0;
-    var conflicts = 0;
-    var duplicates = 0;
-    var invalid = 0;
-    var unsupported = 0;
     for (final entry in batch.entries) {
       final incoming =
           entry.rule ?? rawByIndex['${entry.sourceIndex}:${entry.ruleIndex}'];
@@ -262,19 +296,6 @@ mixin DirectImportActions on RepositoryBindingState {
         StreamRuleImportDisposition.invalid => '无效',
         StreamRuleImportDisposition.unsupported => '不支持',
       };
-      if (entry.disposition == StreamRuleImportDisposition.added) added += 1;
-      if (entry.disposition == StreamRuleImportDisposition.conflict) {
-        conflicts += 1;
-      }
-      if (entry.disposition == StreamRuleImportDisposition.duplicate) {
-        duplicates += 1;
-      }
-      if (entry.disposition == StreamRuleImportDisposition.invalid) {
-        invalid += 1;
-      }
-      if (entry.disposition == StreamRuleImportDisposition.unsupported) {
-        unsupported += 1;
-      }
       final oldDocument = incoming == null ? null : existingById[incoming.id];
       final differences = <String>[];
       final expansions = <String>[];
@@ -314,11 +335,11 @@ mixin DirectImportActions on RepositoryBindingState {
       baseSnapshotId: baseSnapshotId,
       payloads: List<String>.unmodifiable(payloads),
       entries: List<_DirectPreviewEntry>.unmodifiable(entries),
-      addedCount: added,
-      conflictCount: conflicts,
-      duplicateCount: duplicates,
-      invalidCount: invalid,
-      unsupportedCount: unsupported,
+      addedCount: batch.count(StreamRuleImportDisposition.added),
+      conflictCount: batch.count(StreamRuleImportDisposition.conflict),
+      duplicateCount: batch.count(StreamRuleImportDisposition.duplicate),
+      invalidCount: batch.count(StreamRuleImportDisposition.invalid),
+      unsupportedCount: batch.count(StreamRuleImportDisposition.unsupported),
     );
   }
 
@@ -339,7 +360,8 @@ mixin DirectImportActions on RepositoryBindingState {
         return;
       }
       if (pending.addedCount + pending.conflictCount == 0) {
-        finishBusy(error: '直导内容没有可导入的新增或更新播放来源。');
+        finishBusy(error: '没有可导入的播放来源。重复 ${pending.duplicateCount}，'
+            '无效 ${pending.invalidCount}，不支持 ${pending.unsupportedCount}。');
         return;
       }
       final tokens = VelaAppearanceScope.of(context);
@@ -514,38 +536,33 @@ mixin DirectImportActions on RepositoryBindingState {
       );
       try {
         await controller.initialize();
-        if (!mounted || repoDisposed || token != repoGeneration) {
-          controller.dispose();
-          return;
-        }
+        if (repoDisposed || token != repoGeneration) return;
         controller.previewImport(pending.payloads);
         final preview = controller.viewModel.preview;
         if (preview == null || !preview.hasActionableEntries) {
-          controller.dispose();
           finishBusy(error: '直导内容没有可导入的新增或更新播放来源。');
           return;
         }
         final beforeWrite = await repoSnapshotBinding.read();
-        if (!mounted || repoDisposed || token != repoGeneration) {
-          controller.dispose();
-          return;
-        }
+        if (repoDisposed || token != repoGeneration) return;
         if (beforeWrite?.snapshotId != pending.baseSnapshotId) {
-          controller.dispose();
           finishBusy(error: '播放来源配置已变化，请重新预览后再保存。');
           return;
         }
+        setState(() {
+          repoCancellation = null;
+          repoLoadingStage = '正在保存播放来源…';
+        });
         final saved = await controller.confirmImport(
           conflictUpdateConfirmed: pending.requiresAcknowledgement,
         );
-        controller.dispose();
         if (repoDisposed || token != repoGeneration) return;
         if (!saved) {
-          finishBusy(error: '直导失败，已保留原配置。');
+          finishBusy(error: controller.errorMessage ?? '直导失败，已保留原配置。');
           return;
         }
         final updated = await repoSnapshotBinding.read();
-        if (repoDisposed || !mounted) return;
+        if (repoDisposed || token != repoGeneration) return;
         final canContinue =
             repoContinueAfterSourceAdded &&
             widget.onContinueOriginalIntent != null;
@@ -564,11 +581,8 @@ mixin DirectImportActions on RepositoryBindingState {
           );
         });
         finishBusy(notice: '直导播放来源已保存。');
-      } catch (_) {
+      } finally {
         controller.dispose();
-        if (!repoDisposed && token == repoGeneration) {
-          finishBusy(error: '直导失败，已保留原配置。');
-        }
       }
     } catch (_) {
       if (!repoDisposed && token == repoGeneration) {

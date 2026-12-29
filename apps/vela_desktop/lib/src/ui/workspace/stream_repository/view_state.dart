@@ -29,13 +29,11 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
   bool repoHelpExpanded = false;
   String? repoHttpsError;
   bool repoPermissionAcknowledged = false;
-  String _previewSignature = '';
 
   @override
   void initState() {
     super.initState();
     _standaloneTab = widget.model.initialTab;
-    _previewSignature = _signatureOf(widget.model);
   }
 
   @override
@@ -45,9 +43,9 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
         .map((source) => source.candidateKey)
         .toSet();
     repoSelected.removeWhere((key) => !eligibleKeys.contains(key));
-    final nextSignature = _signatureOf(widget.model);
-    if (nextSignature != _previewSignature) {
-      _previewSignature = nextSignature;
+    // The binding retains a preview until its owner or contents change.
+    // Two different owners can publish identical names and versions.
+    if (!identical(oldWidget.model.installPreview, widget.model.installPreview)) {
       repoPermissionAcknowledged = false;
     }
   }
@@ -58,16 +56,20 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
     super.dispose();
   }
 
-  String _signatureOf(StreamRepositoryViewModel model) {
-    final preview = model.installPreview;
-    if (preview == null) return 'null';
-    return preview.entries
-        .map(
-          (entry) =>
-              '${entry.kind.name}:${entry.name}:${entry.version}:'
-              '${entry.permissionExpansion}:${entry.retryable}',
-        )
-        .join('|');
+  String ownerLabel(StreamRepositorySourceViewData item) =>
+      item.readOnly
+          ? '直导播放来源 · 请在「本地规则」中管理'
+          : '仓库 ${item.repositoryId} · 集合 ${item.collectionId}'
+              '${item.itemId == null ? '' : ' · 来源 ${item.itemId}'}';
+
+  String installedStatus(
+    StreamRepositorySourceViewData item,
+    StreamRepositoryCollectionViewData? collection,
+  ) {
+    if (item.blocked) return '已阻止';
+    if (!item.repositoryEnabled || collection?.enabled == false) return '仓库已停用';
+    if (collection?.paused == true) return '集合已暂停';
+    return item.paused ? '已暂停' : '启用中';
   }
 
   bool isRepositoryEnabled(StreamRepositoryViewModel model, String id) {
@@ -127,6 +129,7 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
   }
 
   void submitHttps() {
+    if (widget.model.isLoading || widget.onReviewHttpsRepository == null) return;
     final text = repoHttpsController.text.trim();
     if (text.isEmpty) {
       setState(() {
@@ -201,7 +204,9 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
         ],
       ),
     );
-    if (action != null && mounted) {
+    if (action != null && mounted && TickerMode.valuesOf(context).enabled &&
+        repoTab == StreamRepositoryTab.manage && !widget.model.isLoading &&
+        widget.model.repositories.any((r) => r.repositoryId == repository.repositoryId)) {
       widget.onRemoveRepository?.call(repository.repositoryId, action);
     }
   }
@@ -279,7 +284,7 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
   ButtonStyle accentOutlinedStyle(VelaVisualTokens tokens) =>
       OutlinedButton.styleFrom(
         foregroundColor: tokens.focusRingColor,
-        side: BorderSide(color: tokens.accentColor),
+        side: BorderSide(color: tokens.accentSubtleBorderColor),
         minimumSize: const Size(0, 34),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,

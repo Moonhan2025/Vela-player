@@ -480,31 +480,33 @@ class _StreamWorkspaceState extends StreamNavigationState {
             title: '播放来源设置',
             onBack: backFromRules,
           ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: BoxDecoration(
-            color: tokens.surfaceColor.withValues(alpha: 0.72),
-            border: Border(
-              bottom: BorderSide(color: tokens.hairlineBorderColor),
-            ),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
           child: SourceTabStrip(
             index: sourcesTab.index,
             children: <Widget>[
               for (final tab in SourcesTab.values)
-                tokens.choiceChip(
+                ChoiceChip(
                   key: ValueKey<String>('stream-sources-tab-${tab.name}'),
-                  label: _sourcesTabLabel(tab),
+                  label: Text(_sourcesTabLabel(tab)),
+                  labelStyle: TextStyle(
+                    color: sourcesTab == tab
+                        ? tokens.focusRingColor
+                        : tokens.textSecondaryColor,
+                    fontWeight: FontWeight.w600,
+                    fontSize: VelaTypographyTokens.body,
+                  ),
                   selected: sourcesTab == tab,
-                  animationStyle: ChipAnimationStyle(
+                  showCheckmark: false,
+                  backgroundColor: Colors.transparent,
+                  selectedColor: Colors.transparent,
+                  side: BorderSide.none,
+                  chipAnimationStyle: ChipAnimationStyle(
                     selectAnimation: AnimationStyle.noAnimation,
                     avatarDrawerAnimation: AnimationStyle.noAnimation,
                   ),
                   onSelected: (_) {
-                    if (sourcesTab == tab) return;
-                    setState(() {
-                      sourcesTab = tab;
-                    });
+                    if (sourcesTab != tab) setState(() => sourcesTab = tab);
                   },
                 ),
             ],
@@ -565,9 +567,8 @@ class _StreamWorkspaceState extends StreamNavigationState {
                                 'stream-workspace-repository',
                               ),
                               repositoryResolver: resolveRepo,
-                              onSaved: () {
-                                rulesViewRevision++;
-                              },
+                              onSaved: () => rulesViewRevision++,
+                              onMissingSourceCancelledChanged: onMissingSourceCancelledChanged,
                               repositoryFetcher: widget.repositoryFetcher,
                               repositoryCapabilities:
                                   widget.repositoryCapabilities,
@@ -594,8 +595,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                                           : normalizeDirectRuleText(text);
                                     },
                               shareEntry: widget.shareEntry,
-                              onContinueOriginalIntent:
-                                  onRepositoryContinueIntent,
+                              onContinueOriginalIntent: onRepositoryContinueIntent,
                               clock: widget.clock,
                               initialTab: _repositoryTabFor(sourcesTab),
                               onTabChanged: (tab) => setState(() {
@@ -799,7 +799,7 @@ class SourceTabStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final disabled = workspaceMotionDisabled(context);
-    final color = VelaAppearanceScope.of(context).accentColor;
+    final color = VelaAppearanceScope.of(context).controlActiveFillColor;
     return TweenAnimationBuilder<double>(
       key: ValueKey(disabled),
       tween: Tween(end: index.toDouble()),
@@ -838,7 +838,6 @@ class _SourcePaint extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    super.paint(context, offset);
     final wrap = child! as RenderWrap;
     final items = wrap.getChildrenAsList();
     Rect bounds(int index) {
@@ -854,10 +853,11 @@ class _SourcePaint extends RenderProxyBox {
     )!;
     context.canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(rect.left + 8, rect.bottom - 3, rect.width - 16, 3),
-        const Radius.circular(1.5),
+        rect.deflate(2),
+        const Radius.circular(VelaVisualTokens.radiusControl),
       ),
       Paint()..color = color,
     );
+    super.paint(context, offset);
   }
 }
