@@ -116,7 +116,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
           final refresh = await store.refreshCurrentSeason(
             limit: request.pageSize,
             offset: request.offset,
-            now: request.anchor ?? now,
+            now: request.anchor ?? request.requestedAt ?? now,
             forceRefresh: request.refresh,
             abortTrigger: request.abortTrigger,
           );
@@ -125,7 +125,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
               request.knownSubjects.isEmpty) {
             return result;
           }
-          final anchor = request.anchor ?? now ?? DateTime.now();
+          final anchor = request.anchor ?? request.requestedAt ?? now ?? DateTime.now();
           final seen = result.items.map((item) => item.id).toSet();
           return StreamDiscoveryPageResult(
             status: result.status,
@@ -137,7 +137,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
             ],
           );
         },
-        now: request.anchor ?? now,
+        now: request.anchor ?? request.requestedAt ?? now,
         fallback: fallback,
       );
 
@@ -148,15 +148,16 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
       (request) => _route(
         request,
         (store) async {
+          final requestedAt = request.requestedAt ?? now ?? DateTime.now();
           final week = request.anchor;
-          if (week != null) return store._knownWeek(week, request.knownSubjects);
+          if (week != null) return store._knownWeek(week, requestedAt, request.knownSubjects);
           final refresh = await store.refreshCalendar(
             forceRefresh: request.refresh,
             abortTrigger: request.abortTrigger,
           );
-          return _mapCalendarRefresh(refresh);
+          return _mapCalendarRefresh(refresh, requestedAt);
         },
-        now: now,
+        now: request.requestedAt ?? now,
         fallback: fallback,
       );
 
@@ -164,25 +165,43 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
   // or fan out requests to manufacture a historical schedule.
   StreamDiscoveryPageResult _knownWeek(
     DateTime anchor,
+    DateTime requestedAt,
     List<BangumiSubjectCandidate> subjects,
   ) {
     final days = <int, Map<int, BangumiSubjectCandidate>>{};
+    DateTime? earliest;
+    var stale = false;
     for (final subject in subjects) {
-      final catalog = readEpisodeCatalog(subject.id)?.value;
-      if (catalog == null) continue;
-      for (final episode in catalog.episodesInWeek(anchor)) {
+      final snapshot = readEpisodeCatalog(subject.id);
+      if (snapshot == null) continue;
+      for (final episode in snapshot.value.episodes) {
+        final date = episode.airDate;
+        if (date != null && (earliest == null || date.isBefore(earliest))) earliest = date;
+      }
+      for (final episode in snapshot.value.episodesInWeek(anchor)) {
+        stale |= snapshot.isExpiredAt(requestedAt);
         final day = episode.airDate!.weekday;
         (days[day] ??= {})[subject.id] = subject;
       }
     }
+    final reason = days.isEmpty ? '该周放送表不可用，已知分集中没有该周的放送日期' : null;
     return StreamDiscoveryPageResult(
-      status: StreamDiscoveryPageStatus.complete,
+      status: days.isEmpty ? StreamDiscoveryPageStatus.failed : StreamDiscoveryPageStatus.complete,
+      message: reason,
+      stale: stale,
+      week: DiscoveryWeek(
+        date: anchor,
+        requestedAt: requestedAt,
+        earliest: earliest == null ? null : DiscoveryWeek.monday(earliest),
+        source: days.isEmpty ? DiscoveryWeekSource.unavailable : DiscoveryWeekSource.datedEpisodes,
+        unavailableReason: reason,
+      ),
       items: const [],
       calendarDays: [
         for (final day in days.keys.toList()..sort())
           StreamDiscoveryCalendarDay(
             label: '星期${'一二三四五六日'[day - 1]}',
-            items: days[day]!.values.toList(),
+            items: List.unmodifiable(days[day]!.values),
             weekdayId: day,
           ),
       ],
@@ -284,7 +303,8 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
       return primary;
     }
     final schedule = fallback ?? BangumiDataFallbackClient.shared;
-    final rows = await schedule.load(now: now);
+    final date = now ?? DateTime.now();
+    final rows = await schedule.load(now: date);
     if (cancelled) {
       return const StreamDiscoveryPageResult(
         items: [],
@@ -292,17 +312,22 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
       );
     }
     if (rows.isEmpty) {
+      final reason = '${primary.message ?? "数据源不可用"} · ${schedule.diagnostic}';
       return StreamDiscoveryPageResult(
         items: const [],
         status: StreamDiscoveryPageStatus.failed,
         offline: true,
-        message: '${primary.message ?? "数据源不可用"} · ${schedule.diagnostic}',
+        message: reason,
+        week: calendar ? DiscoveryWeek(date: date, requestedAt: date,
+            source: DiscoveryWeekSource.unavailable, unavailableReason: reason) : null,
       );
     }
     return StreamDiscoveryPageResult(
       status: StreamDiscoveryPageStatus.complete,
       offline: true,
       stale: schedule.usingStale,
+      week: calendar ? DiscoveryWeek(date: date, requestedAt: date,
+          source: DiscoveryWeekSource.bangumiData) : null,
       message: primary.message,
       items: calendar ? const [] : rows.map((r) => r.subject).toList(),
       calendarDays: [
@@ -374,6 +399,7 @@ StreamDiscoveryPageResult _mapSubjectRefresh(
 
 StreamDiscoveryPageResult _mapCalendarRefresh(
   BangumiDiscoveryRefresh<BangumiCalendarResult> refresh,
+  DateTime requestedAt,
 ) {
   final issue = refresh.issue;
   if (issue == BangumiFetchIssue.cancelled) {
@@ -399,6 +425,14 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
   return StreamDiscoveryPageResult(
     items: const <BangumiSubjectCandidate>[],
     calendarDays: List<StreamDiscoveryCalendarDay>.unmodifiable(days),
+    week: DiscoveryWeek(
+      date: requestedAt,
+      requestedAt: requestedAt,
+      source: result == null ? DiscoveryWeekSource.unavailable
+          : refresh.preservedPrevious ? DiscoveryWeekSource.cachedCalendar : DiscoveryWeekSource.calendar,
+      unavailableReason: result == null
+          ? _discoveryFailureMessage(issue, status: refresh.httpStatus, hasCached: false) : null,
+    ),
     status: complete
         ? StreamDiscoveryPageStatus.complete
         : StreamDiscoveryPageStatus.failed,

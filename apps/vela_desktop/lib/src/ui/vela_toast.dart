@@ -155,7 +155,7 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         textStyle: const TextStyle(fontSize: 11.5),
       ),
-      child: Text(label),
+      child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
     );
 
     return IgnorePointer(
@@ -251,7 +251,10 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                   if (hasAction && msg.actions.isEmpty) ...[
                     const SizedBox(width: 10),
                     Center(
-                      child: actionButton(msg.actionLabel!, msg.onAction!),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 120),
+                        child: actionButton(msg.actionLabel!, msg.onAction!),
+                      ),
                     ),
                   ],
                 ],

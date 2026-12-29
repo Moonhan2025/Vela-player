@@ -465,57 +465,13 @@ class VelaSkeletonShimmer extends StatefulWidget {
   State<VelaSkeletonShimmer> createState() => _SkeletonState();
 }
 
-class _SkeletonState extends State<VelaSkeletonShimmer>
-    with SingleTickerProviderStateMixin {
-  late final _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..addListener(_schedule);
-  ScrollPosition? _scroll;
-  bool _queued = false;
+class _SkeletonState extends State<VelaSkeletonShimmer> with SingleTickerProviderStateMixin {
+  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
   bool _enabled = false;
-
-  bool _visible(RenderBox box) {
-    if (!box.attached || !box.hasSize || box.size.isEmpty) return false;
-    // A retained child can have a valid rectangle while an outer Offstage,
-    // opacity layer or scroll viewport no longer paints it.
-    RenderObject child = box;
-    while (child.parent != null) {
-      final parent = child.parent!;
-      if (!parent.paintsChild(child)) return false;
-      if (parent is RenderAbstractViewport || parent is RenderView) {
-        final rect = MatrixUtils.transformRect(
-          box.getTransformTo(parent),
-          box.paintBounds,
-        );
-        if (!rect.overlaps(parent.paintBounds)) return false;
-      }
-      child = parent;
-    }
-    return true;
-  }
-
-  void _schedule() {
-    if (_queued || !_enabled) return;
-    _queued = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _queued = false;
-      if (!mounted || !_enabled) return;
-      final box = context.findRenderObject() as RenderBox;
-      final visible = _visible(box);
-      if (visible && !_pulse.isAnimating) {
-        _pulse.repeat(reverse: true);
-      } else if (!visible) {
-        _pulse.stop();
-      }
-    });
-  }
 
   @override
   void deactivate() {
     _enabled = false;
-    _scroll?.removeListener(_schedule);
-    _scroll = null;
     _pulse.stop();
     super.deactivate();
   }
@@ -528,34 +484,109 @@ class _SkeletonState extends State<VelaSkeletonShimmer>
 
   @override
   Widget build(BuildContext context) {
-    _enabled =
-        widget.active &&
-        !widget.mediaVisible &&
-        VelaMotionPolicy.of(context).allowShimmer &&
-        TickerMode.valuesOf(context).enabled;
-    final scroll = _enabled ? Scrollable.maybeOf(context)?.position : null;
-    if (scroll != _scroll) {
-      _scroll?.removeListener(_schedule);
-      _scroll = scroll?..addListener(_schedule);
-    }
+    _enabled = widget.active && !widget.mediaVisible &&
+        VelaMotionPolicy.of(context).allowShimmer && TickerMode.valuesOf(context).enabled;
     if (!_enabled) _pulse.stop();
     if (!widget.active) return widget.child ?? const SizedBox.shrink();
     final tokens = VelaAppearanceScope.of(context);
-    return CustomPaint(
+    return _SkeletonBoundary(this, child: CustomPaint(
       painter: _SkeletonPaint(this, tokens.controlFillColor, tokens.accentSoftColor),
       child: widget.child,
-    );
+    ));
   }
 }
 
-// An Offstage ancestor can reveal a const child without rebuilding it.
+class _SkeletonBoundary extends RepaintBoundary {
+  const _SkeletonBoundary(this.state, {super.child});
+  final _SkeletonState state;
+  @override
+  RenderRepaintBoundary createRenderObject(BuildContext context) => _SkeletonBox(state);
+}
+
+class _SkeletonBox extends RenderRepaintBoundary {
+  _SkeletonBox(this.state);
+  final _SkeletonState state;
+  @override
+  OffsetLayer updateCompositedLayer({required OffsetLayer? oldLayer}) =>
+      oldLayer ?? _SkeletonLayer(this);
+}
+
+// An outer repaint detaches this layer even when its picture is retained.
+class _SkeletonLayer extends OffsetLayer {
+  _SkeletonLayer(this.box);
+  final _SkeletonBox box;
+  final _changes = <bool Function()>[];
+  Size? _size;
+  bool _queued = false;
+  @override
+  void detach() {
+    super.detach();
+    _changes.clear();
+    _size = null;
+    if (box.state._enabled) _schedule();
+  }
+
+  @override
+  void updateSubtreeNeedsAddToScene() {
+    super.updateSubtreeNeedsAddToScene();
+    // The framework already visits each layer here, even on retained frames.
+    if (!box.state._enabled) {
+      _size = null;
+    } else if (!_queued && (_size != box.size || _changes.any((f) => f()))) {
+      _schedule();
+    }
+  }
+
+  void _schedule() {
+    if (_queued) return;
+    _queued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      _changes.clear();
+      final state = box.state;
+      if (!state._enabled || !state.mounted) return;
+      _size = attached ? box.size : null;
+      final visible = _size != null && !box.size.isEmpty && _visible();
+      if (visible && !state._pulse.isAnimating) state._pulse.repeat(reverse: true);
+      if (!visible && state._pulse.isAnimating) state._pulse.stop();
+    });
+  }
+
+  bool _visible() {
+    var rect = offset & box.size;
+    ContainerLayer child = this;
+    while (child.parent?.parent != null) {
+      final layer = child.parent!;
+      if (layer is OpacityLayer && layer.alpha == 0) return false;
+      final clip = layer.describeClipBounds();
+      if (clip != null) {
+        _changes.add(() => layer.describeClipBounds() != clip);
+        rect = rect.intersect(clip);
+      } else if (layer is OffsetLayer && layer is! TransformLayer) {
+        rect = rect.shift(layer.offset);
+      } else {
+        if (layer is TransformLayer) {
+          final previous = layer.transform;
+          _changes.add(() => layer.transform != previous);
+        }
+        final matrix = Matrix4.identity();
+        layer.applyTransform(child, matrix);
+        rect = MatrixUtils.transformRect(matrix, rect);
+      }
+      if (rect.isEmpty) return false;
+      child = layer;
+    }
+    final view = owner;
+    return view is RenderView && rect.overlaps(Offset.zero & view.size);
+  }
+}
+
 class _SkeletonPaint extends CustomPainter {
   _SkeletonPaint(this.state, this.base, this.tint) : super(repaint: state._pulse);
   final _SkeletonState state;
   final Color base, tint;
   @override
   void paint(Canvas canvas, Size size) {
-    state._schedule();
     final t = state._enabled ? state._pulse.value * .08 : 0.0;
     canvas.drawRRect(
       state.widget.borderRadius.toRRect(Offset.zero & size),

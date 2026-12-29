@@ -19,7 +19,9 @@ class SectionState {
   int nextPage = 0;
   String? cursor;
   DiscoveryIndexFilters? filters;
-  DateTime? anchor;
+  DateTime? anchor, requestedAt;
+  DiscoveryWeek? week;
+  List<BangumiSubjectCandidate> weekSubjects = const [];
   bool restarting = false;
   int emptyPages = 0;
   bool hasMore = false;
@@ -92,6 +94,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
         continue;
       }
       _invalidateInFlight(entry.value);
+      entry.value.weekSubjects = const [];
       entry.value
         ..loading = false
         ..refreshing = false
@@ -209,14 +212,29 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     final loader = _loaderFor(section);
     _invalidateInFlight(state, more: more);
     final normalizedQuery = (query ?? state.query).trim();
+    final calendar = section == StreamDiscoverySection.calendar;
+    if (!more) {
+      final now = DateTime.now();
+      if (calendar && state.anchor == null && state.week != null && state.week!.start != DiscoveryWeek.monday(now)) reset = true;
+      state.requestedAt = now;
+    }
     final known = <int, BangumiSubjectCandidate>{};
     if (!more && (section == StreamDiscoverySection.currentSeason ||
         section == StreamDiscoverySection.calendar && state.anchor != null)) {
+      for (final item in state.weekSubjects) {
+        known[item.id] = item;
+      }
       for (final other in sections.values) {
+        if (state.weekSubjects.isNotEmpty) break;
         for (final item in other.items.followedBy(other.calendarDays.expand((day) => day.items))) {
           if (item.id > 0) known.putIfAbsent(item.id, () => item);
         }
       }
+    }
+    // Keep the original subject set through gaps, never projected weekday rows as evidence.
+    if (calendar) {
+      state.weekSubjects = state.anchor == null ? const [] : List.unmodifiable(known.values);
+      if (reset) state.week = null;
     }
     if (section == StreamDiscoverySection.search) state.query = normalizedQuery;
     if (!more) state.emptyPages = 0;
@@ -268,7 +286,8 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       cursor: more ? state.cursor : null,
       filters: state.filters,
       anchor: state.anchor,
-      knownSubjects: known.values.toList(),
+      requestedAt: state.requestedAt,
+      knownSubjects: calendar ? state.weekSubjects : known.values.toList(),
     );
     if (notify) setState(() {});
     unawaited(_runRequest(state, loader, request, id));
@@ -311,6 +330,8 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       );
     }
     state.restarting = false;
+    state.week = result.week;
+    if (result.week?.unavailableReason != null) state.calendarDays = const [];
     state.abort = null;
     state.offline = result.offline;
     state.outage = result.offline ? result.message : null;
@@ -478,17 +499,18 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
 
   Widget dateControls(StreamDiscoverySection section, SectionState state) {
     final week = section == StreamDiscoverySection.calendar;
-    final anchor = state.anchor ?? DateTime.now();
-    final start = DateTime(anchor.year, anchor.month, anchor.day - anchor.weekday + 1);
+    final anchor = state.anchor ?? state.requestedAt ?? DateTime.now();
+    final start = DiscoveryWeek.monday(anchor);
     final q = (anchor.month - 1) ~/ 3;
     void select(DateTime? date) {
       state.anchor = date;
-      selectedCalendarDayIndex = null;
+      if (week && (selectedCalendarDayIndex ?? -1) >= 0) selectedCalendarDayIndex = null;
       _startRequest(section, page: 0, refresh: false, more: false, reset: true);
     }
     return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
       TextButton(
-        onPressed: () => select(week ? DateTime(start.year, start.month, start.day - 7)
+        onPressed: week && state.week?.canPrevious == false ? null :
+            () => select(week ? DateTime(start.year, start.month, start.day - 7)
             : DateTime(anchor.year, q * 3 - 2)),
         child: Text(week ? '上一周' : '上一季'),
       ),
@@ -501,7 +523,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
             final next = week ? DateTime(start.year, start.month, start.day + 7)
                 : DateTime(anchor.year, q * 3 + 4);
             final now = DateTime.now();
-            select((week ? now.difference(next).inDays < 7 :
+            select((week ? !next.isBefore(DiscoveryWeek.monday(now)) :
                 next.year == now.year && next.month + 2 >= now.month) ? null : next);
           },
           child: Text(week ? '下一周' : '下一季'),
@@ -531,7 +553,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       card,
       Positioned(left: 6, top: 6, child: IgnorePointer(child: Material(
         borderRadius: BorderRadius.circular(6),
-        child: Padding(padding: const EdgeInsets.all(4), child: Text('排名 $rank')),
+        child: Padding(padding: const EdgeInsets.all(4), child: Text('#$rank')),
       ))),
     ]);
   }
@@ -539,6 +561,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   Widget rankingControls(SectionState state) => Wrap(spacing: 8, children: [
     for (final entry in const {'default': '热度', 'rank': '页内排名', 'score': '页内评分'}.entries)
       ChoiceChip(
+        showCheckmark: false,
         label: Text(entry.value),
         selected: (state.filters?.sort ?? 'default') == entry.key,
         onSelected: (selected) {

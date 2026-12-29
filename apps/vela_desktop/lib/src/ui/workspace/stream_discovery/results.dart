@@ -19,8 +19,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
   Iterable<Widget> buildMessages(StreamDiscoverySection section, SectionState state,
       VelaVisualTokens tokens) => [
     if (section == StreamDiscoverySection.currentSeason || section == StreamDiscoverySection.calendar)
-      dateControls(section, state),
-    if (section == StreamDiscoverySection.popular) rankingControls(state),
+      periodStyle(tokens, dateControls(section, state)),
+    if (section == StreamDiscoverySection.popular) rankingStyle(tokens, rankingControls(state)),
     ...super.buildMessages(section, state, tokens),
   ];
 
@@ -92,10 +92,12 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       ];
     }
     final days = state.calendarDays;
-    final now = state.anchor ?? DateTime.now();
+    final now = state.anchor ?? state.requestedAt ?? DateTime.now();
     final (:todayIdx, :activeIdx) = resolveCalendarDaySelection(
         days, now: now, hasAnchor: state.anchor != null, selected: selectedCalendarDayIndex);
     final activeDay = days[activeIdx];
+    final date = state.week?.dateOf(activeDay.weekdayId);
+    final stamp = date == null ? '' : '${date.month}/${date.day} · ';
     final status = tokens.statusColors(tokens.accentColor);
     final quarter = ((now.month - 1) ~/ 3) + 1;
     final seasonName = ['冬季', '春季', '夏季', '秋季'][quarter - 1];
@@ -139,7 +141,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                       vertical: 3,
                     ),
                     child: Text(
-                      '${activeDay.label} · ${activeDay.items.length} 部更新',
+                      '$stamp${activeDay.label} · ${activeDay.items.length} 部更新',
                       style: TextStyle(
                         color: status.fg,
                         fontSize: VelaTypographyTokens.caption,
@@ -205,7 +207,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           padding: const EdgeInsets.symmetric(vertical: 28),
           child: Center(
             child: Text(
-              '当天暂无更新',
+              state.anchor == null ? '当天暂无更新' : '当天放送情况未知',
               style: TextStyle(
                 color: tokens.textMutedColor,
                 fontSize: VelaTypographyTokens.body,
@@ -247,7 +249,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
         final toggle = item.id <= 0 || widget.onToggleFavorite == null
             ? null
             : () => toggleFavorite(item);
-        return _stagger(offset + index, item, rankedCard(section, item,
+        return _stagger(offset + index, item, themedRankedCard(section, item, tokens,
           calendar
               ? CalendarHorizontalCard(
                   subject: item,

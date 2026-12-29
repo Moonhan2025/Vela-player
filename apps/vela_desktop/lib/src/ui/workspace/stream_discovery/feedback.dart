@@ -6,6 +6,7 @@ import '../../appearance_tokens_ext.dart';
 import '../../motion/vela_smooth_wheel_scroll.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../vela_loading_indicator.dart';
+import '../../vela_micro_widgets.dart';
 
 import 'cards.dart';
 import 'models.dart';
@@ -59,12 +60,16 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     padding: const EdgeInsets.only(top: 16),
     child: Center(
       child: state.hasMore
-          ? OutlinedButton.icon(
-              key: ValueKey('stream-discovery-more-${section.name}'),
-              style: compactButtonStyle(tokens),
-              onPressed: () => loadMore(section),
-              icon: const Icon(Icons.expand_more_rounded, size: 17),
-              label: const Text('加载更多'),
+          ? VelaTactilePress(
+              enableHoverLift: false,
+              pressedScale: .98,
+              child: OutlinedButton.icon(
+                key: ValueKey('stream-discovery-more-${section.name}'),
+                style: _moreButtonStyle(tokens),
+                onPressed: () => loadMore(section),
+                icon: const Icon(Icons.expand_more_rounded, size: 18),
+                label: const Text('加载更多'),
+              ),
             )
           : Text(
               '已加载全部',
@@ -74,6 +79,30 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
               ),
             ),
     ),
+  );
+
+  ButtonStyle _moreButtonStyle(VelaVisualTokens tokens) => OutlinedButton.styleFrom(
+    minimumSize: const Size(120, 40),
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    visualDensity: VisualDensity.standard,
+    foregroundColor: tokens.textPrimaryColor,
+    overlayColor: Colors.transparent,
+    shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+    textStyle: const TextStyle(
+      fontSize: VelaTypographyTokens.body,
+      height: 1.35,
+      fontWeight: FontWeight.w600,
+    ),
+  ).copyWith(
+    backgroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.pressed)) return tokens.controlActiveFillColor;
+      if (states.contains(WidgetState.hovered)) return tokens.controlHoverFillColor;
+      return tokens.controlFillColor;
+    }),
+    side: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused)
+        ? BorderSide(color: tokens.focusRingColor, width: 2)
+        : BorderSide(color: tokens.hairlineBorderColor)),
   );
 
   Widget buildToolbar(
@@ -129,6 +158,100 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
           fontWeight: FontWeight.w600,
         ),
       );
+
+  Widget periodStyle(VelaVisualTokens tokens, Widget controls) {
+    final status = tokens.statusColors(tokens.accentColor);
+    return DefaultTextStyle.merge(
+      style: TextStyle(
+        color: tokens.textPrimaryColor,
+        fontSize: VelaTypographyTokens.body,
+        fontWeight: FontWeight.w600,
+      ),
+      child: TextButtonTheme(
+        data: TextButtonThemeData(
+          style: tokens.workspaceActionStyle.copyWith(
+            textStyle: const WidgetStatePropertyAll(
+              TextStyle(fontSize: VelaTypographyTokens.label, fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled)
+                    ? tokens.insetSurfaceColor
+                    : tokens.controlFillColor),
+            foregroundColor: WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.disabled) ? tokens.textDisabledColor : status.fg),
+            side: _controlEdge(tokens),
+          ),
+        ),
+        child: controls,
+      ),
+    );
+  }
+
+  WidgetStateBorderSide _controlEdge(VelaVisualTokens tokens) =>
+      WidgetStateBorderSide.resolveWith((states) =>
+          states.contains(WidgetState.focused)
+              ? BorderSide(color: tokens.focusRingColor, width: 2)
+              : BorderSide.none);
+
+  Widget rankingStyle(VelaVisualTokens tokens, Widget controls) {
+    final theme = tokens.controlChipTheme(Theme.of(context).textTheme);
+    return VelaTooltip(
+      message: '热度沿用来源顺序，排名和评分只在每页内排序。角标显示来源提供的排名。',
+      child: ChipTheme(
+        data: theme.copyWith(
+          shape: const StadiumBorder(),
+          side: _controlEdge(tokens),
+          labelStyle: theme.labelStyle?.copyWith(fontSize: VelaTypographyTokens.label),
+          secondaryLabelStyle: theme.secondaryLabelStyle?.copyWith(
+            fontSize: VelaTypographyTokens.label,
+          ),
+        ),
+        child: controls,
+      ),
+    );
+  }
+
+  Widget themedRankedCard(
+    StreamDiscoverySection section,
+    BangumiSubjectCandidate item,
+    VelaVisualTokens tokens,
+    Widget card,
+  ) {
+    final ranked = rankedCard(section, item, card);
+    if (identical(ranked, card)) return card;
+    final status = tokens.statusColors(tokens.accentColor);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final theme = Theme.of(context);
+        final style = theme.textTheme.bodyMedium!.copyWith(
+          color: status.fg,
+          fontSize: VelaTypographyTokens.caption,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0,
+          height: 1.2,
+        );
+        // A09 owns the single, unbounded badge. Reserve its left inset and
+        // padding, a gap, and the full right-hand favorite target.
+        final room = constraints.maxWidth - (6 + 8 + 6 + 30 + 8);
+        final width = TextPainter.computeWidth(
+          text: TextSpan(text: '#${item.rank}', style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        );
+        final ink = width > room && room > 0
+            ? style.copyWith(fontSize: VelaTypographyTokens.caption * room / width)
+            : style;
+        return Theme(
+          data: theme.copyWith(
+            canvasColor: status.bg,
+            textTheme: theme.textTheme.copyWith(bodyMedium: ink),
+          ),
+          child: ranked,
+        );
+      },
+    );
+  }
 
   Iterable<Widget> buildMessages(
     StreamDiscoverySection section,

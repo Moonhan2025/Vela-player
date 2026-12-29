@@ -147,7 +147,10 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               ),
             ),
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              // Keep the caption clear of the hover action even before it appears.
+              padding: !widget.homeShelf && widget.onMorePressed != null
+                  ? const EdgeInsets.fromLTRB(12, 12, 46, 12)
+                  : const EdgeInsets.all(12),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.end,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -163,7 +166,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                   const SizedBox(height: 8),
                   Flexible(
                     child: Text(
-                      gradientSpec.title,
+                      widget.title.trim().isEmpty ? gradientSpec.title : widget.title,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -189,37 +192,31 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
         : canonicalPosterFileProvider(fallbackProvider, cacheWidth);
     final Widget fallback = fallbackImage == null
         ? placeholder
-        : Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              Image(
-                key: ValueKey(fallbackImage),
-                image: fallbackImage,
-                fit: BoxFit.cover,
-                alignment: Alignment.center,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-                frameBuilder: StreamCoverImage.frameBuilder,
-                errorBuilder: (_, _, _) => placeholder,
-              ),
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        tokens.curtainColor.withValues(alpha: .22),
-                        tokens.curtainColor.withValues(alpha: 0),
-                        tokens.curtainColor.withValues(alpha: 0),
-                        tokens.curtainColor.withValues(alpha: .44),
-                      ],
-                      stops: const <double>[0.0, 0.22, 0.62, 1.0],
-                    ),
-                  ),
+        : Image(
+            key: ValueKey(fallbackImage),
+            image: fallbackImage,
+            fit: BoxFit.cover,
+            alignment: Alignment.center,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, _, _) => placeholder,
+            frameBuilder: (context, child, frame, synchronous) => DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    tokens.curtainColor.withValues(alpha: .22),
+                    tokens.curtainColor.withValues(alpha: 0),
+                    tokens.curtainColor.withValues(alpha: 0),
+                    tokens.curtainColor.withValues(alpha: .44),
+                  ],
+                  stops: const <double>[0.0, 0.22, 0.62, 1.0],
                 ),
               ),
-            ],
+              child: StreamCoverImage.frameBuilder(context, child, frame, synchronous),
+            ),
           );
 
     final posterProvider = _posterProvider;

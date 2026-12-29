@@ -26,6 +26,37 @@ typedef DiscoveryIndexFilters = ({
   String sort,
 });
 
+enum DiscoveryWeekSource { calendar, cachedCalendar, bangumiData, datedEpisodes, unavailable }
+
+/// Weekdays are local civil dates. Construct adjoining Mondays by calendar
+/// arithmetic so that a DST transition never shifts the date by one day.
+class DiscoveryWeek {
+  DiscoveryWeek({
+    required DateTime date,
+    required DateTime requestedAt,
+    required this.source,
+    this.unavailableReason,
+    this.earliest,
+  }) : start = monday(date),
+       current = monday(requestedAt),
+       utcOffset = requestedAt.timeZoneOffset;
+
+  static DateTime monday(DateTime day) => DateTime(day.year, day.month, day.day + 1 - day.weekday);
+
+  final DateTime start, current;
+  final Duration utcOffset;
+  final DiscoveryWeekSource source;
+  final String? unavailableReason;
+  final DateTime? earliest;
+
+  DateTime get endExclusive => DateTime(start.year, start.month, start.day + 7);
+  bool get canNext => start.isBefore(current);
+  bool get canPrevious => start == current || earliest != null && start.isAfter(earliest!);
+
+  DateTime? dateOf(int? weekdayId) => weekdayId == null || weekdayId < 1 || weekdayId > 7
+      ? null : DateTime(start.year, start.month, start.day + weekdayId - 1);
+}
+
 class StreamDiscoveryPageRequest {
   const StreamDiscoveryPageRequest({
     required this.section,
@@ -37,6 +68,7 @@ class StreamDiscoveryPageRequest {
     this.cursor,
     this.filters,
     this.anchor,
+    this.requestedAt,
     this.knownSubjects = const [],
   });
 
@@ -50,6 +82,7 @@ class StreamDiscoveryPageRequest {
   final String? cursor;
   final DiscoveryIndexFilters? filters;
   final DateTime? anchor;
+  final DateTime? requestedAt;
   final List<BangumiSubjectCandidate> knownSubjects;
 
   int get offset => page * pageSize;
@@ -104,6 +137,7 @@ class StreamDiscoveryPageResult {
     this.calendarDays = const <StreamDiscoveryCalendarDay>[],
     this.message,
     this.loadSeries,
+    this.week,
   });
 
   final List<BangumiSubjectCandidate> items;
@@ -115,6 +149,7 @@ class StreamDiscoveryPageResult {
   final bool offline;
   final List<StreamDiscoveryCalendarDay> calendarDays;
   final String? message;
+  final DiscoveryWeek? week;
   final Future<List<BangumiSubjectCandidate>> Function(Future<void> abort)?
   loadSeries;
 }

@@ -34,10 +34,17 @@ class VelaFocusableButton extends StatelessWidget {
       includeFocusSemantics: false,
       enabled: activate != null,
       onFocusChange: onFocusChange,
+      // Consume repeats locally so held keys cannot retrigger or reach playback.
       shortcuts: const {
-        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false):
+            ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.enter): DoNothingIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter, includeRepeats: false):
+            ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): DoNothingIntent(),
+        SingleActivator(LogicalKeyboardKey.space, includeRepeats: false):
+            ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.space): DoNothingIntent(),
       },
       actions: {
         ActivateIntent: CallbackAction<ActivateIntent>(
@@ -114,12 +121,14 @@ class VelaTooltip extends StatelessWidget {
       dismissDelay: const Duration(milliseconds: 100),
       triggerMode: TooltipTriggerMode.longPress,
       enableFeedback: false,
-      animationStyle: const AnimationStyle(
-        duration: Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        reverseDuration: Duration(milliseconds: 120),
-        reverseCurve: Curves.easeInCubic,
-      ),
+      animationStyle: VelaMotionPolicy.of(context).reduced
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              reverseDuration: Duration(milliseconds: 120),
+              reverseCurve: Curves.easeInCubic,
+            ),
       positionDelegate: (TooltipPositionContext context) =>
           positionDependentBox(
             size: context.overlaySize,
@@ -204,7 +213,8 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
   Widget build(BuildContext context) {
     final appearance = VelaAppearanceScope.of(context);
     final reduceMotion = VelaMotionPolicy.of(context).reduced;
-    final activeColor = widget.activeColor ?? appearance.accentColor;
+    final activeColor = widget.activeColor ??
+        (appearance.isLight ? appearance.accentTextColor : appearance.accentColor);
     final targetScale = !widget.enabled ? 1.0 : (_hovered ? 1.13 : 1.0);
     final angleRad = widget.enabled && _hovered
         ? widget.rotateOnHoverDegrees * math.pi / 180.0
@@ -219,7 +229,9 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
     final icon = Icon(
       widget.icon,
       size: widget.iconSize,
-      color: widget.active
+      color: !widget.enabled
+          ? appearance.textDisabledColor
+          : widget.active
           ? activeColor
           : widget._color ?? appearance.iconPrimaryColor,
     );
@@ -264,7 +276,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
         widget.onHoverChanged?.call(true);
       },
       onExit: (_) {
-        if (!widget.enabled) return;
+        if (!_hovered) return;
         setState(() => _hovered = false);
         widget.onHoverChanged?.call(false);
       },
@@ -283,13 +295,21 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
     );
 
     final tooltip = widget.tooltip;
-    if (tooltip == null || tooltip.isEmpty) {
-      return button;
+    final target = tooltip == null || tooltip.isEmpty
+        ? button
+        : VelaTooltip(
+            message: tooltip,
+            preferBelow: widget.tooltipPreferBelow,
+            child: button,
+          );
+    // Settings already has a labelled keyboard target in the top bar/sidebar.
+    if (context.findAncestorWidgetOfExactType<VelaFocusableButton>() != null) {
+      return target;
     }
-    return VelaTooltip(
-      message: tooltip,
-      preferBelow: widget.tooltipPreferBelow,
-      child: button,
+    return VelaFocusableButton(
+      onActivate: widget.enabled ? widget.onTap : null,
+      selected: widget.active,
+      child: target,
     );
   }
 }
@@ -389,14 +409,18 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
               ),
             const SizedBox(width: 5),
           ],
-          Text(
-            widget.label,
-            style: TextStyle(
-              color: widget.active
-                  ? activeFg
-                  : appearance.textPrimaryColor,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+          Flexible(
+            child: Text(
+              widget.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: widget.active
+                    ? activeFg
+                    : appearance.textPrimaryColor,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -428,9 +452,14 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
       ),
     );
 
+    final target = VelaFocusableButton(
+      onActivate: widget.onTap,
+      selected: widget.active,
+      child: button,
+    );
     if (widget.tooltip == null || widget.tooltip!.isEmpty) {
-      return button;
+      return target;
     }
-    return VelaTooltip(message: widget.tooltip!, child: button);
+    return VelaTooltip(message: widget.tooltip!, child: target);
   }
 }

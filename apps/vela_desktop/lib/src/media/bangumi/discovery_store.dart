@@ -99,6 +99,26 @@ class BangumiDiscoveryStore {
     return _memory;
   }
 
+  // Feed pages follow the same 64-entry LRU policy as search, apart from the
+  // episode catalogue quota and of the TTL used for offline fallback.
+  BangumiDiscoverySnapshot<T>? _recallFeed<T>(String key) {
+    final cache = _cache;
+    final hit = cache.remove(key) as BangumiDiscoverySnapshot<T>?;
+    if (hit != null) cache[key] = hit;
+    return hit;
+  }
+
+  void _rememberFeed(String key, Object snapshot) {
+    final cache = _cache;
+    cache.remove(key);
+    cache[key] = snapshot;
+    final feeds = cache.keys.where((k) => !k.startsWith('episodes:'));
+    if (feeds.length > 64) cache.remove(feeds.first);
+  }
+
+  static String _weekKey(DateTime date) =>
+      'calendar:${DateTime.utc(date.year, date.month, date.day + 1 - date.weekday)}';
+
   int _epoch = 0;
   int _nextRefresh = 0;
   final _commits = <String, int>{};
@@ -188,10 +208,10 @@ class BangumiDiscoveryStore {
   }
 
   BangumiDiscoverySnapshot<BangumiSubjectPage>? readCurrentSeason({int limit = 20, int offset = 0}) =>
-      _cache[_seasonKey(_clock(), limit, offset)] as BangumiDiscoverySnapshot<BangumiSubjectPage>?;
+      _recallFeed(_seasonKey(_clock(), limit, offset));
 
   BangumiDiscoverySnapshot<BangumiSubjectPage>? readPopular({int limit = 20, int offset = 0}) =>
-      _cache['popular:$limit:$offset'] as BangumiDiscoverySnapshot<BangumiSubjectPage>?;
+      _recallFeed('popular:$limit:$offset');
 
   BangumiSubjectCandidate? cachedSubject(int id) {
     for (final snapshot in _cache.values.toList().reversed) {
@@ -208,13 +228,13 @@ class BangumiDiscoveryStore {
   }
 
   BangumiDiscoverySnapshot<BangumiCalendarResult>? readCalendar() =>
-      _cache['calendar'] as BangumiDiscoverySnapshot<BangumiCalendarResult>?;
+      _recallFeed(_weekKey(_clock()));
 
   BangumiDiscoverySnapshot<BangumiSubjectPage>? readSearchPage(
     String keyword, {
     int limit = 20,
     int offset = 0,
-  }) => _cache[_searchKey(keyword, limit, offset)] as BangumiDiscoverySnapshot<BangumiSubjectPage>?;
+  }) => _recallFeed(_searchKey(keyword, limit, offset));
 
   Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> refreshEpisodeCatalog(
     int subjectId, {
@@ -398,14 +418,20 @@ class BangumiDiscoveryStore {
     Future<void>? abortTrigger,
   }) {
     final cache = diskCache;
-    const key = 'calendar';
+    final key = _weekKey(_clock());
+    // Keep the shared disk slot for title lookup. A weekday-only response
+    // cannot identify any week other than the one in which it was fetched.
+    Future<BangumiDiscoveryCacheEntry<BangumiCalendarResult>?> readWeek() async {
+      final entry = await cache?.readCalendar('calendar', policy: _feedPolicy);
+      return entry != null && _weekKey(entry.cachedAt) == key ? entry : null;
+    }
     return _refresh<BangumiCalendarResult>(
       key: key,
       forceRefresh: forceRefresh,
-      readDisk: cache == null ? null : () => cache.readCalendar(key, policy: _feedPolicy),
+      readDisk: cache == null ? null : readWeek,
       writeDisk: cache == null
           ? null
-          : (value, stamp) => cache.writeCalendar(key, value, policy: _feedPolicy, requestStamp: stamp),
+          : (value, stamp) => cache.writeCalendar('calendar', value, policy: _feedPolicy, requestStamp: stamp),
       fetch: () async {
         final result = await client.fetchCalendar(abortTrigger: abortTrigger);
         return (
@@ -503,8 +529,9 @@ class BangumiDiscoveryStore {
     final shared = diskCache?.sharesDirectory(BangumiDiscoveryCache.instance) ?? false;
     final expected = (before.$1, before.$2, before.$3, sample?.$2 ?? before.$4,
         shared ? sample?.$2 ?? before.$5 : before.$5);
-    if (expected != initial) return cancelled();
-    var previous = requestStamp == -1 ? null : _cache[key] as BangumiDiscoverySnapshot<T>?;
+    bool retired() => initial != scope || key.startsWith('calendar:') && _weekKey(_clock()) != key;
+    if (expected != initial || retired()) return cancelled();
+    var previous = requestStamp == -1 ? null : _recallFeed<T>(key);
     final nowBeforeFetch = _clock();
     if ((memoryFirst || readDisk != null) && !forceRefresh) {
       if (requestStamp != -1 && previous != null && !previous.isExpiredAt(nowBeforeFetch)) {
@@ -521,7 +548,7 @@ class BangumiDiscoveryStore {
     }
     if (readDisk != null && !forceRefresh && requestStamp != -1) {
       final diskEntry = await readDisk();
-      if (initial != scope) return cancelled();
+      if (retired()) return cancelled();
       if (diskEntry != null) {
         final diskSnapshot = BangumiDiscoverySnapshot<T>(
           value: diskEntry.value,
@@ -530,7 +557,7 @@ class BangumiDiscoveryStore {
         );
         previous ??= diskSnapshot;
         if (!diskEntry.isExpiredAt(nowBeforeFetch)) {
-          _cache[key] = diskSnapshot;
+          _rememberFeed(key, diskSnapshot);
           return BangumiDiscoveryRefresh<T>(
             status: BangumiFetchStatus.complete,
             issue: null,
@@ -545,13 +572,13 @@ class BangumiDiscoveryStore {
     }
     final report = onFeed;
     final attempt = await fetch();
-    if (initial != scope) return cancelled();
+    if (retired()) return cancelled();
     if (attempt.status != BangumiFetchStatus.complete && requestStamp != null &&
         await diskCache!.captureFeedStamp() != requestStamp) {
       return cancelled();
     }
     final now = _clock();
-    if (initial != scope) return cancelled();
+    if (retired()) return cancelled();
     final feed = attempt.attemptedValue;
     report?.call(attempt.status, attempt.issue, feed is BangumiCalendarResult ? feed : null);
     if (attempt.status == BangumiFetchStatus.complete && attempt.attemptedValue != null) {
@@ -564,9 +591,9 @@ class BangumiDiscoveryStore {
       );
       if (writeDisk != null) {
         await writeDisk(value, requestStamp!);
-        if (initial != scope) return cancelled();
+        if (retired()) return cancelled();
       }
-      _cache[key] = snapshot;
+      _rememberFeed(key, snapshot);
       return BangumiDiscoveryRefresh<T>(
         status: attempt.status,
         issue: attempt.issue,
@@ -579,7 +606,7 @@ class BangumiDiscoveryStore {
     }
     if (previous == null && readDisk != null && requestStamp != -1) {
       final diskEntry = await readDisk();
-      if (initial != scope) return cancelled();
+      if (retired()) return cancelled();
       if (diskEntry != null) {
         previous = BangumiDiscoverySnapshot<T>(
           value: diskEntry.value,
