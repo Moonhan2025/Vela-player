@@ -1302,22 +1302,23 @@ class LocalWatchHistoryStore
         final entry = entries[key]!;
         final recordId = recordIds[key]!;
         final old = existingById[recordId];
+        // A previously observed row disappeared. Late progress must not recreate it.
+        if (old == null && _savedRecordIds[key] == recordId) continue;
         final newer = old != null && old.lastOpenedAt.isAfter(entry.lastOpenedAt) ? old : null;
         final row = entry.toJson();
         var digests = digestsByKey[key] ?? '';
-        // Apply only local confirmation changes to the latest committed partition.
-        if (old != null && _savedRecordIds[key] == recordId) {
-          final prior = _savedEntryDigests[key] ?? '';
-          final current = old.metadata['versionConfirmationDigests'] as String? ?? '';
-          if (prior != current) {
-            final before = prior.split(',').toSet();
-            final after = digests.split(',').toSet();
-            final merged = current.split(',').toSet()
-              ..removeAll(before.difference(after))
-              ..addAll(after.difference(before))
-              ..remove('');
-            digests = (merged.toList()..sort()).join(',');
-          }
+        // A cold writer can allocate an existing ID. Merge only the same version token.
+        final prior = _savedEntryDigests[key] ?? '';
+        final current = old?.metadata['versionConfirmationDigests'] as String? ?? '';
+        if (prior != current && old != null &&
+            RecentWatchEntry.fromJson(old.toHistoryRow())?.versionToken == entry.versionToken) {
+          final before = prior.split(',').toSet();
+          final after = digests.split(',').toSet();
+          final merged = current.split(',').toSet()
+            ..removeAll(before.difference(after))
+            ..addAll(after.difference(before))
+            ..remove('');
+          digests = (merged.toList()..sort()).join(',');
         }
         if (digests.isNotEmpty) row['versionConfirmationDigests'] = digests;
         if (old?.metadata['md5'] != null) row['md5'] = old!.metadata['md5'];
@@ -1876,10 +1877,12 @@ class LocalFileMediaSourceProvider
       strongVersionKey: strongVersionKey,
     );
     var resumeAt = recent?.lastPosition ?? Duration.zero;
+    // Derive only the opening target. Short clips use the queue's 98%
+    // watched marker, never the full 15-second feature window.
     if (recent != null &&
-        recent.duration > const Duration(seconds: 30) &&
-        resumeAt >= recent.duration - const Duration(seconds: 15)) {
-      // Near EOF on previous play: start fresh from beginning.
+        (recent.duration > const Duration(seconds: 30)
+            ? resumeAt >= recent.duration - const Duration(seconds: 15)
+            : recent.duration.inMilliseconds > 0 && recent.progress >= 0.98)) {
       resumeAt = Duration.zero;
     }
 

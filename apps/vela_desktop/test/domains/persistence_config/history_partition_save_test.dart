@@ -6,6 +6,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/storage/index.dart';
+import 'package:vela_desktop/src/storage/sqlite_database_isolate.dart'
+    show LibrarySqliteFailure;
 
 RecentWatchEntry entry(int i, {int t = 0, String? rev = 'rev1'}) =>
     RecentWatchEntry(
@@ -71,6 +73,140 @@ void main() {
     secondLocator: entry(i + 1).locator,
     secondFileRevision: 'rev1',
   );
+  Future<LocalWatchHistoryStore> openReader() async {
+    final repo = await SqliteLibraryRepository.open(data);
+    addTearDown(repo.close);
+    final reader = LocalWatchHistoryStore(repository: repo);
+    addTearDown(reader.close);
+    await reader.load();
+    return reader;
+  }
+
+  bool confirmed(LocalWatchHistoryStore reader, {String rev = 'rev1'}) =>
+      reader.isSameVersionConfirmed(
+        firstLocator: entry(0).locator,
+        firstFileRevision: rev,
+        secondLocator: entry(1).locator,
+        secondFileRevision: 'rev1',
+      );
+
+  int sides() => raw
+      .select(
+        r"SELECT 1 FROM watch_history WHERE json_extract(history, '$.versionConfirmationDigests') IS NOT NULL",
+      )
+      .length;
+
+  Future<LocalWatchHistoryStore> coldPair() async {
+    await store.load();
+    final cold = await openReader();
+    expect(store.entries, isEmpty);
+    expect(cold.entries, isEmpty);
+    await store.upsert(entry(0));
+    await store.upsert(entry(1));
+    await pair(0);
+    expect(sides(), 2);
+    return cold;
+  }
+
+  test('cold same-ID saves preserve both committed sides on reopen', () async {
+    final cold = await coldPair();
+    final counts = [sides()];
+    final before = debugVersionConfirmationDigestCalls;
+    for (final id in [0, 1]) {
+      await cold.upsert(entry(id, t: id + 1));
+      counts.add(sides());
+    }
+    expect(debugVersionConfirmationDigestCalls, before);
+    final fresh = await openReader();
+    final result = confirmed(fresh);
+    // ignore: avoid_print
+    print('cold sides=$counts reopened=$result');
+    expect(result, isTrue);
+    expect(counts, [2, 2, 2]);
+    expect(fresh.entries.map((e) => e.lastPosition.inSeconds), [2, 1]);
+  });
+
+  test('cold writer cannot replay either side after reverse revoke', () async {
+    final cold = await coldPair();
+    await cold.upsert(entry(0, t: 1));
+    await store.revokeSameVersion(
+      firstLocator: entry(1).locator,
+      firstFileRevision: 'rev1',
+      secondLocator: entry(0).locator,
+      secondFileRevision: 'rev1',
+    );
+    await cold.upsert(entry(1, t: 2));
+    await cold.upsert(entry(0, t: 3));
+    expect(sides(), 0);
+    expect(confirmed(await openReader()), isFalse);
+  });
+
+  test('new revision cannot inherit the old pair', () async {
+    final cold = await coldPair();
+    await cold.upsert(entry(0, t: 4, rev: 'rev2'));
+    final fresh = await openReader();
+    expect(fresh.entries, hasLength(3));
+    expect(confirmed(fresh, rev: 'rev2'), isFalse);
+    expect(confirmed(fresh), isTrue);
+    expect(sides(), 2);
+  });
+
+  test('concurrent connections keep unrelated partitions and pair', () async {
+    final cold = await coldPair();
+    await Future.wait([
+      store.upsert(entry(2, t: 3)),
+      cold.upsert(entry(3, t: 4)),
+    ]);
+    final fresh = await openReader();
+    expect(
+      fresh.entries.map((e) => e.locator),
+      unorderedEquals([for (var id = 0; id < 4; id++) entry(id).locator]),
+    );
+    expect(confirmed(fresh), isTrue);
+  });
+
+  test('stale progress cannot recreate a removed row or its pair', () async {
+    await coldPair();
+    final stale = await openReader();
+    await store.remove(entry(0).locator);
+    await stale.upsert(entry(0, t: 8));
+    await stale.upsert(entry(1, t: 9));
+    expect(sides(), 0);
+    expect((await openReader()).entries.single.locator, entry(1).locator);
+  });
+
+  test('failed two-sided revoke rolls back the first write too', () async {
+    await coldPair();
+    List<List<Object?>> rows() => raw
+        .select('SELECT * FROM watch_history ORDER BY record_id')
+        .map((r) => r.values.toList())
+        .toList();
+    final before = rows();
+    raw.execute(r"""
+      CREATE TRIGGER fail_second BEFORE INSERT ON watch_history
+      WHEN (SELECT count(*) FROM watch_history
+        WHERE json_extract(history, '$.versionConfirmationDigests') IS NOT NULL) = 1
+      BEGIN SELECT RAISE(ABORT, 'reject second side'); END
+    """);
+    await expectLater(
+      store.revokeSameVersion(
+        firstLocator: entry(0).locator,
+        firstFileRevision: 'rev1',
+        secondLocator: entry(1).locator,
+        secondFileRevision: 'rev1',
+      ),
+      throwsA(
+        isA<LibrarySqliteFailure>().having(
+          (e) => e.extendedResultCode,
+          'SQLITE_CONSTRAINT_TRIGGER',
+          1811,
+        ),
+      ),
+    );
+    expect(rows(), before);
+    expect(confirmed(await openReader()), isTrue);
+  });
+
   int position(String id) =>
       raw.select(
             "SELECT json_extract(history,'\$.lastPositionMs') AS pos FROM watch_history WHERE record_id=?",
