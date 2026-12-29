@@ -58,9 +58,10 @@ extension _MediaOpen on PlaybackSession {
         metadata: item.metadata,
       );
     }
-    final initialGeneration = _generation;
+    final initialGeneration = _generation, revision = _launchRevision;
     final operationCurrent = sourceContext?.isCurrentOperation ?? multiSourcePlaybackCoordinator.cancelPendingOpen();
-    bool canOpen() => isCurrent(initialGeneration) && operationCurrent() && !shutdown.updating && !shutdown.closing;
+    bool canOpen() => isCurrent(initialGeneration) && revision == _launchRevision &&
+        operationCurrent() && !shutdown.updating && !shutdown.closing;
     if (library != null) {
       await startup.ensureHistoryLoaded();
       if (!canOpen()) return false;
@@ -163,11 +164,9 @@ extension _MediaOpen on PlaybackSession {
       // The open command has left the queue. Resume/slot writes are a new
       // guarded command, never concurrent with the next open or close.
       await enqueue(() async {
-        if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return;
-        if (localQueue != null) {
-          playbackQueueCoordinator.setQueue(localQueue, item.locator, selected: chapter != null);
-        } else if (sourceContext == null) {
-          playbackQueueCoordinator.setLocalPlaylist(siblings ?? const [], item.locator);
+        if (!isCurrent(generation) || !identical(_currentItem, item) || sourceContext?.isCurrentOperation() == false) return;
+        if (siblings != null && siblings.isNotEmpty) {
+          playbackQueueCoordinator.setLocalPlaylist(siblings, item.locator);
         }
         if (!isCurrent(generation)) return;
         await _evidence!.resolve(resolved, pending.initialDisplayKey);
@@ -266,7 +265,7 @@ extension _MediaOpen on PlaybackSession {
 
     // A new file has no logical siblings. Even a failed file open must not
     // preserve the library queue through local error recovery.
-    if (sourceContext == null && playbackQueueCoordinator.isLibraryQueue) {
+    if (sourceContext == null && (localQueue == null || playbackQueueCoordinator.isLibraryQueue)) {
       playbackQueueCoordinator.clearQueue();
       if (!isCurrent(generation)) return null;
     }
@@ -380,12 +379,13 @@ extension _MediaOpen on PlaybackSession {
     final playbackError = _backendOpeningError;
     if (playbackError != null) throw StateError(playbackError);
     _currentItemIsLibrary = sourceContext != null;
+    // A short file can finish before its directory is readable.
+    final queue = sourceContext?.queue ?? localQueue ?? PlaybackQueue(entries: [
+      if (localProvider != null) PlaybackQueueEntry(item: item, localPath: item.locator),
+    ]);
+    playbackQueueCoordinator.setQueue(queue, item.locator, selected: chapter != null);
+    if (!isCurrent(generation)) return null;
     _currentItemIsOpen = true;
-    // Publish before completion listeners can advance a short episode.
-    if (sourceContext != null) {
-      playbackQueueCoordinator.setQueue(sourceContext.queue, item.locator);
-      if (!isCurrent(generation)) return null;
-    }
     _maybeRunSleepTimer();
     unawaited(chapters.load(generation, retryIfEmpty: true));
     _finishOpening();

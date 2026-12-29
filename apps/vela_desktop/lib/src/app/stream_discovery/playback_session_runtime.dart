@@ -154,9 +154,9 @@ class PlaybackSession {
         open: _currentItemIsOpen,
       ),
       hasCurrentMedia: hasCurrentMedia,
-      openMedia: (item, {showToast = true, recent, localQueue}) => launch(
-        PlaybackLaunchIntent.media(item, showToast: showToast, recent: recent, localQueue: localQueue),
-      ),
+      cancelPendingOpen: _cancelPendingSelection,
+      openMedia: (item, {showToast = true, recent, localQueue}) =>
+          _openMediaItem(item, showToast: showToast, recent: recent, localQueue: localQueue),
       sourceChapters: sourceChapters,
       openDroppedMedia: (item, queue) async {
         int? assigned;
@@ -164,10 +164,10 @@ class PlaybackSession {
         return ok ? assigned : null;
       },
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
-        _launchRevision++;
+        final revision = _launchRevision, generation = _generation;
         final handled = await streamSessionBinding.openLogicalEpisode(episode, automatic: automatic);
-        if (handled) return;
-        await launch(PlaybackLaunchIntent.episode(episode, showToast: showToast, automatic: automatic));
+        if (handled || revision != _launchRevision || !isCurrent(generation)) return;
+        await _openLocalLogicalEpisode(episode, showToast: showToast, automatic: automatic);
       },
       openStreamRecentEntry: _openStreamRecentEntry,
       isOpeningBlocked: () => _disposed || shutdown.updating || shutdown.closing || enhancementCoordinator.busy,
@@ -603,7 +603,11 @@ class PlaybackSession {
   /// token so a late range read can never write into a newer session.
   int _generation = 0;
   // A selection can supersede history before either open gets a media generation.
-  int _launchRevision = 0;
+  int get _launchRevision => playbackQueueCoordinator.selectionRevision;
+  void _cancelPendingSelection() {
+    if (streamSessionBinding.hasPendingOpen) return streamSessionBinding.cancelPending();
+    multiSourcePlaybackCoordinator.cancelPendingOpen();
+  }
   bool Function() _beginRecentOpen() {
     final revision = _launchRevision, generation = _generation;
     final attempt = streamSessionBinding.attempt;
@@ -646,10 +650,11 @@ class PlaybackSession {
     if (_disposed || enhancementCoordinator.busy) return;
     final provider = mediaProvider;
     if (provider is LocalFileMediaSourceProvider) {
-      final generation = _generation;
+      final generation = _generation, revision = playbackQueueCoordinator.beginSelection();
+      _cancelPendingSelection();
       final path = await provider.pickLocalVideoPath();
-      if (path != null && isCurrent(generation)) {
-        await openMediaItem(provider.createLocalPlaybackItem(path));
+      if (path != null && isCurrent(generation) && revision == _launchRevision) {
+        await _openMediaItem(provider.createLocalPlaybackItem(path));
       }
     }
   }
@@ -754,7 +759,10 @@ class PlaybackSession {
   // Each sealed variant fixes T. Return the original future without adding
   // an async turn before admission, generation assignment or error handling.
   Future<T> launch<T>(PlaybackLaunchIntent<T> intent) {
-    _launchRevision++;
+    playbackQueueCoordinator.beginSelection();
+    // Stream attempts handle lease cancellation themselves.
+    if (intent case StreamPlayIntent(automatic: false)) multiSourcePlaybackCoordinator.cancelPendingOpen();
+    if (intent case MediaLaunch() || SeriesLaunch() || EpisodeLaunch(automatic: false)) _cancelPendingSelection();
     return (switch (intent) {
       MediaLaunch m => _openMediaItem(m.item, preferredSlot: m.preferredSlot, showToast: m.showToast,
           recent: m.recent, localQueue: m.localQueue),
@@ -799,10 +807,11 @@ class PlaybackSession {
   }
 
   Future<StreamSessionResult> retryStreamPlay() async {
-    _launchRevision++;
+    playbackQueueCoordinator.beginSelection();
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
+    multiSourcePlaybackCoordinator.cancelPendingOpen();
     final result = await streamSessionBinding.retryLast();
     if (!_disposed && !result.opened) {
       _reportStreamOpenFailure(result, retry: true);
@@ -813,9 +822,9 @@ class PlaybackSession {
   void cancelPendingStreamPlay() => streamSessionBinding.cancelPending();
 
   Future<MultiSourcePlaybackResult> _launchSeries(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) async {
-    final startGeneration = _generation;
+    final startGeneration = _generation, revision = _launchRevision;
     final action = await workspaceLibraryCoordinator.resolveSeriesAction(seriesCanonicalId, isMovie: isMovie);
-    if (_disposed || _generation != startGeneration) {
+    if (!isCurrent(startGeneration) || revision != _launchRevision) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
     switch (action.kind) {

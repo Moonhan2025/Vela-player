@@ -122,7 +122,6 @@ List<StreamPlayChapter> buildStreamRecentChapters(
 extension _RecentPlayback on PlaybackSession {
   Future<void> _openStreamRecentEntry(RecentWatchEntry entry) async {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) return;
-    _launchRevision++;
     final parsed = parseStreamRecentLocator(entry.locator);
     if (parsed == null || entry.hasStreamIdentityConflict) {
       _reportStreamRecentFailure('最近观看记录无效，无法继续在线播放');
@@ -231,7 +230,7 @@ extension _RecentPlayback on PlaybackSession {
       recentResumeGuard: _guardStreamRecentVersion,
       onVerifiedPlayback: _recordStreamRecentVerifiedPlayback,
     );
-    await openStreamPlay(intent);
+    await _launchStream(intent);
   }
 
   Future<SqliteLibraryRepository?> _resolveStreamRecentRepository([bool Function()? current]) async {
