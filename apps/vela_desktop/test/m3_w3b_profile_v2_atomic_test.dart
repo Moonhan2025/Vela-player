@@ -818,6 +818,7 @@ void main() {
       'vela_settings.json',
       'vela_workspace.json',
       'vela_danmaku_sources.json',
+      'vela_danmaku_bindings.json',
       LocalStartupService.multiInstanceMarker,
     ];
 
@@ -1174,7 +1175,180 @@ void main() {
       expect(await captureDbDigest(db), equals(postCommitDigest));
     });
 
-    test('hard-kill in applying phase recovers exact SQLite and JSON before-image on restart', () async {
+    for (final version in [1, 2]) {
+      for (final sqlOnly in [false, true]) {
+        test('v$version rollback and reimport (sqlOnly=$sqlOnly)', () async {
+          // Start with the legacy wire format, including locator-less history.
+          final fixture = File('$legacyFixtures/portable.vela-profile');
+          final raw = jsonDecode(await fixture.readAsString()) as Map;
+          raw.remove('danmakuPreferences');
+          raw['schemaVersion'] = version;
+          if (version == 2) {
+            raw['seriesPreferences'] = [
+              {'seriesId': 'orbit', 'danmakuOffsetMs': -500},
+            ];
+          }
+          if (!sqlOnly) {
+            raw['runtime'] = {'alternatePosters': false};
+            raw['appearance'] = {'reduceMotion': true};
+            raw['shortcuts'] = ShortcutConfig.defaults
+                .copyWith(mouseWheelAction: MouseWheelAction.seek)
+                .toJson();
+          }
+          final input = await dataFile('legacy.vela-profile').writeAsString(jsonEncode(raw));
+          await dataFile('vela_settings.json').writeAsString(
+            '{"version":1,"runtime":{"alternatePosters":true}}',
+          );
+          await db.m3Transaction((tx) => tx.setPreference(
+            'orbit', const SeriesPreference(danmakuOffsetMs: 250),
+          ));
+          final beforeFiles = await snapshotFiles([...trackedFiles, 'vela_state.json']);
+          final beforeDb = await captureDbDigest(db);
+          final dir = Directory(data.rootPath);
+          final journal = dataFile(p.join('library', '.profile-import.json'));
+          final crash = VelaProfileBackupService(
+            directory: dir, repository: db,
+            beforePhaseHook: (stage) {
+              if (stage == 'before_committed_marker' || stage == 'during_rollback') {
+                throw StateError(stage);
+              }
+            },
+          );
+          expect((await crash.importFromFile(input)).success, isFalse);
+          final intent = (await db.readSnapshot((v) => v.pendingImport()))!;
+          expect(intent.phase, LibraryImportPhase.rollingBack);
+          expect(intent.profile.schemaVersion, version);
+          final files = jsonDecode(await journal.readAsString())['files'] as Map;
+          if (sqlOnly) {
+            expect(files, isEmpty);
+            await expectFilesExact(beforeFiles);
+            await journal.delete(); // SQLite alone must suffice.
+          } else {
+            expect(intent.profile.runtime?.alternatePosters, isFalse);
+            for (final name in ['vela_appearance.json', 'vela_shortcuts.json']) {
+              expect(files, containsPair(name, null));
+              expect(await dataFile(name).exists(), isTrue);
+            }
+          }
+          final appliedDb = await captureDbDigest(db);
+          expect(appliedDb, isNot(equals(beforeDb)));
+          await db.close();
+          db = await SqliteLibraryRepository.open(data);
+          final service = VelaProfileBackupService(directory: dir, repository: db);
+          final recovered = await service.recoverPendingImport();
+          expect(recovered.success, isTrue);
+          expect(recovered.needsReload, !sqlOnly);
+          expect(recovered.restoredSections, sqlOnly
+              ? isEmpty : unorderedEquals(['shortcuts', 'appearance', 'settings']));
+          await expectFilesExact(beforeFiles);
+          expect(await captureDbDigest(db), beforeDb);
+          expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
+          expect(await journal.exists(), isFalse);
+
+          expect((await service.importFromFile(input)).success, isTrue);
+          await db.close();
+          db = await SqliteLibraryRepository.open(data);
+          expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
+          expect(await journal.exists(), isFalse);
+          expect(await captureDbDigest(db), appliedDb);
+          await db.readSnapshot((v) async {
+            final active = (await v.pendingWatch())
+                .where((row) => row.status == PendingWatchStatus.pending);
+            expect(active.single.watch.displayTitle, 'Orbit 01');
+            expect(active.single.watch.lastPositionMs, 30000);
+            expect((await v.preference('orbit'))?.danmakuOffsetMs, version == 2 ? -500 : 250);
+          });
+          if (sqlOnly) {
+            await expectFilesExact(beforeFiles);
+          } else {
+            final exported = await VelaProfileBackupService(
+              directory: dir, repository: db,
+            ).buildProfile();
+            expect(exported.runtime?.alternatePosters, isFalse);
+            expect(exported.appearance?.reduceMotion, isTrue);
+            expect(exported.shortcuts?.mouseWheelAction, MouseWheelAction.seek);
+          }
+        });
+      }
+    }
+
+    for (final fault in ['missing', 'key', 'marker', 'null', 'sql']) {
+      test('rollback evidence $fault across two reopens', () async {
+        final sql = fault == 'sql';
+        final valid = sql || fault == 'null';
+        final profile = VelaProfileBackup.sanitized(
+          schemaVersion: VelaProfileBackup.v2SchemaVersion,
+          exportedAtUtcIso: '2026-12-14T00:00:00Z',
+          appVersion: '1.0.0',
+          shortcuts: sql ? null : ShortcutConfig.defaults,
+          runtime: fault == 'marker'
+              ? const AppRuntimePreferences(allowMultiInstance: true)
+              : null,
+          manualBangumiBindings: const [
+            ProfileManualBangumiBinding(
+              seriesScopeKey: 'series:bgm:2', bangumiSubjectId: 2,
+              bangumiChineseTitle: 'New', bangumiOriginalTitle: 'New',
+              updatedAtUtcIso: '2026-12-14T00:00:00Z',
+            ),
+          ],
+        );
+        final before = await captureDbDigest(db);
+        final input = await dataFile('pending.vela-profile')
+            .writeAsString(profile.encodePrettyJson());
+        final crash = VelaProfileBackupService(
+          directory: Directory(data.rootPath), repository: db,
+          beforePhaseHook: (stage) {
+            if (stage == 'before_committed_marker' || stage == 'during_rollback') {
+              throw StateError(stage);
+            }
+          },
+        );
+        expect((await crash.importFromFile(input)).success, isFalse);
+        final changed = await captureDbDigest(db);
+        expect(changed, isNot(equals(before)));
+        final pending = (await db.readSnapshot((v) => v.pendingImport()))!;
+        expect(pending.phase, LibraryImportPhase.rollingBack);
+        final journal = dataFile(p.join('library', '.profile-import.json'));
+        const key = 'vela_shortcuts.json';
+        if (sql || fault == 'missing') {
+          await journal.delete();
+        } else {
+          final doc = jsonDecode(await journal.readAsString()) as Map;
+          final files = doc['files'] as Map;
+          expect(files.containsKey(key), isTrue);
+          expect(files[key], isNull);
+          if (!valid) {
+            files.remove(fault == 'key' ? key : LocalStartupService.multiInstanceMarker);
+            await journal.writeAsString(jsonEncode(doc));
+          }
+        }
+        final held = await snapshotFiles([...trackedFiles, p.join('library', '.profile-import.json')]);
+        for (final first in [true, false]) {
+          await db.close();
+          db = await SqliteLibraryRepository.open(data);
+          final result = await VelaProfileBackupService(
+            directory: Directory(data.rootPath), repository: db,
+          ).recoverPendingImport();
+          expect(result.success, valid);
+          expect(result.restoredSections, first && fault == 'null' ? ['shortcuts'] : isEmpty);
+          expect(await captureDbDigest(db), valid ? before : changed);
+          final intent = await db.readSnapshot((v) => v.pendingImport());
+          expect(intent?.operationId, valid ? null : pending.operationId);
+          if (valid) {
+            expect(await dataFile(key).exists(), isFalse);
+            expect(await journal.exists(), isFalse);
+          } else {
+            expect(result.warnings, contains('recovery_snapshot'));
+            await expectFilesExact(held);
+            expect(await db.readM3Snapshot(
+              (v) => v.pendingImportRollbackSnapshot(pending.operationId),
+            ), isNotNull);
+          }
+        }
+      });
+    }
+
+    Future<void> recoverApplying(String fault) async {
       final importFile = await seedBaselineAndBuildV2Import();
       final beforeFiles = await snapshotFiles(trackedFiles);
       final beforeDb = await captureDbDigest(db);
@@ -1202,40 +1376,53 @@ void main() {
         );
         await adapter.applyV2Partitions(tx, plan, DateTime.utc(2026, 12, 14));
       });
-      await dataFile(p.join('library', '.profile-import.json'))
-          .create(recursive: true)
-          .then((f) => f.writeAsString(jsonEncode(<String, Object?>{
-                'operationId': 'hard-kill-applying',
-                'files': <String, Object?>{
-                  for (final entry in beforeFiles.entries)
-                    entry.key: entry.value == null
-                        ? null
-                        : base64Encode(entry.value!),
-                },
-              })));
+      final journal = dataFile(p.join('library', '.profile-import.json'));
+      final files = {
+        for (final entry in beforeFiles.entries)
+          entry.key: entry.value == null ? null : base64Encode(entry.value!),
+      };
+      String encode() => jsonEncode({'operationId': 'hard-kill-applying', 'files': files});
+      final complete = encode();
+      if (fault == 'key') files.remove('vela_shortcuts.json');
+      if (fault != 'missing') await journal.writeAsString(encode());
       await dataFile('vela_workspace.json').writeAsString('{"corrupt":true}');
       await dataFile('vela_shortcuts.json').writeAsString('{"mutated":true}');
-
+      if (fault != 'complete') {
+        final held = await snapshotFiles([...trackedFiles, p.join('library', '.profile-import.json')]);
+        final changed = await captureDbDigest(db);
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await db.close();
+          db = await SqliteLibraryRepository.open(data);
+          final service = VelaProfileBackupService(directory: Directory(data.rootPath), repository: db);
+          final denied = await service.recoverPendingImport();
+          expect(denied.success, isFalse);
+          expect(denied.warnings, contains('recovery_snapshot'));
+          expect(denied.restoredSections, isEmpty);
+          expect((await db.readSnapshot((v) => v.pendingImport()))?.phase, LibraryImportPhase.applying);
+          expect(await captureDbDigest(db), changed);
+          await expectFilesExact(held);
+        }
+        await journal.writeAsString(complete);
+      }
       // Simulate restart into recoverPendingImport().
       await db.close();
       db = await SqliteLibraryRepository.open(data);
-      final service = VelaProfileBackupService(
-        directory: Directory(data.rootPath),
-        repository: db,
-      );
+      final service = VelaProfileBackupService(directory: Directory(data.rootPath), repository: db);
       final r1 = await service.recoverPendingImport();
       expect(r1.success, isTrue);
       await expectFilesExact(beforeFiles);
       expect(await captureDbDigest(db), equals(beforeDb));
       expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
-      expect(
-        await dataFile(p.join('library', '.profile-import.json')).exists(),
-        isFalse,
-      );
+      expect(await journal.exists(), isFalse);
 
       // Idempotent second call.
       expect((await service.recoverPendingImport()).success, isTrue);
       expect(await captureDbDigest(db), equals(beforeDb));
-    });
+    }
+
+    test('hard-kill in applying phase recovers exact SQLite and JSON before-image on restart', () => recoverApplying('complete'));
+    for (final fault in ['missing', 'key']) {
+      test('applying rejects $fault twice before repair', () => recoverApplying(fault));
+    }
   });
 }

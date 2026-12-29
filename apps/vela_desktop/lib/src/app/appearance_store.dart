@@ -16,7 +16,9 @@ final class AppearanceStore {
 
   final VersionedFileStore _store;
   final _preferences = ValueNotifier(AppearancePreferences.defaults);
-  Future<void>? _load;
+  Future<bool>? _load;
+  int _reloadGeneration = 0;
+  Future<bool>? startupRecovery;
   bool _disposed = false;
 
   ValueListenable<AppearancePreferences> get preferencesListenable =>
@@ -26,12 +28,48 @@ final class AppearanceStore {
 
   Future<void> load() => _load ??= _loadPreferences();
 
-  Future<void> _loadPreferences() async {
-    final saved = await _store.read();
-    if (!_disposed) _preferences.value = AppearancePreferences.fromJson(saved);
+  Future<bool> _loadPreferences({bool Function()? current, bool reload = false}) async {
+    final saved = await _store.readChecked();
+    if (_disposed || current?.call() == false) return false;
+    if (!saved.missing && saved.payload == null) return false;
+    // Edits can still see the old snapshot while the reload Future is pending.
+    if (reload) _reloadGeneration++;
+    _preferences.value = saved.missing
+        ? AppearancePreferences.defaults
+        : AppearancePreferences.fromJson(saved.payload);
+    return true;
   }
 
-  Future<void> update(AppearancePreferences next) => _update((_) => next);
+  Future<void> update(AppearancePreferences next) {
+    final base = preferences;
+    final generation = _reloadGeneration;
+    return _update((current) {
+      // A complete control-center edit can straddle startup rollback. Only
+      // differences from the visible snapshot carry intent. Use a setter
+      // to explicitly reselect a value already visible before rollback.
+      if (generation == _reloadGeneration || current == base) return next;
+      T? changed<T>(T before, T after) => before == after ? null : after;
+      return current.copyWith(
+        accent: changed(base.accent, next.accent),
+        surfaceTheme: changed(base.surfaceTheme, next.surfaceTheme),
+        followSystemBrightness: changed(
+          base.followSystemBrightness,
+          next.followSystemBrightness,
+        ),
+        qualityTier: changed(base.qualityTier, next.qualityTier),
+        reduceMotion: changed(base.reduceMotion, next.reduceMotion),
+        backgroundTexture: changed(base.backgroundTexture, next.backgroundTexture),
+        homeAmbientTintEnabled: changed(
+          base.homeAmbientTintEnabled,
+          next.homeAmbientTintEnabled,
+        ),
+        homeLayoutMode: changed(base.homeLayoutMode, next.homeLayoutMode),
+        defaultStartTab: changed(base.defaultStartTab, next.defaultStartTab),
+        minimalHideTopBar: changed(base.minimalHideTopBar, next.minimalHideTopBar),
+        navLayout: changed(base.navLayout, next.navLayout),
+      );
+    });
+  }
 
   Future<void> setAccent(VelaAccentPalette accent) =>
       _update((current) => current.copyWith(accent: accent));
@@ -61,18 +99,19 @@ final class AppearanceStore {
       _update((current) => current.copyWith(navLayout: layout));
 
   /// Re-reads the persisted preferences after a `.vela-profile` import.
-  Future<void> reload() async {
-    final saved = await _store.read();
-    if (!_disposed) {
-      _preferences.value = AppearancePreferences.fromJson(saved);
-    }
-  }
+  Future<void> reload({bool Function()? current}) =>
+      _load = (_load ?? Future<void>.value()).then(
+        (_) => _loadPreferences(current: current, reload: true),
+      );
 
   Future<void> _update(
     AppearancePreferences Function(AppearancePreferences current) apply,
   ) async {
-    await load();
-    if (_disposed) return;
+    final gate = startupRecovery;
+    if (gate != null && !await gate) return;
+    final read = _load ??= _loadPreferences();
+    if (!await read && identical(read, _load)) _load = null;
+    if (_disposed || !identical(read, _load) || !identical(gate, startupRecovery)) return;
     final next = apply(preferences);
     final write = _store.write(next.toJson());
     _preferences.value = next;

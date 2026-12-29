@@ -122,7 +122,12 @@ class _VelaDesktopRootState extends State<VelaDesktopRoot> {
   void _attach() {
     final controller = widget.owner.value;
     bool current() => mounted && identical(controller, widget.owner.value);
-    unawaited(prepareDesktopController(controller, current));
+    unawaited(prepareDesktopController(
+      controller,
+      current,
+      appearance: widget.appearance,
+      shortcuts: widget.shortcuts,
+    ));
     if (kVelaTestBridgeEnabled) {
       _bridgeWork = _bridgeWork.then((_) async {
         await _bridge?.close();
@@ -178,12 +183,28 @@ class _VelaDesktopRootState extends State<VelaDesktopRoot> {
 /// the shell's first frame, never runApp or the native startup probe.
 Future<void> prepareDesktopController(
   VelaPlayerController controller,
-  bool Function() current,
-) async {
+  bool Function() current, {
+  AppearanceStore? appearance,
+  ShortcutCoordinator? shortcuts,
+}) async {
   final settings = controller.settingsStore;
   final library = controller.library;
   library?.onSettingsRecovery = settings.reload;
+  bool active() => current() && (library?.allowsProfileWrites ?? true);
+  library?.onStoreRecovery = (sections) async {
+    if (!active()) return;
+    await Future.wait([
+      if (appearance != null && sections.contains('appearance'))
+        appearance.reload(current: active),
+      if (shortcuts != null && sections.contains('shortcuts'))
+        shortcuts.reload(current: active),
+    ]);
+  };
   final ready = settings.startupRecovery = library?.ready();
+  // Gate edits only. Preload and the reads above must never wait on ready.
+  final writable = ready?.then((_) => active());
+  appearance?.startupRecovery = writable;
+  shortcuts?.startupRecovery = writable;
   await ready;
   if (!current()) return;
   settings.startupRecovery = null;

@@ -882,12 +882,20 @@ final class VelaProfileBackupService {
     final failures = <String>[];
     Map<String, List<int>?> fileSnapshots = <String, List<int>?>{};
     ProfileSqliteRollbackSnapshot? sqliteSnapshot;
+    final sections = _sectionsForProfile(intent.profile, hasRepository: true);
 
     try {
       if (await _journal.exists()) {
         final decoded = await _readJournalSnapshots(intent.operationId);
         fileSnapshots = decoded.files;
         sqliteSnapshot = decoded.sqliteRollback;
+      }
+      final requiredFiles = [
+        for (final section in sections) section.fileName,
+        if (intent.profile.runtime != null) LocalStartupService.multiInstanceMarker,
+      ];
+      if (!requiredFiles.every(fileSnapshots.containsKey)) {
+        throw StateError('Incomplete file snapshots');
       }
       if (sqliteRollbackJson != null) {
         sqliteSnapshot = ProfileSqliteRollbackSnapshot.fromJsonString(
@@ -971,6 +979,7 @@ final class VelaProfileBackupService {
     return VelaProfileTransferResult(
       success: true,
       message: '已回滚未完成的配置导入并恢复原有状态。',
+      restoredSections: List.unmodifiable(sections.map((s) => s.name)),
       needsReload: fileSnapshots.containsKey(_Config.settings.fileName),
       warnings: List.unmodifiable(warnings),
     );

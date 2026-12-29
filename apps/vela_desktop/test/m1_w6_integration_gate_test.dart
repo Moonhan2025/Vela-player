@@ -224,15 +224,69 @@ void main() {
       final controller = makePlayer(ControlCenterFakePlayerBackend());
       await controller.ensureHistoryLoaded();
       final repo = library.backup!.repository!;
-      final writes = _writeBoth(library);
-      await (update ? controller.shutdownForUpdate() : controller.closeWindow());
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final barrier = repo.transaction<void>((_) async {
+        entered.complete();
+        await release.future;
+      });
+      await Future.any([entered.future, barrier]);
+      var written = false;
+      final writes = _writeBoth(library).then<void>((_) { written = true; });
+      bool? writtenAtReturn;
+      Future<void> observe(Future<void> exit) => exit.then<void>((_) {
+        writtenAtReturn = written;
+      });
+      void requireDrained() {
+        if (writtenAtReturn != true) throw StateError('Exit preceded writes');
+      }
+
+      try {
+        await pumpEventQueue();
+        expect(written, isFalse);
+        await observe(Future<void>.value());
+        expect(writtenAtReturn, isFalse);
+        expect(requireDrained, throwsStateError);
+        writtenAtReturn = null;
+        final exit = observe(update ? controller.shutdownForUpdate() : controller.closeWindow());
+        try {
+          await pumpEventQueue();
+          expect(writtenAtReturn, isNull);
+          expect(written, isFalse);
+        } finally {
+          release.complete();
+          await exit;
+        }
+        requireDrained();
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await barrier;
+      }
       await writes;
       await expectLater(repo.flush(), throwsStateError);
       expect(await File('${db.path}-wal').exists(), isFalse);
       final reopened = await SqliteLibraryRepository.open(data);
       try {
-        expect(await reopened.readSnapshot((v) => v.watchHistory()), hasLength(1));
-        expect(await reopened.readSnapshot((v) => v.episodeBindings()), hasLength(1));
+        await reopened.readSnapshot((v) async {
+          final history = await v.watchHistory();
+          final bindings = await v.episodeBindings();
+          expect(history, hasLength(1));
+          expect(bindings, hasLength(1));
+          final watch = history.single;
+          final binding = bindings.single;
+          expect(watch.locator, 'episode.mkv');
+          expect(watch.displayTitle, 'Episode');
+          expect(watch.episodeKey, 'one');
+          expect(watch.lastPositionMs, 12000);
+          expect(watch.durationMs, 1440000);
+          expect(watch.metadata['partialHash16Mb'], '0123456789abcdef0123456789abcdef');
+          expect(binding.mediaCanonicalId, 'series');
+          expect(binding.episodeKey, watch.episodeKey);
+          expect(binding.episodeId, 42);
+          expect(binding.label, 'Episode');
+          expect(binding.serverUrl, 'https://example.invalid');
+          expect(binding.serverLabel, 'Fixture');
+        });
       } finally {
         await reopened.close();
       }

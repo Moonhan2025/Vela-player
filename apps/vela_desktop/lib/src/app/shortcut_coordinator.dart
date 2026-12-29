@@ -103,7 +103,8 @@ final class ShortcutCoordinator {
   final HardwareKeyboard? _keyboard;
   final VersionedFileStore _store;
   final _config = ValueNotifier(ShortcutConfig.defaults);
-  Future<void>? _load;
+  Future<bool>? _load;
+  Future<bool>? startupRecovery;
   bool _disposed = false;
 
   ValueListenable<ShortcutConfig> get configListenable => _config;
@@ -112,18 +113,25 @@ final class ShortcutCoordinator {
   Future<void> load() => _load ??= _loadConfig();
 
   /// Re-reads the persisted config after a `.vela-profile` import.
-  Future<void> reload() async {
-    final saved = await _store.read();
-    if (!_disposed && saved != null) {
-      _config.value = ShortcutConfig.fromJson(saved);
-    }
+  Future<void> reload({bool Function()? current}) =>
+      _load = (_load ?? Future<void>.value()).then((_) => _loadConfig(current));
+
+  Future<bool> _loadConfig([bool Function()? current]) async {
+    final saved = await _store.readChecked();
+    if (_disposed || current?.call() == false) return false;
+    if (!saved.missing && saved.payload == null) return false;
+    _config.value = saved.missing
+        ? ShortcutConfig.defaults
+        : ShortcutConfig.fromJson(saved.payload);
+    return true;
   }
 
-  Future<void> _loadConfig() async {
-    final saved = await _store.read();
-    if (!_disposed && saved != null) {
-      _config.value = ShortcutConfig.fromJson(saved);
-    }
+  Future<bool> _canWrite() async {
+    final gate = startupRecovery;
+    if (gate != null && !await gate) return false;
+    final read = _load ??= _loadConfig();
+    if (!await read && identical(read, _load)) _load = null;
+    return identical(read, _load) && identical(gate, startupRecovery);
   }
 
   Future<ShortcutRebindResult> rebind({
@@ -131,7 +139,9 @@ final class ShortcutCoordinator {
     required bool isSecondary,
     required ShortcutChord? chord,
   }) async {
-    await load();
+    if (!await _canWrite() || _disposed) {
+      return ShortcutRebindResult(config: config, accepted: false);
+    }
     final result = config.rebind(
       action: action,
       isSecondary: isSecondary,
@@ -153,8 +163,7 @@ final class ShortcutCoordinator {
       _update((current) => current.copyWith(mouseDoubleClickAction: action));
 
   Future<void> _update(ShortcutConfig Function(ShortcutConfig current) apply) async {
-    await load();
-    if (!_disposed) await _save(apply(config));
+    if (await _canWrite() && !_disposed) await _save(apply(config));
   }
 
   Future<void> _save(ShortcutConfig next) {
