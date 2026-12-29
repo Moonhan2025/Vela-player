@@ -17,6 +17,8 @@ final class AppearanceStore {
   final VersionedFileStore _store;
   final _preferences = ValueNotifier(AppearancePreferences.defaults);
   Future<bool>? _load;
+  // Clearing a failed _load for retry must not turn a rollback into first run.
+  bool _reloadPending = false;
   int _reloadGeneration = 0;
   Future<bool>? startupRecovery;
   bool _disposed = false;
@@ -28,13 +30,15 @@ final class AppearanceStore {
 
   Future<void> load() => _load ??= _loadPreferences();
 
-  Future<bool> _loadPreferences({bool Function()? current, bool reload = false}) async {
+  Future<bool> _loadPreferences({bool Function()? current}) async {
     final saved = await _store.readChecked();
     if (_disposed || current?.call() == false) return false;
-    if (!saved.missing && saved.payload == null) return false;
+    final useDefaults = saved.missing || (!_reloadPending && saved.archived);
+    if (!useDefaults && saved.payload == null) return false;
     // Edits can still see the old snapshot while the reload Future is pending.
-    if (reload) _reloadGeneration++;
-    _preferences.value = saved.missing
+    if (_reloadPending) _reloadGeneration++;
+    _reloadPending = false;
+    _preferences.value = useDefaults
         ? AppearancePreferences.defaults
         : AppearancePreferences.fromJson(saved.payload);
     return true;
@@ -100,9 +104,10 @@ final class AppearanceStore {
 
   /// Re-reads the persisted preferences after a `.vela-profile` import.
   Future<void> reload({bool Function()? current}) =>
-      _load = (_load ?? Future<void>.value()).then(
-        (_) => _loadPreferences(current: current, reload: true),
-      );
+      _load = (_load ?? Future<void>.value()).then((_) {
+        _reloadPending = true;
+        return _loadPreferences(current: current);
+      });
 
   Future<void> _update(
     AppearancePreferences Function(AppearancePreferences current) apply,

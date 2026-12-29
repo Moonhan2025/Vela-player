@@ -6,6 +6,8 @@ import 'package:vela_core/vela_core.dart';
 
 import 'vela_data_dir.dart';
 
+enum _WriteBlock { unreadable, unarchivedCorruption }
+
 /// Serializes access to each config file, including across store instances.
 final class VersionedFileStore {
   VersionedFileStore({
@@ -24,7 +26,7 @@ final class VersionedFileStore {
   final File _file;
   final int schemaVersion;
   final bool writeEnvelope;
-  bool _unarchivedCorruption = false;
+  _WriteBlock? _writeBlock;
   static final _pendingWrite = <String, Future<void>>{};
 
   // A negative exists() can also mean access denied. Only a confirmed
@@ -59,35 +61,48 @@ final class VersionedFileStore {
   Future<Map<String, Object?>?> read({bool sweepTemp = true}) async =>
       (await readChecked(sweepTemp: sweepTemp)).payload;
 
-  Future<({Map<String, Object?>? payload, bool missing})> readChecked({bool sweepTemp = true}) => _serial(() async {
+  /// An archived document still exists. Only a cold start may treat its
+  /// backup as permission to edit defaults, never as a verified rollback.
+  Future<({Map<String, Object?>? payload, bool missing, bool archived})>
+  readChecked({bool sweepTemp = true}) => _serial(() async {
     if (sweepTemp) await _deleteTemp(_temp);
     await _deleteTemp(_backupTemp);
+    _writeBlock = null;
     try {
       final raw = await _file.readAsBytes();
       final decoded = decodeVersionedJsonEnvelope(
         utf8.decode(raw),
         currentSchemaVersion: schemaVersion,
       );
-      if (decoded.isUsable) return (payload: decoded.payload, missing: false);
-      _unarchivedCorruption = !await _backupCorruptFile();
+      if (decoded.isUsable) {
+        return (payload: decoded.payload, missing: false, archived: false);
+      }
     } on PathNotFoundException {
       final type = await FileSystemEntity.type(_file.path, followLinks: false);
-      return (payload: null, missing: type == FileSystemEntityType.notFound);
+      final missing = type == FileSystemEntityType.notFound;
+      if (!missing) _writeBlock = _WriteBlock.unreadable;
+      return (payload: null, missing: missing, archived: false);
     } on FormatException {
       // Invalid UTF-8 needs the same byte-for-byte evidence as malformed JSON.
-      _unarchivedCorruption = !await _backupCorruptFile();
     } on FileSystemException {
-      // An unreadable config must not block startup.
+      _writeBlock = _WriteBlock.unreadable;
+      return (payload: null, missing: false, archived: false);
     }
-    return (payload: null, missing: false);
+    final archived = await _backupCorruptFile();
+    if (!archived) _writeBlock = _WriteBlock.unarchivedCorruption;
+    return (payload: null, missing: false, archived: archived);
   });
 
   Future<void> write(Map<String, Object?> payload) => _serial(() async {
-    if (_unarchivedCorruption) {
-      _unarchivedCorruption = !await _backupCorruptFile();
-      if (_unarchivedCorruption) {
+    // A sharing lock may have lifted, but the writer still lacks a snapshot.
+    if (_writeBlock == _WriteBlock.unreadable) {
+      throw FileSystemException('Could not read config before write', _file.path);
+    }
+    if (_writeBlock == _WriteBlock.unarchivedCorruption) {
+      if (!await _backupCorruptFile()) {
         throw FileSystemException('Could not archive corrupt config', _file.path);
       }
+      _writeBlock = null;
     }
     final contents = writeEnvelope
         ? encodeVersionedJsonEnvelope(

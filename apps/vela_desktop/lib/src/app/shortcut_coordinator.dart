@@ -104,6 +104,8 @@ final class ShortcutCoordinator {
   final VersionedFileStore _store;
   final _config = ValueNotifier(ShortcutConfig.defaults);
   Future<bool>? _load;
+  // Clearing a failed _load for retry must not turn a rollback into first run.
+  bool _reloadPending = false;
   Future<bool>? startupRecovery;
   bool _disposed = false;
 
@@ -114,13 +116,18 @@ final class ShortcutCoordinator {
 
   /// Re-reads the persisted config after a `.vela-profile` import.
   Future<void> reload({bool Function()? current}) =>
-      _load = (_load ?? Future<void>.value()).then((_) => _loadConfig(current));
+      _load = (_load ?? Future<void>.value()).then((_) {
+        _reloadPending = true;
+        return _loadConfig(current);
+      });
 
   Future<bool> _loadConfig([bool Function()? current]) async {
     final saved = await _store.readChecked();
     if (_disposed || current?.call() == false) return false;
-    if (!saved.missing && saved.payload == null) return false;
-    _config.value = saved.missing
+    final useDefaults = saved.missing || (!_reloadPending && saved.archived);
+    if (!useDefaults && saved.payload == null) return false;
+    _reloadPending = false;
+    _config.value = useDefaults
         ? ShortcutConfig.defaults
         : ShortcutConfig.fromJson(saved.payload);
     return true;
