@@ -1046,9 +1046,10 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
     playbackQueueCoordinator.markManualSeek();
     multiSourcePlayback.markSeekDiscontinuity();
     final pipeline = danmakuPipeline;
-    if (pipeline is VelaDanmakuPipeline) pipeline.markPlaybackSeek();
+    final repaint = pipeline is VelaDanmakuPipeline ? pipeline.markPlaybackSeek : null;
+    repaint?.call();
     _policy.resetDropWindow();
-    await _events.seek(pos, exact: exact);
+    await _events.seek(pos, exact: exact, onPausedRollback: repaint);
   }
 
   Future<void> seekBy(Duration delta) =>

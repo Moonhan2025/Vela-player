@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,6 +14,7 @@ import 'package:vela_desktop/src/media/stream_source_collection.dart';
 import 'package:vela_desktop/src/media/stream_source_share.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_repository/binding_state.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
@@ -445,6 +447,7 @@ Future<void> _pumpBinding(
   Future<List<String>?> Function()? pickDirectRuleFiles,
   Future<String?> Function()? pasteDirectRuleText,
   ValueChanged<String>? shareEntry,
+  VoidCallback? onSaved,
   VoidCallback? onContinueOriginalIntent,
   DateTime Function()? clock,
   Future<SqliteLibraryRepository?> Function()? repositoryResolver,
@@ -473,6 +476,7 @@ Future<void> _pumpBinding(
             pickDirectRuleFiles: pickDirectRuleFiles,
             pasteDirectRuleText: pasteDirectRuleText,
             shareEntry: shareEntry,
+            onSaved: onSaved,
             onContinueOriginalIntent: onContinueOriginalIntent,
             clock: clock,
             initialTab: initialTab,
@@ -525,6 +529,51 @@ Future<String> _commitExternalPreference(_Harness harness) async {
   );
   expect(result.outcome, StreamRuleSnapshotSaveOutcome.added);
   return (await binding.read())!.snapshotId;
+}
+
+enum _ShareAction { receive, conflict, cancelAfterExternalWrite }
+
+Future<List<StreamRuleSnapshot>> _closeShare(
+  WidgetTester tester,
+  _Harness harness, {
+  Completer<void>? releaseAfterDismissal,
+}) async {
+  Navigator.of(tester.element(find.byType(Dialog))).pop();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  if (releaseAfterDismissal != null) {
+    await tester.pump();
+    expect(find.byType(Dialog), findsNothing);
+    releaseAfterDismissal.complete();
+    await _settle(tester);
+  }
+  final state = tester.state<RepositoryBindingState>(
+    find.byType(StreamRepositoryBindingView),
+  );
+  // Queue a real-time read behind the widget's reload so teardown can close
+  // SQLite after the fake clock stops. Keep pumping until both reads finish.
+  List<StreamRuleSnapshot>? rows;
+  await tester.runAsync(() async {
+    final query = harness.repo.listStreamRuleSnapshots(
+      kStreamSourceSnapshotScopeKey,
+    );
+    unawaited(query.then((value) => rows = value));
+  });
+  for (var i = 0; i < 50; i++) {
+    final latest = rows?.firstOrNull;
+    if (latest != null && state.repoDocument?.snapshotId == latest.snapshotId) {
+      break;
+    }
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 4)),
+    );
+  }
+  await tester.pump();
+  expect(find.byType(Dialog), findsNothing);
+  expect(rows, isNotEmpty);
+  expect(state.repoDocument?.snapshotId, rows!.first.snapshotId);
+  return rows!;
 }
 
 void main() {
@@ -1451,12 +1500,14 @@ void main() {
       );
       final shareWrites = <String>[];
       final fetcher = _FakeFetcher(<String, String>{});
+      var saves = 0;
       await _pumpBinding(
         tester,
         harness,
         fetcher,
         initialTab: StreamRepositoryTab.manage,
         shareEntry: shareWrites.add,
+        onSaved: () => saves++,
       );
       await _tapVisible(
         tester,
@@ -1529,9 +1580,162 @@ void main() {
         jsonEncode(latest.rules),
       );
       expect(top.rules.any((rule) => rule.document.name == 'IncomingOne'), isFalse);
+      expect(saves, 0);
+      await _closeShare(tester, harness);
+      final state = tester.state<RepositoryBindingState>(
+        find.byType(StreamRepositoryBindingView),
+      );
+      expect(state.repoDocument?.snapshotId, externalId);
+      expect(saves, 0);
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );
+
+  for (final action in _ShareAction.values) {
+    testWidgets('share dialog ${action.name} reports only applied saves', (
+      tester,
+    ) async {
+      final harness = (await tester.runAsync(_openHarness))!;
+      addTearDown(() async {
+        await harness.repo.close();
+        await harness.root.delete(recursive: true);
+      });
+      var saves = 0;
+      String? externalId;
+      var confirming = false;
+      var resolves = 0;
+      await _pumpBinding(
+        tester,
+        harness,
+        _FakeFetcher({}),
+        initialTab: StreamRepositoryTab.manage,
+        repositoryResolver: () async {
+          // The first resolve verifies the preview. Race the subsequent CAS.
+          if (confirming &&
+              action == _ShareAction.conflict &&
+              ++resolves == 2) {
+            externalId = await _commitExternalPreference(harness);
+          }
+          return harness.repo;
+        },
+        onSaved: () => saves++,
+      );
+      Future<void> tap(String key) =>
+          _tapVisible(tester, find.byKey(ValueKey(key)));
+      await tap('repository-export-share');
+      await tap('stream-share-tab-receive');
+      await tester.enterText(
+        find.byKey(const ValueKey('stream-share-receive-input')),
+        _incomingShareText('IncomingOne'),
+      );
+      await tester.pump();
+      await tap('stream-share-preview-text');
+      expect(
+        find.byKey(const ValueKey('stream-share-receive-preview')),
+        findsOneWidget,
+      );
+      if (action == _ShareAction.cancelAfterExternalWrite) {
+        externalId = await tester.runAsync(
+          () => _commitExternalPreference(harness),
+        );
+      } else {
+        await tap('stream-share-reauthorize-checkbox');
+        confirming = true;
+        await tap('stream-share-confirm-receive');
+        confirming = false;
+      }
+      expect(saves, 0);
+      if (action == _ShareAction.receive) {
+        expect(find.textContaining('已接收 1 条规则'), findsOneWidget);
+      } else if (action == _ShareAction.conflict) {
+        expect(find.textContaining('保存冲突'), findsOneWidget);
+      }
+      final rows = await _closeShare(tester, harness);
+      final stored = StreamSourceSnapshotCodec.decodeMap(rows.single.rules);
+      if (action == _ShareAction.receive) {
+        expect(stored.collection.directItems.single.name, 'IncomingOne');
+        expect(saves, 1);
+      } else {
+        expect(rows.single.snapshotId, externalId);
+        expect(stored.collection.directItems, isEmpty);
+        expect(saves, 0);
+      }
+    });
+  }
+
+  for (final afterCommit in [true, false]) {
+    final stage = afterCommit ? 'post-CAS reload' : 'CAS dispatch';
+    testWidgets('share dismissal during $stage reports the durable save once', (
+      tester,
+    ) async {
+      final harness = (await tester.runAsync(_openHarness))!;
+      final release = Completer<void>();
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await harness.repo.close();
+        await harness.root.delete(recursive: true);
+      });
+      var confirming = false;
+      var resolves = 0;
+      var blocked = false;
+      var saves = 0;
+      await _pumpBinding(
+        tester,
+        harness,
+        _FakeFetcher({}),
+        initialTab: StreamRepositoryTab.manage,
+        repositoryResolver: () async {
+          // Receive resolves the preview base, then the CAS, then its reload.
+          if (confirming && ++resolves == (afterCommit ? 3 : 2)) {
+            blocked = true;
+            await release.future;
+          }
+          return harness.repo;
+        },
+        onSaved: () => saves++,
+      );
+      Future<void> tap(String key) =>
+          _tapVisible(tester, find.byKey(ValueKey(key)));
+      await tap('repository-export-share');
+      await tap('stream-share-tab-receive');
+      await tester.enterText(
+        find.byKey(const ValueKey('stream-share-receive-input')),
+        _incomingShareText('IncomingOne'),
+      );
+      await tester.pump();
+      await tap('stream-share-preview-text');
+      await tap('stream-share-reauthorize-checkbox');
+      confirming = true;
+      await tap('stream-share-confirm-receive');
+      confirming = false;
+      expect(blocked, isTrue);
+      expect(release.isCompleted, isFalse);
+      final beforeClose = await tester.runAsync(
+        () => harness.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+      );
+      if (afterCommit) {
+        expect(beforeClose, isNotNull);
+      } else {
+        expect(beforeClose, isNull);
+      }
+      expect(saves, 0);
+      final rows = await _closeShare(
+        tester,
+        harness,
+        releaseAfterDismissal: release,
+      );
+      final latest = rows.single;
+      if (afterCommit) expect(latest.snapshotId, beforeClose!.snapshotId);
+      final stored = StreamSourceSnapshotCodec.decodeMap(latest.rules);
+      expect(stored.collection.directItems.single.name, 'IncomingOne');
+      final state = tester.state<RepositoryBindingState>(
+        find.byType(StreamRepositoryBindingView),
+      );
+      expect(state.repoDocument?.snapshotId, latest.snapshotId);
+      expect(saves, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'explicit add-and-continue works with a real eligible remote source, does not auto-play or touch clipboard, and cancel does not continue',

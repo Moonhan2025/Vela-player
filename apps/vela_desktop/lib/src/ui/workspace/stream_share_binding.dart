@@ -170,6 +170,8 @@ final class StreamShareBindingController extends ChangeNotifier {
   Future<StreamShareReceiveResult> confirmReceive({
     required StreamSourceSharePreviewResult preview,
     required bool explicitlyReauthorized,
+    ValueChanged<Future<void>>? onSaving,
+    VoidCallback? onSaved,
   }) async {
     if (_busy) {
       return const StreamShareReceiveResult._(
@@ -208,6 +210,8 @@ final class StreamShareBindingController extends ChangeNotifier {
     _errorMessage = null;
     _noticeMessage = null;
     notifyListeners();
+    final acknowledged = Completer<void>();
+    onSaving?.call(acknowledged.future);
     try {
       final latest = await _snapshotBinding.read();
       if (_disposed) {
@@ -310,6 +314,9 @@ final class StreamShareBindingController extends ChangeNotifier {
         nextAggregate,
       );
       final result = await _snapshotBinding.confirm(snapshotPreview);
+      // The dialog may already be gone. Publish the CAS before reloading.
+      if (result.outcome == StreamRuleSnapshotSaveOutcome.added) onSaved?.call();
+      acknowledged.complete();
       if (_disposed) {
         return const StreamShareReceiveResult._(
           outcome: StreamShareReceiveOutcome.failed,
@@ -370,6 +377,8 @@ final class StreamShareBindingController extends ChangeNotifier {
         outcome: StreamShareReceiveOutcome.failed,
         message: message,
       );
+    } finally {
+      if (!acknowledged.isCompleted) acknowledged.complete();
     }
   }
 
@@ -384,6 +393,8 @@ class StreamShareBinding extends StatefulWidget {
   const StreamShareBinding({
     super.key,
     required this.repositoryResolver,
+    this.onSaving,
+    this.onSaved,
     this.initialText,
     this.clock,
     this.approvedPublicReferences = const <String>{},
@@ -394,6 +405,8 @@ class StreamShareBinding extends StatefulWidget {
   });
 
   final WorkspaceRepositoryResolver repositoryResolver;
+  final ValueChanged<Future<void>>? onSaving;
+  final VoidCallback? onSaved;
   final String? initialText;
   final DateTime Function()? clock;
   final Set<String> approvedPublicReferences;
@@ -402,7 +415,7 @@ class StreamShareBinding extends StatefulWidget {
   final StreamShareFileAdapter files;
   final StreamShareTab initialTab;
 
-  static Future<void> open(
+  static Future<bool> open(
     BuildContext context, {
     required WorkspaceRepositoryResolver repositoryResolver,
     String? initialText,
@@ -415,6 +428,8 @@ class StreamShareBinding extends StatefulWidget {
     StreamShareFileAdapter files = const FileSelectorStreamShareFileAdapter(),
     StreamShareTab initialTab = StreamShareTab.send,
   }) async {
+    var saved = false;
+    Future<void>? saving;
     await showControlCenterDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -426,6 +441,8 @@ class StreamShareBinding extends StatefulWidget {
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
             child: StreamShareBinding(
               repositoryResolver: repositoryResolver,
+              onSaving: (pending) => saving = pending,
+              onSaved: () => saved = true,
               initialText: initialText,
               clock: clock,
               approvedPublicReferences: approvedPublicReferences,
@@ -438,6 +455,8 @@ class StreamShareBinding extends StatefulWidget {
         ),
       ),
     );
+    await saving;
+    return saved;
   }
 
   @override
@@ -495,11 +514,12 @@ class _StreamShareBindingState extends State<StreamShareBinding> {
     final result = await _controller.confirmReceive(
       preview: request.preview,
       explicitlyReauthorized: request.explicitlyReauthorized,
+      onSaving: widget.onSaving,
+      onSaved: widget.onSaved,
     );
-    if (result.applied) {
-      _initialTextPending = false;
-    }
-    return result.applied;
+    if (!mounted || !result.applied) return false;
+    _initialTextPending = false;
+    return true;
   }
 
   @override

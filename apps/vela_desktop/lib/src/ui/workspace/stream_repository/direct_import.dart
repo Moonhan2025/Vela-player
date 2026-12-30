@@ -581,6 +581,7 @@ mixin DirectImportActions on RepositoryBindingState {
           );
         });
         finishBusy(notice: '直导播放来源已保存。');
+        widget.onSaved?.call();
       } finally {
         controller.dispose();
       }

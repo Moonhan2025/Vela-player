@@ -17,6 +17,19 @@ const indexes = [
   'idx_library_episodes_updated_cursor',
 ];
 
+final class _HistoryTransaction extends Fake implements LibraryTransaction {
+  _HistoryTransaction(this.rows);
+
+  final List<LibraryWatchRecord> rows;
+  int reads = 0;
+
+  @override
+  Future<List<LibraryWatchRecord>> watchHistory() async {
+    reads++;
+    return rows;
+  }
+}
+
 void main() {
   late Directory root;
   late VelaDataDir data;
@@ -34,6 +47,147 @@ void main() {
     db.close();
     await repo.close();
     await root.delete(recursive: true);
+  });
+
+  LibraryWatchRecord watch(String id) => LibraryWatchRecord(
+    recordId: id,
+    displayTitle: id,
+    lastOpenedAt: DateTime.parse(stamp),
+    lastPositionMs: 10,
+    durationMs: 100,
+  );
+
+  test('history IDs and half-open ranges agree with the fallback', () async {
+    final records = [
+      'p',
+      'p-1',
+      'p~',
+      'p~0a1b',
+      'p~ff',
+      'p~~',
+      'p~~0',
+      'p~\u0080',
+      'p2~0a',
+      'q~ab',
+      '~0a',
+    ].map(watch).toList();
+    final memory = _HistoryTransaction(records);
+    await repo.transaction<void>((tx) async {
+      for (final row in records) {
+        await tx.putWatch(row);
+      }
+      for (final (ids, prefixes, expected) in [
+        ({'p', 'missing'}, <String>{}, ['p']),
+        ({'p-1'}, {''}, ['p-1']),
+        (<String>{}, {'p'}, ['p~', 'p~0a1b', 'p~ff']),
+        (<String>{}, {'', 'q'}, ['q~ab']),
+        (
+          {'p', 'p~0a1b'},
+          {'p', 'q'},
+          ['p', 'p~', 'p~0a1b', 'p~ff', 'q~ab'],
+        ),
+      ]) {
+        for (final source in <LibraryTransaction>[tx, memory]) {
+          final result = await SqliteLibraryRepository.watchHistoryByIds(
+            source,
+            ids,
+            prefixes: prefixes,
+          );
+          expect(result.keys, unorderedEquals(expected));
+          for (final id in expected) {
+            expect(result[id]!.recordId, id);
+            expect(result[id]!.displayTitle, id);
+          }
+        }
+      }
+    });
+  });
+
+  test('empty history requests skip SQL and fallback reads', () async {
+    final memory = _HistoryTransaction([]);
+    for (final prefixes in [<String>{}, {''}]) {
+      final result = await historyByIds(
+        memory,
+        {},
+        (sql, [List<Object?> args = const []]) => fail('unexpected query: $sql'),
+        (_) => fail('unexpected decode'),
+        prefixes: prefixes,
+      );
+      expect(result, isEmpty);
+      expect(
+        await SqliteLibraryRepository.watchHistoryByIds(
+          memory,
+          {},
+          prefixes: prefixes,
+        ),
+        isEmpty,
+      );
+    }
+    expect(memory.reads, 0);
+  });
+
+  test('history requests use primary key searches for every branch', () async {
+    for (final (ids, prefixes) in [
+      ({'legacy'}, <String>{}),
+      ({'legacy'}, {''}),
+      (<String>{}, {'p'}),
+      ({'legacy'}, {'p'}),
+    ]) {
+      var queries = 0;
+      final memory = _HistoryTransaction([]);
+      await historyByIds(
+        memory,
+        ids,
+        (sql, [List<Object?> args = const []]) async {
+          queries++;
+          final plan = db
+              .select('EXPLAIN QUERY PLAN $sql', args)
+              .map((row) => row['detail'] as String)
+              .join(' | ');
+          const index = 'USING INDEX sqlite_autoindex_watch_history_1';
+          final scan = RegExp(r'SCAN (watch_history|w)\b');
+          expect(scan.hasMatch(plan), isFalse, reason: plan);
+          final byId = contains('SEARCH watch_history $index (record_id=?)');
+          final byRange = contains(
+            'SEARCH w $index (record_id>? AND record_id<?)',
+          );
+          expect(plan, ids.isEmpty ? isNot(byId) : byId);
+          expect(plan, prefixes.contains('p') ? byRange : isNot(byRange));
+          return [];
+        },
+        (_) => fail('EXPLAIN returned a history row'),
+        prefixes: prefixes,
+      );
+      expect(queries, 1);
+      expect(memory.reads, 0);
+    }
+  });
+
+  test('history ranges skip 2000 unrelated rows and malformed JSON', () async {
+    await repo.transaction<void>((tx) => tx.putWatch(watch('p~0a1b')));
+    db.execute('''
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)
+      INSERT INTO watch_history(record_id, opened_us, history)
+      SELECT 'other-' || i, i, history FROM n CROSS JOIN watch_history
+      WHERE record_id='p~0a1b'
+    ''');
+    db.execute(
+      "INSERT INTO watch_history(record_id, opened_us, history) VALUES('p~~', 0, '{')",
+    );
+    expect(
+      db.select('SELECT count(*) FROM watch_history').single.values.single,
+      2002,
+    );
+    await repo.transaction<void>((tx) async {
+      for (final ids in [<String>{}, {'p~0a1b'}]) {
+        final result = await SqliteLibraryRepository.watchHistoryByIds(
+          tx,
+          ids,
+          prefixes: {'p'},
+        );
+        expect(result.values.single.recordId, 'p~0a1b');
+      }
+    });
   });
 
   void seed(

@@ -145,6 +145,8 @@ class PlaybackSession {
     playbackQueueCoordinator = PlaybackQueueCoordinator(
       historyStore: historyStore,
       mediaProvider: mediaProvider,
+      watchElapsedMs: watchElapsedMs,
+      readItemGeneration: () => _evidence?.generation,
       readSession: () => (
         generation: _generation,
         item: _currentItem,
@@ -158,10 +160,12 @@ class PlaybackSession {
       openMedia: (item, {showToast = true, recent, localQueue}) =>
           _openMediaItem(item, showToast: showToast, recent: recent, localQueue: localQueue),
       sourceChapters: sourceChapters,
-      openDroppedMedia: (item, queue) async {
-        int? assigned;
-        final ok = await _openMediaItem(item, localQueue: queue, onOpened: (id) => assigned = id);
-        return ok ? assigned : null;
+      openDroppedMedia: (item, queue, drop) {
+        final full = _openMediaItem(item, localQueue: queue, drop: drop).whenComplete(() {
+          if (!drop.admitted.isCompleted) drop.admitted.complete(null);
+        });
+        return Future.any<bool>([full, drop.replaced.future.then((_) => true)])
+            .then<int?>((ok) async => ok ? await drop.admitted.future : null);
       },
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
         final revision = _launchRevision, generation = _generation;
@@ -448,7 +452,7 @@ class PlaybackSession {
       readTransition: () => _mediaTransition,
       advance: _advanceMediaSession,
       finishOpening: _finishOpening,
-      markClosed: () => _currentItemIsOpen = false,
+      markClosed: _retireItem,
       busy: () => busy,
       readDrain: readDrain,
       onBeforeLibraryClose: () => multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: true),
@@ -648,16 +652,12 @@ class PlaybackSession {
   /// Opens a video via native OS file picker.
   Future<void> pickAndOpenLocalVideo() async {
     if (_disposed || enhancementCoordinator.busy) return;
-    final provider = mediaProvider;
-    if (provider is LocalFileMediaSourceProvider) {
-      await playbackQueueCoordinator.runSelection((revision) async {
-        final generation = _generation;
-        final path = await provider.pickLocalVideoPath();
-        if (path != null && isCurrent(generation) && revision == _launchRevision) {
-          await _openMediaItem(provider.createLocalPlaybackItem(path));
-        }
-      });
-    }
+    await playbackQueueCoordinator.pickAndOpenLocalVideo();
+  }
+
+  void _retireItem() {
+    _currentItemIsOpen = false;
+    playbackQueueCoordinator.onItemRetired();
   }
 
   Future<void> _attachDroppedFiles(
@@ -675,6 +675,7 @@ class PlaybackSession {
   int _advanceMediaSession({bool keepDirectory = false}) {
     if (!keepDirectory) sourceChapters.clear();
     final generation = ++_generation;
+    playbackQueueCoordinator.onMediaSessionAdvanced();
     _cancelMetadata?.complete();
     _cancelMetadata = null;
     final backend = playerBackend;
@@ -687,8 +688,7 @@ class PlaybackSession {
 
   bool hasCurrentMedia(int generation) =>
       isCurrent(generation) &&
-      _currentItemIsOpen &&
-      _backendOpeningGeneration == generation &&
+      isOpen &&
       _playbackState.status != PlaybackStatus.idle &&
       _playbackState.status != PlaybackStatus.error;
 
@@ -698,12 +698,8 @@ class PlaybackSession {
     }
   }
 
-  bool _hasVideoOutputEvidence(PlaybackState state) {
-    if (state.tracks.any((track) => track.type == TrackType.video)) {
-      return true;
-    }
-    return _streamTelemetryVideo;
-  }
+  bool _hasVideoOutputEvidence(PlaybackState state) =>
+      state.tracks.any((track) => track.type == TrackType.video) || _streamTelemetryVideo;
 
   void _onOpeningSample(int generation, PlaybackState state) {
     if (!isCurrent(generation)) return;
@@ -910,6 +906,7 @@ class PlaybackSession {
       policy.resetDropWindow();
       await playerBackend.seek(Duration.zero, exact: true);
       if (!hasCurrentMedia(generation)) return;
+      playbackQueueCoordinator.confirmUserSeek(generation);
       if (!_playbackState.isPlaying) {
         await playerBackend.play();
       }
@@ -948,14 +945,15 @@ class PlaybackSession {
         fromCoordinator: fromCoordinator, flushRemote: flushRemote));
   }
 
-  int _beginClose() {
-    final generation = _advanceMediaSession();
+  int _beginClose({bool handoff = false}) {
+    // An incoming queue probe still owns this generation and its directory.
+    final generation = handoff ? _generation : _advanceMediaSession();
     systemWatchAidsCoordinator.onMediaClosed();
     systemWatchAidsCoordinator.setSleepTimerAction(SleepTimerAction.off);
     if (!isCurrent(generation)) return generation;
     policy.cancelHoldCompareForMediaEnd();
     danmakuSessionCoordinator.onMediaClosing(generation);
-    multiSourcePlaybackCoordinator.captureClosingChapters();
+    if (!handoff) multiSourcePlaybackCoordinator.captureClosingChapters();
     chapters.reset();
     tracks.resetDelay();
     if (isCurrent(generation)) _finishOpening();
@@ -965,21 +963,22 @@ class PlaybackSession {
   /// Internal execution only. A rejected stop must not leave a transparent
   /// stage on the home screen. Attempt independent cleanup steps in order.
   Future<void> _executeClose(int generation, {required bool preserveQueue, bool fromCoordinator = false,
-      bool flushRemote = true}) async {
+      bool flushRemote = true, bool handoff = false}) async {
     if (!isCurrent(generation)) return;
     enhancementCoordinator.resetRangeRetry();
     events.resetCompletion();
-    playbackQueueCoordinator.resetInheritance();
+    if (!handoff) playbackQueueCoordinator.resetInheritance();
     Object? failure;
     StackTrace? failureStack;
     for (final release in <Future<void> Function()>[
-      () => playbackQueueCoordinator.persistCurrentWatchProgress(force: true),
-      () async {
-        _currentItemIsOpen = false;
-      },
-      () => multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: flushRemote && !preserveQueue),
+      if (!handoff) ...[
+        () => playbackQueueCoordinator.persistCurrentWatchProgress(force: true),
+        () async => _retireItem(),
+        () => multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: flushRemote && !preserveQueue),
+      ],
       if (startup.initialized) ...[playerBackend.stop, tracks.clearPresentation],
-      () => streamSessionBinding.releaseForClose(cancelPending: !fromCoordinator, clearContext: !fromCoordinator),
+      if (!handoff)
+        () => streamSessionBinding.releaseForClose(cancelPending: !fromCoordinator, clearContext: !fromCoordinator),
       danmakuSessionCoordinator.danmakuPipeline.clear,
     ]) {
       if (!isCurrent(generation)) return;

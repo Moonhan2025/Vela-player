@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:vela_core/vela_core.dart' show LibraryWatchRecord, ManualBangumiSeriesBinding;
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/storage/index.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_cursor_queries.dart' show historyByIds;
 import 'package:vela_desktop/src/storage/sqlite_database_isolate.dart'
     show LibrarySqliteFailure;
 
@@ -108,6 +110,733 @@ void main() {
     return cold;
   }
 
+  const hashA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const hashB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const hashC = 'cccccccccccccccccccccccccccccccc';
+  const digestField = 'versionConfirmationDigests';
+
+  RecentWatchEntry version(
+    int t, {
+    String? hash,
+    String? rev = 'rev1',
+    int episode = 1,
+    int? subject = 42,
+    String? series = 'show',
+    String? key,
+    String? locator,
+  }) => RecentWatchEntry.fromJson({
+    ...entry(0, t: t, rev: rev).toJson(),
+    'locator': ?locator,
+    'episodeKey': ?key,
+    'partialHash16Mb': hash,
+    'episodeNumber': episode,
+    'bangumiSubjectId': subject,
+    'seriesKey': series,
+    'durationMs': 1000000 + t,
+  })!;
+
+  Future<List<LibraryWatchRecord>> history() => db.readSnapshot((v) => v.watchHistory());
+
+  Future<String> seedHashedPair([RecentWatchEntry? first]) async {
+    final target = first ?? version(11, hash: hashA);
+    await store.upsert(target);
+    await store.upsert(version(0, locator: entry(1).locator,
+        subject: target.bangumiSubjectId, episode: target.episodeNumber!));
+    await store.confirmSameVersion(
+      firstLocator: entry(0).locator,
+      firstFileRevision: 'rev1',
+      firstPartialHash16Mb: target.partialHash16Mb,
+      secondLocator: entry(1).locator,
+      secondFileRevision: 'rev1',
+    );
+    expect(sides(), 2);
+    return (await history()).singleWhere((r) => r.locator == entry(0).locator).recordId;
+  }
+
+  Future<void> withCold(Future<void> Function(LocalWatchHistoryStore) run) async {
+    final repo = await SqliteLibraryRepository.open(data);
+    final writer = LocalWatchHistoryStore(repository: repo);
+    try {
+      await run(writer);
+      await writer.flush();
+    } finally {
+      await writer.close();
+      await repo.close();
+    }
+  }
+
+  Future<void> coldWrite(List<RecentWatchEntry> writes) => withCold((writer) async {
+    for (final write in writes) {
+      await writer.upsert(write);
+    }
+  });
+
+  bool paired(LocalWatchHistoryStore reader, RecentWatchEntry first) =>
+      reader.isSameVersionConfirmed(
+        firstLocator: first.locator,
+        firstFileRevision: first.localFileRevision,
+        firstPartialHash16Mb: first.partialHash16Mb,
+        firstChapterScope: reader.chapterScopeFor(first.episodeIdentity),
+        secondLocator: entry(1).locator,
+        secondFileRevision: 'rev1',
+      );
+
+  void expectProgress(RecentWatchEntry actual, RecentWatchEntry expected) {
+    expect(actual.lastPosition, expected.lastPosition);
+    expect(actual.duration, expected.duration);
+    expect(actual.lastOpenedAt, expected.lastOpenedAt);
+    expect(actual.lastSlot, expected.lastSlot);
+  }
+
+  Future<LocalWatchHistoryStore> checkOriginal(String id, int t) async {
+    final fresh = await openReader();
+    final rows = await history();
+    final original = rows.singleWhere((r) => r.recordId == id);
+    final peer = rows.singleWhere((r) => r.locator == entry(1).locator);
+    expect(original.metadata['partialHash16Mb'], hashA);
+    expect(original.metadata[digestField], isNotNull);
+    expect(original.metadata[digestField], peer.metadata[digestField]);
+    expect(sides(), 2);
+    final found = fresh.findByLocator(entry(0).locator,
+        fileRevision: 'rev1', partialHash16Mb: hashA)!;
+    expect(found.partialHash16Mb, hashA);
+    expectProgress(found, version(t));
+    expect(paired(fresh, found), isTrue);
+    return fresh;
+  }
+
+  for (final (scenario, times, expected) in [
+    ('newer', [16], 16),
+    ('out of order', [2], 11),
+    ('twice before close', [16, 21], 21),
+  ]) {
+    test('cold hashless progress preserves hashed pair: $scenario', () async {
+      final id = await seedHashedPair();
+      await coldWrite([for (final t in times) version(t)]);
+      final fresh = await checkOriginal(id, expected);
+      expect(fresh.entries, hasLength(2));
+      expect(paired(fresh, version(expected)), isFalse);
+    });
+  }
+
+  for (final (scenario, replacement) in [
+    ('different hash', version(20, hash: hashB)),
+    ('B17 new revision', version(20, rev: 'rev2')),
+    ('B17 new revision and hash', version(20, rev: 'rev2', hash: hashB)),
+    ('B18 different episode', version(20, episode: 2)),
+    ('different subject', version(20, subject: 99)),
+    ('B18 different series', version(20, series: 'other')),
+  ]) {
+    test('cold $scenario keeps independent history on reopen', () async {
+      final id = await seedHashedPair();
+      await coldWrite([replacement]);
+      final fresh = await checkOriginal(id, 11);
+      expect(fresh.entries, hasLength(3));
+      final other = fresh.findByLocator(replacement.locator,
+          fileRevision: replacement.localFileRevision, partialHash16Mb: replacement.partialHash16Mb)!;
+      expect(other.toJson(), replacement.toJson());
+      expect(paired(fresh, other), isFalse);
+      final rows = await history();
+      final separate = rows.singleWhere(
+        (r) => r.locator == replacement.locator && r.recordId != id,
+      );
+      expect(separate.metadata[digestField], isNull);
+      expect(separate.metadata['partialHash16Mb'], replacement.partialHash16Mb);
+    });
+  }
+
+  test('B19 normalized cold locator retains confirmed chapter evidence', () async {
+    final id = await seedHashedPair();
+    final progress = version(17, subject: null, locator: r'LOCAL\SHOW-0.MKV');
+    await coldWrite([progress]);
+    final reopened = await checkOriginal(id, 17);
+    expect(reopened.entries, hasLength(2));
+    expect(reopened.findByLocator(entry(0).locator)!.bangumiSubjectId, 42);
+  });
+
+  test('B26 retained hash cannot replay a concurrent revoke', () async {
+    await seedHashedPair();
+    await withCold((cold) async {
+      await cold.upsert(version(16));
+      expect(cold.entries.single.partialHash16Mb, hashA);
+      expect(sides(), 2);
+      await store.revokeSameVersion(
+        firstLocator: entry(1).locator,
+        firstFileRevision: 'rev1',
+        secondLocator: entry(0).locator,
+        secondFileRevision: 'rev1',
+        secondPartialHash16Mb: hashA,
+      );
+      await cold.upsert(version(21));
+      final reopened = await openReader();
+      expect(sides(), 0);
+      expect(paired(reopened, version(21, hash: hashA)), isFalse);
+      final found = reopened.findByLocator(entry(0).locator)!;
+      expect(found.partialHash16Mb, hashA);
+      expectProgress(found, version(21));
+    });
+  });
+
+  test('conflicting hash partition survives cold and loaded updates', () async {
+    final id = await seedHashedPair();
+    await coldWrite([version(20, hash: hashB)]);
+    final alternate = (await history()).singleWhere((r) => r.metadata['partialHash16Mb'] == hashB);
+    expect(alternate.recordId, isNot(id));
+    await coldWrite([version(23, hash: hashB)]);
+    final loaded = await checkOriginal(id, 11);
+    expect(loaded.entries, hasLength(3));
+    final cut = loaded.findByLocator(entry(0).locator, partialHash16Mb: hashB)!;
+    expectProgress(cut, version(23));
+    await loaded.upsert(version(25, hash: hashA));
+    await loaded.upsert(version(26, hash: hashB));
+    final reopened = await checkOriginal(id, 25);
+    expect(reopened.entries, hasLength(3));
+    final updated = (await history()).singleWhere((r) => r.recordId == alternate.recordId);
+    expect(updated.lastPositionMs, 26000);
+    expect(updated.metadata['partialHash16Mb'], hashB);
+    expect(updated.metadata[digestField], isNull);
+    expect(paired(reopened, version(26, hash: hashB)), isFalse);
+  });
+
+  test('B21 cold write reuses the surviving hash partition after delete', () async {
+    await store.upsert(version(11, hash: hashA));
+    await coldWrite([version(20, hash: hashB)]);
+    await store.remove(entry(0).locator);
+    final survivor = (await history()).single;
+    final update = version(25, hash: hashB);
+    await coldWrite([update]);
+    final saved = (await history()).single;
+    expect(saved.recordId, survivor.recordId);
+    expect(saved.metadata['partialHash16Mb'], hashB);
+    final fresh = await openReader();
+    expect(fresh.entries.single.toJson(), update.toJson());
+    await fresh.upsert(version(30, hash: hashB));
+    expect((await openReader()).entries.single.lastPosition.inSeconds, 30);
+    await fresh.remove(update.locator);
+    expect((await openReader()).entries, isEmpty);
+  });
+
+  test('B23 cold delete removes the unseen confirmation before rebuild', () async {
+    await seedHashedPair();
+    await withCold((cold) async {
+      await cold.upsert(version(16));
+      await cold.remove(entry(0).locator);
+      expect(sides(), 0);
+      expect((await history()).single.locator, entry(1).locator);
+      final rebuilt = version(21, hash: hashA);
+      await cold.upsert(rebuilt);
+      expect(paired(await openReader(), rebuilt), isFalse);
+      expect(await history(), hasLength(2));
+      expect(sides(), 0);
+    });
+  });
+
+  test('alternating cold hashless episodes keep both partitions', () async {
+    final id = await seedHashedPair();
+    final second = version(20, episode: 2);
+    await coldWrite([second, version(21)]);
+    final fresh = await checkOriginal(id, 21);
+    expect(fresh.entries, hasLength(3));
+    final other = fresh.entries.singleWhere((e) => e.episodeNumber == 2);
+    expect(other.toJson(), second.toJson());
+    expect(paired(fresh, other), isFalse);
+    await fresh.upsert(version(24, episode: 2, hash: hashB));
+    await coldWrite([version(25, episode: 2, hash: hashB)]);
+    final updated = await checkOriginal(id, 21);
+    expect(updated.entries, hasLength(3));
+  });
+
+  for (final (name, b, c, d) in [
+    ('B01', 42, 42, 42),
+    ('B02', 42, 42, null),
+    ('B03', 42, null, 42),
+    ('B04', null, 42, 42),
+    ('B05', null, 42, null),
+    ('B06', 42, null, null),
+    ('B07', null, null, 42),
+    ('B08', null, null, null),
+  ]) {
+    RecentWatchEntry ep2(int t, int? subject, [String? hash]) =>
+        version(t, episode: 2, subject: subject, hash: hash);
+    if (const {'B02', 'B03', 'B04'}.contains(name)) {
+      test('$name isolated Ep2 reaches both cold writes without Ep1', () async {
+        await coldWrite([ep2(20, b)]);
+        final id = (await history()).single.recordId;
+        await coldWrite([ep2(24, c, hashB)]);
+        final upgraded = await history();
+        await coldWrite([ep2(26, d)]);
+        final saved = (await history()).single;
+        expect([upgraded.single.recordId, saved.recordId], [id, id]);
+        expect(upgraded.single.toHistoryRow(), ep2(24, 42, hashB).toJson());
+        expect(saved.toHistoryRow(), ep2(26, 42, hashB).toJson());
+      });
+    }
+    test('$name cold Ep2 subjects $b/$c/$d keep one ID', () async {
+      final id = await seedHashedPair();
+      Future<String> check(RecentWatchEntry expected) async {
+        final fresh = await checkOriginal(id, 21);
+        final rows = await history();
+        expect(rows, hasLength(3));
+        final second = rows.singleWhere((r) => r.metadata['episodeNumber'] == 2);
+        expect(second.metadata[digestField], isNull);
+        expect(second.lastPositionMs, expected.lastPosition.inMilliseconds);
+        expect(second.toHistoryRow(), expected.toJson());
+        final path = fresh.entries.where((e) => e.locator == entry(0).locator);
+        expect(path, hasLength(2));
+        expect(path.singleWhere((e) => e.episodeNumber == 1).bangumiSubjectId, 42);
+        final other = path.singleWhere((e) => e.episodeNumber == 2);
+        expect(other.toJson(), expected.toJson());
+        expect(paired(fresh, other), isFalse);
+        return second.recordId;
+      }
+
+      await coldWrite([ep2(20, b), version(21)]);
+      final chapterId = await check(ep2(20, b));
+      expect(chapterId, matches(RegExp(r'^local-p-[0-9a-f]{64}~[0-9a-f]+$')));
+      await coldWrite([ep2(24, c, hashB)]);
+      expect(await check(ep2(24, b ?? c, hashB)), chapterId);
+      await coldWrite([ep2(26, d)]);
+      final subject = b ?? c ?? d;
+      expect(await check(ep2(26, subject, hashB)), chapterId);
+      await withCold((writer) async {
+        final last = ep2(28, subject, hashB);
+        await writer.upsert(last);
+        expect(writer.entries.single.toJson(), last.toJson());
+        expect(await check(last), chapterId);
+        await writer.remove(last.locator);
+      });
+      expect((await checkOriginal(id, 21)).entries, hasLength(2));
+      expect(await history(), hasLength(2));
+    });
+  }
+
+  test('B15 hash-first episode keeps its hash and isolates a third cut', () async {
+    final id = await seedHashedPair();
+    await coldWrite([version(22, episode: 2, hash: hashB, subject: null)]);
+    final progress = version(26, episode: 2, subject: null, series: 'ＳＨＯＷ',
+        locator: r'LOCAL\SHOW-0.MKV', key: 'alternate-title-2');
+    await coldWrite([progress]);
+    final fresh = await checkOriginal(id, 11);
+    final second = fresh.entries.singleWhere((e) => e.episodeNumber == 2);
+    expect(second.partialHash16Mb, hashB);
+    expectProgress(second, progress);
+    await coldWrite([version(30, episode: 2, hash: hashC, subject: null)]);
+    final updated = await checkOriginal(id, 11);
+    final cuts = updated.entries.where((e) => e.episodeNumber == 2);
+    expect(cuts, hasLength(2));
+    final retained = cuts.singleWhere((e) => e.partialHash16Mb == hashB);
+    expect(retained.toJson(), second.toJson());
+    final third = cuts.singleWhere((e) => e.partialHash16Mb == hashC);
+    expect(third.toJson(), version(30, episode: 2, hash: hashC, subject: null).toJson());
+  });
+
+  for (final (field, value) in [
+    ('episodeNumber', 2),
+    ('bangumiSubjectId', 99),
+    ('seriesKey', 'other'),
+  ]) {
+    test('cold $field lookup survives base deletion', () async {
+      await store.upsert(version(11, hash: hashA));
+      RecentWatchEntry second(int t, String? hash) => RecentWatchEntry.fromJson({
+        ...entry(0, t: t).toJson(), 'seriesKey': null, 'episodeNumber': null,
+        field: value, 'partialHash16Mb': hash,
+      })!;
+      await coldWrite([second(20, hashB)]);
+      await store.remove(entry(0).locator);
+      await coldWrite([second(26, null)]);
+      final fresh = await openReader();
+      expect(fresh.entries.single.toJson(), second(26, hashB).toJson());
+    });
+  }
+
+  test('B24 older cold metadata cannot replace the confirmed series scope', () async {
+    final original = version(11, hash: hashA, subject: null);
+    final id = await seedHashedPair(original);
+    final stale = RecentWatchEntry.fromJson({
+      ...version(2).toJson(),
+      'displayTitle': 'stale title',
+      'episodeKey': 'stale-key',
+      'strongVersionKey': 'stale-version',
+      'bangumiChineseTitle': 'stale series',
+    })!;
+    await coldWrite([stale]);
+    final fresh = await checkOriginal(id, 11);
+    expect(fresh.findByLocator(original.locator)!.toJson(), original.toJson());
+  });
+
+  for (final (name, series) in [('B09', 'show'), ('B14', null)]) {
+    test('$name hashless subjects stay separate with series=$series', () async {
+      final a = version(20, episode: 2, series: series);
+      final b = version(21, episode: 2, series: series, subject: 99);
+      await coldWrite([a]);
+      await coldWrite([b]);
+      expect((await history()).map((r) => r.toHistoryRow()),
+          unorderedEquals([a.toJson(), b.toJson()]));
+    });
+  }
+
+  test('B10 shared hash never transfers the Ep2 confirmation', () async {
+    final a = version(20, episode: 2, hash: hashB);
+    final id = await seedHashedPair(a);
+    final digest = (await history()).first.metadata[digestField];
+    for (final t in [21, 22]) {
+      final b = version(t, episode: 2, hash: hashB, subject: 99);
+      final writer = t == 21 ? store : await openReader();
+      await writer.upsert(b);
+      final rows = await history();
+      expect(rows, hasLength(3));
+      final original = rows.singleWhere((r) => r.recordId == id);
+      expect(original.toHistoryRow(), {...a.toJson(), digestField: digest});
+      expect(rows.singleWhere((r) => r.locator == entry(1).locator).metadata[digestField], digest);
+      expect(rows.singleWhere((r) => r.metadata['bangumiSubjectId'] == 99).toHistoryRow(), b.toJson());
+      final fresh = await openReader();
+      expect(paired(fresh, a), isTrue);
+      expect(paired(fresh, b), isFalse);
+    }
+  });
+
+  for (final (name, s1, s2, h1, h2) in [
+    ('B11', 42, 99, null, null),
+    ('B12', 99, 42, null, null),
+    ('B16', 42, 42, hashB, hashC),
+  ]) {
+    for (final loaded in [false, true]) {
+      test('$name ambiguous Ep2 leaves both rows intact loaded=$loaded', () async {
+        final a = version(20, episode: 2, subject: s1, hash: h1);
+        final b = version(21, episode: 2, subject: s2, hash: h2);
+        // Allocate independently even before the fix, then align revisions.
+        await coldWrite([a]);
+        await coldWrite([version(21, episode: 2, subject: s2, hash: h2, rev: null)]);
+        raw.execute('UPDATE watch_history SET history=? WHERE opened_us=?',
+            [jsonEncode(b.toJson()), b.lastOpenedAt.microsecondsSinceEpoch]);
+        final before = await history();
+        expect(before.map((r) => r.toHistoryRow()), [b.toJson(), a.toJson()]);
+        if (loaded) await store.load();
+        final cache = store.entries.map((e) => e.toJson()).toList();
+        await store.upsert(version(26, episode: 2, subject: s1 == s2 ? s1 : null));
+        final after = await history();
+        expect(after.map((r) => r.toHistoryRow()), [b.toJson(), a.toJson()]);
+        expect(after.map((r) => r.recordId), before.map((r) => r.recordId));
+        expect(store.entries.map((e) => e.toJson()), cache);
+        final later = version(28, episode: 2, subject: s1 == s2 ? s1 : null);
+        expect(await store.advanceProgress(later), isFalse);
+        expect((await history()).map((r) => r.toHistoryRow()), [b.toJson(), a.toJson()]);
+        expect(store.entries.map((e) => e.toJson()), cache);
+      });
+    }
+  }
+
+  test('B11 a remote sibling invalidates a unique cache match', () async {
+    final a = version(20, episode: 2);
+    final b = version(21, episode: 2, subject: 99);
+    await store.upsert(a);
+    await coldWrite([b]);
+    final missing = version(26, episode: 2, subject: null);
+    expect(await store.advanceProgress(missing), isFalse);
+    await store.upsert(missing);
+    expect(store.entries.single.toJson(), a.toJson());
+    expect((await history()).map((row) => row.toHistoryRow()), [b.toJson(), a.toJson()]);
+  });
+
+  for (final (name, series, rev) in [('B13', null, 'rev1'), ('B20', 'show', null)]) {
+    test('$name provisional key upgrades in place with series=$series', () async {
+      await coldWrite([version(20, episode: 2, series: series, rev: rev, key: 'file-2')]);
+      final id = (await history()).single.recordId;
+      final next = version(24, episode: 2, series: series, rev: rev, hash: hashB);
+      await coldWrite([next]);
+      final saved = (await history()).single;
+      expect(saved.recordId, id);
+      expect(saved.toHistoryRow(), next.toJson());
+    });
+  }
+
+  test('B22 cold update finds the survivor after 34 earlier deletions', () async {
+    for (var i = 1; i <= 34; i++) {
+      await store.upsert(version(i, subject: i));
+    }
+    await coldWrite([version(35, subject: 35)]);
+    final rows = await history();
+    expect(rows, hasLength(35));
+    await store.remove(entry(0).locator);
+    expect((await history()).single.recordId, rows.first.recordId);
+    await coldWrite([version(36, subject: 35)]);
+    final saved = (await history()).single;
+    expect(saved.recordId, rows.first.recordId);
+    expect(saved.toHistoryRow(), version(36, subject: 35).toJson());
+  });
+
+  test('B25 separate hashless saves survive each reopen', () async {
+    final id = await seedHashedPair();
+    for (final t in [16, 21]) {
+      await coldWrite([version(t)]);
+      expect((await checkOriginal(id, t)).entries, hasLength(2));
+    }
+  });
+
+  test('B30 clearing a manual binding survives missing progress fields', () async {
+    final target = version(11, hash: hashA);
+    await store.upsert(target);
+    await store.applyManualBangumiBinding(target, ManualBangumiSeriesBinding(
+      seriesScopeKey: LocalWatchHistoryStore.primaryScopeKeyForEntry(target),
+      bangumiSubjectId: 42,
+      bangumiChineseTitle: 'bound',
+      updatedAtUtcIso: target.lastOpenedAt.toIso8601String(),
+    ));
+    expect(store.entries.single.bangumiChineseTitle, 'bound');
+    final stale = await openReader();
+    await store.clearManualBangumiBindingForEntry(store.entries.single);
+    expect((await openReader()).entries.single.bangumiSubjectId, isNull);
+    await stale.upsert(version(16, subject: null));
+    expect(stale.entries.single.bangumiSubjectId, isNull);
+    await coldWrite([version(18, subject: null)]);
+    final fresh = await openReader();
+    expect(fresh.manualBangumiBindings, isEmpty);
+    expect(fresh.entries.single.toJson(), version(18, hash: hashA, subject: null).toJson());
+  });
+
+  for (final loaded in [false, true]) {
+    test('missing revision rejects ambiguous subjects loaded=$loaded', () async {
+      await coldWrite([version(11, episode: 2)]);
+      await coldWrite([version(20, episode: 2, subject: 99)]);
+      final before = await history();
+      expect(before, hasLength(2));
+      expect(before.map((r) => r.recordId), everyElement(startsWith('local-p-')));
+      if (loaded) await store.load();
+      final cache = store.entries;
+      final missing = version(25, episode: 2, subject: null, rev: null);
+      await store.upsert(missing);
+      expect(await store.advanceProgress(missing), isFalse);
+      expect(store.entries, cache);
+      final after = await history();
+      expect(after.map((r) => r.recordId), before.map((r) => r.recordId));
+      expect(after.map((r) => r.toHistoryRow()), before.map((r) => r.toHistoryRow()));
+    });
+  }
+
+  test('cold missing revision finds the only explicit subject', () async {
+    await store.upsert(version(11, episode: 2));
+    final id = (await history()).single.recordId;
+    await coldWrite([version(20, episode: 2, rev: null, subject: null)]);
+    final row = (await history()).single;
+    expect(row.recordId, id);
+    expect(row.toHistoryRow(), version(20, episode: 2).toJson());
+  });
+
+  test('same subject and hash cannot lend a confirmation across series', () async {
+    final a = version(11, episode: 2, hash: hashB);
+    await seedHashedPair(a);
+    final pair = await history();
+    for (final t in [20, 21]) {
+      final writer = await openReader();
+      final b = version(t, episode: 2, hash: hashB, series: 'other');
+      await writer.upsert(b);
+      final rows = await history();
+      expect(rows, hasLength(3));
+      for (final old in pair) {
+        expect(rows.singleWhere((r) => r.recordId == old.recordId).toHistoryRow(), old.toHistoryRow());
+      }
+      expect(rows.first.toHistoryRow(), b.toJson());
+      expect(rows.first.metadata[digestField], isNull);
+      expect(paired(writer, a), isTrue);
+    }
+  });
+
+  for (final reject in [false, true]) {
+    test('explicit binding edit preserves remote progress reject=$reject', () async {
+      await store.upsert(version(11, hash: hashA));
+      final writer = await openReader();
+      final prior = writer.entries.single;
+      await store.upsert(version(20, hash: hashA));
+      final result = reject
+          ? await writer.updateRecentBangumi(prior, rejectedSubjectId: 42)
+          : (await writer.clearManualBangumiBindingForEntry(prior)).single;
+      final expected = version(20, hash: hashA, subject: null).toJson();
+      if (reject) expected['rejectedBangumiSubjectId'] = 42;
+      expect(result?.toJson(), expected);
+      expect(writer.entries.single.toJson(), expected);
+      expect((await history()).single.toHistoryRow(), expected);
+    });
+  }
+
+  test('remote rebind replaces the cached owner of the physical ID', () async {
+    await store.upsert(version(11));
+    final id = (await history()).single.recordId;
+    final remote = await openReader();
+    await remote.updateRecentBangumi(remote.entries.single, subjectId: 99);
+    expect(await store.updateRecentBangumi(store.entries.single, rejectedSubjectId: 42), isNull);
+    await store.upsert(version(20, subject: 99));
+    expect(store.entries.single.toJson(), version(20, subject: 99).toJson());
+    expect(await store.advanceProgress(version(24, subject: null)), isTrue);
+    expect(store.entries.single.toJson(), version(24, subject: 99).toJson());
+    final row = (await history()).single;
+    expect(row.recordId, id);
+    expect(row.toHistoryRow(), store.entries.single.toJson());
+  });
+
+  test('legacy revision ID requires complete evidence before cold write', () async {
+    const id = 'local-r-d68106f9263ac3a20e3b32cd9706e374ca244283e85aa6dc5419081ab9f23da2';
+    await store.upsert(version(11));
+    raw.execute('UPDATE watch_history SET record_id=?', [id]);
+    await coldWrite([version(19, rev: null, subject: null)]);
+    expect((await history()).single.toHistoryRow(), version(11).toJson());
+    await coldWrite([version(20)]);
+    final row = (await history()).single;
+    expect(row.recordId, id);
+    expect(row.toHistoryRow(), version(20).toJson());
+  });
+
+  int position(String id) =>
+      raw.select(
+            "SELECT json_extract(history,'\$.lastPositionMs') AS pos FROM watch_history WHERE record_id=?",
+            [id],
+          ).single['pos']
+          as int;
+
+  Future<void> seedUnrelated() async {
+    await seed(2001);
+    raw.execute("UPDATE watch_history SET history='bad-json' WHERE record_id='id0'");
+  }
+
+  for (final legacy in [false, true]) {
+    test('2000 unrelated rows: hashless revision allocation legacy=$legacy', () async {
+      await seedUnrelated();
+      const id = 'local-r-ece7838edd18ea79ccf755a5d0b63ac7e1f9afef3968f4355efea5096862f161';
+      final old = version(11, episode: 2, rev: null, hash: hashB);
+      if (legacy) {
+        raw.execute('INSERT INTO watch_history(record_id, opened_us, history) VALUES(?,?,?)',
+            [id, old.lastOpenedAt.microsecondsSinceEpoch, jsonEncode(old.toJson())]);
+      }
+      final plan = raw.select('EXPLAIN QUERY PLAN $legacyHistoryProbeSql', ['[]'])
+          .map((r) => r['detail']).join(' | ');
+      expect(plan, contains('SEARCH watch_history USING COVERING INDEX sqlite_autoindex_watch_history_1'));
+      expect(plan, isNot(contains('SCAN watch_history')));
+      final next = version(20, episode: 2);
+      await withCold((writer) async {
+        final before = debugVersionConfirmationDigestCalls;
+        final clock = Stopwatch()..start();
+        await writer.upsert(next);
+        final us = clock.elapsedMicroseconds;
+        // ignore: avoid_print
+        print('history unrelated=2000 hashless legacy=$legacy us=$us');
+        expect(us, lessThan(6000));
+        expect(debugVersionConfirmationDigestCalls, before);
+        expect(writer.entries, hasLength(legacy ? 0 : 1));
+      });
+      final row = raw.select('SELECT * FROM watch_history WHERE opened_us > ?',
+          [entry(0).lastOpenedAt.microsecondsSinceEpoch]).single;
+      expect(row['record_id'], legacy ? equals(id) : startsWith('local-p-'));
+      expect(jsonDecode(row['history'] as String), (legacy ? old : next).toJson());
+      if (legacy) {
+        await coldWrite([version(24, episode: 2, hash: hashB)]);
+        expect(position(id), 24000);
+      }
+      expect(raw.select('SELECT COUNT(*) FROM watch_history').single.values.single, 2002);
+    });
+  }
+
+  test('compatible series enrichment retains both owners without peer cleanup', () async {
+    final id = await seedHashedPair(version(11, episode: 2, hash: hashB, series: null));
+    final digest = (await history()).first.metadata[digestField];
+    expect(digest, isNotNull);
+    raw.execute("INSERT INTO watch_history(record_id, opened_us, history) VALUES('bad',0,'bad-json')");
+    final next = version(20, episode: 2, hash: hashB);
+    await store.upsert(next);
+    expect(paired(store, next), isTrue);
+    raw.execute("DELETE FROM watch_history WHERE record_id='bad'");
+    final rows = await history();
+    expect(rows.singleWhere((r) => r.recordId == id).toHistoryRow(), {...next.toJson(), digestField: digest});
+    expect(rows.map((r) => r.metadata[digestField]), [digest, digest]);
+    expect(sides(), 2);
+    expect(paired(await openReader(), next), isTrue);
+  });
+
+  test('remote manual rebind wins over a stale local mapping on progress', () async {
+    final target = version(11);
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(target);
+    ManualBangumiSeriesBinding binding(int id) => ManualBangumiSeriesBinding(
+      seriesScopeKey: scope,
+      bangumiSubjectId: id,
+      bangumiChineseTitle: 'bound-$id',
+      updatedAtUtcIso: target.lastOpenedAt.toIso8601String(),
+    );
+    await store.upsert(target);
+    await store.applyManualBangumiBinding(target, binding(42));
+    final id = (await history()).single.recordId;
+    final remote = await openReader();
+    expect(remote.manualBangumiBindings[scope], binding(42));
+    await remote.applyManualBangumiBinding(remote.entries.single, binding(99));
+    expect(store.manualBangumiBindings[scope], binding(42));
+    await store.upsert(version(20, subject: 99));
+    final expected = {...version(20, subject: 99).toJson(), 'bangumiChineseTitle': 'bound-99'};
+    final row = (await history()).single;
+    expect(row.recordId, id);
+    expect(row.toHistoryRow(), expected);
+    expect(store.entries.single.toJson(), expected);
+    expect(store.manualBangumiBindings[scope], binding(99));
+    expect((await openReader()).manualBangumiBindings[scope], binding(99));
+  });
+
+  test('2000 unrelated rows: production ID and range queries use the PK', () async {
+    await seedUnrelated();
+    raw.execute("UPDATE watch_history SET record_id='local-p-test~ab' WHERE record_id='id2'");
+    await db.transaction<void>((tx) async {
+      final ids = {'id1'};
+      final prefixes = {'local-p-test'};
+      final rows = await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: prefixes);
+      expect(rows.keys, unorderedEquals(['id1', 'local-p-test~ab']));
+      late String plan;
+      await historyByIds(tx, ids, (sql, [List<Object?> args = const []]) async {
+        plan = raw.select('EXPLAIN QUERY PLAN $sql', args)
+            .map((r) => r['detail']).join(' | ');
+        return [];
+      }, (_) => fail('unexpected decode'), prefixes: prefixes);
+      const index = 'USING INDEX sqlite_autoindex_watch_history_1';
+      expect(plan, contains('SEARCH watch_history $index (record_id=?)'));
+      expect(plan, contains('SEARCH w $index (record_id>? AND record_id<?)'));
+      expect(plan, isNot(matches(RegExp(r'SCAN (watch_history|w)\b'))));
+    });
+  });
+
+  test('B29 cold saves among 2000 unrelated rows and bad JSON', () async {
+    await seedUnrelated();
+    await coldWrite([version(11, hash: hashA)]);
+    final times = <int>[];
+    final ids = <String>[];
+    final actual = <Object?>[];
+    final expected = <Map<String, Object?>>[];
+    for (final (t, subject, hash) in [
+      (20, null, null),
+      (24, 42, hashB),
+      (26, null, null),
+      (27, 99, hashC),
+      (28, null, hashB),
+    ]) {
+      final next = version(t, episode: 2, subject: subject, hash: hash);
+      await withCold((writer) async {
+        final before = debugVersionConfirmationDigestCalls;
+        final clock = Stopwatch()..start();
+        await writer.upsert(next);
+        times.add(clock.elapsedMicroseconds);
+        final calls = debugVersionConfirmationDigestCalls - before;
+        // ignore: avoid_print
+        print('history unrelated=2000 cold=$t us=${times.last} confirmation_sha256=$calls');
+        expect(calls, 0);
+        final row = raw.select('SELECT * FROM watch_history WHERE opened_us=?',
+            [next.lastOpenedAt.microsecondsSinceEpoch]).single;
+        ids.add(row['record_id'] as String);
+        actual.add(jsonDecode(row['history'] as String));
+        expected.add(t == 20 || t == 27 ? next.toJson() : version(t, episode: 2, hash: hashB).toJson());
+        if (t == 28) await writer.remove(next.locator);
+      });
+    }
+    expect(actual, expected);
+    final id = ids.first;
+    expect(ids, [id, id, id, isNot(id), id]);
+    expect(raw.select('SELECT record_id FROM watch_history WHERE record_id=?', [id]), isEmpty);
+    expect(raw.select('SELECT COUNT(*) FROM watch_history').single.values.single, 2003);
+    expect(times, everyElement(lessThan(6000)));
+  });
+
   test('cold same-ID saves preserve both committed sides on reopen', () async {
     final cold = await coldPair();
     final counts = [sides()];
@@ -151,6 +880,7 @@ void main() {
     expect(sides(), 2);
   });
 
+  // B27 covers interleaved connections and a late save after remote deletion.
   test('concurrent connections keep unrelated partitions and pair', () async {
     final cold = await coldPair();
     await Future.wait([
@@ -205,19 +935,18 @@ void main() {
     );
     expect(rows(), before);
     expect(confirmed(await openReader()), isTrue);
+    // B28: the failed digest change must still be dirty on the next save.
+    raw.execute('DROP TRIGGER fail_second');
+    await store.upsert(entry(2, t: 10));
+    expect(sides(), 0);
+    expect(confirmed(await openReader()), isFalse);
   });
-
-  int position(String id) =>
-      raw.select(
-            "SELECT json_extract(history,'\$.lastPositionMs') AS pos FROM watch_history WHERE record_id=?",
-            [id],
-          ).single['pos']
-          as int;
   for (final n in [24, 100, 500, 1000, 2000]) {
     test(
       'save $n partitions with zero, one, multiple and revoked confirmations',
       () async {
         await seed(n);
+        final samples = <String, int>{};
         Future<void> measure(String phase, int t) async {
           final before = debugVersionConfirmationDigestCalls;
           final clock = Stopwatch()..start();
@@ -225,6 +954,7 @@ void main() {
           clock.stop();
           final calls = debugVersionConfirmationDigestCalls - before;
           final us = clock.elapsedMicroseconds;
+          samples[phase] = us;
           // ignore: avoid_print
           print('history n=$n phase=$phase us=$us confirmation_sha256=$calls');
           expect(calls, 0);
@@ -246,6 +976,9 @@ void main() {
           secondFileRevision: 'rev1',
         );
         await measure('revoked', 4);
+        if (n == 2000) {
+          expect(samples.values, everyElement(lessThan(6000)), reason: '$samples');
+        }
         await store.upsert(entry(0, t: 5, rev: 'rev2'));
         final rows = await db.readSnapshot((v) => v.watchHistory());
         expect(rows, hasLength(n + 1));

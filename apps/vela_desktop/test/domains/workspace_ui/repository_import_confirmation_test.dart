@@ -14,6 +14,8 @@ import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_view.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart'
+    show currentRuleEditor;
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 
 const _address = 'https://example.invalid/rules/one.json';
@@ -67,6 +69,8 @@ class _Transport implements StreamRepositoryFetcher {
 
 Finder _key(String suffix) => find.byKey(ValueKey('repository-$suffix'));
 
+enum _Write { conflict, unavailable, dispose }
+
 class _Page {
   _Page(this.tester);
   final WidgetTester tester;
@@ -78,6 +82,7 @@ class _Page {
   int plays = 0;
   Future<List<String>?> Function()? picker;
   Future<String?> Function()? paste;
+  Future<SqliteLibraryRepository?> Function()? resolveWrite;
 
   Future<void> start() async {
     late File file;
@@ -110,6 +115,7 @@ class _Page {
     await tester.binding.setSurfaceSize(const Size(1200, 1500));
     await show(true);
     expect((reads, picks, transport.calls), (0, 0, 0));
+    expect(saves, 0);
   }
 
   Future<void> show(bool active) async {
@@ -123,7 +129,13 @@ class _Page {
             body: TickerMode(
               enabled: active,
               child: StreamRepositoryBindingView(
-                repositoryResolver: () async => db,
+                repositoryResolver: () async {
+                  final write = resolveWrite;
+                  if (write != null && currentRuleEditor?.base != null) {
+                    return write();
+                  }
+                  return db;
+                },
                 initialTab: StreamRepositoryTab.manage,
                 pickDirectRuleFiles: picker,
                 pasteDirectRuleText: paste,
@@ -223,6 +235,7 @@ void main() {
         expect(page.saves, 0);
         await page.request(source.key);
         await page.tap('direct-confirm');
+        expect(page.saves, 1);
         final saved = await page.snapshots();
         expect(saved, hasLength(1));
         final doc = StreamSourceSnapshotCodec.decode(saved.single);
@@ -265,12 +278,71 @@ void main() {
       await page.show(true);
       pending.complete();
       await page.settle();
+      expect(page.saves, 0);
       expect(_key('direct-preview'), findsNothing);
       expect(await page.snapshots(), isEmpty);
       await page.tap(_paste);
       expect(_key('direct-preview'), findsOneWidget);
       await page.tap('direct-cancel');
       expect((page.saves, page.plays), (0, 0));
+    });
+  }
+
+  for (final scenario in _Write.values) {
+    testWidgets('direct write ${scenario.name} never reports a save', (
+      tester,
+    ) async {
+      final release = Completer<SqliteLibraryRepository?>();
+      var writes = 0;
+      final page = _Page(tester)
+        ..resolveWrite = () {
+          writes++;
+          return release.future;
+        };
+      await page.start();
+      await page.request(_paste);
+      await tester.tap(_key('direct-confirm'));
+      await page.settle();
+      expect(writes, 1);
+      expect(page.saves, 0);
+      expect(await page.snapshots(), isEmpty);
+
+      if (scenario == _Write.conflict) {
+        final external = StreamSourceSnapshotBinding(
+          repositoryResolver: () async => page.db,
+        );
+        addTearDown(external.cache.dispose);
+        final preview = external.previewFrom(
+          null,
+          StreamSourceSnapshotAggregate.empty().copyWith(
+            workPreferences: {'external': true},
+          ),
+        );
+        final result = await tester.runAsync(() => external.confirm(preview));
+        expect(result?.outcome, StreamRuleSnapshotSaveOutcome.added);
+      } else if (scenario == _Write.dispose) {
+        await tester.pumpWidget(const SizedBox());
+      }
+      release.complete(scenario == _Write.unavailable ? null : page.db);
+      await page.settle();
+      final rows = await page.snapshots();
+      expect(writes, 1);
+      expect(page.saves, 0);
+      expect(_key('result-stage'), findsNothing);
+      expect(tester.takeException(), isNull);
+      switch (scenario) {
+        case _Write.conflict:
+          expect(find.textContaining('其他操作更新'), findsWidgets);
+          final winner = StreamSourceSnapshotCodec.decode(rows.single);
+          expect(winner.workPreferences['external'], isTrue);
+          expect(winner.ruleBinding.rules, isEmpty);
+        case _Write.unavailable:
+          expect(find.textContaining('存储暂不可用'), findsWidgets);
+          expect(rows, isEmpty);
+        case _Write.dispose:
+          final saved = StreamSourceSnapshotCodec.decode(rows.single);
+          expect(saved.ruleBinding.rules.single.document.name, 'clipboard');
+      }
     });
   }
 
@@ -321,11 +393,13 @@ void main() {
       await page.settle();
       expect(calls, 1);
       await page.tap('cancel-loading');
+      expect(page.saves, 0);
       await page.tap(_paste);
       pending.completeError(StateError('private-fixture'));
       await page.settle();
       expect(find.textContaining('private-fixture'), findsNothing);
       expect(_key('direct-preview'), findsOneWidget);
+      expect(page.saves, 0);
       await page.tap('direct-confirm');
       expect((page.saves, page.plays), (1, 0));
       expect(await page.snapshots(), hasLength(1));

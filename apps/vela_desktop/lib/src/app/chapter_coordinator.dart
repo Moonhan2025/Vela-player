@@ -108,6 +108,18 @@ class ChapterCoordinator {
     }
   }
 
+  bool _dispatchingAutoSkip = false;
+  bool get dispatchingAutoSkip => _dispatchingAutoSkip;
+
+  Future<void> _dispatchAutoSkip(Duration target) {
+    _dispatchingAutoSkip = true;
+    try {
+      return seekTo(target, exact: true);
+    } finally {
+      _dispatchingAutoSkip = false;
+    }
+  }
+
   Future<void> _autoSkipChapter(
     int generation,
     ChapterSkipSuggestion suggestion,
@@ -121,7 +133,7 @@ class ChapterCoordinator {
           _autoSkippedChapterIndices.remove(suggestion.chapter.index);
           return;
         }
-        await seekTo(suggestion.targetPosition, exact: true);
+        await _dispatchAutoSkip(suggestion.targetPosition);
         if (hasCurrentMedia(generation)) {
           pushToast('已自动${suggestion.label}', kind: VelaToastKind.success);
         }

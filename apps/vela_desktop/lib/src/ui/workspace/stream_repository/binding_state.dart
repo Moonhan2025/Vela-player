@@ -66,13 +66,8 @@ final class PendingInstall {
 abstract class RepositoryBindingState
     extends State<StreamRepositoryBindingView> {
   late final StreamSourceSnapshotBinding repoSnapshotBinding;
-  StreamSourceSnapshotDocument? _document;
-  StreamSourceSnapshotDocument? get repoDocument => _document;
-  set repoDocument(StreamSourceSnapshotDocument? value) {
-    final changed = !repoLoading && value?.snapshotId != _document?.snapshotId;
-    _document = value;
-    if (changed) widget.onSaved?.call();
-  }
+  // Refreshes can observe another writer. Only confirmed local saves notify.
+  StreamSourceSnapshotDocument? repoDocument;
 
   Timer? backgroundTimer;
   StreamRequestCancellation? backgroundToken;
@@ -223,6 +218,13 @@ abstract class RepositoryBindingState
     finishBusy(error: '已取消，未写入任何更改。');
   }
 
+  void applyCommittedRepoDocument(StreamSourceSnapshotDocument? document) {
+    setState(() {
+      repoDocument = document ?? repoDocument;
+    });
+    widget.onSaved?.call();
+  }
+
   Future<bool> commitCollection(
     StreamSourceCollectionSnapshot nextCollection, {
     String? notice,
@@ -272,20 +274,17 @@ abstract class RepositoryBindingState
       updated = await repoSnapshotBinding.read();
     }
     if (repoDisposed) return false;
-    setState(() {
-      if (!orderOnly) {
-        health = {};
-        clearStreamRuleSessions();
-      }
-      repoDocument = updated ?? repoDocument;
-      if (!preservePendingInstall) {
-        repoPendingInstall = null;
-        repoInstallPreview = null;
-        repoInstallResult = null;
-      }
-      repoErrorMessage = null;
-      repoNoticeMessage = notice ?? '已保存。';
-    });
+    if (!orderOnly) {
+      health = {};
+      clearStreamRuleSessions();
+    }
+    if (!preservePendingInstall) {
+      clearPendingInstallState();
+      repoInstallResult = null;
+    }
+    repoErrorMessage = null;
+    repoNoticeMessage = notice ?? '已保存。';
+    applyCommittedRepoDocument(updated);
     return true;
   }
 

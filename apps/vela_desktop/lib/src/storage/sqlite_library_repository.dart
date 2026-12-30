@@ -55,10 +55,12 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
     v, v._query, _series, _episode, _source, projectMergedEpisodes, resumeProjection, resumeSeriesIds, limit,
   ));
 
-  static Future<Map<String, LibraryWatchRecord>> watchHistoryByIds(
-    LibraryTransaction tx, Set<String> ids,
-  ) => historyByIds(tx, ids, tx is _Transaction ? tx._query : null, _watch);
-
+  static Future<Map<String, LibraryWatchRecord>> watchHistoryByIds(LibraryTransaction tx, Set<String> ids, {Set<String> prefixes = const {}}) =>
+      historyByIds(tx, ids, tx is _Transaction ? tx._query : null, _watch, prefixes: prefixes);
+  static Future<String?> legacyWatchIdsJson(LibraryTransaction tx) =>
+      readLegacyWatchIdsJson(tx is _Transaction ? tx._query : null);
+  static Future<ManualBindings> manualBindingsByKeys(LibraryTransaction tx, Set<String> keys) =>
+      readManualBindings(tx, tx is _Transaction ? tx._query : null, keys);
   late final streamQueries = StreamQueries(StreamDatabase(
     read: <T>(action) => _run<T, _View>(_View(_db), (view) => action(view._streamSession)),
     write: <T>(action) => _run<T, _Transaction>(_Transaction(_db), (tx) => action(tx._streamSession)),
@@ -391,6 +393,7 @@ class _View implements LibraryM4Snapshot, BindingEvidenceView {
 
   Future<List<SqlRow>> _query(String sql, [List<Object?> args = const []]) async {
     if (!_active) throw StateError('Expired library snapshot');
+    assert(() { debugLibraryQueryObserver?.call(sql, args); return true; }());
     return _db.query(sql, args);
   }
 
@@ -667,10 +670,7 @@ class _View implements LibraryM4Snapshot, BindingEvidenceView {
   };
 
   @override
-  Future<Map<String, ManualBangumiSeriesBinding>> manualBangumiBindings() async => {
-    for (final r in await _query('SELECT * FROM manual_bangumi_bindings'))
-      r['scope'] as String: ManualBangumiSeriesBinding.fromJson(_json(r['payload']))!,
-  };
+  Future<ManualBindings> manualBangumiBindings() => readManualBindings(this, _query);
 
   @override
   Future<SeriesPreference?> preference(String seriesCanonicalId) async {

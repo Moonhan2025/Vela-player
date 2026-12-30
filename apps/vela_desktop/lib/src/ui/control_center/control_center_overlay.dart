@@ -812,25 +812,56 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       PlaybackSettingsPane(key: ValueKey(page), controller: widget.controller, page: page);
 
   Future<void> _saveAppearance({
+    VelaAccentPalette? accent,
+    bool? oledPureBlack,
     VelaSurfaceTheme? surfaceTheme,
     bool? followSystemBrightness,
     VisualQualityTier? qualityTier,
+    HomeBackgroundTexture? backgroundTexture,
+    bool? homeAmbientTintEnabled,
+    HomeLayoutMode? homeLayoutMode,
+    WorkspaceStartTab? defaultStartTab,
+    bool? minimalHideTopBar,
+    WorkspaceNavLayout? navLayout,
   }) async {
     final store = widget.appearanceStore;
-    AppearancePreferences apply(AppearancePreferences current) => current.copyWith(
-      surfaceTheme: surfaceTheme,
-      followSystemBrightness: followSystemBrightness,
-      qualityTier: qualityTier,
-    );
     if (store == null) {
-      _updateTemporaryAppearance(apply(_temporaryAppearance.value));
+      final next = _temporaryAppearance.value.copyWith(
+        accent: accent,
+        oledPureBlack: oledPureBlack,
+        surfaceTheme: surfaceTheme,
+        followSystemBrightness: followSystemBrightness,
+        qualityTier: qualityTier,
+        backgroundTexture: backgroundTexture,
+        homeAmbientTintEnabled: homeAmbientTintEnabled,
+        homeLayoutMode: homeLayoutMode,
+        defaultStartTab: defaultStartTab,
+        minimalHideTopBar: minimalHideTopBar,
+        navLayout: navLayout,
+      );
+      if (_temporaryAppearance.value == next) return;
+      _hasTemporaryAppearance = true;
+      _temporaryAppearance.value = next;
       return;
     }
     try {
-      await store.load();
-      await store.update(apply(store.preferences));
+      await store.patch(
+        accent: accent,
+        oledPureBlack: oledPureBlack,
+        surfaceTheme: surfaceTheme,
+        followSystemBrightness: followSystemBrightness,
+        qualityTier: qualityTier,
+        backgroundTexture: backgroundTexture,
+        homeAmbientTintEnabled: homeAmbientTintEnabled,
+        homeLayoutMode: homeLayoutMode,
+        defaultStartTab: defaultStartTab,
+        minimalHideTopBar: minimalHideTopBar,
+        navLayout: navLayout,
+        current: () => mounted && widget.appearanceStore == store,
+      );
     } catch (_) {
-      if (mounted) widget.controller.pushToast('外观设置未能保存到磁盘');
+      if (!mounted) return;
+      widget.controller.pushToast('外观设置未能保存到磁盘');
     }
   }
 
@@ -841,77 +872,18 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     onFollowSystemBrightnessChanged: (value) =>
         unawaited(_saveAppearance(followSystemBrightness: value)),
     onQualityTierChanged: (value) => unawaited(_saveAppearance(qualityTier: value)),
-    onAccentChanged: (accent) {
-      if (store != null) {
-        unawaited(store.setAccent(accent));
-      } else {
-        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(accent: accent));
-      }
-    },
-    onOledPureBlackChanged: (enabled) {
-      if (store != null) {
-        unawaited(store.setOledPureBlack(enabled));
-      } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(oledPureBlack: enabled),
-        );
-      }
-    },
-    onBackgroundTextureChanged: (texture) {
-      if (store != null) {
-        unawaited(store.setBackgroundTexture(texture));
-      } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(backgroundTexture: texture),
-        );
-      }
-    },
-    onHomeAmbientTintChanged: (enabled) {
-      if (store != null) {
-        unawaited(store.setHomeAmbientTintEnabled(enabled));
-      } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(homeAmbientTintEnabled: enabled),
-        );
-      }
-    },
-    onHomeLayoutModeChanged: (mode) {
-      if (store != null) {
-        unawaited(store.setHomeLayoutMode(mode));
-      } else {
-        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(homeLayoutMode: mode));
-      }
-    },
-    onDefaultStartTabChanged: (tab) {
-      if (store != null) {
-        unawaited(store.setDefaultStartTab(tab));
-      } else {
-        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(defaultStartTab: tab));
-      }
-    },
-    onMinimalHideTopBarChanged: (enabled) {
-      if (store != null) {
-        unawaited(store.setMinimalHideTopBar(enabled));
-      } else {
-        _updateTemporaryAppearance(
-          _temporaryAppearance.value.copyWith(minimalHideTopBar: enabled),
-        );
-      }
-    },
-    onNavLayoutChanged: (layout) {
-      if (store != null) {
-        unawaited(store.setNavLayout(layout));
-      } else {
-        _updateTemporaryAppearance(_temporaryAppearance.value.copyWith(navLayout: layout));
-      }
-    },
+    onAccentChanged: (value) => unawaited(_saveAppearance(accent: value)),
+    onOledPureBlackChanged: (value) => unawaited(_saveAppearance(oledPureBlack: value)),
+    onBackgroundTextureChanged: (value) =>
+        unawaited(_saveAppearance(backgroundTexture: value)),
+    onHomeAmbientTintChanged: (value) =>
+        unawaited(_saveAppearance(homeAmbientTintEnabled: value)),
+    onHomeLayoutModeChanged: (value) => unawaited(_saveAppearance(homeLayoutMode: value)),
+    onDefaultStartTabChanged: (value) => unawaited(_saveAppearance(defaultStartTab: value)),
+    onMinimalHideTopBarChanged: (value) =>
+        unawaited(_saveAppearance(minimalHideTopBar: value)),
+    onNavLayoutChanged: (value) => unawaited(_saveAppearance(navLayout: value)),
   );
-
-  void _updateTemporaryAppearance(AppearancePreferences preferences) {
-    if (_temporaryAppearance.value == preferences) return;
-    _hasTemporaryAppearance = true;
-    _temporaryAppearance.value = preferences;
-  }
 }
 
 class _ContentHeader extends StatelessWidget {

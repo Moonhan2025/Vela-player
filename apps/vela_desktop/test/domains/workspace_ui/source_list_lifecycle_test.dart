@@ -134,7 +134,7 @@ void main() {
       expect(t.state(repo), same(state));
       // A committed repository revision invalidates the local projection once.
       const url = 'https://repo-a.example.invalid/rules/';
-      state.repoDocument = StreamSourceSnapshotDocument(
+      final committed = StreamSourceSnapshotDocument(
         snapshotId: 'fixture',
         ruleVersion: 'v1',
         createdAt: DateTime.utc(2026),
@@ -155,6 +155,7 @@ void main() {
           ),
         ),
       );
+      state.applyCommittedRepoDocument(committed);
       expect(TickerMode.valuesOf(t.element(local)).enabled, isFalse);
       await select('local');
       final refreshed = t.state(local);

@@ -1,3 +1,4 @@
+import { parseShell, closeShellParser } from './arch_shell_worker.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { parseDart } from './arch_dart.mjs';
@@ -76,35 +77,49 @@ const defaultRoot = resolve(import.meta.dirname, '../..');
 const budgetFile = 'tool/vela_qa_mcp/arch_guard_budget.json';
 const sourceRoot = desktop + '/src/';
 
-// Track class-level declarations, keeping exact source text (including spaces).
-// A named parameter's closing brace is not the end of the method.
-function shellMembers(text, file, names) {
-  const found = new Map();
-  let depth = 0, parens = 0, start, active, previous, owner, inExpression = false;
-  parseDart(text, file, (word, at) => {
-    if (!depth && previous === 'class') owner = word;
-    if (depth === 1 && !parens) {
-      start ??= text.lastIndexOf('\n',at)+1;
-      // parseDart splits => into two tokens. The right side only references members.
-      if (word === '=') inExpression = true;
-      if (!inExpression && names.includes(word) && /^(?:\w+|[;{}>?)])$/.test(previous)) {
-        active = word;
-        if (found.has(word)) found.set(word,null);
-        else found.set(word,'');
-      }
-    }
-    if (word === '(') parens++;
-    if (word === ')') parens--;
-    if (word === '{') depth++;
-    if (word === '}') depth--;
-    if (!parens && (depth === 0 || (depth === 1 && (word === ';' || word === '}')))) {
-      if (active && found.get(active) === '') found.set(active,owner+'\n'+text.slice(start,at+1));
-      active = start = undefined;
-      inExpression = false;
-    }
-    previous = word;
-  });
-  return found;
+// Keep the original scanner's code/literal split. Both sides use UTF-16 offsets.
+function shellStructure(text, file) {
+  const tokens = [], members = new Map();
+  function add(raw, at, kind = 'literal') {
+    tokens.push({i:tokens.length, raw, kind, at, end:at+raw.length});
+  }
+  parseDart(text, file, (word, at) => add(word, at, 'code'), add);
+  const {declarations, runs, diagnostics} = parseShell(text, tokens.map(t => t.at));
+  for (const [owner, name, start, end] of declarations) {
+    const line = text.lastIndexOf('\n', start) + 1;
+    members.set(name, members.has(name) ? null : owner + '\n' + text.slice(line, end));
+  }
+  let cursor = 0;
+  for (const [end, signature] of runs) {
+    if (!Number.isInteger(end) || end <= cursor || end > tokens.length ||
+        !Array.isArray(signature) || signature.length !== 9 || signature.includes(null))
+      throw Error('Incomplete shell protection');
+    const member = JSON.stringify(signature.slice(0,2)), scope = JSON.stringify(signature);
+    while (cursor < end) Object.assign(tokens[cursor++], {member, scope});
+  }
+  if (cursor !== tokens.length || typeof diagnostics !== 'boolean')
+    throw Error('Incomplete shell protection');
+  return {tokens, members, diagnostics};
+}
+
+function sameShellBlock(before, after, from, to, length) {
+  const within = (tokens, start) => tokens.filter(t => t.at >= start && t.end <= start+length);
+  const expected = within(before, from), actual = within(after, to);
+  if (!expected.length || expected.length !== actual.length) return false;
+  const sameToken = (a,b) => a?.raw === b.raw && a.kind === b.kind;
+  const sameMember = (a,b) => a.member === b.member;
+  const sameScope = (a,b) => a.scope === b.scope;
+  if (!expected.every((t,i) => t.at-from === actual[i].at-to &&
+      sameToken(t,actual[i]) && sameScope(t,actual[i]))) return false;
+
+  // Deleting a copy elsewhere cannot compensate for a copy in a child closure.
+  function count(tokens) {
+    const matches = test => ({i}) => expected.every((t,j) => test(tokens[i+j],t));
+    const hits = tokens.filter(matches(sameToken));
+    return [hits.length, hits.filter(matches(sameMember)).length, hits.filter(matches(sameScope)).length];
+  }
+  const [total, members] = count(before), [copies, local, scoped] = count(after);
+  return total === copies && members === local && scoped === 1;
 }
 
 function frozenLock(root, budget, ref, reason, summary, fail, files) {
@@ -154,14 +169,22 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
       if (!shell || !Array.isArray(names) || names.length !== 13 || new Set(names).size !== names.length ||
           !Array.isArray(ranges) || ranges.length !== 30) return invalid('Incomplete shell protection');
       const baseline = git('show', hash + ':' + sourceRoot + file).replace(/\r\n?/g,'\n');
-      const before = shellMembers(baseline,file,names), after = shellMembers(shell,file,names);
+      let before, after;
+      try {
+        before = shellStructure(baseline, file);
+        after = shellStructure(shell, file);
+      } catch (error) {
+        return invalid('Shell Analyzer unavailable: ' + error.message.replace(secret, '[redacted]').slice(0,240));
+      }
       for (const name of names) {
-        if (!before.get(name) || before.get(name) !== after.get(name))
+        if (!before.members.get(name) || before.members.get(name) !== after.members.get(name))
           return invalid('Missing, ambiguous or changed protected member ' + name);
       }
 
       const base = baseline.split('\n');
       if (base.at(-1) === '') base.pop();
+      const lineOffsets = [0];
+      for (const line of base) lineOffsets.push(lineOffsets.at(-1) + line.length + 1);
       const source = '\n'+base.join('\n')+'\n', target = '\n'+shell.replace(/\n$/,'')+'\n';
       function occurrences(text, section) {
         let count = 0, from = -1;
@@ -186,6 +209,9 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
         const index = target.indexOf(section,offset);
         if (index < 0 || occurrences(source,section) !== occurrences(target,section))
           return invalid('Missing or ambiguous protected OSD block at baseline line ' + start);
+        // The extra newline in target cancels the leading newline of section.
+        if (!sameShellBlock(before.tokens, after.tokens, lineOffsets[start-1], index, section.length-1))
+          return invalid('Changed executable OSD block or scope at baseline line ' + start);
         offset = index + section.length - 1;
         blocks++;
       }
@@ -197,6 +223,7 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
           JSON.stringify(names) !== JSON.stringify(prior.protectedMembers) ||
           JSON.stringify(ranges) !== JSON.stringify(prior.ranges)))
         return invalid('Changed shell protection manifest');
+      if (before.diagnostics || after.diagnostics) return invalid('Incomplete shell protection');
     }
   } catch {
     reject('', 'Cannot resolve or inspect Git baseline ' + ref);
@@ -342,5 +369,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     console.log(JSON.stringify({status:'FAIL', checks:{}, violations:[{rule:'archGuard', snippet:error.message}]}));
     process.exitCode = 1;
+  } finally {
+    closeShellParser();
   }
 }

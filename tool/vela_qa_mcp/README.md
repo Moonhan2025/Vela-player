@@ -54,6 +54,19 @@ args = ["<repo>/tool/vela_qa_mcp/index.mjs"]
 
 ### 架构守卫
 
+主壳冻结检查需要 Node 22 及项目兼容的 Dart SDK（当前为 3.14.x）。首次使用、切换工作树或更新 Core 锁文件后，在**工具所在工作树**的 `packages/vela_core` 运行 `dart pub get --enforce-lockfile`。本机缓存齐全时可完全离线准备。
+
+```sh
+(cd packages/vela_core && dart pub get --offline --enforce-lockfile)
+node tool/vela_qa_mcp/arch_guard.mjs
+```
+
+- Core 的开发依赖 `test` 间接提供锁定的 Analyzer 14.3.0。升级后需重跑 `node --test tool/vela_qa_mcp/arch_guard.test.mjs` 验证公共 AST API 和保护范围。
+- 脚本从自身目录定位 Dart 入口和 Core 的 `.dart_tool/package_config.json`。`repoRoot` 仅指定被检源码、预算和 Git 仓库。桌面包配置无法替代 Core 配置。
+- 检查全程离线，不自动运行 pub get。若 `frozenPathLock` 报解析器不可用，检查 Core 配置、Analyzer 缓存以及 `DART_SDK`、`FLUTTER_ROOT` 或 PATH 中的原生 SDK。缺失、启动失败、超时和协议错误均使检查失败。
+- 无主壳检查时不会启动 Dart。同步调用首次按需启动解析进程，后续复用。启动、解析和关闭分别限时 30、5 和 2 秒。CLI 主动关闭，父进程退出后解析器也会随标准输入关闭而退出。
+- 守卫按原始文本和 token 比较成员归属、闭包、调用参数、局部写入、可达性和返回消费路径。检查仅覆盖局部语义，不执行类型解析或跨函数等价性证明。
+
 在仓库根目录运行 `node tool/vela_qa_mcp/arch_guard.mjs`。stdout 输出单行 JSON，含 `status`、`checks` 和 `violations`。通过退出 0，违规退出 1。每条违规提供规则、仓库相对路径、从 1 开始的行号和片段。邮箱和盘符命中仅显示类别。
 
 `vela_package_audit` 传 `{"runArchGuard":true}` 时，`archGuard` 返回同一份源码检查，任一失败会使总状态为 FAIL。源码根目录由脚本位置确定，`targetDir` 只影响产物扫描。缺少默认 Release 时仍返回源码结果并报告产物缺失。只检查源码可直接用 CLI。单测可调用 `runArchGuard({repoRoot})` 注入仓库副本。

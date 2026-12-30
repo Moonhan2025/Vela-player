@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:vela_core/vela_core.dart';
 
@@ -16,24 +17,106 @@ typedef _Page<T> = ({List<T> items, String? nextCursor, bool invalidated});
 typedef FavoritesPage = _Page<StreamFavorite>;
 typedef EpisodesPage = _Page<LibraryEpisodeRecord>;
 
+typedef LibraryQueryObserver = void Function(String sql, List<Object?> args);
+
+/// Test-only observer invoked from the repository's query assertion.
+LibraryQueryObserver? debugLibraryQueryObserver;
+
+typedef ManualBindings = Map<String, ManualBangumiSeriesBinding>;
+
+const _keyBatchSize = 500;
+String _placeholders(int count) => List.filled(count, '?').join(', ');
+
+Future<ManualBindings> readManualBindings(
+  LibrarySnapshot snapshot,
+  LibrarySqlQuery? query, [
+  Set<String>? keys,
+]) async {
+  final scopes = keys?.where((key) => key.isNotEmpty).toSet();
+  if (scopes != null && scopes.isEmpty) return {};
+  if (query == null) {
+    final all = await snapshot.manualBangumiBindings();
+    if (scopes == null) return all;
+    return {for (final key in scopes) key: ?all[key]};
+  }
+
+  const select = 'SELECT * FROM manual_bangumi_bindings';
+  final result = <String, ManualBangumiSeriesBinding>{};
+  void decode(List<SqlRow> rows) {
+    for (final row in rows) {
+      result[row['scope'] as String] = ManualBangumiSeriesBinding.fromJson(
+        jsonDecode(row['payload'] as String) as Map<String, Object?>,
+      )!;
+    }
+  }
+
+  if (scopes == null) {
+    decode(await query(select));
+  } else {
+    for (final batch in scopes.slices(_keyBatchSize)) {
+      final sql = '$select WHERE scope IN (${_placeholders(batch.length)})';
+      decode(await query(sql, batch));
+    }
+  }
+  return result;
+}
+
+const _legacyWatchIdsJsonSql =
+    "SELECT json_group_array(record_id) FROM watch_history "
+    "WHERE record_id >= 'local-r-' AND record_id < 'local-r.' AND ? IS NOT NULL";
+
+Future<String?> readLegacyWatchIdsJson(LibrarySqlQuery? query) async => query == null
+    ? null
+    : (await query(_legacyWatchIdsJsonSql, const [''])).single.values.single as String;
+
+const _historyRangeSql = 'SELECT w.* FROM watch_history AS w '
+    'WHERE w.record_id >= ? AND w.record_id < ?';
+
 Future<Map<String, LibraryWatchRecord>> historyByIds(
   LibraryTransaction tx,
   Set<String> ids,
   LibrarySqlQuery? query,
-  LibraryWatchRecord Function(SqlRow) decode,
-) async {
-  if (ids.isEmpty) return {};
+  LibraryWatchRecord Function(SqlRow) decode, {
+  Set<String> prefixes = const {},
+}) async {
+  final cleanPrefixes = [for (final p in prefixes) if (p.isNotEmpty) p];
+  if (ids.isEmpty && cleanPrefixes.isEmpty) return {};
   if (query == null) {
+    final ranges = [for (final p in cleanPrefixes) ('$p~', '$p~~')];
+    bool matches(String id) {
+      if (ids.contains(id)) return true;
+      for (final (lower, upper) in ranges) {
+        if (id.compareTo(lower) >= 0 && id.compareTo(upper) < 0) return true;
+      }
+      return false;
+    }
+
     return {
       for (final row in await tx.watchHistory())
-        if (ids.contains(row.recordId)) row.recordId: row,
+        if (matches(row.recordId)) row.recordId: row,
     };
   }
-  final rows = await query(
-    'SELECT * FROM watch_history WHERE record_id IN (SELECT value FROM json_each(?))',
-    [jsonEncode(ids.toList())],
-  );
-  return {for (final row in rows) row['record_id'] as String: decode(row)};
+  // Pair batches so each range runs once, within SQLite's compound SELECT limit.
+  final idBatches = ids.slices(_keyBatchSize).toList();
+  final prefixBatches = cleanPrefixes.slices(64).toList();
+  final result = <String, LibraryWatchRecord>{};
+  for (var i = 0; i < max(idBatches.length, prefixBatches.length); i++) {
+    final batch = idBatches.elementAtOrNull(i) ?? const <String>[];
+    final ranges = prefixBatches.elementAtOrNull(i) ?? const <String>[];
+    final sql = [
+      if (batch.isNotEmpty)
+        'SELECT * FROM watch_history WHERE record_id IN (${_placeholders(batch.length)})',
+      ...List.filled(ranges.length, _historyRangeSql),
+    ].join(' UNION ALL ');
+    final rows = await query(sql, [
+      ...batch,
+      for (final p in ranges) ...['$p~', '$p~~'],
+    ]);
+    for (final row in rows) {
+      result[row['record_id'] as String] = decode(row);
+    }
+  }
+  return result;
 }
 
 const updatedBoundarySql = '''

@@ -179,7 +179,7 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
 
   Future<void> _openShare() async {
     if (!mounted) return;
-    await StreamShareBinding.open(
+    final saved = await StreamShareBinding.open(
       context,
       repositoryResolver: widget.repositoryResolver,
       clock: widget.clock,
@@ -199,6 +199,7 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       health = {};
       repoDocument = updated ?? repoDocument;
     });
+    if (saved) widget.onSaved?.call();
   }
 
   void _addSourceAndContinue() {

@@ -125,7 +125,11 @@ class PlaybackEventCoordinator {
     _seekGeneration = -1;
   }
 
-  Future<void> seek(Duration position, {required bool exact}) async {
+  Future<void> seek(
+    Duration position, {
+    required bool exact,
+    VoidCallback? onPausedRollback,
+  }) async {
     final target = _clampClockPosition(position);
     if (_seeking) {
       _oldTargets.add(_seekTarget ?? playback.position);
@@ -136,17 +140,26 @@ class PlaybackEventCoordinator {
     _oldTargets.remove(target);
     final id = ++_seekId;
     _seekTarget = target;
-    _seekGeneration = readSession().generation;
+    final generation = readSession().generation;
+    final automatic = chapters.dispatchingAutoSkip;
+    _seekGeneration = generation;
     _seekUntil = _uptime.elapsedMilliseconds + _seekWindowMs;
     syncClock(target);
     try {
       await playerBackend.seek(target, exact: exact);
     } catch (_) {
-      if (id == _seekId && _seeking) {
+      if (!_disposed && id == _seekId && _seeking) {
+        final before = interpolatedPosition;
         _clearSeek();
         syncClock(playback.position, rate: playback.rate);
+        if (playback.status == PlaybackStatus.paused && before != interpolatedPosition) {
+          onPausedRollback?.call();
+        }
       }
       rethrow;
+    }
+    if (!automatic && !_disposed && id == _seekId && generation == readSession().generation) {
+      playbackQueueCoordinator.confirmUserSeek(generation);
     }
   }
 

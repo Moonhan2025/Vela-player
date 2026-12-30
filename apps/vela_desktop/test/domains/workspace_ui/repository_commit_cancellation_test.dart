@@ -23,6 +23,7 @@ const _scope = kStreamSourceSnapshotScopeKey;
 final class _Index implements StreamRepositoryFetcher {
   Completer<void>? review;
   bool reviewing = false;
+  bool offline = false;
 
   @override
   Future<StreamRepositoryFetchResponse> fetch(
@@ -33,6 +34,9 @@ final class _Index implements StreamRepositoryFetcher {
     if (review != null) {
       reviewing = true;
       await review!.future;
+    }
+    if (offline) {
+      return StreamRepositoryFetchResponse.failure('timeout', 'fixture');
     }
     const entry = {
       'name': 'source01',
@@ -77,6 +81,8 @@ enum _Case {
   early,
   conflict,
   throws,
+  throwsAfterExternalWrite,
+  management,
   readFailure,
   unavailable,
   dispose,
@@ -127,6 +133,10 @@ void main() {
         var resolves = 0;
         var queued = false;
         var changes = 0;
+        final throwsOnSave = scenario == _Case.throws ||
+            scenario == _Case.throwsAfterExternalWrite;
+        final externalWrite = scenario == _Case.conflict ||
+            scenario == _Case.throwsAfterExternalWrite;
         Future<SqliteLibraryRepository?> resolve() async {
           if (!dispatch) return repo;
           resolves++;
@@ -145,7 +155,7 @@ void main() {
             } else if (scenario != _Case.reread) {
               await release.future;
             }
-            if (scenario == _Case.throws) throw StateError('resolver failed');
+            if (throwsOnSave) throw StateError('resolver failed');
           } else if (scenario == _Case.unavailable) {
             return null;
           } else if (resolves == 2) {
@@ -193,6 +203,7 @@ void main() {
             t.widget(find.byType(StreamRepositoryView));
         await until(() => !state.repoLoading);
         expect(state.repoDocument!.snapshotId, base.snapshotId);
+        expect(changes, 0);
         Future<void> tap(String key) async {
           final finder = find.byKey(ValueKey('repository-$key'));
           await t.ensureVisible(finder);
@@ -225,6 +236,7 @@ void main() {
         final cancel = view().onCancelLoading!;
         final generation = state.repoGeneration;
         Future<void> nextReview() async {
+          final before = changes;
           dispatch = false;
           index.reviewing = false;
           final next = index.review = Completer<void>();
@@ -239,6 +251,7 @@ void main() {
           next.complete();
           await t.pump();
           expect(state.repoBusy, isFalse);
+          expect(changes, before);
         }
 
         if (scenario == _Case.early) {
@@ -261,7 +274,16 @@ void main() {
               ? queued
               : resolves == (scenario == _Case.reread ? 2 : 1),
         );
-        if (scenario == _Case.conflict) {
+        if (externalWrite) {
+          state.health['source01'] = (
+            status: SourceHealth.restricted,
+            elapsedMs: 1,
+            reason: '需要验证',
+            restriction: null,
+          );
+          applyStreamSourceHealth(state.health);
+          addTearDown(clearStreamRuleSessions);
+          expect(streamRuleRestriction('source01'), isNotNull);
           StreamRuleSnapshotSaveOutcome? written;
           unawaited(write('external').then((value) => written = value));
           await until(() => written != null);
@@ -317,15 +339,23 @@ void main() {
           expect(rows, hasLength(2));
           return;
         }
-        if (scenario == _Case.throws || scenario == _Case.conflict) {
+        if (throwsOnSave || scenario == _Case.conflict) {
           expect(
             state.repoErrorMessage,
             contains(scenario == _Case.conflict ? '冲突' : '核实'),
           );
           expect(state.repoErrorMessage, isNot(contains('未写入')));
+          expect(view().model.actionErrorMessage, state.repoErrorMessage);
           expect(rows, hasLength(scenario == _Case.throws ? 1 : 2));
           expect(state.repoDocument?.snapshotId, rows.first.snapshotId);
+          if (externalWrite) {
+            expect(rows.first.snapshotId, isNot(base.snapshotId));
+            expect(state.repoAggregate.workPreferences['external'], 'external');
+            expect(state.health, isEmpty);
+            expect(streamRuleRestriction('source01'), isNull);
+          }
           expect(state.repoInstallResult, isNull);
+          expect(changes, 0);
           await nextReview();
           return;
         }
@@ -372,6 +402,54 @@ void main() {
         expect(state.repoCollection.repositories, hasLength(1));
         expect(state.repoInstallResult?.added, install ? 1 : null);
         await nextReview();
+        if (scenario != _Case.management) return;
+
+        final id = state.repoCollection.repositories.single.repositoryId;
+        changes = 0;
+        view().onResumeAllInstalled!();
+        await t.pump();
+        expect(state.repoNoticeMessage, contains('所有集合已恢复'));
+        expect(changes, 0);
+        if (!install) {
+          state.repoSessions.clear();
+          await state.checkSubscriptions();
+          final session = state.repoSessions[id];
+          expect(session, isNotNull);
+          index.offline = true;
+          await state.checkSubscriptions();
+          index.offline = false;
+          expect(state.repoSessions[id], same(session));
+          final lateIndex = index.review = Completer<void>();
+          index.reviewing = false;
+          final refresh = state.checkSubscriptions();
+          await until(() => index.reviewing);
+          state.backgroundToken!.cancel();
+          lateIndex.complete();
+          await refresh;
+          expect(state.repoSessions[id], same(session));
+          expect(changes, 0);
+        }
+        expect(await snapshots(), hasLength(2));
+
+        view().onToggleRepositoryEnabled!('missing', false);
+        await t.pump();
+        expect(view().model.actionErrorMessage, contains('仓库不存在'));
+        expect(changes, 0);
+
+        view().onToggleRepositoryEnabled!(id, false);
+        await until(() => !state.repoCollection.repositories.single.enabled);
+        expect(changes, 1);
+        expect(await snapshots(), hasLength(3));
+        changes = 0;
+        expect(
+          await t.runAsync(() => write('external')),
+          StreamRuleSnapshotSaveOutcome.added,
+        );
+        view().onToggleRepositoryEnabled!(id, true);
+        await until(() => state.repoErrorMessage != null);
+        expect(state.repoErrorMessage, contains('冲突'));
+        expect(await snapshots(), hasLength(4));
+        expect(changes, 0);
       });
     }
   }
