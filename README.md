@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.2/Vela-Setup-1.2.2.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.2/Vela-1.2.2-portable.zip)** &nbsp;·&nbsp; [Release v1.2.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.2.2) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-Setup-1.2.3.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-1.2.3-portable.zip)** &nbsp;·&nbsp; [Release v1.2.3](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.2.3) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.2.2 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.2.3 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -50,14 +50,14 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.2.2 推出独立「观看历史」与「搜索」页面（播放期间保留轻量命令面板并去重文件名）、重构「在线片源」单列卡片流与界面细节；加固并发选片、拖入目录、画质切换时的播放所有权保护与异步队列；修复暂停定位弹幕同步、双字幕避让、短集续播边界、限幅滚轮音量及配置损坏恢复韧性。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.2.3 全面收敛 v1.2.2 独立红队留置项与并发边界：加固本地观看历史冷写入合并、SQLite 事务内主键与索引查询及并发进度保存归属，消除并发哈希升级分裂记录与跨保存竞态死锁；消除本地播放队列 5 秒超时同步磁盘回退并拆分进度跟踪职责；修复外观配置重载编辑掩码、在线片源仓库冲突反馈与暂停定位失败回滚重绘，并升级主壳 AST 失败封闭架构守卫。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.2.2.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.2/Vela-Setup-1.2.2.exe) | 72.73 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.2.2-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.2/Vela-1.2.2-portable.zip) | 106.12 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.2.3.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-Setup-1.2.3.exe) | 72.76 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.2.3-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-1.2.3-portable.zip) | 106.16 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -78,11 +78,11 @@ v1.2.2 推出独立「观看历史」与「搜索」页面（播放期间保留�
 **SHA256**
 
 ```text
-975d575ad669ce6cebf239160a94acbf00a6fb75ef05879b4434da65c33d49a6  Vela-Setup-1.2.2.exe  76,267,667 bytes
-33e5b49698327fbd5e5155387b26230cb7a91f58b4421c48066d30eabca07130  Vela-1.2.2-portable.zip  111,275,724 bytes
+c56ecb4f689bacb9fdf2f3247166f6cdd4f763398d0d3e437954e4ac1641f2bc  Vela-Setup-1.2.3.exe  76,296,528 bytes
+5fa8ba1b23cd17c0b68ce4ed7f8eeaf1ec56aa9b6367cd7b62353f85495fa184  Vela-1.2.3-portable.zip  111,312,996 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.2.2.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.2.3.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
@@ -108,7 +108,7 @@ v1.2.2 推出独立「观看历史」与「搜索」页面（播放期间保留�
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.2.2`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.2.3`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>
