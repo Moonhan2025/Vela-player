@@ -65,9 +65,10 @@ Future<ManualBindings> readManualBindings(
   return result;
 }
 
+const _legacyRange = "record_id >= 'local-r-' AND record_id < 'local-r.'";
 const _legacyWatchIdsJsonSql =
     "SELECT json_group_array(record_id) FROM watch_history "
-    "WHERE record_id >= 'local-r-' AND record_id < 'local-r.' AND ? IS NOT NULL";
+    "WHERE $_legacyRange AND ? IS NOT NULL";
 
 Future<String?> readLegacyWatchIdsJson(LibrarySqlQuery? query) async => query == null
     ? null
@@ -84,6 +85,8 @@ void _decodeWatches(Map<String, LibraryWatchRecord> result, Iterable<SqlRow> row
 }
 
 typedef ProgressRead = ({
+  // Only valid before the first write in this transaction. Unknown is false.
+  bool legacyAbsent,
   ManualBindings bindings,
   Map<String, LibraryWatchRecord> Function()? history,
   Future<Map<String, LibraryWatchRecord>> Function(Set<String> ids, Set<String> prefixes)? expanded,
@@ -101,7 +104,7 @@ Future<ProgressRead> readProgressInputs(
 ) async {
   if (query == null || scopes.isEmpty || scopes.contains('') || ids.isEmpty ||
       prefixes.length != 1 || prefixes.single.isEmpty || scopes.length + ids.length > _keyBatchSize) {
-    return (bindings: await readManualBindings(tx, query, scopes), history: null, expanded: null);
+    return (bindings: await readManualBindings(tx, query, scopes), history: null, expanded: null, legacyAbsent: false);
   }
   const columns = 'record_id, endpoint_id, provider_item_id, series_id, opened_us, history';
   final prefix = prefixes.single;
@@ -112,15 +115,24 @@ Future<ProgressRead> readProgressInputs(
     'NULL AS series_id, NULL AS opened_us, NULL AS history '
     'FROM manual_bangumi_bindings WHERE scope IN (${_placeholders(scopes.length)}) '
     'UNION ALL SELECT NULL, NULL, $columns FROM watch_history WHERE record_id IN (${_placeholders(ids.length)}) '
-    'UNION ALL SELECT NULL, NULL, $columns $_watchRange',
+    'UNION ALL SELECT NULL, NULL, $columns $_watchRange '
+    // A single all-null marker proves that a legacy key exists anywhere,
+    // including keys outside the requested history range.
+    'UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM watch_history '
+    'WHERE record_id = (SELECT record_id FROM watch_history WHERE $_legacyRange LIMIT 1)',
     args,
   );
   final bindings = <String, ManualBangumiSeriesBinding>{};
+  var legacyAbsent = true;
   for (final row in rows) {
-    if (row['scope'] != null) _decodeBinding(bindings, row);
+    if (row['scope'] != null) {
+      _decodeBinding(bindings, row);
+    } else if (row['record_id'] == null) {
+      legacyAbsent = false;
+    }
   }
   Map<String, LibraryWatchRecord> merge(Map<String, LibraryWatchRecord> result) {
-    _decodeWatches(result, rows.where((row) => row['scope'] == null), decode);
+    _decodeWatches(result, rows.where((row) => row['record_id'] != null), decode);
     return result;
   }
 
@@ -136,7 +148,7 @@ Future<ProgressRead> readProgressInputs(
     final exact = await historyByIds(tx, keys, query, decode);
     return merge(exact);
   }
-  return (bindings: bindings, history: () => merge({}), expanded: expanded);
+  return (bindings: bindings, history: () => merge({}), expanded: expanded, legacyAbsent: legacyAbsent);
 }
 
 Future<Map<String, LibraryWatchRecord>> historyByIds(

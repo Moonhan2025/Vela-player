@@ -789,6 +789,37 @@ final streamFixtures = (
 );
 
 void main() {
+  for (final close in [false, true]) {
+    test('failed search after shutdown close=$close', () async {
+      final h = await _Harness.start();
+      final gate = h.server.gate = Completer<void>();
+      try {
+        h.server.failSearch = true;
+        final rule = _compileRule(name: 'Alpha Rule', host: 'alpha');
+        final pending = h.controller.openStreamPlay(_intent(rules: [rule]));
+        await _waitUntil(() => h.server.requests.isNotEmpty, reason: 'pending search');
+        expect(h.controller.activeToast, isNull);
+        final closing = close ? h.controller.closeWindow() : null;
+        gate.complete();
+        final result = await pending.timeout(const Duration(seconds: 10));
+        await closing;
+        final toast = h.controller.activeToast;
+        expect(h.server.requests, hasLength(1));
+        expect(h.leases.issued, 0);
+        expect(h.backend.openRequests, isEmpty);
+        if (close) {
+          expect(toast, isNull);
+        } else {
+          expect(result.outcome, StreamSessionOutcome.failed);
+          expect(toast?.onAction, isNotNull);
+        }
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await h.close();
+      }
+    });
+  }
+
   test('Helium manual numbering keeps identity, special and feature evidence', () {
     const original = StreamEpisodeQuery(
       aliases: ['Work'], primaryTitle: 'Work Part.2', partNumber: 2,

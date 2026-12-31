@@ -202,10 +202,12 @@ void main() {
     }
     await tester.pump();
     expect(player.activeToast?.title, '已取消扫描');
+    expect(player.activeToast?.subtitle, isNull);
     expect(shell.isScanning, isFalse);
     expect(scan, findsOneWidget);
     await shell.scanEndpoint(id);
     expect(player.activeToast?.title, '扫描失败');
+    expect(player.activeToast?.subtitle, isNotEmpty);
     expect(shell.endpointModels.every((e) => e.scanProgress == null), isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     shell.dispose();

@@ -382,7 +382,7 @@ final class WorkspaceActions {
       if (!isDisposed() && !summary.succeeded && summary.message != null) {
         controller().pushToast(
           summary.cancelled ? '已取消扫描' : '扫描失败',
-          subtitle: summary.message,
+          subtitle: summary.cancelled && summary.message == '已取消扫描' ? null : summary.message,
           kind: summary.cancelled ? VelaToastKind.info : VelaToastKind.warning,
         );
       }

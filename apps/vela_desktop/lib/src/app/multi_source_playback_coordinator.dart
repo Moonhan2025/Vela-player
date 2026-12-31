@@ -36,6 +36,7 @@ class MultiSourcePlaybackCoordinator {
     required this._playerBackend,
     required this._openWithContext,
     required this._closeCurrentSession,
+    this._shuttingDown,
     required this._pushToast,
     this._localMediaProvider,
     this._externalSubtitleMount,
@@ -61,6 +62,7 @@ class MultiSourcePlaybackCoordinator {
   final PlayerBackend _playerBackend;
   final PlaybackOpenWithContext _openWithContext;
   final Future<void> Function() _closeCurrentSession;
+  final bool Function()? _shuttingDown;
   final void Function(String title, {String? subtitle, VelaToastKind kind}) _pushToast;
   final LocalFileMediaSourceProvider? _localMediaProvider;
   final ExternalSubtitleMountCallback? _externalSubtitleMount;
@@ -119,13 +121,16 @@ class MultiSourcePlaybackCoordinator {
       final lastOwned = _logicalOperationSeq + 1;
       final done = _closeCurrentSession();
       final seq = _logicalOperationSeq;
-      return (done: done, current: () => !_disposed && seq <= lastOwned && seq == _logicalOperationSeq);
+      return (done: done, current: () => seq <= lastOwned && _isCurrent(seq));
     },
     (key) => _failedByEpisode[key] ?? const <SourceItemKey>{},
     _failures,
   );
 
   bool _disposed = false;
+  // Shutdown retires admissions, but progress and close still have to drain.
+  bool get _canOpen => !_disposed && _shuttingDown?.call() != true;
+  bool _isCurrent(int seq) => _canOpen && seq == _logicalOperationSeq;
   final ValueNotifier<MultiSourceSessionSnapshot?> _activeSessionNotifier = ValueNotifier<MultiSourceSessionSnapshot?>(
     null,
   );
@@ -169,6 +174,7 @@ class MultiSourcePlaybackCoordinator {
   }
 
   Future<void> _failover(LogicalEpisodeKey episode, SourceItemKey key, int position) {
+    if (!_canOpen) return Future.value();
     _failures(episode).record(key);
     if (_active.sourceLocked) {
       _pushToast('所选版本播放失败，请重新选择来源', kind: VelaToastKind.warning);
@@ -208,7 +214,7 @@ class MultiSourcePlaybackCoordinator {
   bool Function() cancelPendingOpen() {
     final seq = ++_logicalOperationSeq;
     _resolvingOpen = false;
-    return () => !_disposed && seq == _logicalOperationSeq;
+    return () => _isCurrent(seq);
   }
 
   // Until a new generation takes over, EOF/error can still arrive from the
@@ -217,7 +223,7 @@ class MultiSourcePlaybackCoordinator {
     Future<MultiSourcePlaybackResult> Function(int) resolve, {
     bool automatic = false,
   }) async {
-    if (_disposed || (automatic && _resolvingOpen)) {
+    if (!_canOpen || (automatic && _resolvingOpen)) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
     final seq = ++_logicalOperationSeq;
@@ -245,7 +251,7 @@ class MultiSourcePlaybackCoordinator {
     bool showToast = true,
   }) => _resolveOpen((opSeq) async {
     final action = await _workspaceLibrary.resolveSeriesAction(seriesCanonicalId, isMovie: isMovie);
-    if (_disposed || opSeq != _logicalOperationSeq) {
+    if (!_isCurrent(opSeq)) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
     final blocked = checkSeriesAction(action, showToast: showToast);
@@ -256,6 +262,7 @@ class MultiSourcePlaybackCoordinator {
   });
 
   MultiSourcePlaybackResult? checkSeriesAction(SeriesPlaybackAction action, {required bool showToast}) {
+    if (!_canOpen) return cancelledOpen;
     if (action.hasUnwatchedGap) {
       final message = '缺少第 ${action.skippedGapFromEpisode} 集，请手动选集';
       if (showToast) _pushToast(message, kind: VelaToastKind.warning);
@@ -300,6 +307,7 @@ class MultiSourcePlaybackCoordinator {
     if (request.uri.trim().isEmpty) {
       throw ArgumentError.value(request.uri, 'request', 'Empty playback URI');
     }
+    if (!_canOpen) return Future.value(cancelledOpen);
     // A fresh, verified lease is a new attempt even if the stable source
     // key previously failed. Retry policy belongs to the stream resolver.
     _failedByEpisode[episode]?.remove(source.key);
@@ -315,7 +323,7 @@ class MultiSourcePlaybackCoordinator {
     return _resolveOpen(
       (seq) => _admission.admit(
         episode,
-        current: () => !_disposed && seq == _logicalOperationSeq,
+        current: () => _isCurrent(seq),
         onAssigned: _generationAssigned,
         startPositionMs: startPositionMs,
         showToast: false,
@@ -347,7 +355,7 @@ class MultiSourcePlaybackCoordinator {
     bool showToast = true,
     bool automatic = false,
   }) => _resolveOpen((seq) async {
-    bool current() => !_disposed && seq == _logicalOperationSeq;
+    bool current() => _isCurrent(seq);
     final resume = await resolveLocalResume(
       _workspaceLibrary, episode, _nowUtc,
       startPositionMs: startPositionMs,
@@ -395,7 +403,7 @@ class MultiSourcePlaybackCoordinator {
   }) => _resolveOpen(
     (seq) => _admission.admit(
       episode,
-      current: () => !_disposed && seq == _logicalOperationSeq,
+      current: () => _isCurrent(seq),
       onAssigned: _generationAssigned,
       startPositionMs: startPositionMs,
       preferredSource: preferredSource,
@@ -417,8 +425,9 @@ class MultiSourcePlaybackCoordinator {
   /// retaining accumulated `watchedMs` (`EffectiveWatchTracker.switchSource`)
   /// and resuming from the current playback position.
   Future<MultiSourcePlaybackResult> switchActiveSource(SourceItemRef nextSource, {bool showToast = true}) async {
+    if (!_canOpen) return cancelledOpen;
     final episode = activeLogicalEpisode;
-    if (_disposed || episode == null) {
+    if (episode == null) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.unavailable, message: '当前未在播放剧集');
     }
     _failures(episode).forget(nextSource.key);

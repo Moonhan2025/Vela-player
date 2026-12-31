@@ -18,12 +18,14 @@ import '../../control_center_ui_test.dart';
 import '../../m2_multisource_playback_w4_test.dart' show MultiSourceTestBackend;
 
 class _Adapter extends Fake implements RemoteMediaSourceAdapter {
-  _Adapter(this.endpoint, this.preflight);
+  _Adapter(this.endpoint, this.preflight, {this.beforeReply});
   final void Function() preflight;
+  final Future<void> Function()? beforeReply;
   @override
   final MediaSourceEndpoint endpoint;
   @override
   Future<MediaOpenRequest> resolveSource(SourceItemRef ref) async {
+    if (beforeReply case final wait?) await wait();
     preflight();
     return MediaOpenRequest(uri: 'https://fixture.invalid/play/${ref.providerItemId}');
   }
@@ -120,6 +122,8 @@ void main() {
       ],
       if (protocol == MediaSourceProtocol.emby) ...[
         ('superseded preflight', 600000), ('reentrant preflight', 600000),
+        for (final exit in ['close', 'update', 'sleep release'])
+          for (final phase in ['rejection', 'success', 'stop']) ('shutdown $exit during $phase', 600000),
       ],
       ('no selected track', 600000), ('interrupted', 600000), ('no output eof', 600000),
       if (protocol != MediaSourceProtocol.localDirectory) ...[('server original', 600000), ('server replacement', 0)],
@@ -210,7 +214,9 @@ void main() {
         final backend = MultiSourceTestBackend()..defaultDuration = const Duration(minutes: 30);
         final reentrant = scenario == 'reentrant preflight';
         final superseded = scenario == 'superseded preflight' || reentrant;
-        final host = scenario == 'window reentry' || superseded ? _BookmarkHost() : null;
+        final shutdown = scenario.startsWith('shutdown ');
+        final holdCheck = shutdown && !scenario.endsWith('stop');
+        final host = scenario == 'window reentry' || superseded || shutdown ? _BookmarkHost() : null;
         final closing = Completer<void>(), release = Completer<void>();
         Future<void> holdStop() async {
           if (!closing.isCompleted) closing.complete();
@@ -228,7 +234,9 @@ void main() {
         var checks = 0;
         var elapsed = 0;
         final player = VelaPlayerController(
-          runtimeConfig: kTestRuntimeConfig, playerBackend: host == null ? backend : _ClosingBackend(backend, host, superseded ? holdStop : null),
+          runtimeConfig: kTestRuntimeConfig,
+          playerBackend: host == null ? backend : _ClosingBackend(
+              backend, host, superseded || (shutdown && !holdCheck) ? holdStop : null),
           qualityEngine: ControlCenterFakeQualityEngine(), danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
           settingsStore: AppSettingsStore(persistToDisk: false),
           historyStore: LocalWatchHistoryStore(repository: repo),
@@ -236,14 +244,45 @@ void main() {
           dataDir: data, catalogRepository: repo, credentialStore: MemoryCredentialStore(),
           remoteAdapterFactory: (ep, _) => _Adapter(ep, () {
             checks++;
+            if (shutdown && !scenario.endsWith('success')) {
+              throw PlaybackConnectionFailure(ConnectionReport(status: ConnectionStatus.unsupported));
+            }
             if (failure != null) throw PlaybackConnectionFailure(ConnectionReport(status: failure));
-          }),
+          }, beforeReply: holdCheck ? holdStop : null),
           watchElapsedMs: () => elapsed, nowUtc: () => now,
         );
         addTearDown(player.dispose);
         await player.initialize();
         await player.workspaceLibrary.recordOpened(episode, prior, positionMs: scenario == 'zero revision' ? 0 : 600000,
             durationMs: 1800000, revision: 1, source: source.key, sourceFacts: revision ? observed : null);
+        if (shutdown) {
+          final previous = player.activeToast;
+          final opening = player.openLogicalEpisode(episode);
+          await Future.any([closing.future, opening]);
+          expect(closing.isCompleted, isTrue);
+          // Exercise the accepted release, never request actual sleep or an installer.
+          Future<void> begin() => scenario.startsWith('shutdown close') ? player.closeWindow()
+              : scenario.startsWith('shutdown update') ? player.shutdownForUpdate()
+              : player.streamPlaybackSession.shutdown.releaseForSleep();
+          late final Future<void> done;
+          try {
+            done = begin();
+            expect(begin(), same(done));
+          } finally {
+            release.complete();
+          }
+          final result = await opening;
+          await done;
+          expect(checks, 1);
+          expect(host!.order, scenario.startsWith('shutdown close') ? ['host'] : isEmpty);
+          expect(backend.openRequests, isEmpty);
+          expect(player.activeToast, same(previous));
+          expect(result.outcome, MultiSourcePlaybackOutcome.cancelled);
+          final cold = WorkspaceLibraryCoordinator(catalogRepository: repo, dataDir: data, nowUtc: () => now);
+          addTearDown(cold.dispose);
+          expect((await cold.resolveLegacyLocalResumeSource(episode))?.positionMs, expected);
+          return;
+        }
         if (failure != null) {
           final silent = scenario == 'preflight silent';
           final fromZero = scenario == 'preflight from zero';

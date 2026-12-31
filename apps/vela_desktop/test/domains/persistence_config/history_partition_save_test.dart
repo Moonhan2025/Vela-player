@@ -1200,6 +1200,39 @@ void main() {
     return queries;
   }
 
+  for (final legacy in [false, true]) {
+    test('cold allocation checks the global legacy range within the same read legacy=$legacy', () async {
+      await seedUnrelated();
+      await coldWrite([version(11, hash: hashA)]);
+      const id = 'local-r-ece7838edd18ea79ccf755a5d0b63ac7e1f9afef3968f4355efea5096862f161';
+      final old = version(11, episode: 2, rev: null, hash: hashB);
+      if (legacy) {
+        raw.execute('INSERT INTO watch_history(record_id, opened_us, history) VALUES(?,?,?)',
+            [id, old.lastOpenedAt.microsecondsSinceEpoch, jsonEncode(old.toJson())]);
+      }
+      final next = version(20, episode: 2, subject: null);
+      await withCold((writer) async {
+        final queries = await observeProgress(() => writer.upsert(next));
+        expect(writer.entries, hasLength(legacy ? 0 : 1));
+        expect(queries.map((q) => q.$1.trim().split(' ').first),
+            legacy ? ['SELECT', 'SELECT'] : ['SELECT', 'INSERT']);
+        final (sql, args) = queries.first;
+        final plan = raw.select('EXPLAIN QUERY PLAN $sql', args).map((r) => r['detail']).join(' | ');
+        expect(plan, isNot(matches(RegExp(r'\bSCAN\b'))));
+        expect(plan, contains('SEARCH watch_history USING COVERING INDEX sqlite_autoindex_watch_history_1'));
+      });
+      expect(raw.select('SELECT COUNT(*) FROM watch_history').single.values.single, 2003);
+      if (legacy) {
+        expect(raw.select('SELECT history FROM watch_history WHERE record_id=?', [id]).single['history'],
+            jsonEncode(old.toJson()));
+      } else {
+        final row = raw.select('SELECT * FROM watch_history WHERE opened_us=?',
+            [next.lastOpenedAt.microsecondsSinceEpoch]).single;
+        expect(jsonDecode(row['history'] as String), next.toJson());
+      }
+    });
+  }
+
   test('cold existing revision reads live bindings and both history indexes in one request', () async {
     await seedUnrelated();
     for (final sample in [
@@ -1298,6 +1331,7 @@ void main() {
           );
           expect(read.history, isNull);
           expect(read.expanded, isNull);
+          expect(read.legacyAbsent, isFalse);
           expect(read.bindings[scope], scopes.contains(scope) ? liveBinding(scope) : null);
         });
         if (scopes.contains(scope)) {
@@ -1325,6 +1359,7 @@ void main() {
         return records[id]!;
       });
       expect(read.bindings, isEmpty);
+      expect(read.legacyAbsent, isTrue);
       expect(decoded, isEmpty);
       expect(read.history!(), records);
       expect(decoded, unorderedEquals(records.keys));

@@ -351,6 +351,7 @@ class PlaybackSession {
       playerBackend: playerBackend,
       openWithContext: _openMediaItemWithContext,
       closeCurrentSession: _closeCurrentSessionForCoordinator,
+      shuttingDown: () => shutdown.updating || shutdown.closing,
       pushToast: pushToast,
       localMediaProvider: mediaProvider is LocalFileMediaSourceProvider ? mediaProvider as LocalFileMediaSourceProvider : null,
       externalSubtitleMount: externalSubtitleMount,
@@ -863,6 +864,7 @@ class PlaybackSession {
   }
 
   void _reportStreamOpenFailure(StreamSessionResult result, {required bool retry}) {
+    if (shutdown.updating || shutdown.closing) return;
     if (result.outcome == StreamSessionOutcome.cancelled || result.outcome == StreamSessionOutcome.superseded) {
       return;
     }

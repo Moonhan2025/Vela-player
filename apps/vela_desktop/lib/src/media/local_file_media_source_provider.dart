@@ -1150,13 +1150,14 @@ class LocalWatchHistoryStore
     var legacyJson = _legacyJson;
     Future<bool> write(LibraryTransaction tx) async {
       var input = progress;
-      var unbound = false;
+      var unbound = false, legacyAbsent = false;
       ManualBangumiSeriesBinding? binding;
       final prefixes = {for (final path in paths.values) path.prefix};
       Map<String, LibraryWatchRecord>? prefetched;
       if (progress != null) {
         final read = await SqliteLibraryRepository.progressInputs(tx, scopes, ids, prefixes);
         manual = read.bindings;
+        legacyAbsent = read.legacyAbsent;
         binding = _bindingFor(scopes, manual);
         unbound = binding == null && _wasUnbound(scopes, progress.bangumiSubjectId);
         input = unbound ? progress._withMetadata(replaceBangumi: true) : progress._withBinding(binding);
@@ -1225,7 +1226,7 @@ class LocalWatchHistoryStore
               return false;
             }
           }
-          if (needsLegacyProbe(query, choice.decision)) {
+          if (!legacyAbsent && needsLegacyProbe(query, choice.decision)) {
             final raw = await SqliteLibraryRepository.legacyWatchIdsJson(tx);
             final extra = existing.keys.where((id) => id.startsWith('local-r-') && !_legacyIds.contains(id));
             final known = extra.isEmpty ? _legacyIds : {..._legacyIds, ...extra};
