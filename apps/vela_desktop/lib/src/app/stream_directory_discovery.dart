@@ -21,7 +21,7 @@ import '../media/stream_source_probe_pool.dart';
 import '../media/webview_media_sniffer.dart';
 import 'stream_open_budget.dart';
 import 'stream_play/site_policy.dart' show pageRoute;
-import 'stream_discovery/episode_tokens.dart' show workParts;
+import 'stream_discovery/episode_tokens.dart' show candidateRemake, remakeConflict, workParts;
 export '../media/stream_episode_match.dart' show stripStreamSeasonBaseAlias;
 
 @immutable
@@ -82,9 +82,7 @@ List<String> expandStreamSearchAliases(Iterable<String?> rawAliases) {
   for (final raw in values) {
     add(stripStreamSeasonBaseAlias(raw));
   }
-  for (final raw in values) {
-    add(raw);
-  }
+  values.forEach(add);
   return List<String>.unmodifiable(aliases);
 }
 
@@ -156,6 +154,7 @@ base class StreamEpisodeProbeInput {
        rememberedQueries = List.unmodifiable(rememberedQueries),
        rules = List<CompiledStreamRule>.unmodifiable(rules);
   final List<String> rememberedQueries;
+  List<String> queriesFor(CompiledStreamRule rule) => rememberedQueries;
   final List<CompiledStreamRule> rules;
   final StreamEpisodeQuery work;
   final LogicalEpisodeKey episode;
@@ -882,7 +881,9 @@ int? _confirmedSearchSeason(StreamSearchMatch match, StreamEpisodeQuery work) {
   final expected = work.inferredSeason;
   final seasons = extractExplicitStreamSeasonNumbers(item.name);
   final parts = workParts(item.name);
+  final candidate = streamSearchCandidate(item);
   final conflict =
+      remakeConflict(work.remake, [candidate.title, ...candidate.alternateTitles], candidate.subtitle) ||
       seasons.length > 1 ||
       (expected != null && seasons.any((n) => n != expected)) ||
       parts.length > 1 ||
@@ -972,11 +973,11 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
     final aliases = hasLockedWork
         ? [lockedKeyword]
         : request.work.primaryTitle == null
-        ? StreamSearchQueryPlanner.fromAliases(request.work.aliases, rememberedQueries: request.rememberedQueries)
+        ? StreamSearchQueryPlanner.fromAliases(request.work.aliases, rememberedQueries: request.queriesFor(rule))
         : StreamSearchQueryPlanner.plan(
             title: request.work.primaryTitle!,
             aliases: request.work.aliases,
-            rememberedQueries: request.rememberedQueries,
+            rememberedQueries: request.queriesFor(rule),
           );
     if (aliases.isEmpty) {
       return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
@@ -1031,6 +1032,9 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
         var qualified = hasLockedWork;
         final choices = <_SelectedWorkMatch>[];
         if (hasLockedWork) {
+          if (request.manualRuleId == null && request.work.remake == null) {
+            return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.selectionRequired));
+          }
           if (!preload && lockedWorkIndex >= items.length) break;
           final item = items[preload ? 0 : lockedWorkIndex];
           final season = _confirmedLockedWorkSeason(item, request.work);
@@ -1243,6 +1247,8 @@ extension _DirectoryDiscovery on StreamEpisodeProbe {
       roads: chapterRoads,
       confirmedSeasonNumber: workMatch.confirmedSeasonNumber,
       confirmedPartNumber: workParts(workMatch.item.name).firstOrNull,
+      confirmedRemake: request.manualRuleId == rule.document.id
+          ? candidateRemake(workMatch.item.name, streamSearchCandidate(workMatch.item).subtitle) : null,
     );
     final qualifying = <({int roadIndex, int episodeIndex})>[];
     for (final result in roadMatches) {

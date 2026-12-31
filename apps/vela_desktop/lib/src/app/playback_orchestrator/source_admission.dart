@@ -166,6 +166,7 @@ final class AdmittedSource {
     required this.resumeMs,
     required this.bookmarkMs,
     required this.autoResume,
+    this.carriedBookmarkMs,
     required this.policyIdentity,
     required this.partitionIdentity,
     required this.decision,
@@ -180,6 +181,7 @@ final class AdmittedSource {
   final int resumeMs;
   final int bookmarkMs;
   final bool autoResume;
+  final int? carriedBookmarkMs;
   final StreamIdentity? policyIdentity;
   final StreamIdentity? partitionIdentity;
   final StreamAdmissionDecision? decision;
@@ -286,6 +288,15 @@ final class SourceAdmission {
     }
 
     episode = plan.logicalKey;
+    MultiSourcePlaybackResult unavailableProgress() {
+      const message = '暂时无法读取观看进度，请重试';
+      if (showToast) _pushToast(message, kind: VelaToastKind.warning);
+      return MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.unavailable, action: action,
+        logicalEpisode: episode, message: message,
+      );
+    }
+
     final failedSet = _failures(episode);
     final siblings = online?.queue != null || localCatalogue != null
         ? const <PlaybackQueueEntry>[]
@@ -326,9 +337,11 @@ final class SourceAdmission {
               ? prefs.resumeTargetMs(legacyBookmarkMs, legacyMark?.at ?? legacyResume?.lastWatchedAt, _nowUtc())
               : legacyBookmarkMs)
         : 0;
-    var sessionPrepared = !sameEpisodeActive;
+    // A rejected preflight must leave the currently playing episode tracked.
+    // Drain an idle session now; finish a live one only after admission.
+    var sessionPrepared = _active.trackedEpisode == null;
     var retainedActiveSession = false;
-    if (!sameEpisodeActive) {
+    if (sessionPrepared) {
       await _active.finishActiveSession(flushRemote: true);
       if (!current()) {
         return cancelledOpen;
@@ -365,9 +378,13 @@ final class SourceAdmission {
           ? null
           : resolvedIdentity ?? StreamIdentity(episode: episode, sourceKey: candidate.key);
       final StreamIdentity? partitionIdentity = legacyIdentityMode ? null : resolvedIdentity;
-      final ownPartition = legacyIdentityMode ? null : await _active.commits.readExactPartition(partitionIdentity);
-      if (!current()) {
-        return cancelledOpen;
+      if (!current()) return cancelledOpen;
+      StreamPartitionProgress? ownPartition;
+      if (partitionIdentity != null) {
+        final own = await _active.commits.readExactPartition(partitionIdentity, current);
+        if (!current()) return cancelledOpen;
+        if (!own.available) return unavailableProgress();
+        ownPartition = own.progress;
       }
       final hasOwnBreakpoint = ownPartition != null && ownPartition.hasBreakpoint;
       final nearbyAttempt = explicitNearbyAttempt || preferredSource != null;
@@ -389,16 +406,17 @@ final class SourceAdmission {
         } else if (referenceProgress != null) {
           inheritedProgress = referenceProgress;
         } else if (referencePartitionIdentity != null) {
-          inheritedProgress = await _active.commits.readExactPartition(referencePartitionIdentity);
-          if (!current()) {
-            return cancelledOpen;
-          }
+          final reference = await _active.commits.readExactPartition(referencePartitionIdentity, current);
+          if (!current()) return cancelledOpen;
+          if (!reference.available) return unavailableProgress();
+          inheritedProgress = reference.progress;
         }
       }
 
       var bookmarkMs = 0;
       DateTime? bookmarkAt;
       var autoResume = true;
+      int? carriedBookmarkMs;
       var inheritedCompleted = false;
       var inheritedRecommendNext = false;
       var inheritedWatchedMs = 0;
@@ -408,6 +426,9 @@ final class SourceAdmission {
         autoResume = legacyAutoResume;
       } else if (inheritedFromActive) {
         bookmarkMs = math.max(0, _active.positionMs);
+        if (partitionIdentity != null && partitionIdentity == _active.activePartitionIdentity) {
+          carriedBookmarkMs = _active.protectedBookmarkMs;
+        }
         bookmarkAt = null;
         autoResume = false;
         inheritedCompleted = _active.completedEof;
@@ -435,6 +456,7 @@ final class SourceAdmission {
             action == null &&
             (startMs <= 0 || (!retainTrackerOnSameEpisode && (decision?.inheritProgress ?? false)));
         if (explicitStartAllowed) {
+          carriedBookmarkMs = null;
           bookmarkMs = math.max(0, startMs);
           bookmarkAt = null;
           autoResume = false;
@@ -466,6 +488,7 @@ final class SourceAdmission {
         resumeMs: resumeMs,
         bookmarkMs: bookmarkMs,
         autoResume: autoResume,
+        carriedBookmarkMs: carriedBookmarkMs,
         policyIdentity: policyIdentity,
         partitionIdentity: partitionIdentity,
         decision: decision,

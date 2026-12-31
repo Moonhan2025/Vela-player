@@ -70,6 +70,8 @@ class StreamDiscoveryPageRequest {
     this.anchor,
     this.requestedAt,
     this.knownSubjects = const [],
+    this.onLocal,
+    this.localContinuation = false,
   });
 
   final StreamDiscoverySection section;
@@ -84,6 +86,12 @@ class StreamDiscoveryPageRequest {
   final DateTime? anchor;
   final DateTime? requestedAt;
   final List<BangumiSubjectCandidate> knownSubjects;
+
+  /// Local first paint shares this request's lifetime and never reports connectivity.
+  final ValueChanged<StreamDiscoveryPageResult>? onLocal;
+
+  /// Continue a committed local index until the user starts a fresh search.
+  final bool localContinuation;
 
   int get offset => page * pageSize;
 }
@@ -136,6 +144,8 @@ class StreamDiscoveryPageResult {
     this.offline = false,
     this.calendarDays = const <StreamDiscoveryCalendarDay>[],
     this.message,
+    this.localCaption,
+    this.localRevision,
     this.loadSeries,
     this.week,
   });
@@ -149,6 +159,8 @@ class StreamDiscoveryPageResult {
   final bool offline;
   final List<StreamDiscoveryCalendarDay> calendarDays;
   final String? message;
+  final String? localCaption;
+  final Object? localRevision;
   final DiscoveryWeek? week;
   final Future<List<BangumiSubjectCandidate>> Function(Future<void> abort)?
   loadSeries;

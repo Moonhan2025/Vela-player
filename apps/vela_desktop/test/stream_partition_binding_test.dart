@@ -258,6 +258,7 @@ void main() {
     expect(await read(identity), isNull);
 
     final activeGeneration = generation;
+    coordinator.onVerifiedOutput(activeGeneration);
     await coordinator.onPlaybackState(
       activeGeneration,
       const PlaybackState(

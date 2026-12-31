@@ -16,6 +16,8 @@ abstract final class DanmuStreamGuard {
     required Completer<void> abort,
     required Duration? timeout,
     Future<void>? cancelled,
+    ({String mime, void Function(List<int>) add, Uint8List Function() finish})?
+    frames,
   }) {
     final result = Completer<http.Response>();
     final clock = Stopwatch()..start();
@@ -69,26 +71,48 @@ abstract final class DanmuStreamGuard {
               coding == null || coding.isEmpty || coding == 'identity'
               ? head.contentLength
               : null;
+          final mime = fields['content-type']
+              ?.split(';')
+              .first
+              .trim()
+              .toLowerCase();
+          final sink = head.statusCode == 200 && mime == frames?.mime
+              ? frames
+              : null;
           final bytes = BytesBuilder(copy: false);
+          var received = 0;
           void reject(String code) => finish(error: FormatException(code));
           void accept(List<int> chunk) {
             if (result.isCompleted) return;
             if (timeout != null && clock.elapsed >= timeout) return expired();
-            final size = bytes.length + chunk.length;
+            final size = received + chunk.length;
             if (size > limit) return reject('byte_limit');
             if (declared != null && size > declared) {
               return reject('length_mismatch');
             }
-            bytes.add(chunk);
+            received = size;
+            try {
+              if (sink == null) {
+                bytes.add(chunk);
+              } else {
+                sink.add(chunk);
+              }
+            } catch (error) {
+              finish(error: error);
+            }
           }
 
           void done() {
             if (result.isCompleted) return;
             if (timeout != null && clock.elapsed >= timeout) return expired();
-            if (declared != null && bytes.length != declared) {
+            if (declared != null && received != declared) {
               return reject('length_mismatch');
             }
-            finish(bytes: bytes.takeBytes());
+            try {
+              finish(bytes: sink?.finish() ?? bytes.takeBytes());
+            } catch (error) {
+              finish(error: error);
+            }
           }
 
           subscription = head.stream.listen(

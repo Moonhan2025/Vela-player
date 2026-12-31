@@ -119,6 +119,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   String? _emptyKeyword;
   String? _activeKeyword;
   DanmuManualQuery? _query;
+  List<DanmakuSourceStatusSnapshot>? _sourceHealth;
   Timer? _slowTimer;
   bool _waiting = false;
 
@@ -152,6 +153,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   void _finishQuery(int generation, DanmuManualQuery run, {String? keyword}) {
     if (!mounted || generation != _searchGeneration) return;
     setState(() {
+      if (keyword != null && run.active) _sourceHealth = run.sourceHealth;
       final empty = keyword == null ? _episodes.isEmpty : _animes.isEmpty;
       _errorText = run.notice(hasResults: !empty);
       if (!run.active && !run.timedOut && run.startupFailure == null) {
@@ -173,9 +175,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     });
   }
 
-  /// Monotonic fence for the streamed search. Bumped by every new search, every
-  /// anime pick (the list is left behind) and dispose; every partial batch and
-  /// every awaited continuation validates it before touching this State.
+  /// New searches, selection and disposal retire all earlier callbacks.
   int _searchGeneration = 0;
   String? _errorText;
   List<DanmuAnimeSearchResult> _animes = const <DanmuAnimeSearchResult>[];
@@ -211,6 +211,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     setState(() {
       _invalidateQuery();
       _binding = false;
+      _sourceHealth = const [];
       _animes = const [];
       _deferredSlowAnimes = const [];
       _episodes = const [];
@@ -291,6 +292,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _episodes = const <DanmuEpisodeInfo>[];
       _animes = const <DanmuAnimeSearchResult>[];
       _deferredSlowAnimes = const <DanmuAnimeSearchResult>[];
+      _sourceHealth = const [];
       _seenResultKeys.clear();
     });
     try {
@@ -444,9 +446,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final sourceStatuses = widget.sourceStatusSnapshots.isNotEmpty
-        ? widget.sourceStatusSnapshots
-        : danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources);
+    final sourceStatuses = _sourceHealth ?? (widget.sourceStatusSnapshots.isNotEmpty
+        ? widget.sourceStatusSnapshots : danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources));
     final warning = tokens.statusColors(kControlCenterWarning);
     return Theme(
       data: controlCenterTheme(context, tokens),

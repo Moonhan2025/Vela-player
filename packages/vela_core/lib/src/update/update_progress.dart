@@ -20,12 +20,17 @@ enum UpdatePhase {
   readyToApply,
   applying,
   failed,
+  paused,
 }
+
+enum UpdateDownloadStep { manifest, sampling, transfer }
 
 @immutable
 class UpdateProgressSnapshot {
   const UpdateProgressSnapshot({
     required this.phase,
+    this.downloadStep,
+    DownloadRouteNotice? route,
     this.receivedBytes = 0,
     this.totalBytes,
     this.bytesPerSecond,
@@ -38,9 +43,16 @@ class UpdateProgressSnapshot {
     this.errorCode,
     this.errorMessage,
     this.canRetry = false,
-  });
+  }) : route = phase == UpdatePhase.downloading &&
+            downloadStep != UpdateDownloadStep.manifest
+        ? route
+        : null;
 
   final UpdatePhase phase;
+  final UpdateDownloadStep? downloadStep;
+
+  /// Live task only. Never persist a route or the authority to change it.
+  final DownloadRouteNotice? route;
   final int receivedBytes;
   final int? totalBytes;
   final int? bytesPerSecond;
@@ -56,6 +68,8 @@ class UpdateProgressSnapshot {
 
   UpdateProgressSnapshot copyWith({
     UpdatePhase? phase,
+    Object? downloadStep = keepNullable,
+    Object? route = keepNullable,
     int? receivedBytes,
     Object? totalBytes = keepNullable,
     Object? bytesPerSecond = keepNullable,
@@ -70,6 +84,10 @@ class UpdateProgressSnapshot {
     bool? canRetry,
   }) => UpdateProgressSnapshot(
     phase: phase ?? this.phase,
+    downloadStep: (phase ?? this.phase) == UpdatePhase.downloading
+        ? copyNullable(downloadStep, this.downloadStep)
+        : null,
+    route: copyNullable(route, this.route),
     receivedBytes: receivedBytes ?? this.receivedBytes,
     totalBytes: copyNullable(totalBytes, this.totalBytes),
     bytesPerSecond: copyNullable(bytesPerSecond, this.bytesPerSecond),
@@ -86,6 +104,7 @@ class UpdateProgressSnapshot {
 
   Map<String, Object?> toJson() => {
     'phase': phase.name,
+    if (phase == UpdatePhase.downloading) 'downloadStep': ?downloadStep?.name,
     'receivedBytes': receivedBytes,
     'totalBytes': totalBytes,
     'bytesPerSecond': ?bytesPerSecond,
@@ -102,8 +121,12 @@ class UpdateProgressSnapshot {
 
   factory UpdateProgressSnapshot.fromJson(Map<String, Object?> json) {
     final parsedRate = jsonInt(json['bytesPerSecond']);
+    final phase = jsonEnum(json['phase'], UpdatePhase.values) ?? UpdatePhase.idle;
     return UpdateProgressSnapshot(
-      phase: jsonEnum(json['phase'], UpdatePhase.values) ?? UpdatePhase.idle,
+      phase: phase,
+      downloadStep: phase == UpdatePhase.downloading
+          ? jsonEnum(json['downloadStep'], UpdateDownloadStep.values)
+          : null,
       receivedBytes: jsonInt(json['receivedBytes'], minimum: 0) ?? 0,
       totalBytes: jsonInt(json['totalBytes'], minimum: 0),
       bytesPerSecond: parsedRate != null && parsedRate >= 0 ? parsedRate : null,

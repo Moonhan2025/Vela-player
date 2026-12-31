@@ -29,6 +29,31 @@ abstract final class StreamSearchQueryPlanner {
   static String sanitize(String title) =>
       MediaTitleSanitizer.stripSearchDecorations(title);
 
+  static String? _compactSeason(List<String> catalog, List<String?>? supplied) {
+    String? compact;
+    for (final name in catalog) {
+      if (!name.endsWith('季') || supplied != null && !supplied.contains(name)) continue;
+      if (compact == null || name.length < compact.length) compact = name;
+    }
+    return compact;
+  }
+
+  // Reserve an existing short seasonal alias before punctuation removal and
+  // the pool's input cap. Never manufacture keywords for explicit searches.
+  static Iterable<String?> beforeLimit(Iterable<String?> input, int limit) {
+    if (input is! List<String?> || input.length <= limit || limit < 2) return input;
+    final first = input.first?.trim();
+    if (first == null || first.isEmpty) return input;
+    // The sheet can prepend the sanitized label before its raw spelling.
+    final title = sanitize(first) != first ? first : input.nonNulls.firstWhere(
+      (name) => name != first && sanitize(name) == first,
+      orElse: () => first,
+    );
+    final catalog = AnimeAliasCatalog.aliasesFor(title);
+    final compact = _compactSeason(catalog, input);
+    return compact == null ? input : [input.first, compact].followedBy(input.skip(1));
+  }
+
   static StreamSearchQueryPlan plan({
     required String title,
     List<String>? aliases,
@@ -62,6 +87,9 @@ abstract final class StreamSearchQueryPlanner {
     final catalogTitle = title.contains('【') ? primary : title;
     final catalog = AnimeAliasCatalog.aliasesFor(catalogTitle, seasonNumber: seasonNumber);
     final installment = movie || seasonNumber != null || AnimeAliasCatalog.seasonNumberFor(catalogTitle) != null;
+    // Prefer the shortest known seasonal form that the caller already supplied.
+    // A root-name hit may otherwise stop a paged probe before the precise title.
+    if (!movie && aliases != null) add(_compactSeason(catalog, aliases), 1);
     if (installment) {
       for (final name in catalog) {
         if (aliases == null || aliases.contains(name) || seasonNumber != null || movie) add(name, 1);
@@ -132,6 +160,10 @@ abstract final class StreamSearchQueryPlanner {
             (s) => stripStreamSeasonBaseAlias(s) == names.first,
             orElse: () => names.first,
           );
+    if (primary != names.first) {
+      final compact = _compactSeason(AnimeAliasCatalog.aliasesFor(primary), null);
+      if (compact != null && !names.contains(compact)) names.add(compact);
+    }
     return plan(title: primary, aliases: names.length == 1 ? null : names,
         originalTitle: aliases is StreamWorkAliases ? aliases.originalTitle : null,
         rememberedQueries: rememberedQueries);

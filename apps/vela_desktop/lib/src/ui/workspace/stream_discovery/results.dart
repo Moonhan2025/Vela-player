@@ -11,6 +11,7 @@ import '../../motion/vela_spring_motion.dart';
 import '../stream_workspace/navigation.dart';
 import 'cards.dart';
 import 'feedback.dart';
+import 'discovery_period.dart';
 import 'models.dart';
 import 'requests.dart';
 
@@ -141,7 +142,9 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                       vertical: 3,
                     ),
                     child: Text(
-                      '$stamp${activeDay.label} · ${activeDay.items.length} 部更新',
+                      state.anchor != null && activeDay.items.isEmpty
+                          ? '$stamp${activeDay.label} · 放送未知'
+                          : '$stamp${activeDay.label} · ${activeDay.items.length} 部更新',
                       style: TextStyle(
                         color: status.fg,
                         fontSize: VelaTypographyTokens.caption,
@@ -185,21 +188,10 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
         ],
       ),
       const SizedBox(height: 14),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: <Widget>[
-          for (var i = 0; i < days.length; i++)
-            CalendarDayPill(
-              key: ValueKey<String>('stream-calendar-day-$i'),
-              label: days[i].label,
-              count: days[i].items.length,
-              isToday: i == todayIdx,
-              selected: i == activeIdx,
-              tokens: tokens,
-              onTap: () => setState(() => selectedCalendarDayIndex = calendarDaySelectionToken(days[i], i)),
-            ),
-        ],
+      DiscoveryDayStrip(
+        days: days, start: state.week?.start ?? DiscoveryWeek.monday(now),
+        today: todayIdx, selected: activeIdx, historical: state.anchor != null,
+        onSelect: (i) => setState(() => selectedCalendarDayIndex = calendarDaySelectionToken(days[i], i)),
       ),
       const SizedBox(height: 16),
       if (sortedItems.isEmpty)

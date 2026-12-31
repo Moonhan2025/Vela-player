@@ -243,12 +243,13 @@ final class StreamHandoff {
       return;
     }
     final pending = _pendingHandoff;
-    if (pending != null && (pending.attempt != active.attempt || pending.generation != generation || pending.aborted)) {
+    if (pending == null || pending.attempt != active.attempt || pending.generation != generation || pending.aborted) {
       return;
     }
     active.confirmed = true;
-    pending?.handoff.onFirstFrame?.call();
-    pending?.completeOutput(true);
+    coordinator.onVerifiedOutput(generation);
+    pending.handoff.onFirstFrame?.call();
+    pending.completeOutput(true);
     final ruleId = active.ruleId;
     final ruleVersion = active.ruleVersion;
     final outputUri = active.outputUri;

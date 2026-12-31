@@ -52,8 +52,19 @@ final class ActivePlayback {
   int _lastKnownPositionMs = 0;
   int _lastKnownDurationMs = 0;
   bool _activeOpened = false;
+  bool _awaitingOutput = false;
+  bool _outgoingEligible = false;
+  int? get protectedBookmarkMs =>
+      _activeSource?.kind == MediaSourceKind.communityExtension ? _restoreBookmarkMs : null;
+
+  void Function()? prepareUserSeek(int generation) {
+    bool current() => !_disposed && !_awaitingOutput && generation == _activePlaybackGeneration;
+    if (!current() || protectedBookmarkMs == null) return null;
+    return () {
+      if (current()) _restoreBookmarkMs = null;
+    };
+  }
   bool _activeCompletedEof = false;
-  bool _activeFailed = false;
   bool _failoverInProgress = false;
   bool _pendingDiscontinuity = false;
   StreamIdentity? _activeStreamIdentity;
@@ -75,11 +86,15 @@ final class ActivePlayback {
   StreamAdmissionDecision? get activeAdmission => _activeAdmission;
   bool get hasActiveSession => _activeTracker != null || _activeLogicalEpisode != null;
   int get activeWatchedMs => _activeTracker?.watchedMs ?? 0;
-  bool get isCurrentWatchEligible => _activeTracker?.eligible() ?? false;
+  // MediaOpen flushes the outgoing history before assigning the next generation.
+  bool get isCurrentWatchEligible =>
+      _activePlaybackGeneration == null
+          ? _outgoingEligible
+          : !_awaitingOutput && protectedBookmarkMs == null && _activeTracker?.eligible() == true;
   int get positionMs => _lastKnownPositionMs;
   int get durationMs => _lastKnownDurationMs;
   bool get completedEof => _activeCompletedEof;
-  LogicalEpisodeKey? get trackedEpisode => _activeTracker?.episode;
+  LogicalEpisodeKey? get trackedEpisode => _awaitingOutput ? null : _activeTracker?.episode;
   StreamIdentity? get referenceIdentity => _activeTracker?.streamIdentity ?? _activeStreamIdentity;
   List<SourceItemRef> get candidates => _activeCandidates;
 
@@ -114,7 +129,28 @@ final class ActivePlayback {
       :partitionIdentity,
       :decision,
     ) = target;
+    // A same-version replacement keeps the watch clock. Freeze the previous
+    // position before the new provisional source can fail or be cancelled.
+    final previous = _activeSource;
+    final tracker = _activeTracker;
+    if (previous != null && previous.kind == MediaSourceKind.communityExtension &&
+        tracker != null && !_awaitingOutput && !_activeCompletedEof && _restoreBookmarkMs == null) {
+      unawaited(commits.exactOnly((
+        episode: tracker.episode,
+        source: previous,
+        episodeRecord: _activeEpisodeRecord,
+        positionMs: _lastKnownPositionMs,
+        durationMs: _lastKnownDurationMs,
+        watchedMs: tracker.watchedMs,
+        paused: false,
+        eof: false,
+        streamIdentity: _activePartitionIdentity,
+      )));
+    }
     _closingChapters = null;
+    _outgoingEligible = isCurrentWatchEligible;
+    _activePlaybackGeneration = null;
+    _awaitingOutput = candidate.kind == MediaSourceKind.communityExtension;
     _activeLogicalEpisode = plan.logicalKey;
     _activeSource = candidate;
     _activeFacts = plan.facts[candidate.key];
@@ -123,11 +159,10 @@ final class ActivePlayback {
     _activeExpectedUri = uri;
     _lastKnownPositionMs = resumeMs;
     _restoreTargetMs = resumeMs;
-    _restoreBookmarkMs = autoResume && bookmarkMs > 0 ? bookmarkMs : null;
+    _restoreBookmarkMs = autoResume && bookmarkMs > 0 ? bookmarkMs : target.carriedBookmarkMs;
     _lastKnownDurationMs = plan.episode?.durationMs ?? 0;
     _activeOpened = false;
     _activeCompletedEof = false;
-    _activeFailed = false;
     _pendingDiscontinuity = true;
     _activeStreamIdentity = policyIdentity;
     _activePartitionIdentity = partitionIdentity;
@@ -169,7 +204,6 @@ final class ActivePlayback {
     );
     _watchGeneration++;
     _activeCompletedEof = false;
-    _activeFailed = false;
     _lastKnownPositionMs = 0;
     _restoreBookmarkMs = null;
     _restoreTargetMs = 0;
@@ -178,16 +212,28 @@ final class ActivePlayback {
     _publishSnapshot();
   }
 
+  // StreamHandoff validates the attempt before the same sample reaches
+  // onPlaybackState. A backend open alone cannot admit history or progress.
+  void onVerifiedOutput(int generation) {
+    if (_disposed || !_awaitingOutput || generation != _activePlaybackGeneration) return;
+    _awaitingOutput = false;
+    unawaited(commits.recordStreamOpen(
+      _activeLogicalEpisode!,
+      _activeSource!.key,
+      _restoreBookmarkMs ?? _lastKnownPositionMs,
+      _lastKnownDurationMs,
+    ));
+  }
+
   void opened() {
+    if (_awaitingOutput) return;
     _activeOpened = true;
-    _activeFailed = false;
     _publishSnapshot();
   }
 
   void failedOpen(LogicalEpisodeKey episode, {required bool legacyIdentityMode, required bool retained}) {
     _activeSubtitleIdentity = null;
     _activeOpened = false;
-    _activeFailed = true;
     if (legacyIdentityMode) {
       _activeTracker?.switchSource(episode);
     } else {
@@ -220,7 +266,7 @@ final class ActivePlayback {
   Future<void> onPlaybackState(int generation, PlaybackState state) async {
     final tracker = _activeTracker;
     final source = _activeSource;
-    if (_disposed || tracker == null || source == null || generation != _activePlaybackGeneration) {
+    if (_disposed || _awaitingOutput || tracker == null || source == null || generation != _activePlaybackGeneration) {
       return;
     }
     if (state.currentUri != null && _activeExpectedUri != null && state.currentUri != _activeExpectedUri) {
@@ -230,7 +276,6 @@ final class ActivePlayback {
     final erroneousCompletion =
         state.status == PlaybackStatus.completed && (state.errorMessage?.trim().isNotEmpty ?? false);
     if (state.status == PlaybackStatus.error || erroneousCompletion) {
-      _activeFailed = true;
       if (_activeOpened && !_failoverInProgress && !_resolving()) {
         unawaited(_handleMidPlaybackFailover(generation, source));
       }
@@ -241,7 +286,9 @@ final class ActivePlayback {
         state.status == PlaybackStatus.playing ||
         state.status == PlaybackStatus.paused) {
       _lastKnownPositionMs = math.max(0, state.position.inMilliseconds);
-      if (_lastKnownPositionMs > _restoreTargetMs || (_activeOpened && _pendingDiscontinuity)) {
+      if (source.kind == MediaSourceKind.communityExtension
+          ? _lastKnownPositionMs > (_restoreBookmarkMs ?? 0)
+          : _lastKnownPositionMs > _restoreTargetMs || (_activeOpened && _pendingDiscontinuity)) {
         _restoreBookmarkMs = null;
       }
     }
@@ -253,7 +300,9 @@ final class ActivePlayback {
     _pendingDiscontinuity = false;
 
     final events = tracker.sample(elapsedMs: _elapsedMs(), state: state, discontinuity: discontinuity);
-    if (events.isEmpty) {
+    // Watch time continues through an automatic rewind, but its provisional
+    // position cannot replace the original bookmark, even after qualification.
+    if (events.isEmpty || protectedBookmarkMs != null) {
       _publishSnapshot();
       return;
     }
@@ -287,7 +336,9 @@ final class ActivePlayback {
   }) async {
     _activeSubtitleIdentity = null;
     _subtitleVersionEpoch++;
-    final tracker = _activeTracker;
+    final tracker = _awaitingOutput || protectedBookmarkMs != null ? null : _activeTracker;
+    _outgoingEligible = false;
+    _awaitingOutput = false;
     final source = _activeSource;
     final record = _activeEpisodeRecord;
     final positionMs = _lastKnownPositionMs;
@@ -296,7 +347,6 @@ final class ActivePlayback {
     final reachedEof = _activeCompletedEof;
     final restoreBookmark = _restoreBookmarkMs;
     final partitionIdentity = _activePartitionIdentity;
-    final failedSession = _activeFailed;
     final terminalEd =
         tracker != null &&
         tracker.eligible() &&
@@ -318,7 +368,6 @@ final class ActivePlayback {
     _activeExpectedUri = null;
     _activeOpened = false;
     _activeCompletedEof = false;
-    _activeFailed = false;
     _pendingDiscontinuity = false;
     _activeStreamIdentity = null;
     _activePartitionIdentity = null;
@@ -327,45 +376,39 @@ final class ActivePlayback {
 
     if (tracker != null && source != null) {
       final stopEvents = tracker.close();
+      final snapshot = (
+        episode: tracker.episode,
+        source: source,
+        episodeRecord: record,
+        positionMs: positionMs,
+        durationMs: durationMs,
+        watchedMs: tracker.watchedMs,
+        paused: false,
+        eof: false,
+        streamIdentity: partitionIdentity,
+      );
       if (stopEvents.isNotEmpty) {
-        final snapshot = (
-          episode: tracker.episode,
-          source: source,
-          episodeRecord: record,
-          positionMs: positionMs,
-          durationMs: durationMs,
-          watchedMs: tracker.watchedMs,
-          paused: false,
-          eof: false,
-          streamIdentity: partitionIdentity,
-        );
         for (final event in stopEvents) {
-          await commits.report(snapshot, event, dispatchRemote: flushRemote);
+          await commits.report(snapshot, event, dispatchRemote: flushRemote, recommendNext: terminalEd);
         }
       } else if (!reachedEof && tracker.eligible(force: true)) {
-        final snapshot = (
-          episode: tracker.episode,
-          source: source,
-          episodeRecord: record,
-          positionMs: positionMs,
-          durationMs: durationMs,
-          watchedMs: tracker.watchedMs,
-          paused: false,
-          eof: false,
-          streamIdentity: partitionIdentity,
-        );
-        await commits.progressOnly(snapshot);
-      } else if (wasOpened && !reachedEof && positionMs > 0 && restoreBookmark == null) {
-        try {
-          await _workspaceLibrary.recordOpened(
-            tracker.episode,
-            _nowUtc(),
-            positionMs: positionMs,
-            durationMs: durationMs,
-            revision: record?.revision,
-          );
-        } catch (_) {
-          // A local bookmark must never prevent closing or switching media.
+        await commits.progressOnly(snapshot, recommendNext: terminalEd);
+      } else if (!reachedEof && (restoreBookmark == null || source.kind != MediaSourceKind.communityExtension)) {
+        if (partitionIdentity != null && (wasOpened || positionMs > 0 || tracker.watchedMs > 0)) {
+          await commits.exactOnly(snapshot);
+        }
+        if (wasOpened && positionMs > 0 && restoreBookmark == null) {
+          try {
+            await _workspaceLibrary.recordOpened(
+              tracker.episode,
+              _nowUtc(),
+              positionMs: positionMs,
+              durationMs: durationMs,
+              revision: record?.revision,
+            );
+          } catch (_) {
+            // A local bookmark must never prevent closing or switching media.
+          }
         }
       }
       if (terminalEd && commits.lastCommittedRevision > 0) {
@@ -382,22 +425,6 @@ final class ActivePlayback {
         } catch (_) {
           // Keep committed progress even if this optional projection fails.
         }
-      }
-      final naturalEof = reachedEof && !failedSession;
-      if (partitionIdentity != null && (wasOpened || positionMs > 0 || tracker.watchedMs > 0 || naturalEof)) {
-        await commits.writeExactPartition(
-          identity: partitionIdentity,
-          episode: tracker.episode,
-          source: source,
-          positionMs: positionMs,
-          durationMs: durationMs,
-          watchedMs: tracker.watchedMs,
-          completed: naturalEof || EffectiveWatchPolicy.completed(positionMs: positionMs, durationMs: durationMs),
-          eof: naturalEof,
-          recommendNext: terminalEd,
-          paused: false,
-          at: _nowUtc(),
-        );
       }
     }
 
@@ -463,7 +490,6 @@ final class ActivePlayback {
     if (episode == null) return;
     _failoverInProgress = true;
     try {
-      _activeFailed = true;
       if (_activeStreamIdentity == null) {
         _activeTracker?.switchSource(episode);
       }

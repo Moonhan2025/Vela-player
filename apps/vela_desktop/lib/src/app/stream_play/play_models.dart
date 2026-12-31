@@ -27,6 +27,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.manualRoadIndex,
     super.manualWorkKeyword,
     super.rememberedQueries,
+    Map<CompiledStreamRule, String> ruleKeywords = const {},
+    this.canConfirm,
     super.manualWorkIndex,
     super.manualWorkItem,
     super.onRoads,
@@ -65,7 +67,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.catalogCache,
     this.prefetcher,
     super.next,
-  }) : originalRules = List.unmodifiable(rules),
+  }) : ruleKeywords = Map.unmodifiable(ruleKeywords),
+       originalRules = List.unmodifiable(rules),
        super(
          budgetConfig: singleAutomaticWebView(manualRuleId, rules)
              ? budgetConfig.forAutomaticWebView()
@@ -78,6 +81,14 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     for (final rule in originalRules) {
       store.registerRuleName(rule.document.id, rule.document.name);
     }
+  }
+
+  final bool Function()? canConfirm;
+  final Map<CompiledStreamRule, String> ruleKeywords;
+  @override
+  List<String> queriesFor(CompiledStreamRule rule) {
+    final word = ruleKeywords[rule];
+    return word == null ? super.queriesFor(rule) : [word];
   }
 
   final void Function(StreamEpisodeProbeMatch)? onWinner;

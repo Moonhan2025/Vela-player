@@ -16,6 +16,7 @@ import 'playback_stage_coordinator.dart';
 import 'track_presentation_coordinator.dart';
 import 'danmaku_session/search_index.dart' show VelaToastKind;
 import 'playback_orchestrator/playback_evidence.dart';
+import 'playback_orchestrator/seek_echo_window.dart';
 
 /// An immutable capture for a single backend sample. Synchronous listeners
 /// can start a new transaction before the sample has finished dispatching.
@@ -106,24 +107,11 @@ class PlaybackEventCoordinator {
   ValueListenable<PlaybackState> get position => _playbackPositionNotifier;
   ValueListenable<PlaybackTelemetry> get telemetryListenable => _telemetryNotifier;
 
-  // PlaybackState has no seek ID. Keep a short window of superseded targets
-  // so a delayed position echo cannot undo the most recent acknowledgement.
   int _seekId = 0;
-  int _seekGeneration = -1;
-  static const _seekWindowMs = 2000;
-  int _seekUntil = 0;
-  Duration? _seekTarget;
-  final _oldTargets = <Duration>{};
-
-  bool get _seeking => _seekGeneration == readSession().generation &&
-      _uptime.elapsedMilliseconds < _seekUntil;
-  Duration get seekBase => _seeking ? _seekTarget ?? playback.position : playback.position;
-
-  void _clearSeek() {
-    _seekTarget = null;
-    _oldTargets.clear();
-    _seekGeneration = -1;
-  }
+  final _seekEcho = SeekEchoWindow();
+  VoidCallback? Function(int generation)? prepareUserSeek;
+  bool get _seeking => _seekEcho.active(readSession().generation, _uptime.elapsedMilliseconds);
+  Duration get seekBase => _seeking ? _seekEcho.base(playback.position) : playback.position;
 
   Future<void> seek(
     Duration position, {
@@ -131,26 +119,21 @@ class PlaybackEventCoordinator {
     VoidCallback? onPausedRollback,
   }) async {
     final target = _clampClockPosition(position);
-    if (_seeking) {
-      _oldTargets.add(_seekTarget ?? playback.position);
-    } else {
-      _clearSeek();
-    }
-    if (_oldTargets.length > 32) _oldTargets.remove(_oldTargets.first);
-    _oldTargets.remove(target);
+    final session = readSession();
+    final generation = session.generation;
+    final bindAutoSkip = chapters.takeAutoSkipBinding();
+    final automatic = bindAutoSkip != null;
+    final release = automatic ? null : prepareUserSeek?.call(generation);
+    _seekEcho.begin(generation, _uptime.elapsedMilliseconds, playback.position, target, release);
     final id = ++_seekId;
-    _seekTarget = target;
-    final generation = readSession().generation;
-    final automatic = chapters.dispatchingAutoSkip;
-    _seekGeneration = generation;
-    _seekUntil = _uptime.elapsedMilliseconds + _seekWindowMs;
+    bindAutoSkip?.call(() => !_disposed && id == _seekId);
     syncClock(target);
     try {
       await playerBackend.seek(target, exact: exact);
     } catch (_) {
       if (!_disposed && id == _seekId && _seeking) {
         final before = interpolatedPosition;
-        _clearSeek();
+        _seekEcho.clear(rejected: true);
         syncClock(playback.position, rate: playback.rate);
         if (playback.status == PlaybackStatus.paused && before != interpolatedPosition) {
           onPausedRollback?.call();
@@ -158,13 +141,23 @@ class PlaybackEventCoordinator {
       }
       rethrow;
     }
-    if (!automatic && !_disposed && id == _seekId && generation == readSession().generation) {
-      playbackQueueCoordinator.confirmUserSeek(generation);
+    if (_disposed || id != _seekId || generation != readSession().generation) return;
+    if (!automatic) playbackQueueCoordinator.confirmUserSeek(generation);
+    if (!_seeking) return;
+    final current = readSession();
+    if (_seekEcho.hasHeld && (!current.open || current.openingGeneration != generation ||
+        current.uri != session.uri || playback.currentUri != current.uri ||
+        _terminalStream == (generation, current.uri) || playback.status == PlaybackStatus.completed ||
+        playback.status == PlaybackStatus.error || playback.status == PlaybackStatus.idle)) {
+      _seekEcho.clear();
+      return;
     }
+    final held = _seekEcho.succeed();
+    if (held != null) _onPlaybackState(playback.copyWith(position: held), confirmed: true);
   }
 
   void resetCompletion() {
-    _clearSeek();
+    _seekEcho.clear();
     _replayPhase = null;
     _completionLatched = false;
     _evidence.reset();
@@ -293,221 +286,206 @@ class PlaybackEventCoordinator {
     return position;
   }
 
+  void _onPlaybackState(PlaybackState state, {bool confirmed = false}) {
+    if (_disposed) return;
+    final session = readSession();
+    final current = session.openingGeneration == session.generation;
+    final matches = current && state.currentUri == session.uri;
+    if ((state.currentUri != null && session.generation != 0 && !matches) ||
+        (state.status == PlaybackStatus.error && !matches) ||
+        (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
+      return;
+    }
+    if (state.status == PlaybackStatus.completed &&
+        tracks.readItem()?.kind == MediaSourceKind.localFile) {
+      // Queued EOF after reopen can contradict the backend's newer state.
+      final live = playerBackend.currentState;
+      if (live.currentUri == state.currentUri && live.status != PlaybackStatus.completed) return;
+    }
+    if (matches && !confirmed && _seeking) {
+      state = _seekEcho.filter(state, playback, _uptime.elapsedMilliseconds);
+    }
+    if (_replayPhase != null && matches) {
+      if (state.status == PlaybackStatus.completed) {
+        if (_replayPhase == _ReplayPhase.awaitingStart) return;
+        // A standalone file without a queue has no watch partition or
+        // successor. Keep its normal end screen even with sparse samples.
+        if (playbackQueueCoordinator.queueListenable.value.hasCurrent &&
+            _evidence.isStaleReplayEnd(state)) {
+          return;
+        }
+        _replayPhase = null;
+      } else if (state.isPlaying) {
+        _replayPhase = _ReplayPhase.started;
+      } else if (state.status == PlaybackStatus.error) {
+        _replayPhase = null;
+      }
+    }
+    final stateUri = state.currentUri ?? session.uri;
+    final item = playbackQueueCoordinator.queueListenable.value.current?.item;
+    final online = matches && item?.kind == MediaSourceKind.communityExtension;
+    final webdav = matches && item?.kind == MediaSourceKind.privateCloud &&
+        item?.metadata['sourceProtocol'] == MediaSourceProtocol.webdav.name;
+    final streamKey = stateUri == null ? null : (session.generation, stateUri);
+    if ((online || webdav) && streamKey != null && _terminalStream == streamKey) return;
+    if (matches && state.currentUri != null) {
+      _evidence.ensureAdmissionKey(session.generation, state.currentUri!);
+      if (state.status != PlaybackStatus.completed &&
+          state.status != PlaybackStatus.error &&
+          state.status != PlaybackStatus.idle) {
+        _evidence.observe(session, state, matches: matches, telemetry: _telemetry);
+      }
+    }
+    if ((online || webdav) && state.status == PlaybackStatus.error) {
+      _terminalStream = streamKey;
+    }
+
+    // Latch completion across trailing pause/buffering events. Online
+    // completion still requires unified natural-EOF admission first.
+    PlaybackState effectiveState;
+    if (state.status == PlaybackStatus.completed) {
+      if (webdav && _evidence.interruptedWebdavEnd(state)) {
+        // Fail over before either the end card or watch tracker sees EOF.
+        _terminalStream = streamKey;
+        _completionLatched = false;
+        effectiveState = state.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'WebDAV 读取中断，未正常播放到片尾',
+        );
+      } else if (online) {
+        final fresh = readSession();
+        final stillCurrent =
+            fresh.generation == session.generation &&
+            fresh.openingGeneration == fresh.generation &&
+            fresh.open;
+        final admission = _evidence.admitOnlineCompletion(
+          session,
+          state,
+          current: current && stillCurrent,
+          matches: matches,
+          stateUri: stateUri,
+        );
+        if (!admission.admitted) {
+          _terminalStream = streamKey;
+          _completionLatched = false;
+          effectiveState = state.copyWith(
+            status: PlaybackStatus.error,
+            errorMessage: admission.message,
+          );
+          _notifyOnlineRejectionOnce(
+            session.generation,
+            stateUri ?? '',
+            admission.message,
+          );
+        } else {
+          _terminalStream = streamKey;
+          _completionLatched = true;
+          effectiveState = state;
+        }
+      } else {
+        _completionLatched = true;
+        effectiveState = state;
+      }
+    } else {
+      if (state.status == PlaybackStatus.opening ||
+          state.status == PlaybackStatus.idle ||
+          state.status == PlaybackStatus.playing ||
+          state.status == PlaybackStatus.error) {
+        _completionLatched = false;
+      }
+      effectiveState =
+          _completionLatched && state.status != PlaybackStatus.completed
+              ? state.copyWith(status: PlaybackStatus.completed)
+              : state;
+    }
+    final prev = _playbackState;
+    _playbackState = effectiveState;
+    if (prev.status != effectiveState.status ||
+        prev.currentUri != effectiveState.currentUri ||
+        prev.rate != effectiveState.rate) {
+      _resetDropSampling();
+    }
+    systemWatchAidsCoordinator.onPlaybackActiveChanged(
+      effectiveState.isPlaying && matches,
+    );
+    maybeRunSleepTimer();
+    if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
+    _playbackPositionNotifier.value = effectiveState;
+    if (_disposed || readSession().generation != session.generation) return;
+    if (online && session.open && onStreamPrefetch != null && reachedPrefetchPoint(effectiveState)) {
+      final duration = effectiveState.duration;
+      final position = effectiveState.position;
+      onStreamPrefetch!(refresh: position.inMicroseconds * 100 >= duration.inMicroseconds * 92 ||
+          duration - position <= const Duration(seconds: 90));
+    }
+    if (matches) onOpeningSample(session.generation, effectiveState);
+    if (_disposed || readSession().generation != session.generation) return;
+    if (matches ||
+        (current &&
+            state.status == PlaybackStatus.completed &&
+            session.open)) {
+      onPlaybackStateSample?.call(session.generation, effectiveState);
+    }
+    if (_disposed || readSession().generation != session.generation) return;
+
+    final clockChanged = effectiveState.position != prev.position ||
+        effectiveState.status != prev.status ||
+        effectiveState.rate != prev.rate ||
+        effectiveState.duration != prev.duration;
+    if (clockChanged) {
+      _clockPll.updateSample(
+        samplePosition: effectiveState.position,
+        monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+        rate: effectiveState.rate,
+        isPlaying: effectiveState.isPlaying,
+        duration: effectiveState.duration,
+      );
+    }
+    if (session.open && current) {
+      if (effectiveState.status == PlaybackStatus.idle ||
+          effectiveState.status == PlaybackStatus.error) {
+        policy.cancelHoldCompare();
+        chapters.reset();
+      } else if (matches && clockChanged) {
+        chapters.onClockChanged(effectiveState);
+      }
+    }
+    // Defensive read-back gate: external rate changes (mpv IPC / scripts)
+    // bypass [setRate], so converge silently through the same lock gate
+    // whenever a locked read-back reports >1.0x. Once the backend reports
+    // 1.0x again the guard no longer fires — no setRate/stateStream loop.
+    if (effectiveState.rate != prev.rate) {
+      audioCoordinator.onPlaybackRateChanged(effectiveState.rate);
+    }
+    if (policy.speedLocked && effectiveState.rate > 1.0) {
+      policy.enforceSpeedLock();
+    }
+    final bucketsChanged = matches && danmakuSessionCoordinator.onPlaybackSample(
+        effectiveState, generation: session.generation);
+    playbackQueueCoordinator.maybePersistProgress();
+
+    final structuralChanged = effectiveState.status != prev.status ||
+        effectiveState.currentUri != prev.currentUri ||
+        effectiveState.duration != prev.duration ||
+        effectiveState.rate != prev.rate ||
+        effectiveState.errorMessage != prev.errorMessage ||
+        !_tracksEqual(effectiveState.tracks, prev.tracks) ||
+        bucketsChanged;
+    if (structuralChanged) {
+      if (session.open && !_tracksEqual(effectiveState.tracks, prev.tracks)) {
+        unawaited(tracks.restoreSeriesTracks(session.generation));
+      }
+      notifyListeners();
+    }
+  }
+
   void attach() {
     if (_attached || _disposed) return;
     _attached = true;
     enhancementCoordinator.activeSlotNotifier.addListener(_resetDropSampling);
     enhancementCoordinator.downloadStateNotifier.addListener(_recordDownload);
     enhancementCoordinator.filterFailedNotifier.addListener(_recordFilter);
-    _subs.add(
-      playerBackend.stateStream.listen((state) {
-        if (_disposed) return;
-        final session = readSession();
-        final current = session.openingGeneration == session.generation;
-        final matches = current && state.currentUri == session.uri;
-        if ((state.currentUri != null && session.generation != 0 && !matches) ||
-            (state.status == PlaybackStatus.error && !matches) ||
-            (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
-          return;
-        }
-        if (state.status == PlaybackStatus.completed &&
-            tracks.readItem()?.kind == MediaSourceKind.localFile) {
-          // Queued EOF after reopen can contradict the backend's newer state.
-          final live = playerBackend.currentState;
-          if (live.currentUri == state.currentUri && live.status != PlaybackStatus.completed) return;
-        }
-        if (matches && _seeking) {
-          if (state.status == PlaybackStatus.error || state.status == PlaybackStatus.completed) {
-            _clearSeek();
-          } else if (state.isPlaying || state.status == PlaybackStatus.paused ||
-              state.status == PlaybackStatus.buffering) {
-            final target = _seekTarget;
-            bool near(Duration p) => (state.position - p).abs().inMilliseconds <= 500;
-            final elapsedMs = _seekWindowMs + _uptime.elapsedMilliseconds - _seekUntil;
-            final advanced = (state.position - playback.position).inMilliseconds;
-            if (target != null && near(target)) {
-              if (state.status != PlaybackStatus.buffering) _seekTarget = null;
-            } else if ((target != null || advanced < 0 || advanced > elapsedMs * playback.rate + 500) &&
-                _oldTargets.any(near)) {
-              // Keep actual pause/buffering transitions, but never rewind the seek base.
-              state = state.copyWith(position: playback.position);
-            }
-          }
-        }
-        if (_replayPhase != null && matches) {
-          if (state.status == PlaybackStatus.completed) {
-            if (_replayPhase == _ReplayPhase.awaitingStart) return;
-            // A standalone file without a queue has no watch partition or
-            // successor. Keep its normal end screen even with sparse samples.
-            if (playbackQueueCoordinator.queueListenable.value.hasCurrent &&
-                _evidence.isStaleReplayEnd(state)) {
-              return;
-            }
-            _replayPhase = null;
-          } else if (state.isPlaying) {
-            _replayPhase = _ReplayPhase.started;
-          } else if (state.status == PlaybackStatus.error) {
-            _replayPhase = null;
-          }
-        }
-        final stateUri = state.currentUri ?? session.uri;
-        final item = playbackQueueCoordinator.queueListenable.value.current?.item;
-        final online = matches && item?.kind == MediaSourceKind.communityExtension;
-        final webdav = matches && item?.kind == MediaSourceKind.privateCloud &&
-            item?.metadata['sourceProtocol'] == MediaSourceProtocol.webdav.name;
-        final streamKey = stateUri == null ? null : (session.generation, stateUri);
-        if ((online || webdav) && streamKey != null && _terminalStream == streamKey) return;
-        if (matches && state.currentUri != null) {
-          _evidence.ensureAdmissionKey(session.generation, state.currentUri!);
-          if (state.status != PlaybackStatus.completed &&
-              state.status != PlaybackStatus.error &&
-              state.status != PlaybackStatus.idle) {
-            _evidence.observe(session, state, matches: matches, telemetry: _telemetry);
-          }
-        }
-        if ((online || webdav) && state.status == PlaybackStatus.error) {
-          _terminalStream = streamKey;
-        }
-
-        // Latch completion across trailing pause/buffering events. Online
-        // completion still requires unified natural-EOF admission first.
-        PlaybackState effectiveState;
-        if (state.status == PlaybackStatus.completed) {
-          if (webdav && _evidence.interruptedWebdavEnd(state)) {
-            // Fail over before either the end card or watch tracker sees EOF.
-            _terminalStream = streamKey;
-            _completionLatched = false;
-            effectiveState = state.copyWith(
-              status: PlaybackStatus.error,
-              errorMessage: 'WebDAV 读取中断，未正常播放到片尾',
-            );
-          } else if (online) {
-            final fresh = readSession();
-            final stillCurrent =
-                fresh.generation == session.generation &&
-                fresh.openingGeneration == fresh.generation &&
-                fresh.open;
-            final admission = _evidence.admitOnlineCompletion(
-              session,
-              state,
-              current: current && stillCurrent,
-              matches: matches,
-              stateUri: stateUri,
-            );
-            if (!admission.admitted) {
-              _terminalStream = streamKey;
-              _completionLatched = false;
-              effectiveState = state.copyWith(
-                status: PlaybackStatus.error,
-                errorMessage: admission.message,
-              );
-              _notifyOnlineRejectionOnce(
-                session.generation,
-                stateUri ?? '',
-                admission.message,
-              );
-            } else {
-              _terminalStream = streamKey;
-              _completionLatched = true;
-              effectiveState = state;
-            }
-          } else {
-            _completionLatched = true;
-            effectiveState = state;
-          }
-        } else {
-          if (state.status == PlaybackStatus.opening ||
-              state.status == PlaybackStatus.idle ||
-              state.status == PlaybackStatus.playing ||
-              state.status == PlaybackStatus.error) {
-            _completionLatched = false;
-          }
-          effectiveState =
-              _completionLatched && state.status != PlaybackStatus.completed
-                  ? state.copyWith(status: PlaybackStatus.completed)
-                  : state;
-        }
-        final prev = _playbackState;
-        _playbackState = effectiveState;
-        if (prev.status != effectiveState.status ||
-            prev.currentUri != effectiveState.currentUri ||
-            prev.rate != effectiveState.rate) {
-          _resetDropSampling();
-        }
-        systemWatchAidsCoordinator.onPlaybackActiveChanged(
-          effectiveState.isPlaying && matches,
-        );
-        maybeRunSleepTimer();
-        if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
-        _playbackPositionNotifier.value = effectiveState;
-        if (_disposed || readSession().generation != session.generation) return;
-        if (online && session.open && onStreamPrefetch != null && reachedPrefetchPoint(effectiveState)) {
-          final duration = effectiveState.duration;
-          final position = effectiveState.position;
-          onStreamPrefetch!(refresh: position.inMicroseconds * 100 >= duration.inMicroseconds * 92 ||
-              duration - position <= const Duration(seconds: 90));
-        }
-        if (matches) onOpeningSample(session.generation, effectiveState);
-        if (_disposed || readSession().generation != session.generation) return;
-        if (matches ||
-            (current &&
-                state.status == PlaybackStatus.completed &&
-                session.open)) {
-          onPlaybackStateSample?.call(session.generation, effectiveState);
-        }
-        if (_disposed || readSession().generation != session.generation) return;
-
-        final clockChanged = effectiveState.position != prev.position ||
-            effectiveState.status != prev.status ||
-            effectiveState.rate != prev.rate ||
-            effectiveState.duration != prev.duration;
-        if (clockChanged) {
-          _clockPll.updateSample(
-            samplePosition: effectiveState.position,
-            monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
-            rate: effectiveState.rate,
-            isPlaying: effectiveState.isPlaying,
-            duration: effectiveState.duration,
-          );
-        }
-        if (session.open && current) {
-          if (effectiveState.status == PlaybackStatus.idle ||
-              effectiveState.status == PlaybackStatus.error) {
-            policy.cancelHoldCompare();
-            chapters.reset();
-          } else if (matches && clockChanged) {
-            chapters.onClockChanged(effectiveState);
-          }
-        }
-        // Defensive read-back gate: external rate changes (mpv IPC / scripts)
-        // bypass [setRate], so converge silently through the same lock gate
-        // whenever a locked read-back reports >1.0x. Once the backend reports
-        // 1.0x again the guard no longer fires — no setRate/stateStream loop.
-        if (effectiveState.rate != prev.rate) {
-          audioCoordinator.onPlaybackRateChanged(effectiveState.rate);
-        }
-        if (policy.speedLocked && effectiveState.rate > 1.0) {
-          policy.enforceSpeedLock();
-        }
-        final bucketsChanged = matches && danmakuSessionCoordinator.onPlaybackSample(
-            effectiveState, generation: session.generation);
-        playbackQueueCoordinator.maybePersistProgress();
-
-        final structuralChanged = effectiveState.status != prev.status ||
-            effectiveState.currentUri != prev.currentUri ||
-            effectiveState.duration != prev.duration ||
-            effectiveState.rate != prev.rate ||
-            effectiveState.errorMessage != prev.errorMessage ||
-            !_tracksEqual(effectiveState.tracks, prev.tracks) ||
-            bucketsChanged;
-        if (structuralChanged) {
-          if (session.open && !_tracksEqual(effectiveState.tracks, prev.tracks)) {
-            unawaited(tracks.restoreSeriesTracks(session.generation));
-          }
-          notifyListeners();
-        }
-      }),
-    );
+    _subs.add(playerBackend.stateStream.listen(_onPlaybackState));
 
     _subs.add(
       playerBackend.telemetryStream.listen((t) {
@@ -594,6 +572,7 @@ class PlaybackEventCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _seekEcho.clear();
     enhancementCoordinator.activeSlotNotifier.removeListener(_resetDropSampling);
     enhancementCoordinator.downloadStateNotifier.removeListener(_recordDownload);
     enhancementCoordinator.filterFailedNotifier.removeListener(_recordFilter);

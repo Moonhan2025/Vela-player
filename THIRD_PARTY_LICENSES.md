@@ -22,9 +22,9 @@ This repository includes modified/unmodified source files from several third-par
 | **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Independent Node process communicating over loopback HTTP. No sidecar code is linked into Flutter. The portable package includes the modified source and LICENSE. See [modifications](UPSTREAM.md) and [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt). |
 | **mpv-handler** | `https://github.com/akiirui/mpv-handler` | **MIT** | Optional browser URL protocol helper; only config templates live in `sidecars/mpv-handler/` |
 
-### Optional cover lookup
+### Offline schedule and optional cover lookup
 
-Vela can fetch [bangumi-data](https://github.com/bangumi-data/bangumi-data) by the bangumi-data contributors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Vela selects titles and subject identifiers from the dataset for local matching. It does not distribute the full dataset or claim rights to cover artwork.
+Vela can fetch [bangumi-data](https://github.com/bangumi-data/bangumi-data) by the bangumi-data contributors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Vela also includes an offline selection adapted from [bangumi-data 0.3.242](https://github.com/bangumi-data/bangumi-data/tree/719e1f51a25cfea3f440e170eeac5389ada4c5b3) dated 2026-12-25. It covers 121 TV and web titles from 2026 Q4 and 2027 Q1. The selection retains subject IDs, media types, scheduled starts, original titles and deduplicated Chinese translations. It omits images and site links. It does not distribute the full dataset or claim rights to cover artwork.
 
 ## 3. Bundled Runtime Binaries (Portable Installer)
 

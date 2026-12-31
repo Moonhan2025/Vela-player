@@ -84,7 +84,10 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   final http.Client _client;
   late final DanmuApiTransport _transport = DanmuApiTransport(
     _client, endpointFor: (url) => _lifecycle.endpointFor(url),
+    managedPrimary: _managedPrimary,
   );
+  bool _managedPrimary(String url) => _lifecycle.isManagedRunning && _servers.isNotEmpty &&
+      _servers.first.url == url && DanmuRequestPolicy.isLoopbackUrl(_lifecycle.endpointFor(url));
   final List<DanmuServer> _servers;
   bool _servicesConfigured = false;
 
@@ -185,7 +188,6 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       state != SidecarLifecycleState.external &&
       !await _lifecycle.hasConfiguredSourceOrder() &&
       state != SidecarLifecycleState.external;
-
 
   /// Discovery work (search / hash match) stops before [matchDeadline] so a
   /// wedged endpoint cannot starve the episode/comment resolution of
@@ -372,8 +374,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
 
   static final _legacyOwners = Expando<Object>();
 
-  /// A numeric handle belongs only to the child that issued it. An external
-  /// child has no observable generation, so re-read its catalogue every time.
+  /// Managed receipts may expire within one child session. Recheck the
+  /// catalogue for these and for external children with no visible generation.
   Future<DanmuMatchFetchResult?> fetchBinding(
     DanmakuEpisodeBinding binding, {
     required DanmuMatchRun execution,
@@ -383,17 +385,19 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     final initial = identical(binding.sidecarSessionId, DanmakuEpisodeBinding.initialSession) &&
         _policy.generation == 0 && isManagedRunning &&
         identical(_legacyOwners[binding] ??= session, session);
-    if (state != SidecarLifecycleState.external &&
+    final scoped = binding.catalogId?.trim().startsWith('vl1.') == true &&
+        _managedPrimary(DanmuRequestPolicy.resolve(_servers, binding.serverUrl)?.url ?? '');
+    final fields = binding.label.split(' · ');
+    final title = binding.bangumiTitle ?? fields.first;
+    final row = DanmuSearchTerms.episodeLabel(binding.label, title);
+    if (!scoped && state != SidecarLifecycleState.external &&
         (initial || identical(binding.sidecarSessionId, session))) {
       final comments = await fetchCommentsByEpisodeId(binding.episodeId,
         execution: execution, sourceId: 'danmu_api', server: binding.serverUrl,
         timeoutOverride: budget);
       if (comments.isEmpty || !identical(session, sidecarSessionId)) return null;
-      final title = binding.bangumiTitle ?? binding.label.split(' · ').first;
-      final row = DanmuSearchTerms.episodeLabel(binding.label, title);
       final key = (binding.serverUrl, binding.catalogId, binding.episodeId, binding.label);
-      final verified = _features.containsKey(key);
-      final feature = (verified && DanmuSearchTerms.isVerifiedFeatureEntryTitle(row, catalogue: title)) ||
+      final feature = (_features.containsKey(key) && DanmuSearchTerms.isVerifiedFeatureEntryTitle(row, catalogue: title)) ||
           DanmuSearchTerms.featureBinding(title, row,
           explicit: DanmuMatchService.expectsFeature(execution));
       return DanmuMatchService.withFeatureDuration(DanmuMatchFetchResult(
@@ -405,13 +409,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           catalogId: binding.catalogId, bangumiTitle: binding.bangumiTitle,
           providerEpisodeNumber: binding.providerEpisodeNumber), _features[key]);
     }
-    final fields = binding.label.split(' · ');
-    final title = binding.bangumiTitle ?? (fields.length > 1 ? fields.first : '');
     final number = binding.providerEpisodeNumber ??
         DanmuSearchTerms.episodeEvidence(fields.last).number;
-    if (number == null || title.isEmpty) return null;
-    final labelled = DanmuSearchTerms.episodeEvidence(
-        DanmuSearchTerms.episodeLabel(binding.label, title)).number;
+    if (number == null || title.isEmpty || (binding.bangumiTitle == null && fields.length == 1)) return null;
+    if (scoped && binding.isManual && DanmuMatchService.requiresExactEpisode(row)) {
+      return _match.fetchSelectedExtra(binding, title, row, number, execution, budget);
+    }
+    final labelled = DanmuSearchTerms.episodeEvidence(row).number;
     return fetchEpisodeByBangumiId(
       execution: execution, sourceId: 'danmu_api',
       bangumiId: binding.catalogId ?? '', episodeNumber: number,
@@ -454,16 +458,12 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// The whole fan-out is bounded by [searchDeadline]; a slow or wedged
   /// endpoint can no longer add its own timeout on top of the others.
   ///
-  /// [onPartialResults] is invoked for each endpoint batch that produces
-  /// results, as soon as that endpoint settles, so a fast local sidecar can be
-  /// rendered without waiting for a wedged peer. Batches arrive in completion
-  /// order (not configured order), so consumers must merge by
-  /// `serverUrl` + `bangumiId` rather than index-align them. Each result is
-  /// emitted at most once across batches and is also present exactly once in
-  /// the returned list, whose order stays the configured endpoint order.
-  /// Failed, skipped (circuit-open) and deadline-expired endpoints emit
-  /// nothing. The callback runs synchronously on the event loop and must stay
-  /// cheap; its exceptions are contained so UI errors cannot abort the fan-out.
+  /// [onPartialResults] emits each endpoint and catalog ID at most once.
+  /// A managed manual search can expose committed rows before the final
+  /// document. Other endpoints publish only when their JSON response settles.
+  /// The returned list contains completed results in configured endpoint order.
+  /// A stream interrupted after the first batch cannot claim final success.
+  /// The callback is synchronous. Its exceptions cannot abort the fan-out.
   Future<List<DanmuAnimeSearchResult>> searchAnime(
     String keyword, {
     DanmuManualQuery? query,
@@ -572,19 +572,24 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Read managed source health only, never probe an external admin surface.
   Future<void> readSearchHealth(DanmuManualQuery query) async {
     final token = adminToken;
-    if (!query.active || !isManagedRunning || token == null || missingCapabilities.contains('来源管理接口')) return;
-    try {
-      final snapshot = await _transport.fetchManagedSourceStatuses(
-        _servers.first.url, token, timeout: const Duration(milliseconds: 300),
-        cancelled: query.cancelled,
-      );
-      if (!query.active || token != adminToken) return;
-      query.observeManagedSources(snapshot.sources);
-    } on DanmuAdminCapabilityUnsupportedException {
-      if (token == adminToken) query.unknownProtection = true;
-    } catch (_) {
-      // Optional health readback cannot invalidate a completed search.
+    final session = query.sidecarSessionId ?? sidecarSessionId;
+    bool current() => query.active && token == adminToken && identical(session, sidecarSessionId);
+    if (!current()) return;
+    List<DanmuManagedSourceStatus> sources = const [];
+    if (isManagedRunning && token != null && !missingCapabilities.contains('来源管理接口')) {
+      try {
+        final snapshot = await _transport.fetchManagedSourceStatuses(
+          _servers.first.url, token, timeout: const Duration(milliseconds: 300),
+          cancelled: query.cancelled,
+        );
+        sources = snapshot.sources;
+      } catch (_) {
+        // Optional readback failures leave only the manual endpoint status.
+      }
     }
+    if (!current()) return;
+    query.sourceHealth = List.unmodifiable(_buildMergedSnapshots(sources, manual: true));
+    query.observeManagedSources(sources);
   }
 
   /// Collects local endpoint breaker states plus, when a managed sidecar is
@@ -776,21 +781,18 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       _buildMergedSnapshots(const <DanmuManagedSourceStatus>[]);
 
   List<DanmakuSourceStatusSnapshot> _buildMergedSnapshots(
-    List<DanmuManagedSourceStatus> managedSources,
-  ) {
+    List<DanmuManagedSourceStatus> managedSources, {
+    bool manual = false,
+  }) {
     final now = _clock();
     final out = <DanmakuSourceStatusSnapshot>[];
-    final endpoints = _policy.allEndpointBreakerSnapshots(_servers);
-    for (var i = 0; i < endpoints.length; i++) {
-      final ep = endpoints[i];
+    for (final (i, ep) in _policy.allEndpointBreakerSnapshots(_servers, manual: manual).indexed) {
       final host = _sanitizedHost(ep.serverUrl);
       final rawLabel = ep.serverLabel.trim().isEmpty ? host : ep.serverLabel.trim();
-      final displayName =
-          rawLabel == host ? rawLabel : '$rawLabel ($host)';
       out.add(
         DanmakuSourceStatusSnapshot(
           sourceKey: 'endpoint:$i',
-          displayName: displayName.isEmpty ? 'endpoint:$i' : displayName,
+          displayName: rawLabel != host ? '$rawLabel ($host)' : host.isEmpty ? 'endpoint:$i' : host,
           providerManaged: false,
           enabled: true,
           state: ep.isOpen ? DanmakuSourceHealthState.cooldown : ep.lastOutcome,

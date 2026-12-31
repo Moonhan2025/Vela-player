@@ -16,6 +16,7 @@ import '../quality/windows_proxy_resolver.dart';
 import '../quality/vela_http_client_factory.dart';
 import '../startup/startup_env_probe.dart';
 import 'installer_update_state.dart';
+import 'update_route_sampling.dart';
 import 'windows_update_handoff.dart';
 
 /// One shared channel and verified payload for settings and workspace notices.
@@ -89,6 +90,9 @@ class VelaSelfUpdateController {
   Future<void> Function()? _retry;
   Future<void>? _loading;
   bool _running = false;
+  bool _ordinaryDownload = false;
+  bool get canPause => _ordinaryDownload && _cancelToken?.isInterrupted == false &&
+      _progress.value.phase == UpdatePhase.downloading;
   bool _disposed = false;
   bool _handedOff = false;
   bool _retainWorkspace = false;
@@ -123,11 +127,9 @@ class VelaSelfUpdateController {
       _release = null;
       await _releaseWorkspace();
       await load();
-      if (_disposed) return;
       _checkCancelled(token);
       final release = await _checker.checkChannel(_channel.value);
       _checkCancelled(token);
-      if (_disposed) return;
       _release = release;
       _emit(UpdateProgressSnapshot(
         phase: _release == null ? UpdatePhase.upToDate : UpdatePhase.available,
@@ -162,27 +164,25 @@ class VelaSelfUpdateController {
   Future<void> download() {
     final selected = _release;
     if (selected == null) return Future<void>.value();
-    return _run(
-      retry: download,
-      action: () => _downloadRelease(selected),
-    );
+    return _run(retry: download, action: () => _downloadRelease(selected));
   }
 
-  Future<void> _downloadRelease(VelaReleaseInfo selected) async {
+  Future<void> _downloadRelease(VelaReleaseInfo selected, {bool recovery = false}) async {
+    _ordinaryDownload = !recovery;
     final token = _cancelToken = DownloadCancelToken();
     final source = _settings.downloadSourcePreferences;
     _emit(UpdateProgressSnapshot(
-      phase: UpdatePhase.downloading,
+      phase: UpdatePhase.downloading, downloadStep: UpdateDownloadStep.manifest,
       targetVersion: selected.tagName,
       origin: UpdatePackageOrigin.remoteRelease,
     ));
     _checkCancelled(token);
     await _releaseWorkspace();
+    _checkCancelled(token);
     final mode = await _windows.detectMode();
+    _checkCancelled(token);
     final manifest = selected.checksums;
-    if (manifest == null) {
-      throw const _UpdateFailure('missingChecksums', '发布版本缺少 SHA256SUMS.txt');
-    }
+    if (manifest == null) throw const _UpdateFailure('missingChecksums', '发布版本缺少 SHA256SUMS.txt');
     final asset = selected.packageFor(mode);
     if (asset == null) {
       throw _UpdateFailure(
@@ -193,54 +193,65 @@ class VelaSelfUpdateController {
       );
     }
     _emit(_progress.value.copyWith(installMode: mode, totalBytes: asset.size));
+    _checkCancelled(token);
     final proxy = await _proxyResolver.resolveFromSettings();
+    _checkCancelled(token);
     final checksumText = await _downloader(_windows.updates.path).readChecksums(
-      manifest.url,
-      proxy: proxy,
-      cancelToken: token,
-      sources: source,
-      asset: asset.name,
+      manifest.url, proxy: proxy, cancelToken: token,
+      sources: source, asset: asset.name,
       manifestDigest: manifest.sha256,
       packageDigest: asset.sha256,
     );
-    final expected = Sha256SumsParser.lookup(
-      Sha256SumsParser.parse(checksumText), asset.name,
-    );
-    if (expected == null) {
-      throw _UpdateFailure('missingDigest', 'SHA256SUMS.txt 未包含所选更新包');
-    }
+    _checkCancelled(token);
+    final expected = Sha256SumsParser.lookup(Sha256SumsParser.parse(checksumText), asset.name);
+    if (expected == null) throw const _UpdateFailure('missingDigest', 'SHA256SUMS.txt 未包含所选更新包');
     _emit(_progress.value.copyWith(expectedSha256: expected));
+    _checkCancelled(token);
     final work = await _newWorkspace();
+    _checkCancelled(token);
     final cache = await _windows.openDownloadCache(expected);
+    _checkCancelled(token);
     final name = mode == UpdateInstallMode.installer ? 'update.exe' : 'update.zip';
     final lock = await File(p.join(cache.path, 'download.lock')).open(mode: FileMode.append);
     final String payload;
     try {
+      _checkCancelled(token);
       await lock.lock();
       _checkCancelled(token);
+      final routes = DownloadMirrorRouter.buildCandidateUris(asset.url, source);
+      var listening = true;
+      bool active() => listening && _active(token);
+      token.routePreferences = source;
+      token.onRoute = (notice) {
+        if (active()) _emit(projectUpdateRoute(_progress.value, notice));
+      };
       final verified = await _downloader(cache.path).downloadFile(
-        uri: asset.url,
-        candidateUris: DownloadMirrorRouter.buildCandidateUris(asset.url, source),
-        onSourceResolved: (hit) => _emit(_progress.value.copyWith(source: hit)),
-        fileName: name,
-        sizeBytes: asset.size,
-        sha256Hex: expected,
-        proxy: proxy,
-        cancelToken: token,
+        uri: asset.url, candidateUris: routes,
+        onSourceResolved: (hit) {
+          if (active()) _emit(_progress.value.copyWith(source: hit));
+        },
+        fileName: name, sizeBytes: asset.size, sha256Hex: expected,
+        proxy: proxy, cancelToken: token,
         onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {
+          if (!active()) return;
+          final verifiedCache = _progress.value.phase == UpdatePhase.verifying && receivedBytes == totalBytes;
           _emit(_progress.value.copyWith(
-            phase: UpdatePhase.downloading,
+            phase: verifiedCache ? UpdatePhase.verifying : UpdatePhase.downloading,
+            downloadStep: UpdateDownloadStep.transfer,
             receivedBytes: receivedBytes,
             totalBytes: totalBytes,
             bytesPerSecond: speedBytesPerSec,
           ));
         },
-        onVerifying: () => _phase(UpdatePhase.verifying),
-      );
+        onVerifying: () {
+          if (active()) _phase(UpdatePhase.verifying);
+        },
+      ).whenComplete(() { listening = false; });
       _checkCancelled(token);
       payload = (await File(verified).copy(p.join(work.path, name))).path;
-      // Validate the actual workspace bytes before a ZIP can reach staging.
+      _checkCancelled(token);
       _phase(UpdatePhase.verifying);
+      _checkCancelled(token);
       final copy = File(payload);
       if (await copy.length() != asset.size ||
           (await sha256.bind(copy.openRead().map((chunk) {
@@ -250,8 +261,15 @@ class VelaSelfUpdateController {
         throw const _UpdateFailure('digestMismatch', '更新包本地校验失败');
       }
     } finally {
-      await lock.close();
+      token.onRoute = null;
+      try {
+        await lock.close();
+      } catch (_) {
+        _ordinaryDownload = false;
+        rethrow;
+      }
     }
+    _checkCancelled(token);
     _emit(_progress.value.copyWith(actualSha256: expected));
     await _preparePayload(File(payload), work, mode, token);
   }
@@ -259,10 +277,11 @@ class VelaSelfUpdateController {
   Future<void> importPackage(String sourcePath) => _run(
     retry: () => importPackage(sourcePath),
     action: () async {
+      final token = _cancelToken = DownloadCancelToken();
       _emit(const UpdateProgressSnapshot(
         phase: UpdatePhase.verifying, origin: UpdatePackageOrigin.localImport,
       ));
-      final token = _cancelToken = DownloadCancelToken();
+      _checkCancelled(token);
       await _releaseWorkspace();
       final mode = switch (p.extension(sourcePath).toLowerCase()) {
         '.exe' => UpdateInstallMode.installer,
@@ -339,6 +358,7 @@ class VelaSelfUpdateController {
     _checkCancelled(token);
     if (mode == UpdateInstallMode.portable) {
       _phase(UpdatePhase.staging);
+      _checkCancelled(token);
       await _windows.stageZip(payload, work);
     }
     _checkCancelled(token);
@@ -346,7 +366,27 @@ class VelaSelfUpdateController {
     _phase(UpdatePhase.readyToApply);
   }
 
-  void cancel() => _cancelToken?.cancel();
+  void pause() {
+    if (canPause) _cancelToken!.pause();
+  }
+
+  Future<void> resume() async {
+    if (_disposed || _running) return;
+    final state = _progress.value;
+    if (state.phase == UpdatePhase.paused && state.targetVersion == _release?.tagName &&
+        state.origin == UpdatePackageOrigin.remoteRelease &&
+        _channel.value == _settings.updateChannel) {
+      await download();
+    }
+  }
+
+  void cancel() {
+    _cancelToken?.cancel();
+    if (_disposed || _running || _progress.value.phase != UpdatePhase.paused) return;
+    _emit(_progress.value.copyWith(
+      phase: UpdatePhase.failed, errorCode: 'cancelled', errorMessage: '更新已取消',
+    ));
+  }
   Future<void> retry() => _retry?.call() ?? Future<void>.value();
 
   Future<void> apply({bool Function()? mayRestart}) {
@@ -408,12 +448,14 @@ class VelaSelfUpdateController {
         }
         _checkCancelled(token);
         _release = release;
-        await _downloadRelease(release);
+        await _downloadRelease(release, recovery: true);
+        _checkCancelled(_cancelToken!);
         final ready = _progress.value;
         if (!_verifiedInstaller(ready)) {
           throw const _UpdateFailure('installUacUnavailable', '无法确认安装包的官方来源');
         }
         _phase(UpdatePhase.verifying);
+        _checkCancelled(_cancelToken!);
         await _windows.prepare(
           mode: UpdateInstallMode.installer, work: _work!, payloadPath: _payloadPath!,
           expectedSha256: ready.expectedSha256!, elevated: true,
@@ -499,11 +541,17 @@ class VelaSelfUpdateController {
     if (_running || _disposed || _handedOff) return;
     _running = true;
     _retry = retry;
+    var paused = false;
     try {
       await action();
     } catch (error) {
-      if (_payloadPath == null) await _releaseWorkspace();
+      final clean = _payloadPath == null && await _releaseWorkspace();
       final cancelled = _cancelToken?.isCancelled ?? false;
+      if (clean && _ordinaryDownload && _cancelToken?.isPaused == true && !cancelled) {
+        paused = true;
+        _retry = null;
+        return;
+      }
       final (code, message) = _describeFailure(error);
       final canRetry = code != 'installPermissionDenied' &&
           code != 'playerElevated' && code != 'tokenUnknown' &&
@@ -512,15 +560,18 @@ class VelaSelfUpdateController {
           code != 'protected' && code != 'installProbeCleanupFailed';
       if (!canRetry) _retry = null;
       _emit(_progress.value.copyWith(
-        phase: UpdatePhase.failed,
-        bytesPerSecond: null,
+        phase: UpdatePhase.failed, bytesPerSecond: null, source: null,
         errorCode: cancelled ? 'cancelled' : code,
         errorMessage: cancelled ? '更新已取消，可以重试' : message,
         canRetry: canRetry,
       ));
     } finally {
       _cancelToken = null;
+      _ordinaryDownload = false;
       _running = false;
+      if (paused) {
+        _emit(_progress.value.copyWith(phase: UpdatePhase.paused, source: null, bytesPerSecond: null));
+      }
       if (_disposed && !_handedOff) await _releaseWorkspace();
     }
   }
@@ -580,41 +631,36 @@ class VelaSelfUpdateController {
     return _work = await updates.createTemp('work-');
   }
 
-  Future<void> _releaseWorkspace() async {
+  Future<bool> _releaseWorkspace() async {
     final work = _work;
     final retain = _retainWorkspace;
     _work = null;
     _retainWorkspace = false;
     _payloadPath = null;
-    if (work == null || retain) return;
+    if (work == null || retain) return true;
     try {
       await work.delete(recursive: true);
+      return true;
     } on FileSystemException {
-      // A Windows file lock can leave a private scratch directory behind.
+      return false; // A locked private workspace cannot count as paused.
     }
   }
 
-  static void _checkCancelled(DownloadCancelToken token) {
-    if (token.isCancelled) throw const _UpdateFailure('cancelled', '更新已取消');
+  bool _active(DownloadCancelToken token) =>
+      !_disposed && identical(token, _cancelToken) && !token.isInterrupted;
+
+  void _checkCancelled(DownloadCancelToken token) {
+    if (!_active(token)) throw const _UpdateFailure('cancelled', '更新已取消');
   }
 
   void _phase(UpdatePhase phase) => _emit(_progress.value.copyWith(
-    phase: phase,
-    bytesPerSecond: phase == UpdatePhase.downloading
-        ? _progress.value.bytesPerSecond
-        : null,
-    errorCode: null,
-    errorMessage: null,
-    canRetry: false,
+    phase: phase, errorCode: null, errorMessage: null, canRetry: false,
   ));
 
   void _emit(UpdateProgressSnapshot value) {
     if (_disposed) return;
-    _progress.value = value.phase == UpdatePhase.downloading
-        ? value
-        : (value.bytesPerSecond == null
-            ? value
-            : value.copyWith(bytesPerSecond: null));
+    _progress.value = value.phase == UpdatePhase.downloading || value.bytesPerSecond == null
+        ? value : value.copyWith(bytesPerSecond: null);
   }
 
   void dispose() {

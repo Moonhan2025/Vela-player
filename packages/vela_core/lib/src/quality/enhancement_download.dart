@@ -99,6 +99,7 @@ class EnhancementDownloadTaskState {
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.speedBytesPerSec = 0,
+    this.route,
     this.extractFraction = 0.0,
     this.requiredDiskBytes = 0,
     this.availableDiskBytes,
@@ -117,6 +118,7 @@ class EnhancementDownloadTaskState {
   final int receivedBytes;
   final int totalBytes;
   final int speedBytesPerSec;
+  final DownloadRouteNotice? route;
   final double extractFraction;
   final int requiredDiskBytes;
   final int? availableDiskBytes;

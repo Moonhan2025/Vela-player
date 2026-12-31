@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert' show jsonEncode;
 import 'dart:io';
+import 'dart:math' show max;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -8,21 +9,20 @@ import 'package:vela_core/vela_core.dart';
 
 import '../workspace_transition.dart';
 import '../../../app/playback_orchestrator/index.dart';
-import '../stream_cover_image.dart';
 import '../stream_workspace/session.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
 
+import 'episode_still_batch.dart';
 import 'hero.dart';
 import 'hero_widgets.dart';
 import 'models.dart';
 
 abstract class WorkChaptersState extends WorkHeroState {
   final _cards = <String, _GridCardState>{};
-  final _failedUrls = <String>{};
-  (String, int)? _generation;
+  Object? _generation;
   bool _visible = false;
   bool _scheduled = false;
   Completer<File?>? _cancelRead;
@@ -55,11 +55,7 @@ abstract class WorkChaptersState extends WorkHeroState {
   }
 
   void syncFrameViewport(bool visible) {
-    final generation = (widget.model.workId, widget.model.generation);
-    if (generation != _generation) {
-      _generation = generation;
-      _failedUrls.clear();
-    }
+    _generation = (widget.model.networkScope, widget.model.workId, widget.model.generation);
     _visible = visible;
     _scheduleFrames();
   }
@@ -107,10 +103,8 @@ abstract class WorkChaptersState extends WorkHeroState {
           if (route.available) route.routeId],
   ]);
 
-  bool _needsFrame(_GridCardState card) {
-    final url = card.widget.chapter.stillUrl?.trim() ?? '';
-    return (url.isEmpty || _failedUrls.contains(url)) && card.thumbnail == null;
-  }
+  bool _needsFrame(_GridCardState card) =>
+      card.widget.allowFrame && card.thumbnail == null;
 
   Future<void> _loadVisibleFrames() async {
     if (_cards.isEmpty || _cancelRead != null || !_visible || widget.model.isLoading || !episodeGridView || (_flight?.isTransitioning ?? false)) return;
@@ -260,7 +254,7 @@ abstract class WorkChaptersState extends WorkHeroState {
     final expected = widget.model.subjectDetail?.eps ?? widget.expectedEpisodeCount ?? 0;
     final start = _page(chapters.length) * chapterPageSize;
     final grid = episodeGridView;
-    final delegate = SliverChildBuilderDelegate(
+    SliverChildBuilderDelegate delegate(EpisodeStillFrames? frames) => SliverChildBuilderDelegate(
       (context, index) {
         if (loading) return buildChapterPlaceholder(tokens, grid);
         final chapter = chapters[start + index];
@@ -268,7 +262,7 @@ abstract class WorkChaptersState extends WorkHeroState {
         final phase = activePhase?.chapterKey == chapter.chapterKey
             ? activePhase
             : null;
-        if (!grid) {
+        if (frames == null) {
           return Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: _buildChapterListRow(
@@ -280,13 +274,15 @@ abstract class WorkChaptersState extends WorkHeroState {
           );
         }
         return _GridCard(
-          key: ValueKey(_frameIdentity(chapter)),
+          key: ValueKey((widget.model.networkScope, _frameIdentity(chapter))),
+          allowFrame: frames.allowLocalRead(chapter),
           owner: this,
           chapter: chapter,
           builder: (state) => _buildChapterGridCard(
             tokens,
             chapter,
             state: state,
+            frames: frames,
             selected: selected,
             activePhase: phase,
           ),
@@ -297,20 +293,40 @@ abstract class WorkChaptersState extends WorkHeroState {
           : (chapters.length - start).clamp(0, chapterPageSize),
       addAutomaticKeepAlives: false,
     );
-    if (!grid) return SliverList(delegate: delegate);
+    if (!grid) return SliverList(delegate: delegate(null));
+    // Keep the neighboring row inside this page, even when the last page is short.
+    final paged = chapters.length > chapterPageSize;
+    final page = paged
+        ? chapters.sublist(start, (start + chapterPageSize).clamp(0, chapters.length))
+        : chapters;
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.crossAxisExtent;
         final columns = width >= 1060
             ? 5
             : (width >= 780 ? 4 : (width >= 520 ? 3 : 2));
-        return SliverGrid(
-          delegate: delegate,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 16 / 9,
+        final grid = SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 16 / 9,
+        );
+        final layout = grid.getLayout(constraints);
+        final tile = layout.getGeometryForChildIndex(0);
+        final offset = constraints.scrollOffset;
+        final extent = constraints.remainingPaintExtent;
+        final visible = _visible && extent > 0 && !(_flight?.isTransitioning ?? false);
+        return EpisodeStillBatch(
+          scope: (_generation, selectedSeason?.seasonKey),
+          pageStart: paged ? start : null,
+          chapters: page,
+          firstVisible: layout.getMinChildIndexForScrollOffset(offset),
+          lastVisible: visible ? layout.getMaxChildIndexForScrollOffset(offset + extent) : -1,
+          columns: columns,
+          pixelWidth: max(1, (tile.crossAxisExtent * MediaQuery.devicePixelRatioOf(context)).ceil()),
+          builder: (_, frames) => SliverGrid(
+            delegate: delegate(frames),
+            gridDelegate: grid,
           ),
         );
       },
@@ -334,6 +350,7 @@ abstract class WorkChaptersState extends WorkHeroState {
     VelaVisualTokens tokens,
     WorkChapterViewData chapter, {
     required _GridCardState state,
+    required EpisodeStillFrames frames,
     required bool selected,
     StreamPlayPhaseState? activePhase,
   }) {
@@ -341,17 +358,8 @@ abstract class WorkChaptersState extends WorkHeroState {
     final leading = chapterLeadingLabel(chapter);
 
     final isLoadingPhase = activePhase != null;
-    final model = widget.model;
-    final ownStill = chapter.stillUrl?.trim();
     final thumbnailFile = state.thumbnail;
-    final fallback =
-        (ownStill == null || ownStill.isEmpty) && thumbnailFile == null;
-    final backdrop = model.subjectDetail?.coverUrl?.trim();
-    final stillUrl = fallback
-        ? (backdrop != null && backdrop.isNotEmpty
-              ? backdrop
-              : model.posterUrl?.trim())
-        : ownStill;
+    final fallback = !frames.hasFrame(chapter.chapterKey) && thumbnailFile == null;
     final placeholder = DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -362,16 +370,15 @@ abstract class WorkChaptersState extends WorkHeroState {
       ),
     );
     final flying = _flight?.isTransitioning ?? false;
-    final thumbWidth = fallback ? canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context)) : 400;
-    final hasRemoteStill = !flying && stillUrl != null && stillUrl.isNotEmpty;
-    final localThumb = flying ? null : (fallback ? model.posterFile ?? model.fallbackThumbnailFile : thumbnailFile);
-
+    final localThumb = flying ? null : thumbnailFile;
+    final mapped = chapter.kind == WorkChapterKind.main &&
+        MediaDisplayInfo.normalizeCoverUrl(chapter.stillUrl) != null;
     final imageKey = ValueKey('work-detail-chapter-still-${chapter.chapterKey}');
     Widget localStill(File file) => Image.file(
       file,
-      key: hasRemoteStill ? null : imageKey,
+      key: mapped ? null : imageKey,
       fit: BoxFit.cover,
-      cacheWidth: thumbWidth,
+      cacheWidth: 400,
       gaplessPlayback: false,
       frameBuilder: (context, child, frame, sync) => frame == null
           ? const _StillPlaceholder()
@@ -388,21 +395,11 @@ abstract class WorkChaptersState extends WorkHeroState {
         return placeholder;
       },
     );
-    Widget stillPlaceholder() {
-      if (localThumb != null) return localStill(localThumb);
-      if (fallback || !_failedUrls.contains(stillUrl)) return placeholder;
-      final file = model.posterFile ?? model.fallbackThumbnailFile;
-      if (file != null) return localStill(file);
-      final url = backdrop?.isNotEmpty == true ? backdrop : model.posterUrl?.trim();
-      if (url == null || url.isEmpty || url == stillUrl) return placeholder;
-      return StreamCoverImage(
-        url: url,
-        workKey: model.workId,
-        cacheWidth: canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context)),
-        borderRadius: BorderRadius.zero,
-        placeholder: placeholder,
-      );
-    }
+    final local = localThumb != null
+        ? localStill(localThumb)
+        : state.loading && !flying
+        ? const _StillPlaceholder()
+        : placeholder;
     final isHovered = state.hovered;
     final disabled = workspaceMotionDisabled(context);
     final duration = disabled ? Duration.zero : const Duration(milliseconds: 140);
@@ -432,30 +429,13 @@ abstract class WorkChaptersState extends WorkHeroState {
             child: Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                if (hasRemoteStill)
-                  StreamCoverImage(
+                if (mapped && !flying)
+                  KeyedSubtree(
                     key: imageKey,
-                    url: stillUrl,
-                    cacheWidth: thumbWidth,
-                    onDecoded: fallback ? null : (_) => _failedUrls.remove(stillUrl),
-                    onFailure: fallback
-                        ? null
-                        : () {
-                            if (!state.mounted) return;
-                            if (!_failedUrls.add(stillUrl)) return;
-                            state.refresh();
-                            _scheduleFrames();
-                          },
-                    fit: BoxFit.cover,
-                    borderRadius: BorderRadius.zero,
-                    placeholder: stillPlaceholder(),
+                    child: frames.background(chapter.chapterKey, local),
                   )
-                else if (localThumb != null)
-                  localStill(localThumb)
-                else if (state.loading && !flying)
-                  const _StillPlaceholder()
                 else
-                  placeholder,
+                  local,
                 if (fallback) ColoredBox(color: tokens.curtainColor.withValues(alpha: .32)),
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -774,11 +754,13 @@ class _GridCard extends StatefulWidget {
   const _GridCard({
     super.key,
     required this.owner,
+    required this.allowFrame,
     required this.chapter,
     required this.builder,
   });
 
   final WorkChaptersState owner;
+  final bool allowFrame;
   final WorkChapterViewData chapter;
   String get chapterKey => chapter.chapterKey;
   final Widget Function(_GridCardState) builder;
@@ -807,6 +789,12 @@ class _GridCardState extends State<_GridCard> {
     super.initState();
     widget.owner._cards[widget.chapterKey] = this;
     widget.owner._scheduleFrames();
+  }
+
+  @override
+  void didUpdateWidget(_GridCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.allowFrame && !oldWidget.allowFrame) widget.owner._scheduleFrames();
   }
 
   @override

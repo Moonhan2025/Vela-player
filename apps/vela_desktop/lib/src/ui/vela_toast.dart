@@ -158,40 +158,52 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
       child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
     );
 
-    return IgnorePointer(
-      ignoring: !hasAction && msg.actions.isEmpty,
-      child: AnimatedBuilder(
-        animation: _anim,
-        builder: (context, child) {
-          if (!_visible && !_anim.isAnimating) return const SizedBox.shrink();
-          return SlideTransition(
-            position: slide,
-            child: FadeTransition(
-              opacity: AlwaysStoppedAnimation(_anim.value.clamp(0.0, 1.0)),
-              child: child,
-            ),
-          );
-        },
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: 200,
-            maxWidth: msg.actions.isEmpty
-                ? 480
-                : (MediaQuery.sizeOf(context).width - 36).clamp(200.0, 480.0),
-          ),
-          child: ClipRRect(
-            clipBehavior: Clip.none,
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              clipBehavior: Clip.antiAlias,
-              padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
-              decoration: BoxDecoration(
-                color: tokens.overlaySurfaceColor,
-                borderRadius: BorderRadius.circular(12),
-                border: tokens.overlayBorder,
-                boxShadow: tokens.isLight ? tokens.elevatedDropShadows : null,
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, child) {
+        if (!_visible && !_anim.isAnimating) return const SizedBox.shrink();
+        // Timer dismissal also reverses the animation without a parent rebuild.
+        // Keep the exit visual, but release input and accessibility together.
+        final exiting = !_visible;
+        return ExcludeFocus(
+          // A held press belongs to this message, never its replacement.
+          key: ValueKey((msg.id, exiting)),
+          excluding: exiting,
+          child: ExcludeSemantics(
+            excluding: exiting,
+            child: IgnorePointer(
+              ignoring: exiting || (!hasAction && msg.actions.isEmpty),
+              child: SlideTransition(
+                position: slide,
+                child: FadeTransition(
+                  opacity: AlwaysStoppedAnimation(_anim.value.clamp(0.0, 1.0)),
+                  child: child,
+                ),
               ),
-              child: IntrinsicHeight(
+            ),
+          ),
+        );
+      },
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: 200,
+          maxWidth: msg.actions.isEmpty
+              ? 480
+              : (MediaQuery.sizeOf(context).width - 36).clamp(200.0, 480.0),
+        ),
+        child: ClipRRect(
+          clipBehavior: Clip.none,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            clipBehavior: Clip.antiAlias,
+            padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+            decoration: BoxDecoration(
+              color: tokens.overlaySurfaceColor,
+              borderRadius: BorderRadius.circular(12),
+              border: tokens.overlayBorder,
+              boxShadow: tokens.isLight ? tokens.elevatedDropShadows : null,
+            ),
+            child: IntrinsicHeight(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -261,7 +273,6 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
               ),
             ),
           ),
-        ),
         ),
       ),
     );

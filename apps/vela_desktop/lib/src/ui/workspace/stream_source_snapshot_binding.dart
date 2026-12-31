@@ -113,9 +113,10 @@ final class _ProjectionBuild {
 
 abstract final class StreamSourceSnapshotCodec {
   static Map<String, Object?> encodeMap(StreamSourceSnapshotAggregate aggregate) {
+    // Each native version identifies the exact imported payload, including
+    // disabled flags. Only collection projections derive flags from permissions.
     final nativeRulesJson = <Object?>[
-      for (final rule in aggregate.ruleBinding.rules)
-        _sanitizeStoredRuleForStorage(rule),
+      for (final rule in aggregate.ruleBinding.rules) rule.toJson(),
     ];
     final projection = _buildProjection(aggregate.collection);
     final topRules = <Object?>[
@@ -1006,57 +1007,6 @@ Map<String, Object?>? _decodeEmbeddedJson(Object? raw) {
   }
   if (decoded is Map) return _asStringMap(decoded);
   return null;
-}
-
-Map<String, Object?> _sanitizeStoredRuleForStorage(StreamRuleStoredRule rule) {
-  Map<String, Object?> sanitizeVersion(Map<String, Object?> raw) {
-    final documentRaw = raw['document'];
-    if (documentRaw is Map) {
-      final document = _asStringMap(documentRaw);
-      final ruleRaw = document['rule'];
-      if (ruleRaw is Map) {
-        document['rule'] = _stripWebviewForStorage(ruleRaw);
-      }
-      raw['document'] = document;
-    }
-    return raw;
-  }
-
-  final raw = Map<String, Object?>.from(rule.toJson());
-  sanitizeVersion(raw);
-  final historyRaw = raw['history'];
-  if (historyRaw is List) {
-    raw['history'] = <Object?>[
-      for (final item in historyRaw)
-        if (item is Map) sanitizeVersion(_asStringMap(item)) else item,
-    ];
-  }
-  return raw;
-}
-
-Object? _stripWebviewForStorage(Object? value) {
-  if (value is Map) {
-    final result = <String, Object?>{};
-    for (final entry in value.entries) {
-      final key = entry.key;
-      if (key is! String) {
-        throw const FormatException('Invalid map key');
-      }
-      final lower = key.toLowerCase();
-      if (lower == 'usewebview' || lower == 'webview') {
-        if (entry.value == true) {
-          result[key] = true;
-        }
-        continue;
-      }
-      result[key] = _stripWebviewForStorage(entry.value);
-    }
-    return result;
-  }
-  if (value is List) {
-    return <Object?>[for (final item in value) _stripWebviewForStorage(item)];
-  }
-  return value;
 }
 
 Map<String, Object?> _normalizeJsonMap(Map<String, Object?> raw) {

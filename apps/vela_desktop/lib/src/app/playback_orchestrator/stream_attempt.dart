@@ -301,11 +301,6 @@ final class StreamAttempt {
     StreamResolveResult result;
     try {
       result = await resolveStream(requestFor(_lastConfigDuration));
-      final word = intent.manualWorkKeyword?.trim();
-      if (current() && result.opened && word != null && word.isNotEmpty &&
-          manualRuleId != null && intent.manualWorkItem != null) {
-        resolver.rememberKeyword(intent.workId, word);
-      }
     } catch (_) {
       if (attempt == delivery.attempt) {
         delivery.discardDanmakuPreload?.call();

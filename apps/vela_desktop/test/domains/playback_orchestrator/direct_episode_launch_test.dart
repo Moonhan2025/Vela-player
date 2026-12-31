@@ -336,6 +336,9 @@ void main() {
       'RT-14 chapter',
       'RT-15 rule',
       'RT-18 movie',
+      'choice with no output',
+      'choice with output',
+      'choice with late output',
     ]) {
       testWidgets(scenario, (tester) async {
         await tester.binding.setSurfaceSize(const Size(1200, 900));
@@ -380,7 +383,7 @@ void main() {
         }
         final opened = <StreamPlayIntent>[];
         final late = Completer<http.Response>();
-        if (scenario == 'RT-15 rule') {
+        if (scenario == 'RT-15 rule' || scenario.startsWith('choice ')) {
           late.complete(
             http.Response(
               jsonEncode({
@@ -467,6 +470,57 @@ void main() {
             expect(parsed.enabledSources.single.version, isNot(old.version));
             store.ruleSnapshot = parsed.toJsonString();
             expect(store.ruleSnapshot, isNot(raw));
+          }
+          if (scenario.startsWith('choice ')) {
+            final sheet = tester.widget<WorkSourceProbeSheet>(find.byType(WorkSourceProbeSheet));
+            final rule = sheet.rules.single;
+            final url = rule.baseUri!.resolve('/work/manual');
+            const word = 'only-this-rule';
+            final pick = WorkSourceProbePlaySelection(
+              ruleId: rule.document.id, ruleName: rule.document.name, keyword: word,
+              workIndex: 0, item: StreamRuleSearchItem(name: 'Test Show', url: url),
+            );
+            Navigator.of(tester.element(find.byType(WorkSourceProbeSheet))).pop();
+            await settle();
+            sheet.onPlayItem(pick);
+            wait.complete();
+            await settle();
+            final intent = opened.single;
+            expect(intent.manualWorkKeyword, word);
+            final row = view().model.allChapters.firstWhere((c) => c.episodeNumber == 7);
+            Future<void> repeat() async {
+              unawaited(state.handleWorkPlay(WorkPlayRequest(
+                workId: view().model.workId, seasonKey: view().model.seasonKeyOfChapter(row.chapterKey),
+                chapterKey: row.chapterKey, generation: view().model.generation, startPositionMs: 0,
+                reason: WorkPlayReason.chapterTap,
+                sourceId: encodeStreamRuleSourceId(rule.document.id, rule.document.version),
+              )));
+              await settle();
+            }
+            Future<void> verify() async {
+              await intent.onVerifiedPlayback!(rule.document.id, rule.document.version, url);
+              await settle();
+            }
+            final verified = scenario == 'choice with output';
+            if (verified) await verify();
+            await repeat();
+            expect(opened, hasLength(2));
+            expect(opened.last.manualWorkKeyword, verified ? word : null);
+            if (scenario == 'choice with late output') {
+              await verify();
+              await repeat();
+              expect(opened, hasLength(3));
+              expect(opened.last.manualWorkKeyword, isNull);
+            }
+            if (verified) {
+              state.invalidateRuleRoute();
+              unawaited(state.openWorkSourceProbeSheet());
+              await settle();
+              final next = tester.widget<WorkSourceProbeSheet>(find.byType(WorkSourceProbeSheet));
+              expect(next.keywords, isNot(contains(word)));
+            }
+            await tester.pumpWidget(const SizedBox());
+            return;
           }
           final key = scenario.endsWith('row')
               ? 'work-source-probe-item-'

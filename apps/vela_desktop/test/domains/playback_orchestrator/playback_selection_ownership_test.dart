@@ -12,6 +12,7 @@ import 'package:vela_desktop/src/app/stream_session_binding.dart' show encodeStr
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/storage/index.dart' show StreamLibraryRepository;
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 
@@ -185,6 +186,13 @@ void main() {
       expect(h.leases.issued, onlineWins ? 1 : 0);
       expect(history.findByLocator(onlineWins ? path : online.locator), isNull);
       expect(errors, isEmpty);
+      if (onlineWins) {
+        // This player borrows the other harness's directory. Finish its writes
+        // before that harness disposes the database and removes the directory.
+        final partition = player.multiSourcePlayback.activePartitionIdentity!;
+        await player.closeCurrentMedia();
+        expect((await h.repo.readStreamProgress(partition))?.positionMs, 1000);
+      }
     });
   }
 

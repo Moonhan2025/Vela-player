@@ -11,6 +11,7 @@ import '../../config/index.dart' show AppSettingsStore, kAppVersion, kAppRelease
 import '../../update/index.dart' show VelaSelfUpdateController, ReleaseUpdateChecker;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
+import 'update_progress_status.dart';
 import '../update_notice.dart';
 
 class GeneralUpdatePane extends StatefulWidget {
@@ -357,7 +358,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                       ],
                     ),
                   ],
-                  _UpdateStatus(progress: progress),
+                  UpdateProgressStatus(progress: progress),
                   if (progress.phase == UpdatePhase.failed &&
                       progress.installMode == UpdateInstallMode.installer &&
                       progress.errorCode == 'installPermissionDenied') ...[
@@ -400,7 +401,23 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                           label: '下载更新',
                           onPressed: () => unawaited(_update.download()),
                         ),
-                      if (progress.phase == UpdatePhase.downloading || progress.phase == UpdatePhase.verifying)
+                      if (progress.downloadStep != null && _update.canPause)
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-pause-update'),
+                          variant: ControlCenterActionVariant.secondary,
+                          label: '暂停下载',
+                          onPressed: _update.pause,
+                        ),
+                      if (progress.phase == UpdatePhase.paused)
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-resume-update'),
+                          variant: ControlCenterActionVariant.primary,
+                          label: '继续下载',
+                          onPressed: () => unawaited(_update.resume()),
+                        ),
+                      if (progress.phase == UpdatePhase.downloading ||
+                          progress.phase == UpdatePhase.paused ||
+                          progress.phase == UpdatePhase.verifying)
                         ControlCenterActionButton(
                           buttonKey: const ValueKey('general-cancel-update'),
                           variant: ControlCenterActionVariant.secondary,
@@ -624,79 +641,6 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
             )),
         ],
       ),
-    );
-  }
-}
-
-class _UpdateStatus extends StatelessWidget {
-  const _UpdateStatus({required this.progress});
-  final UpdateProgressSnapshot progress;
-
-  @override
-  Widget build(BuildContext context) {
-    final phase = progress.phase;
-    final message = switch (phase) {
-      UpdatePhase.idle || UpdatePhase.available => '',
-      UpdatePhase.checking => '正在检查更新…',
-      UpdatePhase.upToDate => '当前版本已是最新',
-      UpdatePhase.downloading => '正在下载更新…',
-      UpdatePhase.verifying => '正在计算 SHA-256…',
-      UpdatePhase.staging => '正在解压并检查便携包…',
-      UpdatePhase.readyToApply => '更新包已就绪',
-      UpdatePhase.applying => '正在关闭播放器并交接更新…',
-      UpdatePhase.failed => progress.errorMessage ?? '更新失败',
-    };
-    final digest = progress.actualSha256;
-    final total = progress.totalBytes;
-    final downloaded = progress.receivedBytes;
-    final fraction = total == null || total <= 0 ? null : (downloaded / total).clamp(0.0, 1.0);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (message.isNotEmpty)
-          Text(
-            message,
-            key: phase == UpdatePhase.upToDate
-                ? const ValueKey<String>('general-update-none')
-                : phase == UpdatePhase.failed
-                    ? const ValueKey<String>('general-update-error')
-                    : null,
-            style: phase == UpdatePhase.failed
-                ? TextStyle(color: VelaAppearanceScope.of(context).statusFg(kControlCenterDanger))
-                : null,
-          ),
-        if (progress.source case final source?)
-          Text('下载来源 · ${source.label}', key: const ValueKey('update-source-hit')),
-        if (progress.installMode case final mode?)
-          Text(mode == UpdateInstallMode.installer ? '安装版' : '便携版'),
-        if (phase == UpdatePhase.downloading) ...[
-          if (showControlCenterProgress(context, fraction)) ...[
-            const SizedBox(height: 6),
-            LinearProgressIndicator(
-              key: const ValueKey('general-update-progress'),
-              value: fraction,
-            ),
-            const SizedBox(height: 4),
-          ],
-          Text(
-            formatDownloadProgress(
-              receivedBytes: downloaded,
-              totalBytes: total,
-              bytesPerSecond: progress.bytesPerSecond,
-            ),
-            key: const ValueKey('general-update-download-stats'),
-            style: controlCenterTextTheme(context).bodySmall,
-          ),
-        ],
-        if (digest != null) ...[
-          const SizedBox(height: 6),
-          Text(switch (progress.expectedSha256) {
-            null => '缺少 SHA256SUMS.txt，无法安装',
-            final expected when expected == digest => 'SHA-256 校验通过',
-            _ => 'SHA-256 校验失败',
-          }),
-        ],
-      ],
     );
   }
 }

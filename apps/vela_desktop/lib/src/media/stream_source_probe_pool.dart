@@ -264,7 +264,7 @@ final class StreamSourceProbePool {
     final limit = maxKeywords < 1 ? 1 : maxKeywords;
     final seen = <String>{};
     final out = <String>[];
-    for (final raw in rawKeywords) {
+    for (final raw in StreamSearchQueryPlanner.beforeLimit(rawKeywords, limit)) {
       final trimmed = raw == null
           ? null
           : StreamSearchQueryPlanner.sanitize(raw);

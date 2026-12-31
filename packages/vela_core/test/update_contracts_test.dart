@@ -7,6 +7,77 @@ void main() {
   final hashA = 'a' * 64;
   final hashB = 'b' * 64;
 
+  test('live routes and selectors cannot survive persistence or exit', () {
+    final notice = DownloadRouteNotice(
+      index: 1,
+      count: 3,
+      offset: 1024,
+      reason: DownloadRouteReason.manual,
+      select: (index) => index == 2,
+    );
+    final progress = UpdateProgressSnapshot(
+      phase: UpdatePhase.downloading,
+      downloadStep: UpdateDownloadStep.transfer,
+      route: notice,
+      receivedBytes: 2048,
+    );
+    expect(progress.copyWith(receivedBytes: 4096).route, same(notice));
+    expect(progress.copyWith(route: null).route, isNull);
+    for (final phase in UpdatePhase.values) {
+      if (phase == UpdatePhase.downloading) continue;
+      expect(progress.copyWith(phase: phase).route, isNull);
+    }
+    expect(
+      progress.copyWith(downloadStep: UpdateDownloadStep.manifest).route,
+      isNull,
+    );
+    final json = progress.toJson();
+    expect(json, isNot(contains('route')));
+    expect(jsonEncode(json), isNot(contains('manual')));
+    final restored = UpdateProgressSnapshot.fromJson({...json, 'route': notice});
+    expect(restored.receivedBytes, 2048);
+    expect(restored.route, isNull);
+  });
+
+  test('paused persists without an active transfer step', () {
+    final state = UpdateProgressSnapshot.fromJson({
+      'phase': 'paused',
+      'receivedBytes': 2048,
+      'downloadStep': 'transfer',
+    });
+    expect(state.phase.name, 'paused');
+    expect(state.toJson()['phase'], 'paused');
+    expect(state.receivedBytes, 2048);
+    expect(state.toJson(), isNot(contains('downloadStep')));
+  });
+
+  for (final step in ['manifest', 'sampling', 'transfer']) {
+    test('download step $step round trips only while downloading', () {
+      final state = UpdateProgressSnapshot.fromJson({
+        'phase': 'downloading',
+        'downloadStep': step,
+      });
+      expect(state.toJson()['downloadStep'], step);
+      expect(state.copyWith(downloadStep: null).downloadStep, isNull);
+      expect(state.copyWith(receivedBytes: 2).toJson()['downloadStep'], step);
+      expect(state.copyWith(phase: UpdatePhase.verifying).toJson(),
+          isNot(contains('downloadStep')));
+    });
+  }
+
+  test('legacy and unknown steps remain unclassified', () {
+    for (final raw in [null, 'other', 10]) {
+      final state = UpdateProgressSnapshot.fromJson({
+        'phase': 'downloading',
+        'downloadStep': raw,
+      });
+      expect(state.phase, UpdatePhase.downloading);
+      expect(state.toJson(), isNot(contains('downloadStep')));
+    }
+    expect(UpdateProgressSnapshot.fromJson({'phase': 'future'}).phase,
+        UpdatePhase.idle);
+  });
+
   group('Sha256SumsParser', () {
     test('parses text and binary records, CRLF, BOM, and both path separators', () {
       final sums = Sha256SumsParser.parse(

@@ -282,67 +282,131 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
     DateTime? now,
     BangumiDataFallbackClient? fallback,
   }) async {
+    final network = VelaNetworkSettingsStore.instance;
+    final season = request.section == StreamDiscoverySection.currentSeason;
+    final calendar = request.section == StreamDiscoverySection.calendar;
+    final popular = request.section == StreamDiscoverySection.popular;
+    final date = request.anchor ?? now ?? request.requestedAt ?? DateTime.now();
+    final schedule = fallback ?? client.offlineSource;
     var cancelled = false;
     request.abortTrigger.then((_) => cancelled = true);
-    final primary = await fetch(this);
-    if (!cancelled) {
+    if (network.loading) await network.ensureLoaded();
+    final owner = scope;
+    bool retired() => cancelled || owner != scope ||
+        !identical(network, VelaNetworkSettingsStore.instance);
+    const stopped = StreamDiscoveryPageResult(
+      items: [], status: StreamDiscoveryPageStatus.cancelled, message: '已取消加载',
+    );
+    final filters = request.filters;
+    Future<StreamDiscoveryPageResult?> read() async {
+      if (retired() || schedule == null && diskCache == null ||
+          popular && filters != null && filters.sort != 'default') {
+        return null;
+      }
+      final local = await localDiscovery(
+        season: season ? date : null, week: calendar ? date : null,
+        popular: popular, keyword: request.query.trim(), fallback: schedule,
+        tagGroups: filters?.tagGroups ?? const [], from: filters?.from, until: filters?.until,
+        minScore: filters?.minScore, platform: filters?.platform, sort: filters?.sort ?? 'default',
+        offset: request.offset, limit: request.pageSize,
+      );
+      if (local == null || retired()) return null;
+      final page = local.page;
+      final days = local.calendar?.days ?? const <BangumiCalendarDay>[];
+      if ((page == null || page.items.isEmpty) && days.isEmpty) return null;
+      final stamp = local.updatedAt.toIso8601String().split('T').first;
+      final cache = local.source == 'Bangumi 缓存';
+      return StreamDiscoveryPageResult(
+        status: StreamDiscoveryPageStatus.complete,
+        localCaption: '本地资料 · ${cache ? "" : "离线放送表 · "}更新于 $stamp · ${local.source}',
+        localRevision: cache ? (owner, 'cache')
+            : (owner, (schedule ?? BangumiDataFallbackClient.shared).catalogRevision, local.updatedAt),
+        items: page?.items ?? const [], hasMore: page != null && _pageHasMore(page),
+        week: calendar ? DiscoveryWeek(
+          date: date, requestedAt: request.requestedAt ?? now ?? date,
+          source: cache ? DiscoveryWeekSource.cachedCalendar : DiscoveryWeekSource.bangumiData,
+        ) : null,
+        calendarDays: [
+          for (final day in days)
+            StreamDiscoveryCalendarDay(
+              label: _calendarDayLabel(day), items: day.items, weekdayId: day.weekdayId,
+            ),
+        ],
+      );
+    }
+
+    final pastWeek = calendar && request.anchor != null;
+    if (pastWeek) {
+      final dated = await fetch(this);
+      if (retired()) return stopped;
+      if (dated.calendarDays.isNotEmpty || request.onLocal == null) return dated;
+      final week = await read();
+      return retired() ? stopped : week ?? dated;
+    }
+    var local = await read();
+    if (retired()) return stopped;
+    if (request.section == StreamDiscoverySection.search && request.localContinuation) {
+      return local ?? const StreamDiscoveryPageResult(
+        status: StreamDiscoveryPageStatus.failed, items: [],
+        message: '本地资料暂不可用，请重试或重新搜索',
+      );
+    }
+    if (local != null && request.page == 0) request.onLocal?.call(local);
+    final primary = network.canRequestBangumi ? await fetch(this) :
+        const StreamDiscoveryPageResult(
+          items: [], status: StreamDiscoveryPageStatus.failed,
+          message: '请检查网络与数据源设置', offline: true,
+        );
+    if (retired() || primary.status == StreamDiscoveryPageStatus.cancelled) return stopped;
+    if (primary.status == StreamDiscoveryPageStatus.complete ||
+        primary.status == StreamDiscoveryPageStatus.partial && primary.items.isNotEmpty) {
       diskCache?.rememberSubjects(primary.items);
       for (final day in primary.calendarDays) {
         diskCache?.rememberSubjects(day.items);
       }
-    }
-    if (!client.officialDefault || !primary.offline || cancelled) return primary;
-    final calendar = request.section == StreamDiscoverySection.calendar;
-    if (cancelled ||
-        request.page != 0 ||
-        primary.hasMore ||
-        primary.items.isNotEmpty ||
-        primary.calendarDays.isNotEmpty ||
-        (!calendar &&
-            request.section != StreamDiscoverySection.currentSeason)) {
       return primary;
     }
-    final schedule = fallback ?? BangumiDataFallbackClient.shared;
-    final date = now ?? DateTime.now();
-    final rows = await schedule.load(now: date);
-    if (cancelled) {
-      return const StreamDiscoveryPageResult(
-        items: [],
-        status: StreamDiscoveryPageStatus.cancelled,
-      );
+    if (primary.offline && network.canRequestBangumi && client.officialDefault &&
+        schedule != null && (season || calendar) && request.page == 0 &&
+        primary.items.isEmpty && primary.calendarDays.isEmpty && !primary.hasMore) {
+      final revision = schedule.catalogRevision;
+      final rows = await schedule.load(now: date, abortTrigger: request.abortTrigger);
+      if (retired()) return stopped;
+      if (revision != schedule.catalogRevision || local == null) local = await read() ?? local;
+      // A title without a trusted ID is useful for a manual search, but its
+      // premiere weekday alone does not establish a weekly broadcast.
+      if (local == null && !retired() && !network.value.usesCustomBangumiBaseUrl &&
+          request.query.trim().isEmpty && filters == null && request.offset == 0) {
+        final titles = rows.map((row) => row.subject).where((item) => item.id == 0);
+        if (titles.isNotEmpty) {
+          local = StreamDiscoveryPageResult(
+            status: StreamDiscoveryPageStatus.complete,
+            items: List.unmodifiable(titles.take(request.pageSize)),
+            localCaption: calendar
+                ? '离线放送表 · 当季标题 · 本周排期未知'
+                : '离线放送表 · 当季标题',
+            localRevision: (owner, schedule.catalogRevision),
+          );
+        }
+      }
+      final publish = request.onLocal;
+      if (publish != null && local != null && !retired()) {
+        final updates = schedule.catalogChanges.asyncMap((_) => read()).listen((value) {
+          if (value != null && !retired()) publish(value);
+        });
+        request.abortTrigger.then((_) => updates.cancel());
+      }
     }
-    if (rows.isEmpty) {
-      final reason = '${primary.message ?? "数据源不可用"} · ${schedule.diagnostic}';
-      return StreamDiscoveryPageResult(
-        items: const [],
-        status: StreamDiscoveryPageStatus.failed,
-        offline: true,
-        message: reason,
-        week: calendar ? DiscoveryWeek(date: date, requestedAt: date,
-            source: DiscoveryWeekSource.unavailable, unavailableReason: reason) : null,
-      );
-    }
+    if (retired()) return stopped;
+    if (local == null) return primary;
     return StreamDiscoveryPageResult(
+      items: local.items, calendarDays: local.calendarDays, week: local.week,
+      localCaption: primary.offline || primary.message == null ? local.localCaption
+          : '${primary.message} · ${local.localCaption}',
+      hasMore: local.hasMore,
+      localRevision: local.localRevision,
+      offline: primary.offline, stale: primary.stale, message: primary.message,
       status: StreamDiscoveryPageStatus.complete,
-      offline: true,
-      stale: schedule.usingStale,
-      week: calendar ? DiscoveryWeek(date: date, requestedAt: date,
-          source: DiscoveryWeekSource.bangumiData) : null,
-      message: primary.message,
-      items: calendar ? const [] : rows.map((r) => r.subject).toList(),
-      calendarDays: [
-        if (calendar)
-          for (var day = 1; day <= 7; day++)
-            if (rows.any((r) => r.weekday == day))
-              StreamDiscoveryCalendarDay(
-                label: '星期${'一二三四五六日'[day - 1]}',
-                items: [
-                  for (final row in rows)
-                    if (row.weekday == day) row.subject,
-                ],
-                weekdayId: day,
-              ),
-      ],
     );
   }
 }

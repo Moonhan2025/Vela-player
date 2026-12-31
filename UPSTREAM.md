@@ -92,6 +92,7 @@ A commit hash can be added above once the snapshot is fetched with `git clone`
 - Local management routes under `/_vela/admin/` require a loopback client and the `x-vela-admin-token` header matching `VELA_ADMIN_TOKEN`. Log filtering redacts the token, proxy credentials and direct URLs.
 - `danmu_api/apis/dandan-api.js` — per-source 6s deadline (`DANMU_API_SOURCE_TIMEOUT_MS`) and a 10 minute breaker after two consecutive failures
 - `danmu_api/apis/dandan-api.js` — `/api/v2/search/anime` without `keyword` returns HTTP 400 instead of a server error
+- Vela added an optional managed search stream in `danmu_api/server.js` and `danmu_api/worker.js`. The `apis/dandan-api.js` changes report each source as it finishes. The `utils/cache-util.js` changes keep episode IDs for active selections separate from other results. The standard JSON route remains available.
 - Build pruning — dev-only packages (`esbuild`, `drizzle-orm`, `@electric-sql/pglite`) and deploy manifests are dropped from the packaged copy
 
 ### M4 managed launch (desktop adapter)

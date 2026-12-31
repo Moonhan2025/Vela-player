@@ -278,6 +278,7 @@ class CalendarDayPill extends StatefulWidget {
   const CalendarDayPill({
     super.key,
     required this.label,
+    required this.date,
     required this.count,
     required this.isToday,
     required this.selected,
@@ -285,12 +286,12 @@ class CalendarDayPill extends StatefulWidget {
     required this.onTap,
   });
 
-  final String label;
-  final int count;
+  final String label, date;
+  final int? count;
   final bool isToday;
   final bool selected;
   final VelaVisualTokens tokens;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   State<CalendarDayPill> createState() => _CalendarDayPillState();
@@ -301,74 +302,47 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = widget.tokens;
-    final bg = widget.selected
-        ? tokens.accentColor
-        : (_hovered ? tokens.controlHoverFillColor : tokens.surfaceColor);
-    final fg = widget.selected
-        ? tokens.onAccentColor
-        : (widget.isToday ? tokens.focusRingColor : tokens.textSecondaryColor);
+    final t = widget.tokens;
+    final fg = widget.selected ? t.accentTextColor
+        : widget.onTap == null ? t.textMutedColor : t.textPrimaryColor;
+    final count = widget.count;
+    final detail = count == null ? '未知' : '$count 部更新';
     return VelaFocusableButton(
-      label: '${widget.label}${widget.isToday ? '，今天' : ''}，${widget.count} 部更新',
+      label: '${widget.label}，${widget.date}${widget.isToday ? '，今天' : ''}，$detail',
       selected: widget.selected,
       onActivate: widget.onTap,
       child: ExcludeSemantics(
         child: MouseRegion(
-          cursor: SystemMouseCursors.click,
+          cursor: widget.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedContainer(
-              duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: DecoratedBox(
               decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: widget.selected
-                      ? tokens.accentColor
-                      : (widget.isToday
-                            ? tokens.accentColor.withValues(alpha: 0.45)
-                            : tokens.hairlineBorderColor),
-                ),
+                color: _hovered && widget.onTap != null && !widget.selected
+                    ? t.controlHoverFillColor : Colors.transparent,
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    widget.label,
-                    style: TextStyle(
-                      color: fg,
-                      fontSize: VelaTypographyTokens.body,
-                      fontWeight: widget.selected || widget.isToday
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                    ),
-                  ),
-                  if (widget.isToday) ...<Widget>[
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text(widget.label, style: TextStyle(
+                    color: fg, fontSize: 13, height: 1.3,
+                    fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                  )),
+                  if (widget.isToday) ...[
                     const SizedBox(width: 4),
-                    Text(
-                      '今天',
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    Icon(Icons.circle, size: 5, color: t.accentTextColor),
+                    const SizedBox(width: 3),
+                    Text('今天', style: TextStyle(fontSize: 10, color: fg)),
                   ],
-                  const SizedBox(width: 6),
-                  Text(
-                    '${widget.count}',
-                    style: TextStyle(
-                      color: widget.selected ? fg : tokens.textMutedColor,
-                      fontSize: VelaTypographyTokens.caption,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
+                ]),
+                const SizedBox(height: 4),
+                Text(widget.date, style: TextStyle(color: fg, fontSize: 12, height: 1.3)),
+                const SizedBox(height: 2),
+                Text(detail, style: TextStyle(color: t.textMutedColor, fontSize: 11, height: 1.3)),
+              ]),
             ),
           ),
         ),

@@ -3,6 +3,9 @@ import 'package:vela_core/vela_core.dart';
 /// Cooperative cancellation & pause token shared by the downloader and 7z
 /// extractor so active sockets and child processes stop immediately.
 class DownloadCancelToken {
+  DownloadSourcePreferences? routePreferences;
+  void Function(DownloadRouteNotice notice)? onRoute;
+
   bool _cancelled = false;
   bool _paused = false;
   final List<void Function()> _listeners = <void Function()>[];

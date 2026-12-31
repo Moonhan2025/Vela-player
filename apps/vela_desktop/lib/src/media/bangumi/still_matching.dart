@@ -20,17 +20,79 @@ const _aniListQuery = r'''
     }
   ''';
 
+// Keep the spaced-number rule in step with stream workSeasons. The
+// catalogue has work titles, never filenames or chapter labels here.
+final _spacedSeason = RegExp(r'\s+([1-9]\d?)$');
+final _partOrVolume = RegExp(
+  r'(?<![a-z0-9])(part|cour|vol)\s*[._-]?\s*([0-9]+|[ivx]+)\b',
+  caseSensitive: false,
+);
+final _remake = RegExp(r'重[制製]版?|新版|リメイク|\bremake\b', caseSensitive: false);
+
+int? stillSeason(String title) {
+  final text = MediaTitleSanitizer.normalizeTitleSymbols(title).trim();
+  final base = text.replaceAll(_partOrVolume, '').trim();
+  final explicit = seriesSeason(base);
+  if (explicit != null) return explicit;
+  final suffix = _spacedSeason.firstMatch(base);
+  if (suffix == null || !RegExp(r'\p{L}', unicode: true).hasMatch(base.substring(0, suffix.start))) {
+    return null;
+  }
+  final evidence = TitleEvidence.parse(base);
+  if (evidence.part != null || evidence.feature != Feature.regular) return null;
+  return int.parse(suffix[1]!);
+}
+
+// Only an explicitly numbered primary may expand to the same named season.
+// An unqualified family alias is not evidence of an installment.
+Iterable<String> stillSeasonAliases(Iterable<String> primary, int? season) sync* {
+  if (season == null || season <= 1) return;
+  for (final title in primary) {
+    if (stillSeason(title) != season) continue;
+    for (final alias in AnimeAliasCatalog.aliasesFor(title)) {
+      if (stillSeason(alias) == season) yield alias;
+    }
+  }
+}
+
+typedef StillEdition = ({int? part, Feature? kind, bool remake});
+
+StillEdition? stillEdition(Iterable<String> titles) {
+  final parts = <int>{};
+  final kinds = <Feature>{};
+  var remake = false;
+  for (final title in titles) {
+    // Preserve every part until TitleEvidence has checked for conflicts.
+    // Volume numbers describe packaging rather than split cours.
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(title)
+        .replaceAll('Ⅱ', 'II').replaceAll('Ⅲ', 'III')
+        .replaceAllMapped(_partOrVolume, (m) =>
+            m[1]!.toLowerCase() == 'vol' ? ' ' : ' ${m[1]} ${m[2]} ');
+    final parsed = TitleEvidence.parse(text);
+    if (parsed.conflict) return null;
+    if (parsed.part case final number?) parts.add(number);
+    if (parsed.feature != Feature.regular) kinds.add(parsed.feature);
+    remake = remake || _remake.hasMatch(title);
+  }
+  if (parts.length > 1 || kinds.length > 1) return null;
+  return (part: parts.singleOrNull, kind: kinds.singleOrNull, remake: remake);
+}
+
 String _seasonTitle(String title) {
   final text = MediaTitleSanitizer.normalizeTitleSymbols(title).replaceAll('Ⅱ', 'II').replaceAll('Ⅲ', 'III');
-  final number = seriesSeason(text);
+  // Normalize the season before a split cour, never the cour number.
+  final part = _partOrVolume.firstMatch(text);
+  final stem = part == null ? text : text.substring(0, part.start).trimRight();
+  final number = stillSeason(stem);
   if (number == null) return text;
-  return text.replaceFirst(
+  final normalized = stem.replaceFirst(
     RegExp(
-      r'(?:第\s*[一二三四五六七八九十0-9]+\s*[季期]|\b(?:s|season\s*)\d+|\b\d+(?:st|nd|rd|th)\s+season|[ .-](?:I{1,3}|IV|VI{0,3}|IX|X))$',
+      r'(?:第\s*[一二三四五六七八九十0-9]+\s*[季期]|\b(?:s|season\s*)\d+|\b\d+(?:st|nd|rd|th)\s+season|[ .-](?:I{1,3}|IV|VI{0,3}|IX|X)|\s+[1-9]\d?)$',
       caseSensitive: false,
     ),
     ' S$number',
   );
+  return part == null ? normalized : '$normalized ${text.substring(part.start)}';
 }
 
 String normalizeStillTitle(String raw) => DanmakuTextConverter.convert(
@@ -43,7 +105,8 @@ Future<({int id, int? count, bool finished})?> resolveAniListId(
   String original,
   Set<String> candidates,
   Set<String> names,
-  Set<String> primaryNames,
+  Set<String> primaryTitles,
+  StillEdition target,
   int? targetSeason,
   DateTime? premiere,
   int? year,
@@ -54,7 +117,8 @@ Future<({int id, int? count, bool finished})?> resolveAniListId(
 ) async {
   final scores = <int, ({int score, int? count, bool finished})>{};
   var unavailable = false;
-  final season = targetSeason ?? seriesSeason(candidates.first);
+  final season = targetSeason;
+  final primaryNames = primaryTitles.map(normalizeStillTitle).toSet()..remove('');
   for (final query in candidates.take(8)) {
     if (await watcher.settled()) return null;
     final request = http.AbortableRequest('POST', Uri.https('graphql.anilist.co'), abortTrigger: abortTrigger)
@@ -94,16 +158,19 @@ Future<({int id, int? count, bool finished})?> resolveAniListId(
         final finished = item['status'] == 'FINISHED';
         bool matches(Iterable<Object?> values) =>
             values.whereType<String>().map(normalizeStillTitle).any(names.contains);
-        if (season != null && titles is Map) {
-          final conflictingSeason = titles.values
-              .whereType<String>()
-              .map(seriesSeason)
-              .whereType<int>()
-              .any((other) => other != season);
-          if (conflictingSeason) continue;
-        }
         final primary = titles is Map && matches(titles.values);
         if (!primary && !(aliases is List && matches(aliases))) continue;
+        // Synonyms may establish the spelling, but cannot contradict the
+        // edition, part or season on an authoritative title.
+        final labels = titles is Map ? titles.values.whereType<String>() : const <String>[];
+        final declared = labels.map(stillSeason).nonNulls.toSet();
+        // A shared unnumbered title cannot select a numbered sequel,
+        // and a later season requires independent evidence on both sides.
+        if (declared.any((other) => other != (season ?? 1)) ||
+            ((season ?? 1) > 1 && declared.isEmpty)) {
+          continue;
+        }
+        if (stillEdition(labels) != target) continue;
         final sameYear = year != null && aired == year;
         final sameCount = count != null && count > 0 && eps == count;
         var proximity = 0;
@@ -146,7 +213,7 @@ Future<({int id, int? count, bool finished})?> resolveAniListId(
               score >= 13 &&
               (sameCount || proximity == 3) &&
               titles.values.whereType<String>().map(normalizeStillTitle).any(primaryNames.contains) &&
-              (season == null || titles.values.whereType<String>().map(seriesSeason).contains(season))) {
+              (season == null || declared.contains(season))) {
             confident.add(id);
           }
         }

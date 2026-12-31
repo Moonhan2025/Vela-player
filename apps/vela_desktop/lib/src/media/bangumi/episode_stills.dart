@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../bangumi_data_fallback_client.dart';
-import '../bangumi_series_graph.dart';
 import '../episode_still_cache.dart';
 import '../stream_cover_cache.dart';
 import 'catalog_models.dart';
@@ -24,7 +23,7 @@ final class BangumiEpisodeStills {
   final DateTime Function() _clock;
   String get baseUrl => _requests.baseUrl;
 
-  static const _stillEvidenceVersion = 10;
+  static const _stillEvidenceVersion = 12;
   final BangumiDataFallbackClient? _fallback;
   final EpisodeStillCache? _stillDisk;
   final _episodeStillsCache = <int, _StillRows>{};
@@ -83,7 +82,9 @@ final class BangumiEpisodeStills {
     if (await watcher.settled()) return const {};
     final offline = official == null ? await _fallback?.offlineExternalIds(subjectId) : null;
     if (!current() || watcher.cancelled) return const {};
-    final seasons = {?seasonNumber, ?seriesSeason(name ?? ''), ?seriesSeason(nameCn ?? '')};
+    final seasons = {?seasonNumber, ?stillSeason(name ?? ''), ?stillSeason(nameCn ?? '')};
+    final edition = stillEdition([?name, ?nameCn]);
+    if (edition == null) return const {};
     final targetSeason = seasons.singleOrNull;
     if (seasons.length > 1 || (targetSeason ?? 1) <= 0) return const {};
     final direct = official != null || offline?.malId != null || offline?.aniDbId != null;
@@ -163,7 +164,12 @@ final class BangumiEpisodeStills {
         .replaceAll(RegExp(r'[～〜~：:―—]|\s[-－]\s'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    final candidates = {original, clean, nameCn?.trim() ?? '', ...aliases.map((a) => a.trim())}..remove('');
+    final primary = {original, clean, nameCn?.trim() ?? ''}..remove('');
+    final candidates = {
+      ...primary,
+      if (!direct) ...stillSeasonAliases(primary, targetSeason).take(3),
+      ...aliases.map((a) => a.trim()),
+    }..remove('');
     if (candidates.isEmpty && !direct) return const {};
     // Share only the source directory. Each reader projects its own absolute
     // ordinals, season, catalogue completeness and dates, even on a cache miss.
@@ -178,7 +184,8 @@ final class BangumiEpisodeStills {
           original,
           candidates,
           candidates.map(normalizeStillTitle).toSet()..remove(''),
-          {original, clean, nameCn?.trim() ?? ''}.map(normalizeStillTitle).toSet()..remove(''),
+          primary,
+          edition,
           targetSeason,
           airDates[1],
           year,
@@ -209,6 +216,11 @@ final class BangumiEpisodeStills {
         task.stop.complete();
       }
     }
+  }
+
+  static bool _isExtra(Object? kind) {
+    const extras = {'SP', 'SPECIAL', 'OVA', 'OAD', 'RECAP', 'PV', 'TRAILER'};
+    return kind is String && extras.contains(kind.trim().toUpperCase());
   }
 
   Future<_StillRows?> _load(
@@ -291,8 +303,7 @@ final class BangumiEpisodeStills {
           final date = parseBangumiDate(value['airDate'] ?? value['airdate']);
           if (date != null) rawDates.add(date);
           if (key is! String || !RegExp(r'^[1-9]\d*$').hasMatch(key)) continue;
-          final kind = value['episodeType'] ?? value['type'];
-          if (kind is String && const {'SP', 'SPECIAL', 'OVA'}.contains(kind.toUpperCase())) continue;
+          if (_isExtra(value['episodeType']) || _isExtra(value['type'])) continue;
           final number = int.tryParse(key);
           final rawSeason = value['seasonNumber'];
           final season = int.tryParse('$rawSeason');

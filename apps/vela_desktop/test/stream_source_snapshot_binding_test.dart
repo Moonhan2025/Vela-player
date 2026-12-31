@@ -12,6 +12,8 @@ import 'package:vela_desktop/src/media/stream_source_collection.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_workspace/store.dart'
+    show normalizeLegacyRuleSnapshotForStorage;
 
 final DateTime _t0 = DateTime.utc(2026, 12, 17, 12);
 final DateTime _t1 = _t0.add(const Duration(minutes: 1));
@@ -297,6 +299,168 @@ void main() {
     );
     expect(result.outcome, StreamRuleSnapshotSaveOutcome.added);
     return result;
+  }
+
+  StreamRuleStoredRule nativeFlag(String key, Object value, String version) {
+    final raw = _k1RuleJson('flags', version: version)..remove('useWebview');
+    raw[key] = value;
+    final entry = const StreamRuleImporter().importPayload(raw).entries.single;
+    expect(entry.disposition, StreamRuleImportDisposition.added);
+    return StreamRuleStoredRule(
+      document: entry.rule!, enabled: true, compiled: entry.compiled!,
+    );
+  }
+
+  for (final key in ['useWebview', 'useWebView']) {
+    test('workspace import retains $key across a reopen and preference save', () async {
+      final original = nativeFlag(key, false, '2');
+      final normalized = normalizeLegacyRuleSnapshotForStorage(
+        StreamRuleBindingSnapshot(rules: [original]).toJsonString(),
+      );
+      expect(normalized, isNotNull);
+      final expected = StreamRuleBindingSnapshot.parseSnapshot(normalized).rules.single;
+      expect(expected.document.payload.containsKey(key), key != 'useWebview');
+      await binding.readRuleSnapshot();
+      expect(await binding.writeRuleSnapshot(normalized!), isTrue);
+      await repo.close();
+      repo = await SqliteLibraryRepository.open(data);
+      final reopened = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+      final base = (await reopened.read())!;
+      expect(base.aggregate.ruleBinding.enabledSources, hasLength(1));
+      final saved = await reopened.confirm(reopened.previewFrom(
+        base, base.aggregate.copyWith(workPreferences: {'workPreferredRule:test': expected.ruleId}),
+      ));
+      expect(saved.outcome, StreamRuleSnapshotSaveOutcome.added);
+      final snapshot = (await reopened.read())!;
+      expect(snapshot.aggregate.workPreferences['workPreferredRule:test'], expected.ruleId);
+      final rule = snapshot.top!.rules.single;
+      expect(rule.toJson(), expected.toJson());
+      expect(rule.compiled.requiresWebview, isFalse);
+    });
+  }
+
+  for (final flag in [false, '0', 1, true]) {
+    test('native snapshot keeps flag $flag and revision metadata', () async {
+      final rule = nativeFlag('useWebview', flag, '2');
+      final before = StreamRuleBindingSnapshot(rules: [rule]);
+      await commit(StreamSourceSnapshotAggregate.empty().copyWith(ruleBinding: before));
+      final raw = (await repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey))!;
+      final top = StreamRuleBindingSnapshot.parseMap(raw.rules);
+      expect(top.enabledSources, hasLength(1));
+      expect(top.rules.single.toJson(), rule.toJson());
+      expect(top.rules.single.compiled.requiresWebview, rule.compiled.requiresWebview);
+      final persistedFlag = top.rules.single.document.payload['useWebview'];
+      expect(persistedFlag, flag);
+      expect(persistedFlag == true, flag == true);
+      expect(top.rules.single.compiled.requiresWebview, flag == true || flag == 1);
+      final aggregate = (await binding.read())!.aggregate;
+      expect(aggregate.ruleBinding.rules.single.toJson(), rule.toJson());
+    });
+  }
+
+  test('native history retains exact versions and recent playback without granting access', () async {
+    final current = nativeFlag('useWebview', true, '3');
+    final old = nativeFlag('useWebView', false, '2');
+    final id = current.ruleId;
+    final stored = current.copyWith(enabled: false, history: [
+      StreamRuleStoredVersion(document: old.document, enabled: true, compiled: old.compiled),
+    ]);
+    final before = StreamRuleBindingSnapshot(rules: [stored], recentPlayback: {
+      id: {old.version: _t0, current.version: _t1},
+    });
+    await commit(StreamSourceSnapshotAggregate.empty().copyWith(ruleBinding: before));
+    await repo.close();
+    repo = await SqliteLibraryRepository.open(data);
+    final read = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+    final snapshot = (await read.read())!;
+    for (final restored in [snapshot.top!, snapshot.aggregate.ruleBinding]) {
+      expect(restored.enabledSources, isEmpty);
+      expect(restored.rules.single.toJson(), stored.toJson());
+      expect(restored.rules.single.history.single.compiled.requiresWebview, isFalse);
+      expect(restored.recentPlayback, before.recentPlayback);
+    }
+  });
+
+  test('a missing declaration cannot inherit a stored version or its recent playback', () {
+    final rule = nativeFlag('useWebView', false, '2');
+    final raw = jsonDecode(StreamRuleBindingSnapshot(rules: [rule], recentPlayback: {
+      rule.ruleId: {rule.version: _t0},
+    }).toJsonString()) as Map;
+    (raw['rules'][0]['document']['rule'] as Map).remove('useWebView');
+    final read = StreamRuleBindingSnapshot.parseMap(raw);
+    expect(read.rules, isEmpty);
+    expect(read.recentPlayback, isEmpty);
+  });
+
+  test('native and managed WebView states survive reopen and preference save', () async {
+    final native = nativeFlag('useWebview', 1, '2');
+    const grants = {'allowed': true, 'denied': false};
+    var collection = StreamSourceCollectionSnapshot.empty();
+    for (final grant in grants.entries) {
+      collection = importDirectSourceRule(
+        collection, itemId: grant.key,
+        ruleJson: jsonEncode(_k1RuleJson(grant.key, webview: grant.value)),
+      );
+    }
+    const key = 'workPreferredRule:test';
+    final preferred = StreamSourceSnapshotCodec.projectedDirectRuleId('denied');
+    await commit(StreamSourceSnapshotAggregate(
+      ruleBinding: StreamRuleBindingSnapshot(rules: [native]),
+      collection: collection, workPreferences: {key: native.ruleId},
+    ));
+    for (final wanted in [native.ruleId, preferred]) {
+      await repo.close();
+      repo = await SqliteLibraryRepository.open(data);
+      final doc = (await binding.read())!;
+      expect(doc.aggregate.workPreferences[key], wanted);
+      expect(doc.aggregate.ruleBinding.rules.single.toJson(), native.toJson());
+      final top = doc.top!.rules;
+      expect(top, hasLength(3));
+      expect(top.singleWhere((r) => r.ruleId == native.ruleId).toJson(), native.toJson());
+      for (final grant in grants.entries) {
+        final items = doc.aggregate.collection.directItems;
+        final item = items.singleWhere((i) => i.itemId == grant.key);
+        expect(item.permissions.useWebview, grant.value);
+        final id = StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId);
+        final rule = top.singleWhere((r) => r.ruleId == id);
+        expect(rule.enabled, isTrue);
+        expect(rule.document.payload.containsKey('useWebview'), grant.value);
+        expect(rule.compiled.requiresWebview, grant.value);
+      }
+      if (wanted == native.ruleId) {
+        await commit(doc.aggregate.copyWith(workPreferences: {key: preferred}), base: doc, at: _t1);
+      }
+    }
+  });
+
+  for (final where in ['current', 'history']) {
+    test('storage rejects sensitive native $where and keeps the prior snapshot', () async {
+      final current = nativeFlag('useWebview', false, '2');
+      final old = nativeFlag('useWebview', false, '1');
+      final valid = StreamSourceSnapshotAggregate.empty().copyWith(
+        ruleBinding: StreamRuleBindingSnapshot(rules: [current]),
+      );
+      final first = await commit(valid);
+      final source = where == 'current' ? current : old;
+      final sensitive = StreamRuleDocument(
+        id: source.ruleId, version: source.version, name: source.document.name,
+        enabled: true, payload: _dangerousRuleJson(),
+      );
+      final invalid = current.copyWith(
+        document: where == 'current' ? sensitive : current.document,
+        history: [StreamRuleStoredVersion(
+          document: where == 'history' ? sensitive : old.document,
+          enabled: true, compiled: old.compiled,
+        )],
+      );
+      final bad = valid.copyWith(ruleBinding: StreamRuleBindingSnapshot(rules: [invalid]));
+      await expectLater(
+        binding.confirm(binding.previewFrom(await binding.read(), bad)),
+        throwsA(isA<StreamStorageRejected>().having((e) => e.code, 'code', 'secret_field')),
+      );
+      expect((await binding.read())!.snapshotId, first.snapshot!.snapshotId);
+      expect(await repo.listStreamRuleSnapshots(kStreamSourceSnapshotScopeKey), hasLength(1));
+    });
   }
 
   test('manual collection order survives a database reopen and a reversed upstream update', () async {

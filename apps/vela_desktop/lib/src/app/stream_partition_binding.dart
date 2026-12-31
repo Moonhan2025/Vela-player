@@ -49,36 +49,42 @@ final class StreamPartitionBinding {
   Future<StreamPartitionProgress?> readStreamPartition(
     StreamIdentity identity,
   ) async {
-    if (identity.isolated) return null;
-    final repo = await _resolveRepository();
-    if (repo == null) return null;
     try {
-      var progress = await repo.readStreamProgress(identity);
-      final previous = _provisional[identity];
-      if (progress == null && previous != null) {
-        final compatible = StreamIdentity(
-          episode: previous,
-          sourceKey: identity.sourceKey,
-          assetRevision: identity.assetRevision,
-          bindingRevision: identity.bindingRevision,
-          part: identity.part,
-          timeline: identity.timeline,
-        );
-        progress = await repo.readStreamProgress(compatible);
-      }
-      if (progress == null) return null;
-      return StreamPartitionProgress(
-        positionMs: progress.positionMs,
-        durationMs: progress.durationMs,
-        watchedMs: progress.watchedMs,
-        completed: progress.completed,
-        // stream_progress has no recommendNext/eof/paused columns.
-        recommendNext: false,
-        lastWatchedAt: progress.updatedAt,
-      );
+      return await readForAdmission(identity);
     } catch (_) {
+      // Optional lookups retain their best-effort contract.
       return null;
     }
+  }
+
+  /// Admission must distinguish an absent row from an unavailable store.
+  Future<StreamPartitionProgress?> readForAdmission(StreamIdentity identity) async {
+    if (identity.isolated) return null;
+    final repo = await repositoryResolver();
+    if (repo == null) throw StateError('Stream progress store unavailable');
+    var progress = await repo.readStreamProgress(identity);
+    final previous = _provisional[identity];
+    if (progress == null && previous != null) {
+      final compatible = StreamIdentity(
+        episode: previous,
+        sourceKey: identity.sourceKey,
+        assetRevision: identity.assetRevision,
+        bindingRevision: identity.bindingRevision,
+        part: identity.part,
+        timeline: identity.timeline,
+      );
+      progress = await repo.readStreamProgress(compatible);
+    }
+    if (progress == null) return null;
+    return StreamPartitionProgress(
+      positionMs: progress.positionMs,
+      durationMs: progress.durationMs,
+      watchedMs: progress.watchedMs,
+      completed: progress.completed,
+      // stream_progress has no recommendNext/eof/paused columns.
+      recommendNext: false,
+      lastWatchedAt: progress.updatedAt,
+    );
   }
 
   Future<void> writeStreamPartition(

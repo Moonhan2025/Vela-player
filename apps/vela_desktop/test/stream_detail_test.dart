@@ -201,7 +201,7 @@ StreamRuleManagerViewModel _ruleModel({
 }
 
 void main() {
-  testWidgets('missing still keeps poster and 16:9 grid geometry', (tester) async {
+  testWidgets('missing still keeps 16:9 geometry without repeating the work poster', (tester) async {
     const poster = 'https://example.test/cover.jpg';
     await tester.pumpWidget(MaterialApp(home: VelaAppearanceScope(
       tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
@@ -216,9 +216,10 @@ void main() {
     await tester.pumpAndSettle();
     final size = tester.getSize(find.byKey(const ValueKey('work-detail-chapter-37')));
     expect(size.aspectRatio, closeTo(16 / 9, .001));
-    expect(tester.widget<StreamCoverImage>(
-      find.byKey(const ValueKey('work-detail-chapter-still-37')),
-    ).url, poster);
+    final card = find.byKey(const ValueKey('work-detail-chapter-37'));
+    expect(find.descendant(of: card, matching: find.byType(StreamCoverImage)), findsNothing);
+    expect(find.descendant(of: card, matching: find.byType(RawImage)), findsNothing);
+    expect(find.descendant(of: card, matching: find.byType(DecoratedBox)), findsWidgets);
   });
   group('WorkDetailView', () {
     testWidgets(

@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/shell/workspace_shell/workspace_history_and_labels.dart';
 import 'package:vela_desktop/src/ui/workspace/history/workspace_history_page.dart';
 import 'package:vela_desktop/src/ui/workspace/history/history_thumbnail.dart';
@@ -14,6 +17,7 @@ WorkspaceHistoryRow _row(
   String? work = 'series',
   DateTime? at,
   int? duration = 1000,
+  int position = 999,
   bool done = false,
   bool online = false,
   String? reason,
@@ -33,7 +37,7 @@ WorkspaceHistoryRow _row(
   detail: online ? '第 $n 集 · 100%' : '第 $n 集',
   rawQuery: 'private-file-$n',
   at: at ?? DateTime(2020, 1, 1, 0, 0, -n),
-  positionMs: 999,
+  positionMs: position,
   durationMs: duration,
   completed: done,
   disabledReason: reason,
@@ -49,10 +53,11 @@ Widget _page(
   VoidCallback? back,
   Future<void> Function()? Function(WorkspaceHistoryRow)? details,
   double scale = 1,
+  bool system = false,
 }) => MaterialApp(
   home: Scaffold(
     body: Builder(builder: (context) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale), disableAnimations: system),
       child: mounted ? WorkspaceHistoryPage(
         binding: binding,
         revision: revision,
@@ -75,6 +80,32 @@ Finder _in(int row, String label) =>
     find.descendant(of: find.byKey(ValueKey('row-$row')), matching: find.text(label));
 
 void main() {
+  testWidgets('same season uses 48x72 posters and independent text-column progress', (t) async {
+    await _show(t, _page(() async => [
+      _row(1, position: 160), _row(11, position: 20),
+    ]));
+    final rowPosters = find.byType(HistoryThumbnail);
+    expect(rowPosters, findsNWidgets(2));
+    for (final (index, episode, percent) in [(0, 1, 16), (1, 11, 2)]) {
+      final poster = rowPosters.at(index);
+      final bar = find.descendant(
+        of: find.byKey(ValueKey('row-$episode')), matching: find.byType(LinearProgressIndicator),
+      );
+      debugPrint('history E$episode slot=${t.getSize(poster)} '
+          'poster=${t.getRect(poster)} progress=${t.getRect(bar)}');
+      expect(t.getSize(poster), const Size(48, 72));
+      expect(t.getTopLeft(bar).dx, greaterThan(t.getTopRight(poster).dx));
+      expect(t.getTopLeft(bar).dx, t.getTopLeft(_in(episode, '作品 $episode')).dx);
+      expect(t.widget<LinearProgressIndicator>(bar).value, percent / 100);
+      expect(_in(episode, '$percent%'), findsOneWidget);
+    }
+    await t.tap(_in(1, '作品 1'));
+    await t.pumpAndSettle();
+    expect(t.widgetList<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+        .map((bar) => bar.value), [.16, .02]);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('local dates, season, same title, explicit completion and unknown duration', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1060, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -100,6 +131,25 @@ void main() {
     expect(find.textContaining('private-file'), findsNothing);
   });
 
+  testWidgets('back has a spoken name and no duplicate hover overlay', (tester) async {
+    var count = 0;
+    await _show(tester, _page(() async => [], back: () => count++));
+    final arrow = find.byIcon(Icons.arrow_back_rounded);
+    expect(tester.getSemantics(arrow).label, '返回');
+    expect(tester.getSemantics(arrow).flagsCollection.isButton, isTrue);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(arrow));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('返回'), findsNothing);
+    expect(find.byTooltip('返回'), findsNothing);
+    await tester.tap(arrow);
+    await tester.pumpAndSettle();
+    expect(count, 1);
+  });
+
   testWidgets('empty, error and retry stay distinct, back via Esc and pointer', (tester) async {
     var attempts = 0, returns = 0;
     await _show(tester, _page(() async {
@@ -108,11 +158,12 @@ void main() {
     }, back: () => returns++));
     expect(find.text('未能读取观看历史'), findsOneWidget);
     expect(find.text('暂无观看历史'), findsNothing);
-    await tester.tap(find.byTooltip('重试'));
+    expect(tester.getSemantics(find.byIcon(Icons.refresh_rounded)).label, '重试');
+    await tester.tap(find.byIcon(Icons.refresh_rounded));
     await tester.pumpAndSettle();
     expect(find.text('暂无观看历史'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.tap(find.byTooltip('返回'));
+    await tester.tap(find.bySemanticsLabel('返回'));
     expect(returns, 2);
     expect(attempts, 2);
   });
@@ -247,5 +298,100 @@ void main() {
     pending.completeError(StateError('disposed'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('disclosure reverses in place, switches rows and respects a motion change',
+      (t) async {
+    final rows = List.generate(120, (i) => _row(i, title: 'Title-$i;'));
+    Widget page({bool reduced = false, bool active = true}) => VelaAppearanceScope(
+      tokens: VelaVisualTokens.fromPreferences(
+          AppearancePreferences.defaults.copyWith(reduceMotion: reduced)),
+      child: _page(() async => rows, active: active),
+    );
+    await _show(t, page());
+    Finder title(int i) => find.text('Title-$i;');
+    Finder extra(int i) => find.textContaining('Title-$i;   ');
+    Finder row(int i) => find.byKey(ValueKey('row-$i'));
+    double angleCos(int i) {
+      final arrow = find.descendant(of: row(i), matching: find.byWidgetPredicate(
+        (w) => w is Icon && (w.icon == Icons.expand_more || w.icon == Icons.expand_less),
+      ));
+      final box = t.renderObject<RenderBox>(arrow.first);
+      final matrix = box.getTransformTo(t.renderObject(row(i)));
+      return matrix.entry(0, 0) / matrix.getMaxScaleOnAxis();
+    }
+    double fade(int i) => t.widget<FadeTransition>(find.descendant(
+      of: row(i), matching: find.byType(FadeTransition),
+    ).first).opacity.value;
+    final collapsed = t.getRect(row(0));
+    final target = t.getRect(title(0));
+    await t.tap(title(0));
+    await t.pump();
+    final opened = t.getRect(row(0));
+    await t.pump(const Duration(milliseconds: 50));
+    final before = angleCos(0);
+    debugPrint('opening cos=$before closed=$collapsed open=$opened');
+    expect(before, inExclusiveRange(-.999, .999));
+    expect(fade(0), inExclusiveRange(0, 1));
+    expect(opened.height, greaterThan(collapsed.height));
+    expect(t.getRect(row(0)), opened);
+    await t.tap(title(0));
+    await t.pump();
+    expect(angleCos(0), closeTo(before, .001));
+    await t.pump(const Duration(milliseconds: 20));
+    expect(angleCos(0), greaterThan(before));
+    await t.tap(title(0));
+    await t.pump();
+    await t.pumpAndSettle();
+    expect(angleCos(0), closeTo(-1, .001));
+    expect(fade(0), 1);
+    expect(t.getRect(title(0)), target);
+    await t.tap(title(1));
+    await t.pump();
+    expect(extra(0), findsNothing);
+    expect(t.getRect(row(0)), collapsed);
+    await t.pump(const Duration(milliseconds: 45));
+    expect(fade(1), inExclusiveRange(0, 1));
+    await t.pumpWidget(page(reduced: true));
+    expect(fade(1), 1);
+    expect(angleCos(1), closeTo(-1, .001));
+    await t.tap(title(1));
+    await t.pump();
+    expect(extra(1), findsNothing);
+    expect(angleCos(1), closeTo(1, .001));
+    await t.pumpWidget(page());
+    await t.tap(title(1));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    await t.tap(title(1));
+    await t.pump();
+    await t.pumpWidget(page(active: false));
+    await t.pumpWidget(page());
+    await t.pumpAndSettle();
+    expect(extra(1), findsNothing);
+    expect(t.takeException(), isNull);
+    expect(t.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('system disabled disclosure updates in one frame at narrow width', (t) async {
+    await t.binding.setSurfaceSize(const Size(460, 540));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await _show(t, _page(() async => [_row(1, title: 'Long title 1')], system: true));
+    final title = find.text('Long title 1');
+    final extra = find.textContaining('Long title 1   ');
+    await t.tap(title);
+    await t.pump();
+    expect(extra, findsOneWidget);
+    final fades = t.widgetList<FadeTransition>(find.ancestor(
+      of: extra, matching: find.byType(FadeTransition),
+    ));
+    for (final fade in fades) {
+      expect(fade.opacity.value, 1);
+    }
+    await t.tap(title);
+    await t.pump();
+    expect(extra, findsNothing);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
   });
 }

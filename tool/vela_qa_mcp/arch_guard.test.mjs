@@ -2,7 +2,7 @@ import { parseDart } from './arch_dart.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compareBudget } from './arch_rules.mjs';
@@ -422,6 +422,154 @@ guardTest('diff base includes committed, index-only, dirty, renamed and untracke
   passes(run(guardOptions(['--diff-base',diffBase,'--allow-frozen-reason','TICKET-123'])));
   rejects(run({diffBase:'no-such-ref',allowFrozenReason:'TICKET-123'}),'frozenPathLock','Cannot resolve');
   rejects(run({diffBase:'HEAD'}),'frozenPathLock','Unexpected baseline');
+});
+// Exercise the frozen rule in an isolated repository. Use the actual source bytes
+// so a new product revision cannot silently replace a recorded SHA-256.
+test('C3 frozen downloads require a complete, byte-exact revision per layer', async t => {
+  const {root, budget, put, run} = fixture(t);
+  const quality = src+'quality/';
+  const paths = ['download_cancel_token', 'download_routes', 'enhancement_downloader',
+    'enhancement_installer_service'].map(name => quality+name+'.dart');
+  const [token, routes, downloader] = paths;
+  const original = new Map(paths.filter(path => path !== routes).map(path => [path,
+    execFileSync('git',['show',budget.baseline.commit+':'+path],{cwd:import.meta.dirname,windowsHide:true})]));
+  const approved = new Map(paths.map(path => [path, readFileSync(join(import.meta.dirname,'../..',path))]));
+  function git(...args) {
+    return execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  }
+  const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
+    '-c','commit.gpgsign=false','commit','-qm','fixture');
+  const stage = () => git('add','--',...paths);
+  const install = () => { for (const [path,bytes] of approved) put(path,bytes); };
+  const remove = path => rmSync(join(root,path));
+  const expectLock = (expected, file) => {
+    const {checks,violations,summary} = run();
+    const failures = violations.filter(v => v.rule === 'frozenPathLock');
+    assert.equal(checks.frozenPathLock,expected,JSON.stringify(failures));
+    if (file) assert.ok(failures.some(v => v.file === file),JSON.stringify(failures));
+    if (expected === 'PASS') assert.equal(summary.frozenOverride,undefined);
+    return summary;
+  };
+  git('init','-q');
+  put('.gitattributes','*.dart text eol=lf\n');
+  for (const [path,bytes] of original) put(path,bytes);
+  git('add','.');
+  commit();
+  const base = git('rev-parse','HEAD');
+  budget.baseline = {ref:base,commit:base};
+  await t.test('unchanged originals, including absent routes', () => {
+    assert.deepEqual(expectLock('PASS').frozenChanges,[]);
+  });
+  await t.test('unchanged Git diff cannot mask an original with CRLF', () => {
+    put(token,original.get(token).toString().replaceAll('\n','\r\n'));
+    assert.equal(git('diff','--name-only','--',token),'');
+    expectLock('FAIL',token);
+    put(token,original.get(token));
+  });
+  await t.test('untracked routes with approved siblings', () => {
+    install();
+    assert.deepEqual(expectLock('PASS').frozenChanges,paths);
+  });
+  for (const path of paths) {
+    await t.test('one extra byte in '+path, () => {
+      put(path,Buffer.concat([approved.get(path), Buffer.from(' ')]));
+      expectLock('FAIL',path);
+      install();
+    });
+    await t.test('missing '+path, () => {
+      remove(path);
+      expectLock('FAIL',path);
+      install();
+    });
+  }
+  await t.test('no newline or BOM normalization', () => {
+    put(token,approved.get(token).toString().replaceAll('\n','\r\n'));
+    expectLock('FAIL',token);
+    put(token,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),approved.get(token)]));
+    expectLock('FAIL',token);
+    install();
+  });
+  await t.test('swapped, mixed and misnamed inputs', () => {
+    put(token,approved.get(downloader));
+    put(downloader,approved.get(token));
+    expectLock('FAIL',token);
+    install();
+    put(downloader,original.get(downloader));
+    expectLock('FAIL',downloader);
+    install();
+    const moved = quality+'moved.dart';
+    renameSync(join(root,routes),join(root,moved));
+    expectLock('FAIL',moved);
+    renameSync(join(root,moved),join(root,routes));
+  });
+  await t.test('fifth path and runner still frozen', () => {
+    for (const path of [quality+'another.dart', 'apps/vela_desktop/windows/runner/other.cpp']) {
+      put(path,approved.get(token));
+      expectLock('FAIL',path);
+      remove(path);
+    }
+  });
+  await t.test('partial staging and changes hidden beneath reviewed checkout', () => {
+    git('add','--',token);
+    expectLock('FAIL');
+    put(token,'// staged\n');
+    stage();
+    install();
+    expectLock('FAIL',token);
+    stage();
+    expectLock('PASS');
+  });
+  await t.test('index executable, symlink, deletion and unresolved merge', () => {
+    const blob = git('rev-parse',':'+routes);
+    for (const mode of ['100755','120000']) {
+      git('update-index','--cacheinfo',mode+','+blob+','+routes);
+      expectLock('FAIL',routes);
+    }
+    git('update-index','--force-remove','--',routes);
+    expectLock('FAIL',routes);
+    execFileSync('git',['update-index','--index-info'],{cwd:root,windowsHide:true,
+      input:`100644 ${blob} 1\t${routes}\n100644 ${blob} 2\t${routes}\n`});
+    expectLock('FAIL',routes);
+    stage();
+    expectLock('PASS');
+  });
+  await t.test('redirected checkout directory cannot supply approved bytes', () => {
+    const current = join(root,quality.slice(0,-1)), saved = join(root,'saved');
+    renameSync(current,saved);
+    symlinkSync(saved,current,'junction');
+    try {
+      expectLock('FAIL',token);
+    } finally {
+      unlinkSync(current);
+      renameSync(saved,current);
+    }
+  });
+  await t.test('a reviewed index cannot conceal a full worktree rollback', () => {
+    for (const [path,bytes] of original) put(path,bytes);
+    remove(routes);
+    expectLock('FAIL',routes);
+    install();
+    git('update-index','--assume-unchanged','--',token);
+    expectLock('FAIL',token);
+    git('update-index','--no-assume-unchanged','--',token);
+    assert.deepEqual(expectLock('PASS').frozenDownloads,
+      {baseline:'original',head:'original',index:'reviewed',worktree:'reviewed'});
+  });
+  await t.test('committed approved set and subsequent index-only deletion', () => {
+    commit();
+    expectLock('PASS');
+    git('update-index','--force-remove','--',routes);
+    expectLock('FAIL',routes);
+    stage();
+  });
+  await t.test('committed drift cannot hide behind approved index and checkout', () => {
+    put(token,'// committed\n');
+    stage();
+    commit();
+    install();
+    stage();
+    expectLock('FAIL',token);
+  });
 });
 guardTest('test naming is exact by package and path, business names stay valid', ({put,budget,run}) => {
   const pending = tests+'v114_sample_pending_test.dart';

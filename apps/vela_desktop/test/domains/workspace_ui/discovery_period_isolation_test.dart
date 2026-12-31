@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/index.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/requests.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
@@ -33,12 +34,150 @@ Future<DiscoveryRequestState> _mount(WidgetTester tester, StreamDiscoveryView vi
   return tester.state<DiscoveryRequestState>(find.byType(StreamDiscoveryView));
 }
 
+// A week retains its Monday, not its request's weekday. Drive the same
+// section clock the production view reads, independently of the machine date.
+Future<void> _requestAt(WidgetTester t, DateTime date) async {
+  await Future<void>.value();
+  final view = t.state<DiscoveryRequestState>(find.byType(StreamDiscoveryView));
+  view.sections[_calendar]!.requestedAt = date;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     final saved = VelaNetworkSettingsStore.instance;
     VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(persistToDisk: false);
     addTearDown(() => VelaNetworkSettingsStore.instance = saved);
+  });
+
+  testWidgets('quarter menu and reversible arrows keep the current boundary fixed', (t) async {
+    final requests = <StreamDiscoveryPageRequest>[];
+    final latePage = Completer<StreamDiscoveryPageResult>();
+    final state = await _mount(t, StreamDiscoveryView(
+      onOpenSubject: (_) {}, onManageSources: () {}, hasConfiguredSources: true,
+      loadCurrentSeason: (request) async {
+        requests.add(request);
+        if (requests.length == 3) return latePage.future;
+        return const StreamDiscoveryPageResult(items: [_show], status: _ok);
+      },
+    ));
+    final today = requests.single.requestedAt!;
+    const names = ['冬季', '春季', '夏季', '秋季'];
+    final current = '${today.year} 年 · ${names[(today.month - 1) ~/ 3]}';
+    expect(find.text(current), findsOneWidget);
+    final left = find.byKey(const ValueKey('period-previous'));
+    final right = find.byKey(const ValueKey('period-next'));
+    final title = find.byKey(const ValueKey('period-title'));
+    final bounds = [for (final target in [left, title, right]) t.getRect(target)];
+    expect(bounds.first.width, bounds.last.width);
+    expect(t.widget<IconButton>(right).onPressed, isNull);
+    await t.tap(right);
+    await t.pump();
+    expect(requests, hasLength(1));
+    await t.tap(title);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField), '2020');
+    await t.pump();
+    await t.tap(find.text('冬季').last);
+    await t.pumpAndSettle();
+    expect(requests.last.anchor, DateTime(2020));
+    expect(find.text('2020 年 · 冬季'), findsOneWidget);
+    await t.tap(left);
+    await t.pump();
+    expect(requests.last.anchor, DateTime(2019, 10));
+    var aborted = false;
+    unawaited(requests.last.abortTrigger.then((_) => aborted = true));
+    await t.tap(right);
+    await t.pump();
+    latePage.complete(const StreamDiscoveryPageResult(items: [_other], status: _ok));
+    await t.pumpAndSettle();
+    expect(aborted, isTrue);
+    expect(requests.last.anchor, DateTime(2020));
+    expect(state.sections[StreamDiscoverySection.currentSeason]!.items.single.id, _show.id);
+    expect([for (final target in [left, title, right]) t.getRect(target)], bounds);
+    await t.tap(find.text('本季'));
+    await t.pumpAndSettle();
+    expect(requests.last.anchor, isNull);
+    expect(t.widget<IconButton>(right).onPressed, isNull);
+    expect(find.text(current), findsOneWidget);
+  });
+
+  testWidgets('seven day strip keeps sparse evidence, cross-year dates and visibility', (t) async {
+    final monday = DateTime(2026, 12, 28);
+    var calls = 0;
+    final state = await _mount(t, StreamDiscoveryView(
+      initialSection: _calendar,
+      onOpenSubject: (_) {}, onManageSources: () {}, hasConfiguredSources: true,
+      loadCalendar: (request) async {
+        calls++;
+        await _requestAt(t, monday);
+        return StreamDiscoveryPageResult(
+          status: _ok, items: const [],
+          week: DiscoveryWeek(date: monday, requestedAt: monday, source: DiscoveryWeekSource.calendar),
+          calendarDays: const [
+            StreamDiscoveryCalendarDay(weekdayId: 1, label: '周一', items: []),
+            StreamDiscoveryCalendarDay(weekdayId: 7, label: '周日', items: [_show]),
+          ],
+        );
+      },
+    ));
+    expect(find.text('2026 年 12 月 28 日 – 2027 年 1 月 3 日'), findsOneWidget);
+    final next = find.byKey(const ValueKey('period-next'));
+    expect(t.widget<IconButton>(next).onPressed, isNull);
+    final days = [for (var i = 1; i <= 7; i++) find.byKey(ValueKey('weekday-$i'))];
+    final cells = [for (final day in days) t.getRect(day)];
+    expect(cells.map((cell) => cell.width), everyElement(closeTo(cells.first.width, .01)));
+    expect(cells.map((cell) => cell.top), everyElement(cells.first.top));
+    expect(find.text('未知'), findsNWidgets(5));
+    expect(find.text('12/28'), findsOneWidget);
+    expect(find.text('1/3'), findsOneWidget);
+    expect(find.descendant(of: days.first, matching: find.text('今天')), findsOneWidget);
+    expect(find.descendant(of: days.first, matching: find.byIcon(Icons.circle)), findsOneWidget);
+    await t.tap(days.first);
+    await t.pumpAndSettle();
+    expect(find.text('当天暂无更新'), findsOneWidget);
+    await t.tap(days.last);
+    await t.pumpAndSettle();
+    expect(state.selectedCalendarDayIndex, -7);
+    await t.binding.setSurfaceSize(const Size(420, 820));
+    await t.pumpAndSettle();
+    expect(t.getRect(days.last).right, lessThanOrEqualTo(420));
+    expect(t.getRect(days.last).left, greaterThan(0));
+    expect(t.takeException(), isNull);
+    expect(calls, 1);
+  });
+
+  testWidgets('Sunday to Monday resets the dated header and today dot, not manual selection',
+      (t) async {
+    var now = DateTime(2027, 1, 3);
+    final state = await _mount(t, StreamDiscoveryView(
+      initialSection: _calendar, onOpenSubject: (_) {}, onManageSources: () {},
+      hasConfiguredSources: true,
+      loadCalendar: (_) async {
+        await _requestAt(t, now);
+        return StreamDiscoveryPageResult(
+          items: const [], status: _ok,
+          week: DiscoveryWeek(date: now, requestedAt: now, source: DiscoveryWeekSource.calendar),
+          calendarDays: const [
+            StreamDiscoveryCalendarDay(weekdayId: 7, label: '周日', items: [_other]),
+            StreamDiscoveryCalendarDay(weekdayId: 1, label: '周一', items: [_show]),
+          ],
+        );
+      },
+    ));
+    Finder day(int i) => find.byKey(ValueKey('weekday-$i'));
+    expect(find.descendant(of: day(7), matching: find.text('今天')), findsOneWidget);
+    await t.tap(day(7));
+    await t.pumpAndSettle();
+    expect(state.selectedCalendarDayIndex, -7);
+    now = DateTime(2027, 1, 4);
+    await t.tap(find.byKey(const ValueKey('stream-discovery-refresh-calendar')));
+    await t.pumpAndSettle();
+    expect(find.text('2027 年 1 月 4 日 – 2027 年 1 月 10 日'), findsOneWidget);
+    expect(find.descendant(of: day(1), matching: find.text('今天')), findsOneWidget);
+    expect(find.descendant(of: day(7), matching: find.text('今天')), findsNothing);
+    expect(state.selectedCalendarDayIndex, -7);
+    expect(find.text('1/10 · 周日 · 1 部更新'), findsOneWidget);
   });
 
   test('sparse cross-year week is dated evidence and missing week is unavailable', () async {
@@ -104,7 +243,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.selectedCalendarDayIndex, -7);
     for (final label in ['上一周', '上一周', '下一周', '本周']) {
-      await tester.tap(find.text(label));
+      final key = label == '上一周' ? 'period-previous' : 'period-next';
+      await tester.tap(label == '本周' ? find.text(label) : find.byKey(ValueKey(key)));
       await tester.pumpAndSettle();
     }
     final first = requests[1].anchor!;
@@ -154,7 +294,7 @@ void main() {
     expect(state.sections[StreamDiscoverySection.popular]!.filters, isNull);
   });
 
-  testWidgets('rank chips inherit theme, badges use positive upstream ranks only', (tester) async {
+  testWidgets('rank choices inherit theme, badges use positive upstream ranks only', (tester) async {
     const popular = StreamDiscoverySection.popular;
     await _mount(tester, StreamDiscoveryView(
       initialSection: popular,
@@ -168,8 +308,17 @@ void main() {
     ));
     expect(find.textContaining('#'), findsOneWidget);
     expect(find.text('#123456789'), findsOneWidget);
-    final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
-    expect(chips.map((chip) => chip.showCheckmark), [false, false, false]);
+    final track = find.byKey(const ValueKey('discovery-rank-track'));
+    final choices = tester.widgetList<VelaFocusableButton>(
+      find.descendant(of: track, matching: find.byType(VelaFocusableButton)),
+    );
+    expect(choices.map((choice) => choice.label), ['热度', '页内排名', '页内评分']);
+    expect(choices.map((choice) => choice.selected), [true, false, false]);
+    expect(find.descendant(of: track, matching: find.byType(Icon)), findsNothing);
+    for (final choice in choices) {
+      final node = tester.getSemantics(find.bySemanticsLabel(choice.label!));
+      expect(node, isSemantics(isButton: true, isSelected: choice.selected!, hasTapAction: true));
+    }
   });
   testWidgets('quarter jump resets raw offset and retires the late previous page', (tester) async {
     const season = StreamDiscoverySection.currentSeason;
@@ -187,7 +336,7 @@ void main() {
       },
     ));
     state.loadMore(season);
-    await tester.tap(find.text('上一季'));
+    await tester.tap(find.byKey(const ValueKey('period-previous')));
     await tester.pumpAndSettle();
     pending.complete(const StreamDiscoveryPageResult(items: [_show], status: _ok));
     await tester.pumpAndSettle();
@@ -231,7 +380,7 @@ void main() {
     final page = state.sections[_calendar]!;
     expect(page.week!.source, DiscoveryWeekSource.calendar);
     expect(page.week!.canNext, isFalse);
-    final previous = find.widgetWithText(TextButton, '上一周');
+    final previous = find.byKey(const ValueKey('period-previous'));
     await tester.tap(previous);
     await tester.pumpAndSettle();
     expect(page.week!.unavailableReason, contains('不可用'));
@@ -240,7 +389,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(page.calendarDays.single.items.single.id, 41);
     expect(page.week!.start, oldest);
-    expect(tester.widget<TextButton>(previous).onPressed, isNull);
+    expect(tester.widget<IconButton>(previous).onPressed, isNull);
     expect(paths, ['/p1/subjects/41/episodes', '/calendar']);
     await tester.tap(find.text('本周'));
     await tester.pumpAndSettle();

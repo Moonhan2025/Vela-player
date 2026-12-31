@@ -612,12 +612,12 @@ class _TabStageState extends State<_TabStage> {
   Widget _content() {
     final ws = widget.ws, c = ws.controller, nav = ws.navigation;
     if (widget.tab == WorkspacePage.history) {
-      return WorkspaceHistoryPage(binding: c, revision: _version, active: !widget.blocked,
+      final library = ws.libraryItems;
+      return WorkspaceHistoryPage(binding: (c, c.library), revision: _version, active: !widget.blocked,
         load: ws.projectedRows, onBack: nav.back,
-        lookup: (r) => lookupHistoryFrame(r, cache: c.workspaceLibrary.thumbCache,
-            recentEntryForLocator: c.recentEntryForLocator),
+        lookup: (r) async => historyLibraryCard(r, library), posterRevision: Object.hashAll(library),
         detailsFor: (row) {
-          final card = ws.libraryItems.where((i) => i.canonicalId == row.workId).firstOrNull;
+          final card = historyLibraryCard(row, library);
           if (card == null) return null;
           final subject = card.discoverySubject;
           if (subject != null) return () async => ws.onOpenDiscoverySubject?.call(subject);
@@ -627,7 +627,7 @@ class _TabStageState extends State<_TabStage> {
     final search = _search;
     if (search == null) return widget.content;
     return WorkspaceSearchPage(key: nav.searchKey, actions: widget.actions!, restore: nav.location,
-      version: search, history: search.history, onClose: nav.back,
+      version: search.version, history: search.history, library: ws.libraryItems, onClose: nav.back,
       isCurrent: () => mounted && nav.page == WorkspacePage.search && !widget.blocked && search.version == _version,
       entries: buildShellCommandPaletteEntries(c, seriesItems: ws.paletteSeries,
           sourceItems: ws.paletteSources, extraEntries: streamPaletteEntries));

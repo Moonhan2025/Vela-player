@@ -3187,6 +3187,505 @@ Patch-JsFile -RelativePath 'danmu_api/worker.js' `
     }
 '@
 
+Patch-JsFile -RelativePath 'danmu_api/server.js' `
+    -Marker '// [Vela managed search] negotiated-stream' `
+    -OldVariants @(@'
+      const webResponse = await handleRequestWithTrace(webRequest, process.env, detectNodeDeployPlatform(), clientIp);
+'@) `
+    -New @'
+    // [Vela managed search] negotiated-stream
+      const streamType = 'application/vnd.vela.search+ndjson';
+      let streaming = false;
+      if (req.method === 'GET' && req.headers.accept === streamType &&
+          process.env.VELA_ADMIN_TOKEN?.trim() &&
+          (rawPeerIp === '127.0.0.1' || rawPeerIp === '::1')) {
+        webRequest.velaSearch = {
+          get cancelled() { return res.destroyed || res.writableEnded; },
+          batch(animes) {
+            if (this.cancelled || res.writableNeedDrain || !animes.length) return;
+            const line = JSON.stringify({kind:'batch',success:true,animes}) + '\n';
+            if (Buffer.byteLength(line) > 512 * 1024) return;
+            if (!streaming) {
+              res.setHeader('Content-Type',streamType);
+              res.setHeader('Cache-Control','no-store');
+              streaming = true;
+            }
+            res.write(line);
+          }
+        };
+      }
+      const webResponse = await handleRequestWithTrace(webRequest, process.env, detectNodeDeployPlatform(), clientIp);
+      if (res.destroyed) return;
+      if (streaming) {
+        const payload = webResponse.ok ? await webResponse.json() : {success:false};
+        res.end(JSON.stringify({...payload,kind:'final'}) + '\n');
+        return;
+      }
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/worker.js' `
+    -Marker '// [Vela managed search] authorized-route' `
+    -OldVariants @(@'
+    return searchAnime(url);
+'@) `
+    -New @'
+    // [Vela managed search] authorized-route
+    if (req.velaSearch && !url.searchParams.has('season') && !url.searchParams.has('episode')) {
+      url.velaSearch = req.velaSearch;
+    }
+    return searchAnime(url);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] search-outcome' `
+    -OldVariants @(@'
+  const sourceSearchStartedAt = Date.now();
+'@) `
+    -New @'
+    // [Vela managed search] search-outcome
+  const sourceSearchStartedAt = Date.now();
+  const stream = url.velaSearch;
+  const failures = new Map();
+  const epochs = new Map(globals.sourceOrderArr.map(key=>[key,getSourceResetGen(key)]));
+  const freshEpochs = () => [...epochs].every(([key,e])=>getSourceResetGen(key)===e);
+  const canCache = () => {
+    if (!stream) return freshEpochs();
+    for (const key of capacity) failures.set(key,'capacity');
+    for (const [key,epoch] of epochs) {
+      if (epoch !== getSourceResetGen(key)) failures.set(key,'reset');
+    }
+    return !stream.cancelled && failures.size === 0;
+  };
+  function publishSource(source, rows, details) {
+    if (!stream || stream.cancelled || preference || globals.enableAnimeEpisodeFilter ||
+        globals.mergeSourcePairs?.length || globals.customMergeRules?.length) return;
+    const ready = [];
+    for (const row of rows) {
+      if (row.source !== source) continue;
+      const id = row.bangumiId || row.animeId;
+      const detail = resolveAnimeByIdFromDetailStore(id,details,source);
+      if (!detail?.links?.length || detail.source !== source ||
+          detail.animeTitle !== row.animeTitle || detail.animeId !== row.animeId) continue;
+      const {links, ...publicRow} = row;
+      ready.push(publicRow);
+    }
+    stream.batch(velaRows(ready,details,capacity));
+  }
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] cancel-before-handler' `
+    -OldVariants @(@'
+          if (timedOut) return;
+          resultData[source] = searchResult;
+'@) `
+    -New @'
+    // [Vela managed search] cancel-before-handler
+          if (timedOut || stream?.cancelled || startGen !== getSourceResetGen(source)) return;
+          resultData[source] = searchResult;
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] publish-committed' `
+    -OldVariants @(@'
+            markSourceSuccess(source, countRawCandidates(searchResult));
+'@) `
+    -New @'
+    // [Vela managed search] publish-committed
+            publishSource(source,isolatedAnimes,isolatedDetailStore);
+            if (!stream?.cancelled && !capacity.has(source)) markSourceSuccess(source, countRawCandidates(searchResult));
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] partial-aggregate' `
+    -OldVariants @(@'
+      if (pipelineResults[i].status === 'rejected') {
+'@) `
+    -New @'
+    // [Vela managed search] partial-aggregate
+      const key = pipelineTasks[i].key;
+      if (stream && sourceSkipReason[key] === 'disabled') continue;
+      if (stream && (sourceSkipReason[key] === 'cooldown' ||
+          sourceTaskGen[key] !== getSourceResetGen(key))) {
+        failures.set(key, sourceSkipReason[key] || 'reset');
+        continue;
+      }
+      if (pipelineResults[i].status === 'rejected') {
+        if (stream && sourceSkipReason[key] !== 'disabled') {
+          failures.set(key,classifySourceErrorCode(pipelineResults[i].reason));
+        }
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] skip-incomplete' `
+    -OldVariants @(@'
+    if (curAnimes.length > 0) {
+      setSearchCache(cacheKey, curAnimes.map(({ links, ...pureAnime }) => pureAnime), requestAnimeDetailsMap);
+'@) `
+    -New @'
+    // [Vela managed search] skip-incomplete
+    // Managed responses are cached only once, after all configured filters.
+    if (curAnimes.length > 0 && !stream && freshEpochs()) {
+      setSearchCache(cacheKey, curAnimes.map(({ links, ...pureAnime }) => pureAnime), requestAnimeDetailsMap);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] skip-final-incomplete' `
+    -OldVariants @(@'
+    if (responseAnimes.length > 0) {
+      const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
+'@) `
+    -New @'
+    // [Vela managed search] skip-final-incomplete
+    if (scoped && responseAnimes.length > 0 && canCache()) {
+      const rows = ordered(responseAnimes);
+      if (rows.length === responseAnimes.length && selectionKey.length <= 2048 &&
+          Buffer.byteLength(JSON.stringify(rows)) <= 128 * 1024) {
+        const until = Date.now()+Math.min(60000,60000*globals.searchCacheMinutes);
+        velaQueries.set(selectionKey,{rows,until,cache:new WeakRef(globals.searchCache)});
+        if (velaQueries.size>64) velaQueries.delete(velaQueries.keys().next().value);
+      }
+    } else if (!scoped && responseAnimes.length > 0 && canCache()) {
+      const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] partial-detail' `
+    -OldVariants @(@'
+      animes: ordered(responseAnimes),
+'@) `
+    -New @'
+    // [Vela managed search] partial-detail
+      animes: ordered(stream ? responseAnimes.filter(row=>!epochs.has(row.source) || epochs.get(row.source) === getSourceResetGen(row.source)) : responseAnimes),
+      ...(!canCache() && failures.size ? {
+        partial:true,
+        timedOut:[...failures.values()].includes('timeout'),
+        ...(capacity.size ? {capacitySources:[...capacity]} : {}),
+        timedOutSources:[...failures.keys()].filter(key=>failures.get(key)==='timeout'),
+        rateLimitedSources:[...failures.keys()].filter(key=>failures.get(key)==='http_429'),
+        failedSources:[...failures.keys()],
+      } : {}),
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] toggle-generation' `
+    -OldVariants @(@'
+    const nextEnabled = Boolean(enabled);
+'@) `
+    -New @'
+    // [Vela managed search] toggle-generation
+    const nextEnabled = Boolean(enabled);
+    if (disabledSources.has(key) === nextEnabled) bumpSourceResetGen(key);
+'@
+
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] catalog-reference' `
+    -OldVariants @(@'
+import { globals } from '../configs/globals.js';
+'@) `
+    -New @'
+    // [Vela managed search] catalog-reference
+import { globals } from '../configs/globals.js';
+import { createHash as velaHash } from 'node:crypto';
+import { velaHandler, velaSelections } from '../utils/cache-util.js';
+
+// A reference is valid only for the exact source and episode allocation.
+// Never fall through to the bare numeric id of another provider.
+function velaCatalog(detail) {
+  const id = detail?.bangumiId || detail?.animeId;
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(detail?.source || '') ||
+      !/^[a-zA-Z0-9_-]{1,96}$/.test(String(id ?? '')) || !detail.links?.length) return null;
+  const token = velaHash('sha256').update(JSON.stringify([
+    getSourceResetGen(detail.source),detail.animeId,detail.animeTitle,detail.links.map(link=>[link.id,link.title,link.url])
+  ])).digest('hex');
+  return ['vl1',detail.source,id,token].join('.');
+}
+
+// Volatile receipts survive selection (including cancelling the live search).
+// Expire on reset, process exit or five minutes. Never evict a live promise.
+const velaQueries = new Map();
+function velaSelection(ref) {
+  const lease = velaSelections.get(ref);
+  return lease && lease.until > Date.now() && lease.valid() ? lease.detail : null;
+}
+function velaKeep(ref, detail) {
+  if (isSourceDisabled(detail.source)) return false;
+  const now = Date.now();
+  let total = 0;
+  for (const [id,held] of velaSelections) {
+    if (!velaSelection(id)) velaSelections.delete(id);
+    else total += held.bytes;
+  }
+  const old = velaSelections.get(ref);
+  if (old) { old.until = now + 300000; return true; }
+  const bytes = Buffer.byteLength(JSON.stringify(detail));
+  if (velaSelections.size >= 512 || total + bytes > 8 * 1024 * 1024 ||
+      detail.links.length > 4096) return false;
+  const key = detail.source, epoch = getSourceResetGen(key);
+  const valid = () => !isSourceDisabled(key) && epoch === getSourceResetGen(key);
+  velaSelections.set(ref,{detail:structuredClone(detail),until:now+300000,valid,bytes});
+  return true;
+}
+function velaRows(rows, store, capacity) {
+  return rows.flatMap(row=>{
+    const id = row.bangumiId || row.animeId;
+    const detail = resolveAnimeByIdFromDetailStore(id,store,row.source) ||
+      resolveAnimeById(id,null,row.source);
+    if (detail?.source !== row.source || detail?.animeId !== row.animeId ||
+        detail?.animeTitle !== row.animeTitle) return [];
+    const ref = velaCatalog(detail);
+    if (!ref) return [];
+    if (velaKeep(ref,detail)) return [{...row,bangumiId:ref}];
+    if (!isSourceDisabled(detail.source)) capacity.add(detail.source);
+    return [];
+  });
+}
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] catalog-resolve' `
+    -OldVariants @(@'
+  const anime =
+    resolveAnimeByIdFromDetailStore(idParam, detailStore, source) ||
+    resolveAnimeById(idParam);
+'@) `
+    -New @'
+    // [Vela managed search] catalog-resolve
+  let anime;
+  if (idParam.startsWith('vl1.')) {
+    const [,feed] = idParam.split('.');
+    const candidate = velaSelection(idParam);
+    if (candidate && !isSourceDisabled(feed) && velaCatalog(candidate) === idParam) anime = candidate;
+  } else {
+    anime = resolveAnimeByIdFromDetailStore(idParam,detailStore,source) || resolveAnimeById(idParam);
+  }
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] ordered-scope' `
+    -OldVariants @(@'
+  const ordered = animes => orderSearchResults(animes, preference, anime => {
+'@) `
+    -New @'
+    // [Vela managed search] ordered-scope
+  const capacity = new Set();
+  const ordered = animes => orderSearchResults(
+    url.velaSearch && !preference && !globals.enableAnimeEpisodeFilter &&
+      !globals.mergeSourcePairs?.length && !globals.customMergeRules?.length
+      ? velaRows(animes,requestAnimeDetailsMap,capacity) : animes, preference, anime => {
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] handler-mode' `
+    -OldVariants @(@'
+async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, requestAnimeDetailsMap, targetSeason, preferAnimeId = null, preferSource = null) {
+'@) `
+    -New @'
+    // [Vela managed search] handler-mode
+async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, requestAnimeDetailsMap, targetSeason, preferAnimeId = null, preferSource = null, strict = false) {
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] handler-failure' `
+    -OldVariants @(@'
+    if (results[i].status === 'rejected') {
+'@) `
+    -New @'
+    // [Vela managed search] handler-failure
+    if (results[i].status === 'rejected') {
+      if (strict) throw results[i].reason;
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] handler-check' `
+    -OldVariants @(@'
+          await executeSourceHandlers({ [source]: searchResult }, queryTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
+'@) `
+    -New @'
+    // [Vela managed search] handler-check
+          const handle = () => executeSourceHandlers({ [source]: searchResult }, queryTitle,
+            isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource, Boolean(stream));
+          if (stream) {
+            const mayCommit = () => !timedOut && !stream.cancelled &&
+              startGen === getSourceResetGen(source) && !isSourceDisabled(source);
+            mayCommit.privateSelection = scoped;
+            await velaHandler.run(mayCommit,handle);
+          } else {
+            await handle();
+          }
+'@
+
+
+Patch-JsFile -RelativePath 'danmu_api/utils/cache-util.js' `
+    -Marker '// [Vela managed search] deadline-write' `
+    -OldVariants @(@'
+export function addAnime(anime, detailStore = null) {
+'@) `
+    -New @'
+    // [Vela managed search] deadline-write
+import { AsyncLocalStorage as VelaScope } from 'node:async_hooks';
+export const velaHandler = new VelaScope();
+export const velaSelections = new Map();
+
+export function addAnime(anime, detailStore = null) {
+    const mayCommit = velaHandler.getStore();
+    if (mayCommit && !mayCommit()) return false;
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/utils/cache-util.js' `
+    -Marker '// [Vela managed search] independent-feeds' `
+    -OldVariants @(@'
+        const existingAnimeIndex = globals.animes.findIndex(a => a.animeId === anime.animeId);
+'@) `
+    -New @'
+    // [Vela managed search] independent-feeds
+        if (mayCommit?.privateSelection) {
+            // Keep only the request store. Publish via exact receipts after
+            // the handler succeeds, never replace ordinary numeric rows.
+            globals.episodeIds.length = previousEpisodeCount;
+            return true;
+        }
+        const existingAnimeIndex = globals.animes.findIndex(a =>
+            a.animeId === anime.animeId && (!mayCommit || a.source === anime.source));
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] composite-key' `
+    -OldVariants @(@'
+    const existingAnimeIds = new Set(curAnimes.map(a => a.animeId));
+'@) `
+    -New @'
+    // [Vela managed search] composite-key
+    const identity = a => scoped ? JSON.stringify([a.source,a.animeId]) : a.animeId;
+    const existingAnimeIds = new Set(curAnimes.map(identity));
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] composite-merge' `
+    -OldVariants @(@'
+        if (!existingAnimeIds.has(anime.animeId)) {
+          curAnimes.push(anime);
+          existingAnimeIds.add(anime.animeId);
+        }
+'@) `
+    -New @'
+    // [Vela managed search] composite-merge
+        if (!existingAnimeIds.has(identity(anime))) {
+          curAnimes.push(anime);
+          existingAnimeIds.add(identity(anime));
+        }
+'@
+
+
+Patch-JsFile -RelativePath 'danmu_api/utils/cache-util.js' `
+    -Marker '// [Vela managed search] reference-episodes' `
+    -OldVariants @(@'
+    for (const anime of globals.animes) {
+        const result = matchEpisode(anime);
+'@) `
+    -New @'
+    // [Vela managed search] reference-episodes
+    for (const lease of velaSelections.values()) {
+        if (lease.until <= Date.now() || !lease.valid()) continue;
+        const found = matchEpisode(lease.detail);
+        if (found) return found;
+    }
+    for (const anime of globals.animes) {
+        const result = matchEpisode(anime);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/utils/cache-util.js' `
+    -Marker '// [Vela managed search] reserved-ids' `
+    -OldVariants @(@'
+    globals.episodeIds.forEach(include);
+'@) `
+    -New @'
+    // [Vela managed search] reserved-ids
+    globals.episodeIds.forEach(include);
+    for (const lease of velaSelections.values()) includeDetails([lease.detail]);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] query-scope' `
+    -OldVariants @(@'
+  let cachedResults = forceRefresh ? null : getSearchCache(cacheKey, requestAnimeDetailsMap);
+'@) `
+    -New @'
+    // [Vela managed search] query-scope
+  const scoped = Boolean(url.velaSearch && !preference && !globals.enableAnimeEpisodeFilter &&
+    !globals.mergeSourcePairs?.length && !globals.customMergeRules?.length);
+  const selectionKey = scoped && JSON.stringify([cacheKey,targetPlatform,
+    globals.sourceOrderArr.map(k=>[k,getSourceResetGen(k)])]);
+  const memo = scoped && !forceRefresh && velaQueries.get(selectionKey);
+  if (memo && memo.cache.deref() === globals.searchCache && memo.until > Date.now() &&
+      memo.rows.every(row=>velaSelection(row.bangumiId))) {
+    return jsonResponse({errorCode:0,success:true,errorMessage:'',animes:memo.rows});
+  }
+  let cachedResults = forceRefresh || scoped ? null : getSearchCache(cacheKey, requestAnimeDetailsMap);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] no-after-retire' `
+    -OldVariants @(@'
+  storeAnimeIdsToMap(curAnimes, queryTitle);
+'@) `
+    -New @'
+    // [Vela managed search] no-after-retire
+  if (stream?.cancelled) return jsonResponse({success:false,animes:[]});
+  if (!scoped && freshEpochs()) storeAnimeIdsToMap(curAnimes, queryTitle);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] after-filter' `
+    -OldVariants @(@'
+    const persistStartedAt = Date.now();
+
+    // 如果有新的anime获取到，则更新本地缓存
+'@) `
+    -New @'
+    // [Vela managed search] after-filter
+    const persistStartedAt = Date.now();
+    if (stream?.cancelled) return jsonResponse({success:false,animes:[]});
+
+    // 如果有新的anime获取到，则更新本地缓存
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] failure-owner' `
+    -OldVariants @(@'
+          if (!timedOut && startGen === getSourceResetGen(source)) {
+            markSourceFailure(source, error);
+'@) `
+    -New @'
+    // [Vela managed search] failure-owner
+          if (!stream?.cancelled && !timedOut && startGen === getSourceResetGen(source)) {
+            markSourceFailure(source, error);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
+    -Marker '// [Vela managed search] timeout-owner' `
+    -OldVariants @(@'
+        if (timedOut && startGen === getSourceResetGen(source)) {
+          markSourceFailure(source, error);
+'@) `
+    -New @'
+    // [Vela managed search] timeout-owner
+        if (!stream?.cancelled && timedOut && startGen === getSourceResetGen(source)) {
+          markSourceFailure(source, error);
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/utils/cache-util.js' `
+    -Marker '// [Vela managed search] separate-episode-owner' `
+    -OldVariants @(@'
+    const existingEpisode = globals.episodeIds.find(episode => episode.url === url && episode.title === title);
+'@) `
+    -New @'
+    // [Vela managed search] separate-episode-owner
+    const existingEpisode = velaHandler.getStore()?.privateSelection ? null :
+        globals.episodeIds.find(episode => episode.url === url && episode.title === title);
+'@
+
 if (-not $SkipPrune) {
     Write-Host "Pruning unused payload"
     # danmu_api imports only @dan-uni/dan-any/core/main/pure and

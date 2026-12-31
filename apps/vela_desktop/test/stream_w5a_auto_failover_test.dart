@@ -64,6 +64,8 @@ class _Player extends Fake implements MultiSourcePlaybackCoordinator {
   bool verify = true;
 
   @override
+  void onVerifiedOutput(int generation) => expect(generation, opened.length);
+  @override
   bool Function() cancelPendingOpen() =>
       () => true;
 

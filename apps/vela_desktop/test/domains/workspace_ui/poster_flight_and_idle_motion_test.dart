@@ -22,6 +22,7 @@ import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/cards.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail/episode_still_batch.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
@@ -528,7 +529,7 @@ void main() {
     await _quiet(t);
   });
 
-  testWidgets('remote chapter still pauses offstage and retires shimmer on decode or error', (t) async {
+  testWidgets('remote chapter batch stays quiet while waiting, hidden and after settling', (t) async {
     await t.binding.setSurfaceSize(const Size(1440, 1100));
     addTearDown(() => t.binding.setSurfaceSize(null));
     const url = 'https://lain.bgm.tv/still.jpg';
@@ -550,7 +551,8 @@ void main() {
       return still;
     });
     expect((await t.runAsync(() => cache.resolve(url)))?.path, file.path);
-    final provider = ResizeImage(FileImage(file), width: 400);
+    final width = ((1440 - 56 - 4 * 10) / 5 * t.view.devicePixelRatio).ceil();
+    final provider = ResizeImage(FileImage(file), width: width);
     final key = await provider.obtainKey(ImageConfiguration.empty);
     final decoded = Completer<ImageInfo>();
     imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(decoded.future));
@@ -582,16 +584,16 @@ void main() {
     final chapter = _key('work-detail-chapter-still-first');
     final shimmer = find.descendant(of: chapter, matching: find.byType(VelaSkeletonShimmer));
     await scene();
-    expect(t.widget<StreamCoverImage>(chapter).cacheWidth, 400);
-    expect(shimmer, findsOneWidget);
+    expect(t.widget<EpisodeStillBatch>(find.byType(EpisodeStillBatch)).pixelWidth, width);
+    expect(shimmer, findsNothing);
     await t.pump(_ms(500));
-    expect(t.binding.transientCallbackCount, greaterThan(0));
+    expect(t.binding.transientCallbackCount, 0);
     await scene(hidden: true);
     await t.pump();
     expect(t.binding.transientCallbackCount, 0);
     await scene();
     await t.pump();
-    expect(t.binding.transientCallbackCount, greaterThan(0));
+    expect(t.binding.transientCallbackCount, 0);
     await scene(playing: true);
     await _quiet(t);
     await scene();
@@ -600,11 +602,12 @@ void main() {
     await t.pump();
     await t.pump();
     expect(shimmer, findsNothing);
-    final fade = find.descendant(of: chapter, matching: find.byType(VelaImageFadeIn));
+    expect(find.descendant(of: chapter, matching: find.byType(VelaImageFadeIn)), findsNothing);
+    final fade = find.descendant(of: chapter, matching: find.byType(FadeTransition));
     await t.pump(_ms(80));
-    expect(_opacity(t, fade), inExclusiveRange(0, 1));
+    expect(t.widget<FadeTransition>(fade).opacity.value, inExclusiveRange(0, 1));
     await t.pump(_ms(80));
-    expect(_opacity(t, fade), 1);
+    expect(t.widget<FadeTransition>(fade).opacity.value, 1);
     await t.pump(_ms(1));
     await _quiet(t);
     var failures = 0;

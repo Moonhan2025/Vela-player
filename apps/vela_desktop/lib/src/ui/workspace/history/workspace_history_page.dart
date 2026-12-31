@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 // ignore: deprecated_member_use
@@ -24,6 +23,7 @@ class WorkspaceHistoryPage extends StatefulWidget {
     required this.revision,
     required this.load,
     required this.lookup,
+    this.posterRevision,
     required this.detailsFor,
     required this.onBack,
     this.active = true,
@@ -32,7 +32,8 @@ class WorkspaceHistoryPage extends StatefulWidget {
   final Object binding;
   final Object revision;
   final Future<List<WorkspaceHistoryRow>> Function() load;
-  final Future<File?> Function(WorkspaceHistoryRow) lookup;
+  final HistoryCoverLookup lookup;
+  final Object? posterRevision;
   final Future<void> Function()? Function(WorkspaceHistoryRow) detailsFor;
   final VoidCallback onBack;
   final bool active;
@@ -46,7 +47,36 @@ typedef _Return = ({
   String rowKey, String intent, String target, String page, double scrollPx, String? focus,
 });
 
-class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObserver {
+class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  late final _reveal = AnimationController(vsync: this);
+  late final _turns = _reveal.drive(Tween<double>(begin: 0, end: .5));
+
+  void _toggle(String key) {
+    final opening = key != _expanded || _reveal.isAnimating && !_reveal.isForwardOrCompleted;
+    final instant = _reveal.duration == Duration.zero;
+    setState(() {
+      if (opening) {
+        if (instant) {
+          _reveal.value = 1;
+        } else {
+          _reveal.forward(from: key == _expanded ? null : 0);
+        }
+        _expanded = key;
+      } else if (instant || _reveal.isDismissed) {
+        _reveal.value = 0;
+        _expanded = null;
+      } else {
+        // Keep the measured extent until the last frame. A new target or
+        // reversal cancels this TickerFuture before it can clear the row.
+        _reveal.reverse().then((_) {
+          if (mounted && _expanded == key && _reveal.isDismissed) {
+            setState(() => _expanded = null);
+          }
+        });
+      }
+    });
+  }
+
   final _scroll = ScrollController(keepScrollOffset: false);
   final _back = FocusNode();
   var _anchor = GlobalKey();
@@ -76,6 +106,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
       _items = const [];
       _target = null;
       _expanded = null;
+      _reveal.value = 0;
       _error = null;
     }
     if (changed || oldWidget.active != widget.active || oldWidget.revision != widget.revision) {
@@ -110,6 +141,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     WidgetsBinding.instance.removeObserver(this);
     _cancel();
     _dispatch?.cancel();
+    _reveal.dispose();
     _back.dispose();
     _scroll.dispose();
     super.dispose();
@@ -239,6 +271,12 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
   @override
   Widget build(BuildContext context) {
     final t = VelaAppearanceScope.of(context);
+    _reveal.duration = widget.active && TickerMode.valuesOf(context).enabled
+        ? VelaMotionPolicy.of(context).hoverDuration : Duration.zero;
+    if (_reveal.duration == Duration.zero && _reveal.isAnimating) {
+      if (!_reveal.isForwardOrCompleted) _expanded = null;
+      _reveal.value = _expanded == null ? 0 : 1;
+    }
     final message = _error ?? (_query != null ? '正在读取…' : _dispatch != null ? '正在打开…' : null);
     return ExcludeFocus(
       excluding: !widget.active,
@@ -255,9 +293,9 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                   padding: EdgeInsets.fromLTRB(inset, 20, inset, 10),
                   child: Row(children: [
                     IconButton(
-                      tooltip: '返回', focusNode: _back, autofocus: widget.active,
+                      focusNode: _back, autofocus: widget.active,
                       onPressed: _leave, color: t.iconSecondaryColor,
-                      icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                      icon: const Icon(Icons.arrow_back_rounded, size: 20, semanticLabel: '返回'),
                     ),
                     const SizedBox(width: 8),
                     Expanded(child: Text('观看历史', maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -265,11 +303,13 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                             fontWeight: FontWeight.w700))),
                     if (message == null && _items.isNotEmpty)
                       Text('${_items.length} 条记录', style: TextStyle(fontSize: 12, color: t.textMutedColor)),
-                    IconButton(
-                      tooltip: _stale ? '重试' : '刷新',
-                      onPressed: _query == null && _dispatch == null ? () => setState(_load) : null,
-                      color: t.iconSecondaryColor, disabledColor: t.textDisabledColor,
-                      icon: const Icon(Icons.refresh_rounded, size: 19),
+                    VelaTooltip(
+                      message: _stale ? '重试' : '刷新',
+                      child: IconButton(
+                        onPressed: _query == null && _dispatch == null ? () => setState(_load) : null,
+                        color: t.iconSecondaryColor, disabledColor: t.textDisabledColor,
+                        icon: Icon(Icons.refresh_rounded, size: 19, semanticLabel: _stale ? '重试' : '刷新'),
+                      ),
                     ),
                   ]),
                 ),
@@ -364,7 +404,8 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                     Expanded(child: _row(i, narrow, thumbnail)),
                     if (_expanded == item.row.rowKey)
                       SizedBox(height: _extra, child: Align(alignment: Alignment.centerLeft,
-                          child: Text(_full(item.row), style: fullStyle))),
+                          child: FadeTransition(opacity: _reveal,
+                              child: Text(_full(item.row), style: fullStyle)))),
                   ]),
                 ),
               ),
@@ -389,6 +430,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
       _ => 'info',
     };
     final expanded = _expanded == row.rowKey;
+    final open = expanded && _reveal.isForwardOrCompleted;
     final generation = _generation;
     Widget control(String intent, String label, VoidCallback? action, Widget child) {
       final enabled = action != null;
@@ -459,13 +501,17 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
       button('resume', play == null ? '无法播放' : row.completed == true ? '重新观看' : '继续观看',
           Icons.play_arrow_rounded, play),
     ]));
-    final summary = control('info', expanded ? '收起信息' : '展开信息', () {
-      setState(() => _expanded = expanded ? null : row.rowKey);
+    final summary = control('info', open ? '收起信息' : '展开信息', () {
+      _toggle(row.rowKey);
     }, Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(children: [
         if (thumbnail) ...[
-          HistoryThumbnail(row: row, generation: _shown, lookup: widget.lookup),
+          HistoryThumbnail(
+            row: row,
+            generation: (_shown, widget.posterRevision),
+            lookup: widget.lookup,
+          ),
           const SizedBox(width: 14),
         ],
         Expanded(child: Column(
@@ -488,9 +534,22 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
             Text([?row.disabledReason, _when(row)].join('   ·   '),
                 maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: t.textMutedColor, fontSize: 11, height: 1.4)),
+            if (progress.fraction case final value?) ...[
+              const SizedBox(height: 5),
+              LinearProgressIndicator(
+                value: value,
+                semanticsValue: progress.label,
+                minHeight: 3,
+                color: t.accentColor,
+                backgroundColor: t.scrimColor,
+              ),
+            ],
           ],
         )),
-        Icon(expanded ? Icons.expand_less : Icons.expand_more, size: 16, color: t.iconMutedColor),
+        RotationTransition(
+          turns: expanded ? _turns : const AlwaysStoppedAnimation(0),
+          child: Icon(Icons.expand_more, size: 16, color: t.iconMutedColor),
+        ),
       ]),
     ));
     if (narrow) {

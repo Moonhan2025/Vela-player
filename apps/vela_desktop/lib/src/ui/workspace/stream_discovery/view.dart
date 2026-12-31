@@ -8,6 +8,7 @@ import '../../vela_micro_widgets.dart';
 import '../../control_center/network_settings_pane.dart';
 import '../offline_metadata_notice.dart';
 import '../stream_workspace/navigation.dart';
+import '../search/workspace_search_page.dart';
 import 'discovery_pill_bar.dart';
 import 'models.dart';
 import 'requests.dart';
@@ -26,6 +27,7 @@ class StreamDiscoveryView extends StatefulWidget {
     this.loadSearch,
     this.fallbackSourceCount,
     this.onFallbackSearch,
+    this.onOpenIndex,
     this.favoriteIds = const <int>{},
     this.onToggleFavorite,
     this.hasConfiguredSources = false,
@@ -50,12 +52,24 @@ class StreamDiscoveryView extends StatefulWidget {
   final int pageSize;
   final int? fallbackSourceCount;
   final ValueChanged<String>? onFallbackSearch;
+  final ValueChanged<WorkspaceSearchLocation>? onOpenIndex;
 
   @override
   State<StreamDiscoveryView> createState() => _StreamDiscoveryViewState();
 }
 
 class _StreamDiscoveryViewState extends DiscoveryResultsState {
+  @override
+  void selectSection(StreamDiscoverySection section) {
+    final open = widget.onOpenIndex;
+    if (section == StreamDiscoverySection.search && open != null) {
+      final state = sections[section]!;
+      open(discoveryIndexLocation(searchController.text, state.filters));
+      return;
+    }
+    super.selectSection(section);
+  }
+
   @override
   Widget build(BuildContext context) {
     final scope = OfflineMetadataScope.of(context);
@@ -64,8 +78,12 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
       if (query != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-          selectSection(StreamDiscoverySection.search);
           searchController.text = query;
+          if (widget.onOpenIndex case final open?) {
+            open(discoveryIndexLocation(query, null, submitSources: true));
+            return;
+          }
+          selectSection(StreamDiscoverySection.search);
           final workspace = context
               .findAncestorStateOfType<StreamNavigationState>();
           (widget.onFallbackSearch ?? workspace?.searchSources)?.call(query);
@@ -86,26 +104,20 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             _buildHeader(tokens, compact: compact, horizontalPad: horizontalPad),
-            if (sections.values.any((state) => state.offline))
+            if (activeState.localCaption case final caption?)
+              Padding(
+                padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 8),
+                child: Text(caption, maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: tokens.textSecondaryColor)),
+              ),
+            if (activeState.offline)
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: horizontalPad),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        sections.values.any(
-                              (state) =>
-                                  state.offline &&
-                                  !state.stale &&
-                                  (state.items.isNotEmpty ||
-                                      state.calendarDays.isNotEmpty),
-                            )
-                            ? '${sections.values.where((s) => s.offline).firstOrNull?.outage ?? '暂时无法连接 Bangumi'}，已切换到离线放送表 · bangumi-data'
-                            : sections.values
-                                      .where((s) => s.offline)
-                                      .firstOrNull
-                                      ?.outage ??
-                                  '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
+                        activeState.outage ?? '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
                         style: TextStyle(color: tokens.textPrimaryColor),
                       ),
                     ),
@@ -133,6 +145,12 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                     ),
                   ],
                 ),
+              ),
+            if (active == StreamDiscoverySection.popular && !activeState.busy &&
+                activeState.items.isEmpty && activeState.notice != null)
+              TextButton(
+                onPressed: () => selectSection(StreamDiscoverySection.search),
+                child: const Text('榜单暂不可用，前往番剧索引'),
               ),
             if (!widget.hasConfiguredSources)
               _buildNoSourcesBanner(tokens, horizontalPad),
@@ -277,6 +295,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                 ),
               ),
             ),
+            TextButton(onPressed: widget.onManageSources, child: const Text('导入来源')),
           ],
         ),
       ),
@@ -313,29 +332,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
         !inline &&
         section == StreamDiscoverySection.favorites &&
         state.items.isNotEmpty;
-    final controls = Wrap(
-      spacing: 8,
-      runSpacing: 6,
-      alignment: WrapAlignment.end,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        if (state.busy)
-          OutlinedButton.icon(
-            key: ValueKey<String>('stream-discovery-cancel-${section.name}'),
-            style: compactButtonStyle(tokens),
-            onPressed: () => cancel(section),
-            icon: const Icon(Icons.stop_circle_outlined, size: 15),
-            label: const Text('取消'),
-          ),
-        OutlinedButton.icon(
-          key: ValueKey<String>('stream-discovery-refresh-${section.name}'),
-          style: compactButtonStyle(tokens),
-          onPressed: () => refresh(section),
-          icon: const Icon(Icons.refresh_rounded, size: 15),
-          label: const Text('刷新'),
-        ),
-      ],
-    );
+    final controls = buildDiscoveryActions(section, state);
     if (inline) return controls;
     if (!showCount) {
       return Align(

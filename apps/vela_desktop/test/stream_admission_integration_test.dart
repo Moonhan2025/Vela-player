@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -71,6 +72,7 @@ final class _Fixture {
   final Set<String> failingUris = <String>{};
   final _TestClock clock = _TestClock();
   int generation = 0;
+  Future<void> Function(int generation, String uri)? beforeReturn;
 
   static Future<_Fixture> create({
     required List<_SourceSpec> sources,
@@ -82,6 +84,9 @@ final class _Fixture {
         const <String, StreamPartitionProgress>{},
     StreamAdmissionPolicy? policy,
     bool strict = true,
+    DateTime Function()? nowUtc,
+    Future<void> Function()? beforeWrite,
+    List<MediaChapter> chapters = const [],
   }) async {
     final fixture = _Fixture._();
     fixture.seriesId = seriesId;
@@ -185,6 +190,7 @@ final class _Fixture {
         VelaToastKind kind = VelaToastKind.info,
       }) {},
       streamAdmissionPolicy: policy,
+      chapters: () => chapters,
       resolveStreamIdentity: strict
           ? (episode, source, facts) => fixture.identities[source.key]
           : null,
@@ -193,6 +199,7 @@ final class _Fixture {
           : null,
       writeStreamPartition: strict
           ? (identity, write) async {
+              await beforeWrite?.call();
               fixture.writes.add(_PartitionWriteRecord(identity, write));
               fixture.partitions[_identityKey(identity)] = StreamPartitionProgress(
                 positionMs: write.positionMs,
@@ -205,7 +212,7 @@ final class _Fixture {
             }
           : null,
       elapsedMs: fixture.clock.call,
-      nowUtc: () => DateTime.utc(2026, 12, 17, 12),
+      nowUtc: nowUtc ?? () => DateTime.utc(2026, 12, 17, 12),
     );
     return fixture;
   }
@@ -257,6 +264,10 @@ final class _Fixture {
     if (failingUris.contains(preResolvedRequest.uri)) return false;
     final next = ++generation;
     onGenerationAssigned(next);
+    if (sourceRef.kind == MediaSourceKind.communityExtension) {
+      coordinator.onVerifiedOutput(next);
+      await beforeReturn?.call(next, preResolvedRequest.uri);
+    }
     opens.add(
       _OpenRecord(
         episode: logicalEpisode,
@@ -351,6 +362,65 @@ String _identityKey(StreamIdentity identity) => <Object?>[
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('a failed periodic save recovers on pause and closing in credits preserves the recommendation', () async {
+    var calls = 0;
+    final fixture = await _Fixture.create(
+      sources: [(endpointId: 'disk', providerItemId: 'a', filename: 'a.mkv')],
+      beforeWrite: () async {
+        if (++calls == 1) throw StateError('offline');
+      },
+      chapters: const [
+        MediaChapter(index: 1, title: 'ED', kind: ChapterSegmentKind.ending, start: Duration(minutes: 23)),
+      ],
+    );
+    addTearDown(fixture.close);
+    final key = fixture.identity('a');
+    fixture.identities[key.sourceKey] = key;
+    await fixture.coordinator.openLogicalEpisode(fixture.episode, showToast: false);
+    await fixture.watchTo30Seconds();
+    expect(fixture.writes, isEmpty);
+    await fixture.playTo(1390000, status: PlaybackStatus.paused);
+    await fixture.coordinator.finishActiveSession();
+    expect(calls, 3);
+    expect(fixture.writes.map((r) => r.write.paused), [true, false]);
+    expect(fixture.writes.map((r) => r.write.recommendNext), [false, true]);
+    expect(fixture.writes.last.write.completed, isFalse);
+    expect(fixture.writes.last.write.positionMs, 1390000);
+  });
+
+  test('queued final sample retains its own timestamp behind a pending report', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    var now = DateTime.utc(2026, 12, 17, 12);
+    final fixture = await _Fixture.create(
+      sources: [(endpointId: 'disk', providerItemId: 'a', filename: 'a.mkv')],
+      nowUtc: () => now,
+      beforeWrite: () {
+        if (!entered.isCompleted) entered.complete();
+        return release.future;
+      },
+    );
+    addTearDown(fixture.close);
+    final key = fixture.identity('a');
+    fixture.identities[key.sourceKey] = key;
+    await fixture.coordinator.openLogicalEpisode(fixture.episode, showToast: false);
+    await fixture.playTo(0, elapsedMs: 0);
+    final playing = fixture.playTo(31000, elapsedMs: 31000);
+    await entered.future;
+    await fixture.playTo(35000, elapsedMs: 4000);
+    final end = now = now.add(const Duration(seconds: 4));
+    final closing = fixture.coordinator.finishActiveSession();
+    now = now.add(const Duration(hours: 1));
+    release.complete();
+    await Future.wait([playing, closing]);
+    expect(fixture.writes.map((r) => r.write.positionMs), [31000, 35000]);
+    expect(fixture.writes.last.write.at, end);
+    expect(fixture.writes.every((r) => r.identity == key), isTrue);
+    final reopened = await fixture.coordinator.openLogicalEpisode(fixture.episode, showToast: false);
+    expect(reopened.admission?.useOwnBreakpoint, isTrue);
+    expect(fixture.opens.last.startPositionMs, 30000);
+  });
 
   test(
     'first correct episode starts at zero, ignores chapter progress and isolated targets',
@@ -837,7 +907,20 @@ void main() {
         ),
       ];
 
-      final result = await fixture.coordinator.openStreamCandidate(
+      final firstFrame = Completer<void>();
+      final release = Completer<void>();
+      fixture.beforeReturn = (generation, uri) async {
+        await fixture.coordinator.onPlaybackState(generation, PlaybackState(
+          status: PlaybackStatus.playing,
+          currentUri: uri,
+          position: const Duration(seconds: 1),
+          duration: const Duration(minutes: 24),
+          tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+        ));
+        firstFrame.complete();
+        await release.future;
+      };
+      final pending = fixture.coordinator.openStreamCandidate(
         episode: episode,
         source: source,
         identity: identity,
@@ -845,6 +928,10 @@ void main() {
         queue: queue,
         title: '社区剧集 第1集',
       );
+      await firstFrame.future;
+      fixture.coordinator.onVerifiedOutput(fixture.generation);
+      release.complete();
+      final result = await pending;
       expect(result.succeeded, isTrue);
       expect(result.logicalEpisode, episode);
       expect(result.activeSource?.key, source.key);
@@ -877,6 +964,8 @@ void main() {
         (view) => view.episodes(episode.resolvedSeriesId),
       );
       expect(libraryRows, isEmpty);
+      await fixture.playTo(2000, elapsedMs: 1000);
+      expect(fixture.coordinator.activeWatchedMs, 1000);
 
       await fixture.watchTo30Seconds();
       expect(

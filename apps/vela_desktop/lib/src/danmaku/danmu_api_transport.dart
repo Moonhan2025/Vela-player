@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import 'danmaku_parser.dart';
 import 'danmu_api_models.dart';
 import 'danmu_request_policy.dart' show DanmuRateLimitException, DanmuTlsException;
+import 'danmu_search_response.dart';
 import 'danmu_search_terms.dart';
 import 'danmu_stream_guard.dart';
 
@@ -18,14 +19,29 @@ final class _PendingSearch {
   final abort = Completer<void>();
   late final Future<List<DanmuAnimeSearchResult>> result;
   int observers = 0;
-  DanmuPartialEvidence? evidence;
-  bool partial = false;
-  bool timedOut = false;
+  late final DanmuSearchResponse response;
+  final early = <String, DanmuAnimeSearchResult>{};
+  final listeners = <void Function(List<DanmuAnimeSearchResult>)>{};
+
+  void publish(List<DanmuAnimeSearchResult> rows) {
+    final fresh = <DanmuAnimeSearchResult>[];
+    for (final row in rows) {
+      if (!early.containsKey(row.bangumiId)) {
+        early[row.bangumiId] = row;
+        fresh.add(row);
+      }
+    }
+    if (fresh.isEmpty) return;
+    for (final notify in listeners.toList()) {
+      notify(fresh);
+    }
+  }
 }
 
 /// Borrows the sidecar client's HTTP connection pool.
 class DanmuApiTransport {
-  DanmuApiTransport(this._client, {this._endpointFor});
+  DanmuApiTransport(this._client, {this._endpointFor, this._managedPrimary});
+  final bool Function(String)? _managedPrimary;
 
   final http.Client _client;
   final String Function(String)? _endpointFor;
@@ -61,11 +77,7 @@ class DanmuApiTransport {
     }
   }
 
-  static int? parseBangumiId(Object? raw) {
-    if (raw is num) return raw.toInt();
-    if (raw is String) return int.tryParse(raw.trim());
-    return null;
-  }
+  static int? parseBangumiId(Object? raw) => DanmuSearchResponse.parseBangumiId(raw);
 
   static const Duration _defaultAdminTimeout = Duration(seconds: 4);
   static final RegExp _safeErrorCodePattern =
@@ -78,6 +90,7 @@ class DanmuApiTransport {
     bool followRedirects = true,
     Future<void>? cancelled,
     Map<String, String>? headers,
+    DanmuSearchResponse? frames,
     Map<String, Object?>? body,
   }) async {
     try {
@@ -88,6 +101,7 @@ class DanmuApiTransport {
       if (post) request.body = jsonEncode(body ?? const <String, Object?>{});
       return await DanmuStreamGuard.read(
         _client.send(request), abort: abort, timeout: timeout, cancelled: cancelled,
+        frames: frames == null ? null : (mime: DanmuSearchResponse.mime, add: frames.add, finish: frames.finish),
       );
     } on TimeoutException {
       throw TimeoutException('Sidecar request timed out', timeout);
@@ -109,6 +123,7 @@ class DanmuApiTransport {
     Duration? timeout,
     FutureOr<List<T>> Function(Uint8List) parse, {
     Future<void>? cancelled,
+    DanmuSearchResponse? frames,
     bool Function()? isCurrent,
     Map<String, Object?>? body,
   }) async {
@@ -124,6 +139,9 @@ class DanmuApiTransport {
       uri,
       timeout,
       post: body != null,
+      frames: frames,
+      followRedirects: frames == null,
+      headers: frames == null ? null : {..._jsonGetHeaders, 'Accept': DanmuSearchResponse.mime},
       cancelled: cancelled,
       body: body,
     );
@@ -164,26 +182,6 @@ class DanmuApiTransport {
         body: body,
       );
 
-  static final _poster = RegExp(
-    r'^https://assets\.anixplayer\.net/image/poster/(?:small|medium|large)/'
-    r'([1-9][0-9]*)-[0-9a-fA-F]{32}\.jpg$',
-  );
-
-  // Check the unmodified wire value. Never forward credentials, query
-  // parameters, custom ports or a poster belonging to a different release.
-  static String? _posterHint(Map<Object?, Object?> raw, {bool direct = false}) {
-    final url = raw['imageUrl'];
-    final id = raw['animeId'];
-    if (url is! String || id is! int || _poster.firstMatch(url)?[1] != '$id') {
-      return null;
-    }
-    if (raw['bangumiId'] != null && '${raw['bangumiId']}' != '$id') return null;
-    // The sidecar's direct match DTO omits source but keeps the provider suffix.
-    if ((!direct || raw['source'] != null) && raw['source'] != 'dandan') return null;
-    final title = raw['animeTitle'];
-    return title is String && title.endsWith('from dandan') ? url : null;
-  }
-
   static List<DanmuServerMatch> _parseMatches(
     Object? decoded,
     Map<String, Object?> body,
@@ -205,7 +203,7 @@ class DanmuApiTransport {
           episodeTitle: (raw['episodeTitle']?.toString() ?? '').trim(),
           catalogId: (raw['bangumiId'] ?? raw['animeId'])?.toString(),
           bangumiId: parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
-          posterHintUrl: _posterHint(raw, direct: true),
+          posterHintUrl: DanmuSearchResponse.posterHint(raw, direct: true),
           durationMs: parseBangumiId(raw['durationMs']),
           hasHashMatch: body['matchMode'] == 'hashAndFileName' &&
               (raw['hasHashMatch'] == true || raw['matchType'] == 'hash'),
@@ -215,7 +213,7 @@ class DanmuApiTransport {
     return out;
   }
 
-  final _pending = <(String, String, int), _PendingSearch>{};
+  final _pending = <(String, String, int, bool), _PendingSearch>{};
 
   // A direct next-episode read has no reserve list. Avoid repeating the
   // same aggregate search for an alternate feed if it just returned only
@@ -243,103 +241,82 @@ class DanmuApiTransport {
     int generation = 0,
     void Function(bool timedOut)? onPartial,
     void Function(DanmuPartialEvidence evidence)? onPartialEvidence,
+    bool manual = false,
+    ({String catalog, bool automatic})? relocation,
+    void Function(List<DanmuAnimeSearchResult>)? onBatch,
+    void Function()? onSourceLimited,
   }) async {
     final endpoint = _endpoint(server.url);
-    final key = (endpoint, keyword, generation);
+    // An expired managed receipt must never fall through to a bare numeric ID.
+    // External services own their entire identifier namespace.
+    final previous = relocation?.catalog ?? '';
+    final scoped = previous.startsWith('vl1.') && _managedPrimary?.call(server.url) == true;
+    final identity = scoped ? DanmuSearchResponse.identityOf(previous) : null;
+    if (scoped && (identity == null || relocation?.automatic == true)) {
+      // No search reached the endpoint, so this cannot establish recovery.
+      onPartial?.call(false);
+      return const [];
+    }
+    final managed = scoped || (manual && _managedPrimary?.call(server.url) == true);
+    final key = (endpoint, keyword, generation, managed);
     final pending = _pending.putIfAbsent(key, () {
       final entry = _PendingSearch();
+      entry.response = DanmuSearchResponse(server, keyword, generation, managed, (rows) {
+        if (identical(_pending[key], entry)) entry.publish(rows);
+      });
       entry.result = _request(
         '$endpoint/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
         null,
-        (data) async => _parseAnime(await DanmakuParser.decodeJson(data), server, entry, keyword, generation),
+        entry.response.parse,
+        frames: managed ? entry.response : null,
         cancelled: entry.abort.future,
       );
       return entry;
     });
     pending.observers++;
+    final clock = Stopwatch()..start();
+    void notify(List<DanmuAnimeSearchResult> rows) {
+      if (clock.elapsed < timeout) onBatch?.call(rows);
+    }
     try {
+      if (managed && onBatch != null) {
+        pending.listeners.add(notify);
+        if (pending.early.isNotEmpty) notify(pending.early.values.toList());
+      }
       final result = cancelled == null ? pending.result : Future.any<List<DanmuAnimeSearchResult>>([
         pending.result,
         cancelled.then((_) => throw http.RequestAbortedException()),
       ]);
       final hits = await result.timeout(timeout);
-      if (pending.evidence case final evidence?) {
-        onPartial?.call(pending.timedOut);
+      if (managed && clock.elapsed >= timeout) throw TimeoutException('Sidecar request timed out', timeout);
+      if (pending.response.evidence case final evidence?) {
+        if (pending.response.rateLimited && (relocation == null || scoped)) {
+          onSourceLimited?.call();
+        }
+        onPartial?.call(pending.response.timedOut);
         onPartialEvidence?.call(evidence);
       }
-      if (identical(_pending[key], pending)) {
-        _singleFeed = !pending.partial && hits.length == 1
-            ? (key: key, id: hits.single.bangumiId, age: Stopwatch()..start())
+      if (identity != null) {
+        // Scope only this observer's completed result. A concurrent manual
+        // search owns its own callbacks and can display other providers.
+        if (pending.response.evidence != null) return const [];
+        return hits.where((hit) => DanmuSearchResponse.identityOf(hit.bangumiId) == identity)
+            .toList(growable: false);
+      }
+      if (!managed && identical(_pending[key], pending)) {
+        _singleFeed = pending.response.evidence == null && hits.length == 1
+            ? (key: (endpoint, keyword, generation), id: hits.single.bangumiId, age: Stopwatch()..start())
             : null;
       }
       return hits;
     } finally {
+      pending.listeners.remove(notify);
       if (--pending.observers == 0) {
         if (identical(_pending[key], pending)) _pending.remove(key);
         pending.abort.complete();
       }
     }
   }
-
-  static List<DanmuAnimeSearchResult> _parseAnime(Object? decoded, DanmuServer server,
-      _PendingSearch entry, String keyword, int generation) {
-    if (decoded is! Map<String, Object?> || decoded['success'] == false) {
-      throw const FormatException('Search failed');
-    }
-    final timeouts = decoded['timedOutSources'];
-    entry.timedOut = decoded['timedOut'] == true ||
-        (timeouts is List<Object?> && timeouts.isNotEmpty);
-    entry.partial = entry.timedOut || decoded['partial'] == true;
-    if (entry.partial) {
-      const known = {'dandan', 'bilibili', 'bahamut', 'tencent', 'iqiyi',
-        'youku', 'imgo', 'renren', 'animeko'};
-      final feeds = timeouts is List
-          ? timeouts.map((v) => v is String ? DanmuSearchTerms.normalizeFeed(v) : '').toSet()
-          : <String>{};
-      entry.evidence = (
-        serverUrl: server.url,
-        keyword: keyword,
-        generation: generation,
-        timedOutSources: Set.unmodifiable(feeds.where(known.contains)),
-        unidentifiedFailure: feeds.isEmpty || !feeds.every(known.contains),
-      );
-    }
-    final animes = decoded['animes'];
-    if (animes is! List<Object?>) return const [];
-
-    final results = <DanmuAnimeSearchResult>[];
-    for (final raw in animes) {
-      if (raw is! Map<Object?, Object?>) continue;
-      final rawId = raw['bangumiId'] ?? raw['animeId'];
-      final title = (raw['animeTitle']?.toString() ?? '').trim();
-      if (rawId == null || title.isEmpty) continue;
-      final aliasesRaw = raw['aliases'];
-      final aliases = aliasesRaw is List<Object?>
-          ? aliasesRaw.whereType<String>().toList(growable: false)
-          : const <String>[];
-      results.add(
-        DanmuAnimeSearchResult(
-          bangumiId: '$rawId',
-          animeTitle: title,
-          posterHintUrl: _posterHint(raw),
-          typeDescription: _catalogueType(raw),
-          episodeCount: parseBangumiId(raw['episodeCount']) ?? 0,
-          source: (raw['source']?.toString() ?? '').trim(),
-          aliases: aliases,
-          serverUrl: server.url,
-          serverLabel: server.label,
-        ),
-      );
-    }
-    return results;
-  }
-
-  // Both fields may independently qualify the release. Keep a boundary
-  // between them so exact type recognition can inspect each original value.
-  static String _catalogueType(Map<Object?, Object?> data) => {
-    for (final key in ['typeDescription', 'type'])
-      if (data[key]?.toString().trim() case final String value when value.isNotEmpty) value,
-  }.join('\n');
 
   Future<List<DanmuEpisodeInfo>> fetchEpisodesOn(
     DanmuServer server,
@@ -377,7 +354,7 @@ class DanmuApiTransport {
             source: bangumi['source']?.toString() ?? '')) {
       return const [];
     }
-    final type = _catalogueType(bangumi);
+    final type = DanmuSearchResponse.catalogueType(bangumi);
     if (type.isNotEmpty) onCatalogueType?.call(type);
     final episodes = bangumi['episodes'];
     if (episodes is! List<Object?>) return const <DanmuEpisodeInfo>[];

@@ -217,35 +217,35 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     cachedRuleSnapshot(await readRuleSnapshotString()),
   ).length;
 
-  Future<void> searchSources(String query) async {
-    if (!onlineAllowed) return;
+  Future<void> searchSources(String query, {bool Function()? current, VoidCallback? selected}) async {
     final attempt = playAttempt;
-    final rules = playableRulesFromSnapshot(
-      cachedRuleSnapshot(await readRuleSnapshotString()),
-    );
-    if (!mounted || !onlineAllowed || attempt != playAttempt || rules.isEmpty || pane != StreamPane.discovery) return;
+    final generation = workGeneration;
+    if (!onlineAllowed && current?.call() == true) throw StateError('Local only');
+    bool valid() => mounted && onlineAllowed && attempt == playAttempt && generation == workGeneration &&
+        (current?.call() ?? pane == StreamPane.discovery);
+    if (!valid()) return;
+    final rules = playableRulesFromSnapshot(cachedRuleSnapshot(await readRuleSnapshotString()));
+    if (!valid()) return;
+    if (rules.isEmpty) {
+      if (current != null) throw StateError('No enabled source');
+      return;
+    }
     await showWorkspaceDialog<void>(
       (_) => WorkSourceProbeSheet(
-        workTitle: query,
-        allowOpenDetail: true,
-        rules: rules,
-        keywords: [query],
+        workTitle: query, allowOpenDetail: true, rules: rules, keywords: [query],
+        allowProbe: valid,
         probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),
         onPlayItem: (choice) async {
+          if (!valid()) return;
           final matches = await choiceCurrent(choice);
-          if (!mounted || !onlineAllowed || attempt != playAttempt || pane != StreamPane.discovery) return;
-          if (!matches) {
-            rejectStaleChoice();
-            return;
-          }
+          if (!valid()) return;
+          if (!matches) return rejectStaleChoice();
           final title = choice.item.name.trim();
           final subject = BangumiSubjectCandidate(
-            id: 0,
-            name: title.isEmpty ? query : title,
-            nameCn: '',
-            aliases: [query],
+            id: 0, name: title.isEmpty ? query : title, nameCn: '', aliases: [query],
           );
           rememberFallback(subject, choice);
+          selected?.call();
           openSubject(subject, playFallback: !choice.openDetail);
         },
       ),
@@ -810,7 +810,6 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       seriesGuideOpen = false;
       seriesGuideWorkId = null;
       seriesGuideRepository = null;
-      if (!discoveryBuilt) discoveryBuilt = true;
       pane = StreamPane.discovery;
     });
     widget.onWorkBack?.call();

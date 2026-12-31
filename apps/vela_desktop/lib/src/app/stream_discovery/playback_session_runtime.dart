@@ -357,9 +357,10 @@ class PlaybackSession {
       elapsedMs: watchElapsedMs,
       nowUtc: nowUtc,
       resolveStreamIdentity: streamIdentityResolver ?? binding.resolveStreamIdentity,
-      readStreamPartition: binding.readStreamPartition,
+      readStreamPartition: binding.readForAdmission,
       writeStreamPartition: binding.writeStreamPartition,
     );
+    events.prepareUserSeek = multiSourcePlaybackCoordinator.prepareUserSeek;
     final providedWebViewSniffer = streamWebViewSniffer;
     _ownsStreamWebViewSniffer = providedWebViewSniffer == null;
     this.streamWebViewSniffer = providedWebViewSniffer ?? MethodChannelWebViewSniffer();
@@ -902,11 +903,9 @@ class PlaybackSession {
       } else {
         multiSourcePlaybackCoordinator.markSeekDiscontinuity();
       }
-      events.syncClock(Duration.zero);
       policy.resetDropWindow();
-      await playerBackend.seek(Duration.zero, exact: true);
+      await events.seek(Duration.zero, exact: true);
       if (!hasCurrentMedia(generation)) return;
-      playbackQueueCoordinator.confirmUserSeek(generation);
       if (!_playbackState.isPlaying) {
         await playerBackend.play();
       }

@@ -11,6 +11,7 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/main.dart' show VelaDesktopApp;
+import 'package:vela_desktop/src/app/stream_partition_binding.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/playback_session.dart' show buildStreamRecentChapters;
 import 'package:vela_desktop/src/app/stream_open_budget.dart';
@@ -457,6 +458,7 @@ final class _Harness {
   set elapsedMs(int value) => clock.nowMs = value;
 
   static Future<_Harness> start({
+    Future<SqliteLibraryRepository?> Function(SqliteLibraryRepository)? resolvePartitionStore,
     StreamOpenBudgetConfig? budgetConfig,
     BangumiSearchClient? bangumiSearchClient,
     StreamWebViewSniffer? sniffer,
@@ -494,6 +496,9 @@ final class _Harness {
       watchElapsedMs: clock.call,
       nowUtc: () => DateTime.utc(2026, 12, 17, 12),
       streamHttpClient: server,
+      streamPartitionBinding: resolvePartitionStore == null
+          ? null
+          : StreamPartitionBinding(repositoryResolver: () => resolvePartitionStore(repo)),
       streamLeaseFactory: leases.open,
       streamBudgetConfig:
           budgetConfig ??
@@ -1003,10 +1008,19 @@ void main() {
         expect(c.localQueueSnapshot().current?.logicalEpisodeKey?.episodeKey, key);
       }
 
+      Future<void> finishConfirmedEntry() async {
+        // dispose schedules a final write. Finish the winning entry before
+        // the fixture closes SQLite and removes its temporary directory.
+        final partition = c.multiSourcePlayback.activePartitionIdentity!;
+        await c.closeCurrentMedia();
+        expect((await h.repo.readStreamProgress(partition))?.positionMs, 1000);
+      }
+
       if (action == 'resume' || action == 'offline') {
         release.complete();
         await confirm(a, first.episodeKey);
         expect(c.localQueueSnapshot().length, action == 'offline' ? 1 : 12);
+        await finishConfirmedEntry();
         return;
       }
       Future<void>? b;
@@ -1058,6 +1072,7 @@ void main() {
       if (b != null) {
         nextRelease.complete();
         await confirm(b, _chapter1Key);
+        await finishConfirmedEntry();
       }
     });
   }

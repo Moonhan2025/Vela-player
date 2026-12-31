@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 
 import '../appearance_tokens_ext.dart';
+import '../motion/vela_spring_motion.dart';
+import '../vela_overlay_transition.dart';
 
 /// Bilibili-style pause watermark badge shown in the bottom-right corner of the
 /// playback stage while paused.
@@ -19,16 +21,11 @@ class _ShellPausedBadgeState extends State<ShellPausedBadge> {
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
-      builder: (context, t, child) {
-        return Opacity(
-          opacity: t,
-          child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
-        );
-      },
+    final motion = VelaMotionPolicy.of(context);
+    return VelaOverlayTransition(
+      enterDuration: const Duration(milliseconds: 200),
+      beginScale: .85,
+      beginOffset: Offset.zero,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
@@ -37,12 +34,13 @@ class _ShellPausedBadgeState extends State<ShellPausedBadge> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: AnimatedScale(
-            scale: _hovered ? 1.05 : 1.0,
-            duration: const Duration(milliseconds: 140),
+            key: ValueKey(motion.reduced),
+            scale: _hovered && !motion.reduced ? 1.05 : 1.0,
+            duration: motion.hoverDuration,
             curve: Curves.easeOutCubic,
             child: AnimatedOpacity(
               opacity: _hovered ? 1.0 : 0.9,
-              duration: const Duration(milliseconds: 140),
+              duration: motion.hoverDuration,
               child: const SizedBox(
                 width: 58,
                 height: 56,

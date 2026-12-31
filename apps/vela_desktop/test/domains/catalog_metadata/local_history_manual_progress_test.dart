@@ -386,6 +386,34 @@ void main() {
     expect(await repo.readSnapshot((v) => v.manualBangumiBindings()), {_scope: _binding(99)});
   });
 
+  for (final field in ['locator', 'displayTitle', 'episodeKey']) {
+    test('progress scope keys follow changed $field and live rebind', () async {
+      final first = _entry(1);
+      final changed = RecentWatchEntry.fromJson({
+        ..._entry(2).toJson(),
+        field: switch (field) {
+          'locator' => 'orion/Atlas 01.mkv',
+          'displayTitle' => 'Orion 01.mkv',
+          _ => 'orion-2',
+        },
+      })!;
+      final keys = LocalWatchHistoryStore.scopeKeysForEntry;
+      final oldKey = keys(first).singleWhere((k) => !keys(changed).contains(k));
+      final newKey = keys(changed).singleWhere((k) => !keys(first).contains(k));
+      await b.setManualBangumiBinding(_binding(71, oldKey));
+      await b.setManualBangumiBinding(_binding(72, newKey));
+      await a.upsert(first);
+      expect(a.entries.first.bangumiSubjectId, 71);
+      await b.setManualBangumiBinding(_binding(73, oldKey));
+      await a.upsert(first);
+      expect(a.entries.first.bangumiSubjectId, 73);
+      await a.upsert(changed);
+      expect(a.entries.first.bangumiSubjectId, 72);
+      await a.upsert(first);
+      expect(a.entries.first.bangumiSubjectId, 73);
+    });
+  }
+
   for (final drop in [0, 1, 2]) {
     test('${drop == 0 ? "C17" : "C18"} priority after dropping $drop scopes', () async {
       expect(_keys.map((k) => k.split(':').first), ['folder', 'title', 'item']);

@@ -161,36 +161,39 @@ final class SourceOpenAndQueue {
     }
     if (opened) {
       _active.opened();
-      await _active.commits.writeExactPartition(
-        identity: partitionIdentity,
-        episode: episode,
-        source: candidate,
-        positionMs: bookmarkMs,
-        durationMs: _active.durationMs,
-        watchedMs: _active.trackedEpisode == null ? inheritedWatchedMs : _active.activeWatchedMs,
-        completed: inheritedCompleted,
-        eof: false,
-        recommendNext: inheritedRecommendNext,
-        paused: false,
-        at: _nowUtc(),
-      );
-      if (!current()) {
-        return cancelled;
-      }
-      try {
-        await _workspaceLibrary.recordOpened(
-          episode,
-          _nowUtc(),
+      // Community opens are provisional until this generation produces video.
+      if (candidate.kind != MediaSourceKind.communityExtension) {
+        await _active.commits.writeExactPartition(
+          identity: partitionIdentity,
+          episode: episode,
+          source: candidate,
           positionMs: bookmarkMs,
           durationMs: _active.durationMs,
-          revision: plan.episode?.revision,
-          source: candidate.key,
+          watchedMs: _active.trackedEpisode == null ? inheritedWatchedMs : _active.activeWatchedMs,
+          completed: inheritedCompleted,
+          eof: false,
+          recommendNext: inheritedRecommendNext,
+          paused: false,
+          at: _nowUtc(),
         );
-      } catch (_) {
-        // Read-only data directories must not interrupt playback.
-      }
-      if (!current()) {
-        return cancelled;
+        if (!current()) {
+          return cancelled;
+        }
+        try {
+          await _workspaceLibrary.recordOpened(
+            episode,
+            _nowUtc(),
+            positionMs: bookmarkMs,
+            durationMs: _active.durationMs,
+            revision: plan.episode?.revision,
+            source: candidate.key,
+          );
+        } catch (_) {
+          // Read-only data directories must not interrupt playback.
+        }
+        if (!current()) {
+          return cancelled;
+        }
       }
       return (
         failure: null,

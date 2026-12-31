@@ -1,9 +1,10 @@
 import { parseShell, closeShellParser } from './arch_shell_worker.mjs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { parseDart } from './arch_dart.mjs';
 import { checkSources, checkTests, compareBudget } from './arch_rules.mjs';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -122,13 +123,83 @@ function sameShellBlock(before, after, from, to, length) {
   return total === copies && members === local && scoped === 1;
 }
 
+// The original tree has no download_routes.dart. Accept only these two complete
+// revisions, never independently interchangeable files. Both columns pin raw LF bytes.
+const downloads = new Map([
+  ['download_cancel_token.dart', [
+    'a60bbbfa7b6917f7da7a42db7c05fe1045eb81dd74578bbde10e4182193ef5b7',
+    '18496065f7ce05be252df72587c6bdb48219e8839f249980c6760e39fd7f5522']],
+  ['download_routes.dart', [null,
+    'df571447cb296448415873639a18ffd411fbad01dbe3068b0434b569c3b88106']],
+  ['enhancement_downloader.dart', [
+    '3d7406e4e2474a6dbbabd3b26f9a319889c20ec74be5b833c4c61394cfae5b83',
+    '9b3096c9eccfd8fb688d3be28c5fba773d51d86f3f41cdddd806b9fb0771dc43']],
+  ['enhancement_installer_service.dart', [
+    'ef4794fd332640a8f765ae94b4cfc75b449b8b1fa114236fc83a363d8fc5fae2',
+    '89d5ce530b8e8c3dee48b4d51d684c0febda04edfc125c8982dfdac94587d1db']],
+].map(([name, pair]) => [sourceRoot+'quality/'+name, pair]));
+
+function checkDownloads(root, hash, git, bytes, files, reject, summary) {
+  const paths = [...downloads.keys()], blobs = new Map();
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  function snapshot(ref) {
+    const state = new Map();
+    const args = ref ? ['ls-tree','-z',ref] : ['ls-files','--stage','-v','-z'];
+    for (const record of git(...args,'--',...paths).split('\0')) {
+      if (!record) continue;
+      const [metadata,path] = record.split('\t');
+      const match = ref ? /^100644 blob ([a-f0-9]+)$/.exec(metadata)
+        : /^H 100644 ([a-f0-9]+) 0$/.exec(metadata);
+      if (!downloads.has(path) || !match || state.has(path)) {
+        reject(path,'Unexpected download path, mode or Git stage');
+        continue;
+      }
+      const id = match[1];
+      if (!blobs.has(id)) blobs.set(id,digest(bytes('cat-file','blob',id)));
+      state.set(path,blobs.get(id));
+    }
+    return state;
+  }
+  const work = new Map();
+  for (const path of paths) {
+    const full = join(root,path);
+    const stat = lstatSync(full,{throwIfNoEntry:false});
+    if (!stat) continue;
+    // Exact spelling and regular parent directories must also survive the source walk.
+    if (!stat.isFile() || (stat.mode & 0o111) || !files.has(path.slice(sourceRoot.length))) {
+      reject(path,'Unexpected download path or file mode');
+      continue;
+    }
+    work.set(path,digest(readFileSync(full)));
+  }
+  const layers = {baseline:snapshot(hash), head:snapshot('HEAD'), index:snapshot(), worktree:work};
+  const result = summary.frozenDownloads = {};
+  let reviewed = false;
+  for (const [layer, state] of Object.entries(layers)) {
+    const diff = column => paths.filter(path => (state.get(path) ?? null) !== downloads.get(path)[column]);
+    const original = diff(0), candidate = diff(1);
+    if (!original.length && !reviewed) result[layer] = 'original';
+    else if (!candidate.length && layer !== 'baseline') {
+      result[layer] = 'reviewed';
+      reviewed = true;
+    } else {
+      result[layer] = 'invalid';
+      const mismatches = layer === 'baseline' || (!reviewed && original.length <= candidate.length)
+        ? original : candidate;
+      for (const path of mismatches) reject(path,'Incomplete or unapproved download set in '+layer);
+    }
+  }
+  return result.worktree === 'reviewed';
+}
+
 function frozenLock(root, budget, ref, reason, summary, fail, files) {
   const reject = (file, message) => fail('frozenPathLock', file, message);
-  function git(...args) {
+  const git = (...args) => bytes(...args).toString('utf8');
+  function bytes(...args) {
     // The MCP stdio environment strips inherited Git config. Trust only the
     // checkout executing this script, never arbitrary caller-supplied roots.
     if (root === defaultRoot) args.unshift('-c', 'safe.directory=' + root.replaceAll('\\','/'));
-    return execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe'],
+    return execFileSync('git', args, {cwd:root, stdio:['ignore','pipe','pipe'],
       windowsHide:true, maxBuffer:8 * 1024 * 1024});
   }
   try {
@@ -151,16 +222,21 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
     summary.frozenTrackedFiles = tracked.length;
     const changed = new Set();
     // The extra staged comparison catches an index edit undone only in the working tree.
-    for (const options of [[], ['--cached']]) {
+    for (const options of [['HEAD'], [], ['--cached']]) {
       const diff = git('diff','--no-ext-diff','--no-renames','--name-status','-z',
         ...options,hash,'--',...paths).split('\0');
       for (let i=1; i<diff.length; i+=2) changed.add(diff[i]);
     }
     for (const file of git('ls-files','--others','--exclude-standard','-z','--',...paths).split('\0'))
       if (file) changed.add(file);
+    const inspected = root === defaultRoot || tracked.some(file => downloads.has(file));
+    const reviewedDownloads = inspected && checkDownloads(root,hash,git,bytes,files,reject,summary);
     summary.frozenChanges = [...changed].sort();
     if (reason?.trim()) summary.frozenOverride = reason.trim();
-    else for (const file of changed) reject(file, 'Changed frozen path');
+    else for (const file of changed) {
+      if (reviewedDownloads && downloads.has(file)) continue;
+      reject(file, 'Changed frozen path');
+    }
 
     const {file, ranges, protectedMembers:names} = budget.shellProtection;
     if (files.has(file) || budget.fileBudgets[file]?.mode === 'shellException' || root === defaultRoot) {

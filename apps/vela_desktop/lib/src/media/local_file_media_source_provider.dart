@@ -306,6 +306,8 @@ class LocalWatchHistoryStore
   final _byLocator = <String, Set<RecentWatchEntry>>{};
   final _legacyIds = <String>{};
   String? _legacyJson;
+  // Only cache derived lookup keys. The transaction still reads current bindings.
+  ((String, String, String), List<String>)? _progressScopes;
   int _savedDigestEntries = 0;
   Map<String, String> _savedTitles = {};
   Map<String, ManualBangumiSeriesBinding> _savedManual = {};
@@ -358,8 +360,7 @@ class LocalWatchHistoryStore
   }).toList(growable: false);
 
   /// Read-only snapshot of persisted manual display titles keyed by identityKey.
-  Map<String, String> get displayOverrides =>
-      Map<String, String>.unmodifiable(_displayOverrides);
+  Map<String, String> get displayOverrides => Map.unmodifiable(_displayOverrides);
 
   /// Read-only snapshot of persisted series-scoped manual Bangumi bindings.
   Map<String, ManualBangumiSeriesBinding> get manualBangumiBindings =>
@@ -371,8 +372,7 @@ class LocalWatchHistoryStore
     final normalized = rawPath.trim().replaceAll('\\', '/');
     if (normalized.isEmpty || normalized.contains('://')) return null;
     final dir = p.dirname(normalized);
-    if (dir.isEmpty || dir == '.' || dir == normalized) return null;
-    return dir.toLowerCase();
+    return dir.isEmpty || dir == '.' || dir == normalized ? null : dir.toLowerCase();
   }
 
   /// Derives candidate series scope keys for [entry] in precedence order.
@@ -386,8 +386,7 @@ class LocalWatchHistoryStore
   }
 
   /// Derives the primary series scope key for persisting a manual binding.
-  static String primaryScopeKeyForEntry(RecentWatchEntry entry) =>
-      scopeKeysForEntry(entry).firstOrNull ?? '';
+  static String primaryScopeKeyForEntry(RecentWatchEntry entry) => scopeKeysForEntry(entry).firstOrNull ?? '';
 
   ManualBangumiSeriesBinding? findManualBangumiBindingForEntry(RecentWatchEntry entry) =>
       _bindingFor(scopeKeysForEntry(entry), _manualBangumiBindings);
@@ -415,15 +414,13 @@ class LocalWatchHistoryStore
   @override
   ManualBangumiSeriesBinding? getManualBangumiBinding(String scopeKey) {
     final key = scopeKey.trim();
-    if (key.isEmpty) return null;
-    return _manualBangumiBindings[key];
+    return key.isEmpty ? null : _manualBangumiBindings[key];
   }
 
   @override
   Future<void> setManualBangumiBinding(ManualBangumiSeriesBinding binding) => _ordered(() async {
     final key = binding.seriesScopeKey.trim();
-    if (key.isEmpty) return;
-    if (_manualBangumiBindings[key] == binding) return;
+    if (key.isEmpty || _manualBangumiBindings[key] == binding) return;
     _manualBangumiBindings[key] = binding;
     await _save();
   });
@@ -431,8 +428,7 @@ class LocalWatchHistoryStore
   @override
   Future<void> removeManualBangumiBinding(String scopeKey) => _ordered(() async {
     final key = scopeKey.trim();
-    if (key.isEmpty) return;
-    if (_manualBangumiBindings.remove(key) == null) return;
+    if (key.isEmpty || _manualBangumiBindings.remove(key) == null) return;
     await _save();
   });
 
@@ -1156,7 +1152,11 @@ class LocalWatchHistoryStore
     final revoked = <String>{};
     final duplicates = <String>{};
     var legacyJson = _legacyJson;
-    if (progress != null) scopes.addAll(scopeKeysForEntry(progress));
+    if (progress != null) {
+      final key = (progress.locator, progress.displayTitle, progress.episodeKey);
+      if (_progressScopes?.$1 != key) _progressScopes = (key, scopeKeysForEntry(progress));
+      scopes.addAll(_progressScopes!.$2);
+    }
     Future<bool> write(LibraryTransaction tx) async {
       var input = progress;
       var unbound = false;

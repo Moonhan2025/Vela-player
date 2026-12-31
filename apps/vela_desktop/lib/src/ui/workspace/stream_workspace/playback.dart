@@ -49,7 +49,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     WorkSourceProbePlaySelection choice,
   ) {
     fallbackSelection = choice;
-    _confirmed.removeWhere((id, _) => id.startsWith('stream:'));
+    _confirmed.removeWhere((key, _) => key.$1.startsWith('stream:'));
   }
 
   List<String> seriesQueries = const [];
@@ -68,8 +68,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     return _buildPlayChapters(subject, model).where((c) => c.episode.episodeKey == key).firstOrNull?.query;
   }
 
-  final _confirmed = <String, WorkSourceProbePlaySelection>{};
-  final _reselectKeywords = <String, String>{};
+  final _confirmed = <(String, String?), WorkSourceProbePlaySelection>{};
+  final _needsReselect = <String>{};
   final _numbering = <(String, String, int, String?), int>{};
 
   @visibleForTesting
@@ -109,13 +109,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
   void invalidateRuleRoute() {
     _directRead?.cancel();
     _directRead = null;
-    for (final entry in _confirmed.entries) {
-      _reselectKeywords[entry.key] = entry.value.keyword;
-    }
-    final fallbackWord = fallbackSelection?.keyword;
-    if (fallbackWord != null && workModel != null) {
-      _reselectKeywords[workModel!.workId] = fallbackWord;
-    }
+    _needsReselect.addAll(_confirmed.keys.map((key) => key.$1));
+    if (fallbackSelection != null && workModel != null) _needsReselect.add(workModel!.workId);
     _confirmed.clear();
     _numbering.clear();
     _lastRoad.clear();
@@ -329,9 +324,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
     ).where((e) => e.episode.episodeKey == chapterKey).firstOrNull;
     if (chapter == null) return [];
     final choice =
-        _confirmed[model.workId] ??
+        _confirmed[(model.workId, model.seasonKeyOfChapter(chapterKey))] ??
         (subject.id <= 0 ? fallbackSelection : null);
-    if (choice == null && (subject.id <= 0 || _reselectKeywords.containsKey(model.workId))) return [];
+    if (choice == null && (subject.id <= 0 || _needsReselect.contains(model.workId))) return [];
     if (choice != null && choice.ruleId == source.ruleId && !choice.matches(rule)) {
       rejectStaleChoice();
       return [];
@@ -386,7 +381,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     await _playWork(request);
   }
 
-  Future<StreamSessionResult?> _playWork(WorkPlayRequest request, {CompiledStreamRule? verifiedRule}) async {
+  Future<StreamSessionResult?> _playWork(WorkPlayRequest request,
+      {CompiledStreamRule? verifiedRule, WorkSourceProbePlaySelection? pending}) async {
     final verifiedRuleId = verifiedRule?.document.id;
     final subject = activeSubject;
     final model = workModel;
@@ -493,8 +489,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
       return null;
     }
     final selectedSource = decodeStreamRuleSourceId(sourceId);
-    final remembered = _confirmed[model.workId] ?? (subject.id <= 0 ? fallbackSelection : null);
-    if (remembered == null && (subject.id <= 0 || _reselectKeywords.containsKey(model.workId))) {
+    final key = (model.workId, model.seasonKeyOfChapter(request.chapterKey));
+    final remembered = pending ?? _confirmed[key] ?? (subject.id <= 0 ? fallbackSelection : null);
+    if (remembered == null && (subject.id <= 0 || _needsReselect.contains(model.workId))) {
       setState(() => notice = '网络路线已更改，请重新搜索并选择播放来源');
       return null;
     }
@@ -525,7 +522,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         playable.isNotEmpty) {
       manualRuleId = playable.last.document.id;
     } else if (subject.id <= 0 && fallbackSelection != null) {
-      manualRuleId = (_confirmed[model.workId] ?? fallbackSelection!).ruleId;
+      manualRuleId = (remembered ?? fallbackSelection!).ruleId;
       if (!playable.any((r) => r.document.id == manualRuleId)) {
         if (mounted) setState(() => notice = '该来源已停用，请重新选择');
         return null;
@@ -611,8 +608,13 @@ abstract class StreamPlaybackState extends StreamSessionState {
       isPlaying: false,
       startPositionMs: explicitStartMs,
       onVerifiedPlayback: (id, version, uri) {
-        if (index != null && id == manualRuleId) {
-          _lastRoad[(model.workId, id)] = index;
+        if (current() && id == manualRuleId) {
+          if (index != null) _lastRoad[(model.workId, id)] = index;
+          if (pending != null && choice == pending && pending.currentRoute &&
+              playable.any((rule) => rule.document.version == version && pending.matches(rule))) {
+            _needsReselect.remove(model.workId);
+            _confirmed[key] = pending;
+          }
         }
         return _recordVerifiedPlayback(id, version, uri);
       },
@@ -653,7 +655,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         }
         final ok = await verifyStreamRule(selectedRule);
         if (ok && current()) {
-          await _playWork(request, verifiedRule: selectedRule);
+          await _playWork(request, verifiedRule: selectedRule, pending: selectedRule.document.id == pending?.ruleId ? pending : null);
         }
       }
       if (restricted.isNotEmpty) {
@@ -703,7 +705,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       if (!mounted || chosen == null || request.generation != workGeneration) return result;
       _numbering[(model.workId, manualRuleId, q.seasonNumber ?? 1, numberingKey(choice?.item))] =
           chosen - absolute;
-      return _playWork(request);
+      return _playWork(request, pending: pending);
     }
     if (recoverable) return result;
     setState(() => notice = '请选择对应的作品和季度');
@@ -718,22 +720,20 @@ abstract class StreamPlaybackState extends StreamSessionState {
         probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),
         onPlayItem: (item) {
           if (!mounted || request.generation != workGeneration) return;
-          _confirmed[model.workId] = item;
+          cancelDirectRead();
           final rule = playable.firstWhere((r) => r.document.id == item.ruleId);
           unawaited(
-            handleWorkPlay(
+            _playWork(
               WorkPlayRequest(
                 workId: request.workId,
                 seasonKey: request.seasonKey,
                 chapterKey: request.chapterKey,
                 generation: request.generation,
                 startPositionMs: request.startPositionMs,
-                sourceId: encodeStreamRuleSourceId(
-                  item.ruleId,
-                  rule.document.version,
-                ),
+                sourceId: encodeStreamRuleSourceId(item.ruleId, rule.document.version),
                 reason: WorkPlayReason.chapterTap,
               ),
+              pending: item.bind(rule),
             ),
           );
         },
@@ -752,7 +752,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
   List<String> _probeKeywordsForWork(BangumiSubjectCandidate subject, WorkDetailViewModel model) {
     final primary = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final aliases = _workAliases(subject, model);
-    return StreamWorkAliases({?_reselectKeywords[model.workId], primary, ?aliases.originalTitle, ...aliases},
+    return StreamWorkAliases({primary, ?aliases.originalTitle, ...aliases},
         originalTitle: aliases.originalTitle);
   }
 
@@ -911,7 +911,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
     }
     var active = workModel ?? model;
     if (selection.openDetail) {
-      _confirmed[active.workId] = selection;
       setState(() {
         workPreferredRuleIds[active.workId] = selection.ruleId;
         notice = '已选择「${selection.ruleName}」的「${selection.item.name}」';
@@ -1020,8 +1019,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
         if (identical(_directRead, cancel)) _directRead = null;
       }
     }
-    _reselectKeywords.remove(model.workId);
-    _confirmed[active.workId] = selection;
     return _playWork(
       WorkPlayRequest(
         workId: active.workId,
@@ -1033,6 +1030,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         reason: WorkPlayReason.chapterTap,
         sourceId: encodeStreamRuleSourceId(selection.ruleId, rule.document.version),
       ),
+      pending: selection,
     );
   }
 

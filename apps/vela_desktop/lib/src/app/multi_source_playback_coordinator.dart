@@ -143,6 +143,8 @@ class MultiSourcePlaybackCoordinator {
   int get watchGeneration => _active.watchGeneration;
   void markSeekDiscontinuity() => _active.markSeekDiscontinuity();
   void invalidateExternalSubtitles() => _active.invalidateExternalSubtitles();
+  VoidCallback? prepareUserSeek(int generation) => _active.prepareUserSeek(generation);
+  void onVerifiedOutput(int generation) => _active.onVerifiedOutput(generation);
   Future<void> onMediaOpened(int generation) => _active.onMediaOpened(generation);
   Future<void> onPlaybackState(int generation, PlaybackState state) => _active.onPlaybackState(generation, state);
   Future<void> finishActiveSession({

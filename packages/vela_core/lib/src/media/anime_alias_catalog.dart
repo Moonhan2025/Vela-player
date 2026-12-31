@@ -57,7 +57,7 @@ abstract final class AnimeAliasCatalog {
     ['中二病也要谈恋爱', '中二病也想谈恋爱', '中二病也想談戀愛', '中二病でも恋がしたい'],
     ['来自深渊', '來自深淵', 'メイドインアビス', 'Made in Abyss'],
     ['86-不存在的战区-', '86－不存在的戰區－', '86 -不存在的战区-', '86 Eighty-Six'],
-    [..._edgerunners, '赛博浪客', '電馭叛客：邊緣行者', 'Cyberpunk: Edgerunners'],
+    [..._edgerunners, '边缘行者', '邊緣行者', '赛博浪客', '電馭叛客：邊緣行者', 'Cyberpunk: Edgerunners'],
     ['别当欧尼酱了！', '别当哥哥了！', '不當哥哥了！', 'お兄ちゃんはおしまい！'],
     ['莉兹与青鸟', '莉茲與青鳥', 'リズと青い鳥', 'Liz and the Blue Bird'],
     ['声之形', '聲之形', '聲の形', 'A Silent Voice'],
@@ -169,9 +169,9 @@ abstract final class AnimeAliasCatalog {
         final sequels = _sequels[family.first];
         final token = suffix.trim();
         var season = suffix.isEmpty ? seasonNumber : named;
-        if (sequels != null && named == null && suffix.isNotEmpty) {
+        if (named == null && token.isNotEmpty) {
           if (_second.hasMatch(token)) season = 2;
-          if (sequels.containsKey(3) && _third.hasMatch(token)) season = 3;
+          if (_third.hasMatch(token)) season = 3;
         }
         if (season != null && season > 1) {
           for (final alias in family) {

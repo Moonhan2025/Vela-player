@@ -11,6 +11,7 @@ import '../../media/bangumi/index.dart' show RecentWatchEntry;
 import '../../config/index.dart' show VelaProfileBackupService, VelaProfileTransferResult, VelaProfileExportInspection;
 import '../control_center/control_center.dart';
 import '../workspace/search/search_result_projection.dart';
+import '../workspace/stream_discovery/models.dart';
 import 'shell_stream_palette.dart';
 import 'workspace_shell/workspace_history_and_labels.dart' show WorkspaceHistoryAction;
 
@@ -248,6 +249,8 @@ final class ShellSearchActions {
     required this.openSubject,
     required this.openDiscoveryTab,
     required this.openOnlineSourcesSegment,
+    this.loadSearch,
+    this.searchSources,
   });
 
   final VelaPlayerController controller;
@@ -257,6 +260,17 @@ final class ShellSearchActions {
   final ValueChanged<BangumiSubjectCandidate> openSubject;
   final VoidCallback openDiscoveryTab;
   final VoidCallback openOnlineSourcesSegment;
+  final StreamDiscoveryPageLoader? loadSearch;
+  final Future<void> Function(String query, bool Function() current)? searchSources;
+
+  Future<StreamDiscoveryPageResult> loadCatalog(StreamDiscoveryPageRequest request) async {
+    final loader = loadSearch;
+    if (loader != null) return loader(request);
+    return StreamDiscoveryPageResult(
+      items: await controller.searchBangumiAnime(request.query, abortTrigger: request.abortTrigger),
+      status: StreamDiscoveryPageStatus.complete,
+    );
+  }
   int _serial = 0;
   bool _disposed = false;
   Completer<void>? _pending;

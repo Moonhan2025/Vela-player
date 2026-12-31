@@ -165,15 +165,14 @@ final class WorkspaceNavigation {
   FocusNode? _priorFocus;
   var searchKey = GlobalKey<WorkspaceSearchPageState>();
   WorkspaceSearchLocation? location;
-
   void saveSearch() {
     final saved = searchKey.currentState?.leave();
     if (saved == null) return;
     location = saved;
     searchKey = GlobalKey<WorkspaceSearchPageState>();
   }
-
-  void browse(WorkspacePage next) {
+  void openIndex(WorkspaceSearchLocation index) => browse(WorkspacePage.search, index: index);
+  void browse(WorkspacePage next, {WorkspaceSearchLocation? index}) {
     if (page == next) {
       if (next == WorkspacePage.search) searchKey.currentState?.focusSearch();
       return;
@@ -181,7 +180,8 @@ final class WorkspaceNavigation {
     _userSelectedTab = true;
     saveSearch();
     if (inDetail) resetPages();
-    if (_pages.isEmpty) _priorFocus = FocusManager.instance.primaryFocus;
+    if (index != null) location = index;
+    if (_pages.isEmpty) _priorFocus ??= FocusManager.instance.primaryFocus;
     _pages..remove(next)..add(next);
     onChanged();
   }
@@ -194,13 +194,15 @@ final class WorkspaceNavigation {
     }
     if (_pages.isEmpty) {
       final focus = _priorFocus;
-      _priorFocus = null;
-      if (focus != null && focus.context != null && focus.canRequestFocus) focus.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isDisposed() || _pages.isNotEmpty || focus == null || _priorFocus != focus) return;
+        _priorFocus = null;
+        if (focus.context != null && focus.canRequestFocus) focus.requestFocus();
+      });
     }
     onChanged();
     return true;
   }
-
   void resetPages({bool notify = false}) {
     saveSearch();
     _pages.clear();

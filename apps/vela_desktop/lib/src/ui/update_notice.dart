@@ -10,6 +10,8 @@ import '../app/playback_orchestrator/index.dart';
 import '../update/index.dart' show VelaReleaseInfo, isLaunchableReleaseUrl;
 import 'appearance_tokens_ext.dart';
 import 'control_center/control_center_widgets.dart';
+import 'control_center/download_route_picker.dart';
+import 'control_center/update_progress_status.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/workspace_transition.dart';
 
@@ -301,6 +303,12 @@ class _WorkspaceUpdateNoticeState extends State<WorkspaceUpdateNotice> {
             _collapsed = false;
             unawaited(_start());
           },
+          onPause: state.downloadStep != null && update.canPause ? update.pause : null,
+          onResume: () {
+            if (!identical(update.release, release) || _occupied || widget.obscured) return;
+            _collapsed = false;
+            unawaited(update.resume());
+          },
           onCancel: update.cancel,
         );
       },
@@ -346,13 +354,15 @@ class _UpdatePreviewState extends State<UpdatePreview> {
 class _UpdateCard extends StatefulWidget {
   const _UpdateCard({super.key, required this.state, required this.summary,
     required this.onDismiss, required this.onPrimary, required this.onCancel,
-    this.onDetails, this.preview = false});
+    this.onDetails, this.onPause, this.onResume, this.preview = false});
   final UpdateProgressSnapshot state;
   final String summary;
   final VoidCallback onDismiss;
   final VoidCallback onPrimary;
   final VoidCallback onCancel;
   final VoidCallback? onDetails;
+  final VoidCallback? onPause;
+  final VoidCallback? onResume;
   final bool preview;
 
   @override
@@ -374,9 +384,16 @@ class _UpdateCardState extends State<_UpdateCard> {
     final closing = _pendingDismiss != null;
     final tokens = VelaAppearanceScope.of(context);
     final reduced = tokens.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    // One task surface. Never cross-fade stale speed or transfer buttons
+    // over verification, staging or a newly paused task.
+    final surfacePhase = switch (widget.state.phase) {
+      UpdatePhase.paused || UpdatePhase.verifying || UpdatePhase.staging =>
+        UpdatePhase.downloading,
+      final phase => phase,
+    };
     final content = WorkspaceTransition(
-      identity: widget.state.phase,
-      index: widget.state.phase.index,
+      identity: surfacePhase,
+      index: surfacePhase.index,
       distance: 0,
       durationMs: 160,
       expand: false,
@@ -431,12 +448,16 @@ class _UpdateCardState extends State<_UpdateCard> {
     final ready = phase == UpdatePhase.readyToApply;
     final failed = phase == UpdatePhase.failed;
     final applying = phase == UpdatePhase.applying;
-    final busy = !available && !ready && !failed;
+    final paused = phase == UpdatePhase.paused;
+    final busy = !available && !ready && !failed && !paused;
+    final transferring = phase == UpdatePhase.downloading &&
+        (state.downloadStep == null || state.downloadStep == UpdateDownloadStep.transfer);
     final total = state.totalBytes ?? 0;
     final ratio = total <= 0 ? null : (state.receivedBytes / total).clamp(0.0, 1.0);
     final (heading, icon) = switch (phase) {
       UpdatePhase.available => ('发现新版本', Icons.system_update_alt_rounded),
-      UpdatePhase.downloading => ('正在下载更新', Icons.downloading_rounded),
+      UpdatePhase.downloading => (updateDownloadLabel(state.downloadStep), Icons.downloading_rounded),
+      UpdatePhase.paused => ('下载已暂停', Icons.pause_circle_outline),
       UpdatePhase.verifying => ('正在校验更新', Icons.verified_outlined),
       UpdatePhase.staging => ('正在准备更新', Icons.inventory_2_outlined),
       UpdatePhase.readyToApply => ('更新已准备就绪', Icons.check_circle_outline),
@@ -445,7 +466,6 @@ class _UpdateCardState extends State<_UpdateCard> {
     };
     final accent = tokens.accentColor;
     final small = TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label, height: 1.5);
-    String mb(int bytes) => '${(bytes / 1000000).toStringAsFixed(1)} MB';
     return SizedBox(width: 360, child: SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(18, 12, 14, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -465,6 +485,7 @@ class _UpdateCardState extends State<_UpdateCard> {
         if (available || ready)
           Text(ready ? '安装完成后将自动重启 Vela。' : '更新完成后将自动重启 Vela。播放期间会暂缓安装。', style: small),
         if (failed) Text(state.errorMessage ?? '请在更新与诊断中重试。', maxLines: 3, style: small),
+        if (paused) Text(formatTransferBytes(state.receivedBytes), style: small),
         if (busy) ...[
           const SizedBox(height: 8),
           TweenAnimationBuilder<double>(
@@ -472,16 +493,23 @@ class _UpdateCardState extends State<_UpdateCard> {
             duration: Duration(milliseconds: reduced ? 0 : 160),
             curve: Curves.easeOutCubic,
             builder: (_, progress, _) => LinearProgressIndicator(
-              value: phase == UpdatePhase.downloading && ratio != null ? progress : null,
+              value: transferring && ratio != null ? progress : null,
               color: accent, backgroundColor: tokens.controlHoverFillColor, minHeight: 4,
               borderRadius: BorderRadius.circular(2))),
-          if (phase == UpdatePhase.downloading) ...[
+          if (transferring) ...[
+            if (state.bytesPerSecond case final rate?)
+              Text(formatTransferRate(rate), style: small),
             const SizedBox(height: 6),
             Row(children: [
-              Expanded(child: Text(total > 0 ? '${mb(state.receivedBytes)} / ${mb(total)}' :
-                  mb(state.receivedBytes), style: small)),
+              Expanded(child: Text(formatDownloadProgress(
+                receivedBytes: state.receivedBytes, totalBytes: state.totalBytes,
+              ), style: small)),
               if (ratio != null) Text('${(ratio * 100).round()}%', style: small),
             ]),
+            if (state.route case final route? when route.index >= 0) ...[
+              const SizedBox(height: 6),
+              DownloadRoutePicker(notice: route),
+            ],
           ],
         ],
         if (!applying) ...[
@@ -490,13 +518,16 @@ class _UpdateCardState extends State<_UpdateCard> {
             alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: [
               if (available && widget.onDetails != null)
                 TextButton(onPressed: widget.onDetails, child: Text('查看更新内容', style: small.copyWith(color: tokens.focusRingColor))),
+              if (widget.onPause != null)
+                TextButton(onPressed: widget.onPause, child: Text('暂停下载', style: small)),
               if (phase != UpdatePhase.staging)
-                TextButton(onPressed: busy ? widget.onCancel : _dismiss,
-                  child: Text(busy ? '取消下载' : '稍后', style: small)),
+                TextButton(onPressed: busy || paused ? widget.onCancel : _dismiss,
+                  child: Text(busy || paused ? '取消下载' : '稍后', style: small)),
               if (!busy || preview)
                 FilledButton(style: FilledButton.styleFrom(backgroundColor: tokens.actionAccentColor,
                     foregroundColor: tokens.onActionAccentColor),
-                  onPressed: widget.onPrimary, child: Text(ready ? '重启并安装' :
+                  onPressed: paused ? widget.onResume : widget.onPrimary,
+                  child: Text(paused ? '继续下载' : ready ? '重启并安装' :
                       failed ? '更新与诊断' : busy ? '下一步' : '立即更新')),
               if (busy && !preview)
                 TextButton(onPressed: _dismiss, child: Text('收起', style: small)),

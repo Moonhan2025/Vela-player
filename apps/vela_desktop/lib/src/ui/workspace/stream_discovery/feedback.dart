@@ -9,6 +9,7 @@ import '../../vela_loading_indicator.dart';
 import '../../vela_micro_widgets.dart';
 
 import 'cards.dart';
+import 'discovery_controls.dart';
 import 'models.dart';
 import 'requests.dart';
 
@@ -28,7 +29,15 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     double horizontalPad,
     List<Widget> children,
   ) {
-    final controller = _controllers.putIfAbsent(section, ScrollController.new);
+    final controller = _controllers.putIfAbsent(section, () {
+      final scroll = ScrollController();
+      if (section == StreamDiscoverySection.popular) {
+        scroll.addListener(() {
+          if (active == section) RawTooltip.dismissAllToolTips();
+        });
+      }
+      return scroll;
+    });
     return VelaSmoothWheelScroll(
       controller: controller,
       child: CustomScrollView(
@@ -111,53 +120,45 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     VelaVisualTokens tokens, {
     String? title,
   }) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        Text(
-          title ?? sectionTitle(section),
-          style: TextStyle(
-            color: tokens.textPrimaryColor,
-            fontSize: VelaTypographyTokens.title,
-            fontWeight: FontWeight.w700,
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title ?? sectionTitle(section),
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
+              fontSize: VelaTypographyTokens.title,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
-        if (state.busy)
-          OutlinedButton.icon(
-            key: ValueKey<String>('stream-discovery-cancel-${section.name}'),
-            style: compactButtonStyle(tokens),
-            onPressed: () => cancel(section),
-            icon: const Icon(Icons.stop_circle_outlined, size: 15),
-            label: const Text('取消'),
-          ),
-        OutlinedButton.icon(
-          key: ValueKey<String>('stream-discovery-refresh-${section.name}'),
-          style: compactButtonStyle(tokens),
-          onPressed: () => refresh(section),
-          icon: const Icon(Icons.refresh_rounded, size: 15),
-          label: const Text('刷新'),
-        ),
+        buildDiscoveryActions(section, state),
       ],
     );
   }
 
-  ButtonStyle compactButtonStyle(VelaVisualTokens tokens) =>
-      OutlinedButton.styleFrom(
-        foregroundColor: tokens.textPrimaryColor,
-        side: BorderSide(color: tokens.hairlineBorderColor),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        shape: const RoundedRectangleBorder(
-          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+  Widget buildDiscoveryActions(
+    StreamDiscoverySection section,
+    SectionState state,
+  ) {
+    return Wrap(
+      spacing: 8, runSpacing: 6, alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (state.busy)
+          DiscoveryAction(
+            key: ValueKey('stream-discovery-cancel-${section.name}'),
+            icon: Icons.stop_circle_outlined, label: '取消',
+            onPressed: () => cancel(section),
+          ),
+        DiscoveryAction(
+          key: ValueKey('stream-discovery-refresh-${section.name}'),
+          icon: Icons.refresh_rounded, label: '刷新',
+          onPressed: () => refresh(section),
         ),
-        textStyle: const TextStyle(
-          fontSize: VelaTypographyTokens.label,
-          fontWeight: FontWeight.w600,
-        ),
-      );
+      ],
+    );
+  }
 
   Widget periodStyle(VelaVisualTokens tokens, Widget controls) {
     final status = tokens.statusColors(tokens.accentColor);
@@ -194,20 +195,36 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
               : BorderSide.none);
 
   Widget rankingStyle(VelaVisualTokens tokens, Widget controls) {
-    final theme = tokens.controlChipTheme(Theme.of(context).textTheme);
-    return VelaTooltip(
-      message: '热度沿用来源顺序，排名和评分只在每页内排序。角标显示来源提供的排名。',
-      child: ChipTheme(
-        data: theme.copyWith(
-          shape: const StadiumBorder(),
-          side: _controlEdge(tokens),
-          labelStyle: theme.labelStyle?.copyWith(fontSize: VelaTypographyTokens.label),
-          secondaryLabelStyle: theme.secondaryLabelStyle?.copyWith(
-            fontSize: VelaTypographyTokens.label,
-          ),
+    return Row(
+      children: [
+        Flexible(child: controls),
+        const SizedBox(width: 6),
+        VelaTooltip(
+          message: '热度沿用来源顺序，排名和评分只在每页内排序。角标显示来源提供的排名。',
+          child: Builder(builder: (context) {
+            void showHelp() {
+              context.findAncestorStateOfType<RawTooltipState>()?.ensureTooltipVisible();
+            }
+            return VelaFocusableButton(
+              label: '排序说明',
+              onActivate: showHelp,
+              onFocusChange: (focused) {
+                if (!focused) RawTooltip.dismissAllToolTips();
+              },
+              child: InkWell(
+                onTap: showHelp,
+                canRequestFocus: false,
+                excludeFromSemantics: true,
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                child: SizedBox.square(
+                  dimension: 34,
+                  child: Icon(Icons.info_outline_rounded, size: 16, color: tokens.iconMutedColor),
+                ),
+              ),
+            );
+          }),
         ),
-        child: controls,
-      ),
+      ],
     );
   }
 
@@ -357,11 +374,10 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
           : Icons.error_outline_rounded,
       error: !cancelled,
       text: state.notice ?? '',
-      action: OutlinedButton(
+      action: DiscoveryAction(
         key: ValueKey('stream-discovery-retry-${section.name}'),
-        style: compactButtonStyle(tokens),
         onPressed: state.busy ? null : () => retry(section),
-        child: const Text('重试'),
+        icon: Icons.replay_rounded, label: '重试',
       ),
     );
   }

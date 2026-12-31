@@ -13,6 +13,7 @@ import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../app/stream_play/management_index.dart';
 import '../../appearance_tokens_ext.dart';
 import '../stream_discovery_view.dart';
+import '../search/workspace_search_page.dart';
 import '../stream_repository_binding.dart';
 import '../stream_repository_view.dart';
 import '../stream_rule_binding.dart';
@@ -31,9 +32,17 @@ enum StreamWorkspaceDestination { discovery, rules }
 /// Imperative bridge allowing the shell to open a subject directly inside an
 /// embedded [StreamWorkspace] (even before its first mount) and route Escape.
 final class StreamWorkspaceController {
+  StreamWorkspaceController({this.onOpenIndex});
+  final ValueChanged<WorkspaceSearchLocation>? onOpenIndex;
   void Function(BangumiSubjectCandidate subject)? _openSubjectHandler;
   bool Function()? _handleEscapeHandler;
   BangumiSubjectCandidate? _pendingSubject;
+  StreamNavigationState? _host;
+  StreamDiscoveryPageLoader? get loadSearch => _host?.loadSearch;
+  Future<void> searchSources(String query, bool Function() current, VoidCallback selected) async {
+    final host = _host;
+    if (host != null && current()) await host.searchSources(query, current: current, selected: selected);
+  }
 
   void openSubject(BangumiSubjectCandidate subject) {
     final handler = _openSubjectHandler;
@@ -53,10 +62,11 @@ final class StreamWorkspaceController {
     return pending;
   }
 
-  void _attach({
+  void _attach(StreamNavigationState host, {
     required void Function(BangumiSubjectCandidate subject) onOpenSubject,
     required bool Function() onHandleEscape,
   }) {
+    _host = host;
     _openSubjectHandler = onOpenSubject;
     _handleEscapeHandler = onHandleEscape;
   }
@@ -64,6 +74,7 @@ final class StreamWorkspaceController {
   void _detach(void Function(BangumiSubjectCandidate subject) onOpenSubject) {
     if (_openSubjectHandler == onOpenSubject) {
       _openSubjectHandler = null;
+      _host = null;
       _handleEscapeHandler = null;
     }
   }
@@ -77,6 +88,7 @@ class StreamWorkspace extends StatefulWidget {
     this.embedded = false,
     this.controller,
     this.onOpenOnlineSources,
+    this.onOpenIndex,
     this.initialDestination = StreamWorkspaceDestination.discovery,
     this.repositoryResolver,
     this.workspaceStore,
@@ -112,6 +124,7 @@ class StreamWorkspace extends StatefulWidget {
   final bool embedded;
   final StreamWorkspaceController? controller;
   final VoidCallback? onOpenOnlineSources;
+  final ValueChanged<WorkspaceSearchLocation>? onOpenIndex;
   final StreamWorkspaceDestination initialDestination;
   final WorkspaceRepositoryResolver? repositoryResolver;
   final StreamWorkspaceStore? workspaceStore;
@@ -194,15 +207,12 @@ class _StreamWorkspaceState extends StreamNavigationState {
     widget.webViewChallengeListenable?.addListener(_onWebViewChallengeChanged);
     widget.playPhaseListenable?.addListener(_onPlayPhaseChanged);
     widget.returnRefreshListenable?.addListener(_onPlaybackReturnRefresh);
-    widget.controller?._attach(
+    widget.controller?._attach(this,
       onOpenSubject: openSubject,
       onHandleEscape: _handleEscape,
     );
     final pendingSubject = widget.controller?._takePendingSubject();
-    discoveryBuilt = pane == StreamPane.discovery && pendingSubject == null;
-    if (pendingSubject != null) {
-      openSubject(pendingSubject, notify: false);
-    }
+    if (pendingSubject != null) openSubject(pendingSubject, notify: false);
     if (widget.workspaceStore != null || widget.repositoryResolver != null) {
       unawaited(loadLocalState());
     }
@@ -213,7 +223,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?._detach(openSubject);
-      widget.controller?._attach(
+      widget.controller?._attach(this,
         onOpenSubject: openSubject,
         onHandleEscape: _handleEscape,
       );
@@ -615,6 +625,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    discoveryBuilt |= _active && pane == StreamPane.discovery;
     final warning = Color(VelaAccentPalette.amberGold.primaryArgb);
     final insets = EdgeInsets.only(left: widget.leftSafeInset, top: widget.topSafeInset);
     return Material(
@@ -646,6 +657,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                     loadPopular: loadPopular,
                     loadFavorites: loadFavorites,
                     loadSearch: loadSearch,
+                    onOpenIndex: widget.onOpenIndex ?? widget.controller?.onOpenIndex,
                     favoriteIds: favoriteIds,
                     onToggleFavorite: onDiscoveryToggleFavorite,
                     hasConfiguredSources: hasConfiguredSources,

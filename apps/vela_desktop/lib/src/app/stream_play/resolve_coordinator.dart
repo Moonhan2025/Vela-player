@@ -23,7 +23,7 @@ Future<StreamResolveResult> resolveStream(StreamResolveRequest request) async {
     final result = await state.open();
     final mapped = _mapResult(result, state.probes);
     final winner = state.probes.matches[result.openedSource?.key];
-    if (mapped.opened && winner != null) {
+    if (mapped.opened && winner != null && (request.canConfirm?.call() ?? true)) {
       state.probes.catalog.remember(state.probes.workKey, (
         ruleId: winner.rule.document.id,
         revision: catalogRuleRevision(winner.rule),
@@ -107,20 +107,17 @@ final class StreamResolveCoordinator {
     String work, String rule, String version, int networkRevision,
     int? season, String keyword, int index, StreamRuleSearchItem item,
   })? _confirmed;
-  final _keywords = <String, List<String>>{};
+  final _keywords = <({String work, int? season, String rule}), ({String version, int network, String word})>{};
   final _roads = <String, List<StreamRuleChapterRoad>>{};
   Map<String, List<StreamRuleChapterRoad>> get roads => Map.unmodifiable(_roads);
 
   void invalidate() {
     _confirmed = null;
+    _keywords.clear();
     clearRoads();
   }
 
   void clearRoads() => _roads.clear();
-
-  void rememberKeyword(String workId, String word) {
-    _keywords[workId] = {word, ...?_keywords[workId]}.take(2).toList();
-  }
 
   ({List<CompiledStreamRule> rules, String? manualRuleId, bool requiresSelection, String? failureMessage})
   selectRules(List<CompiledStreamRule> snapshot, {required String? manualRuleId, required bool autoSelectSource}) {
@@ -184,10 +181,12 @@ final class StreamResolveCoordinator {
     required StreamPlayCancelCallback onCancel,
     required StreamStartupTimingCallback onStartupTiming,
   }) {
+    bool canConfirm() => current() && ruleNetworkRevision == networkRevision();
+    final season = chapter.query.seasonNumber;
     final saved = _confirmed;
     final reuse =
         saved != null &&
-        saved.networkRevision == networkRevision() &&
+        saved.networkRevision == ruleNetworkRevision && ruleNetworkRevision == networkRevision() &&
         saved.work == workId &&
         saved.season == chapter.query.seasonNumber &&
         manualWorkItem == null &&
@@ -205,18 +204,39 @@ final class StreamResolveCoordinator {
       return confirmedStreamQuery(query, choice ? relative : query.episodeNumber);
     }
 
+    // A race can include multiple rules. Never put a learned term in shared aliases.
+    final words = <CompiledStreamRule, String>{};
+    if (manualWorkItem == null && ruleNetworkRevision == networkRevision()) {
+      for (final rule in rules) {
+        final key = (work: workId, season: season, rule: rule.document.id);
+        final entry = _keywords[key];
+        if (entry == null) continue;
+        if (entry.network != ruleNetworkRevision || entry.version != catalogRuleRevision(rule)) {
+          _keywords.remove(key);
+        } else {
+          words[rule] = entry.word;
+        }
+      }
+    }
     final browser = verification.prepareBrowser();
     return (elapsed) => StreamPlayRequest(
-      rememberedQueries: reuse || manualWorkItem != null ? const [] : _keywords[workId] ?? const [],
+      canConfirm: canConfirm,
+      ruleKeywords: words,
       confirmedRuleId: reuse && manualRuleId == null ? saved.rule : null,
       onWinner: (winner) {
-        if (!current() || ruleNetworkRevision != networkRevision()) return;
+        if (!canConfirm()) return;
         _roads[winner.rule.document.id] = StreamRuleAdapter.indexedRoads(winner.chapterRoads);
-        if (manualRuleId != null && manualWorkIndex != null) {
+        if (manualRuleId == winner.rule.document.id && manualRuleId != null && manualWorkIndex != null) {
+          final version = catalogRuleRevision(winner.rule);
+          final word = manualWorkKeyword?.trim();
+          if (manualWorkItem != null && word != null && word.isNotEmpty) {
+            _keywords[(work: workId, season: season, rule: manualRuleId)] =
+                (version: version, network: ruleNetworkRevision, word: word);
+          }
           _confirmed = (
             work: workId,
             rule: manualRuleId,
-            version: catalogRuleRevision(winner.rule),
+            version: version,
             networkRevision: ruleNetworkRevision,
             season: chapter.query.seasonNumber,
             keyword: winner.keyword,

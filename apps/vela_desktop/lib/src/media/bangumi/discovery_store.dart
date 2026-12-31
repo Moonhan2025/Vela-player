@@ -6,10 +6,12 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../../storage/index.dart' show SqliteLibraryRepository, StreamFavorite;
+import '../bangumi_data_fallback_client.dart';
 import '../bangumi_discovery_cache.dart';
 import '../bangumi_search_client.dart' show HttpBangumiSearchClient, clearDiscoveryStillMemory;
 import 'catalog_models.dart';
 import 'discovery_filter_query.dart';
+import 'offline_discovery.dart';
 import 'proxy_transport.dart';
 
 class BangumiDiscoverySnapshot<T> {
@@ -61,6 +63,17 @@ class BangumiDiscoveryStore {
       Function(LibraryM4Repository repository, {String? cursor, required int limit})? favoritePageReader,
   }) : _favoritePageReader = favoritePageReader ?? _sqliteReader,
        _clock = clock ?? DateTime.now;
+
+  /// Read only. Never signal connectivity or start a remote refresh.
+  Future<LocalDiscovery?> localDiscovery({
+    DateTime? season, DateTime? week, bool popular = false, String keyword = '',
+    List<List<String>> tagGroups = const [], DateTime? from, DateTime? until,
+    double? minScore, String? platform, String sort = 'default',
+    int limit = 20, int offset = 0, BangumiDataFallbackClient? fallback,
+  }) => readLocalDiscovery(this, _clock(), season, week, popular, fallback, DiscoveryFilterQuery(
+    keyword: keyword, tagGroups: tagGroups, from: from, until: until, minScore: minScore,
+    platform: platform, sort: sort, limit: limit, offset: offset, policy: _feedPolicy,
+  ));
 
   final HttpBangumiSearchClient client;
   final DateTime Function() _clock;

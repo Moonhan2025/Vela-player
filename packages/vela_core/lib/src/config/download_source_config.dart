@@ -125,3 +125,34 @@ abstract final class DownloadMirrorRouter {
     ];
   }
 }
+
+/// Ephemeral task progress. Only the active writer accepts a route choice.
+/// The last index is official. Other indices follow the user's mirror order.
+enum DownloadRouteReason {
+  connecting,
+  sampling,
+  initial,
+  slow,
+  manual,
+  fallback,
+  restart,
+  resume,
+}
+
+@immutable
+final class DownloadRouteNotice {
+  const DownloadRouteNotice({
+    required this.index,
+    required this.count,
+    required this.offset,
+    required this.reason,
+    this.select,
+  });
+
+  /// -1 during initial sampling, before opening any payload connection.
+  final int index;
+  final int count;
+  final int offset;
+  final DownloadRouteReason reason;
+  final bool Function(int index)? select;
+}

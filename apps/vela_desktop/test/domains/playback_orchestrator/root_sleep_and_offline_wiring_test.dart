@@ -20,6 +20,7 @@ import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/startup/startup_gate.dart';
 import 'package:vela_desktop/src/startup/startup_timing.dart';
 import 'package:vela_desktop/src/ui/workspace/offline_metadata_notice.dart';
+import 'package:vela_desktop/src/ui/workspace/search/workspace_search_page.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail/models.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail/view.dart';
 
@@ -324,17 +325,18 @@ void main() {
         await tester.tap(find.text('在已装片源中搜索'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        const discoveryKey = ValueKey<String>('stream-discovery-view');
+        expect(find.byKey(discoveryKey, skipOffstage: false), findsOneWidget);
+        expect(find.byKey(discoveryKey), findsNothing);
+        final search = find.byType(WorkspaceSearchPage);
+        expect(search, findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('stream-discovery-view')),
+          find.descendant(of: search, matching: find.text('VelaQuery')),
           findsOneWidget,
         );
         expect(
-          find.descendant(
-            of: find.byKey(
-              const ValueKey<String>('stream-discovery-search-field'),
-            ),
-            matching: find.text('VelaQuery'),
-          ),
+          find.descendant(of: search, matching: find.text('搜索播放来源')),
           findsOneWidget,
         );
         returned(denied);

@@ -173,6 +173,8 @@ final class DanmuManualQuery extends DanmuMatchRun {
     return left < timeout ? left : timeout;
   }
 
+  /// Service-wide health at readback, not a list of hits for this keyword.
+  List<DanmakuSourceStatusSnapshot> sourceHealth = const [];
   List<String> missingCapabilities = const [];
   List<String> aliases = const [];
   bool unprotected = false;
@@ -243,6 +245,10 @@ final class DanmuManualQuery extends DanmuMatchRun {
           : '当前弹幕服务缺少${missingCapabilities.join("、")}，请更新内置服务');
     } else if (unknownProtection) {
       messages.add('无法确认外部弹幕服务是否支持来源超时保护，请检查服务版本');
+    }
+    if (!unprotected && !unknownProtection && sourceHealth.isNotEmpty &&
+        !sourceHealth.any((row) => row.providerManaged)) {
+      messages.add('当前仅显示服务状态，无法查看各来源状态');
     }
     final globalCooldown = !hasResults &&
         (allSourcesInCooldown ||
@@ -468,14 +474,15 @@ class DanmuRequestPolicy {
 
   /// Read-only snapshots for every configured endpoint in order.
   List<DanmuEndpointBreakerSnapshot> allEndpointBreakerSnapshots(
-    Iterable<DanmuServer> servers,
-  ) {
+    Iterable<DanmuServer> servers, {
+    bool manual = false,
+  }) {
     final seen = <String>{};
     final out = <DanmuEndpointBreakerSnapshot>[];
     for (final server in servers) {
       final key = _breakerKey(server.url);
       if (key.isEmpty || !seen.add(key)) continue;
-      out.add(endpointBreakerSnapshot(server));
+      out.add(endpointBreakerSnapshot(server, manual: manual));
     }
     return out;
   }

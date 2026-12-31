@@ -1102,6 +1102,17 @@ class DanmuSearchService {
     final outcomes = await Future.wait(targets.map((target) async {
       final hits = <DanmuAnimeSearchResult>[];
       final seen = <String>{};
+      final emitted = <String>{};
+      void emit(List<DanmuAnimeSearchResult> rows) {
+        if (onPartialResults == null || !_policy.isCurrent(generation) || query?.active == false) return;
+        final fresh = rows.where((h) => emitted.add(h.bangumiId)).toList();
+        if (fresh.isEmpty) return;
+        try {
+          onPartialResults(List.unmodifiable(fresh));
+        } catch (_) {
+          // A broken UI callback must not cancel or fail the underlying search.
+        }
+      }
       for (final word in words) {
         if (!_policy.isCurrent(generation) || query?.active == false) break;
         final budget = _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeoutFor(target.url));
@@ -1110,9 +1121,13 @@ class DanmuSearchService {
           generation, target, budget,
           (timeout) => _transport.searchAnimeOn(target, word, timeout: timeout,
               generation: generation, cancelled: query?.cancelled,
+              manual: query != null, onBatch: onPartialResults == null ? null : emit,
+              onSourceLimited: () {
+                if (_policy.isCurrent(generation) && query?.active == true) query!.rateLimited = true;
+              },
               onPartial: (timeout) {
                 partial = true;
-                if (query == null || !query.active) return;
+                if (query == null || !query.active || !_policy.isCurrent(generation)) return;
                 query.incompleteSearch = true;
                 if (timeout) {
                   query.timedOut = true;
@@ -1129,7 +1144,7 @@ class DanmuSearchService {
         if (batch == null) break;
         final fresh = batch.where((h) => seen.add(h.bangumiId)).toList();
         hits.addAll(fresh);
-        _emitBatch(target, fresh, onPartialResults);
+        emit(fresh);
         if (!partial && batch.any((hit) => DanmuSearchTerms.manualMatch(
             trimmed, hit.animeTitle, hit.typeDescription) ||
             (query == null && word == DanmuSearchTerms.subtitleRoot(trimmed) &&
@@ -1152,29 +1167,6 @@ class DanmuSearchService {
       }
     }
     return out;
-  }
-
-  /// Emits one endpoint's deduped batch to [onBatch], if any.
-  ///
-  /// Kept next to [searchAnime] because the caller-owned callback must never
-  /// be able to reject the fan-out future.
-  void _emitBatch(
-    DanmuServer server,
-    List<DanmuAnimeSearchResult>? results,
-    void Function(List<DanmuAnimeSearchResult> batch)? onBatch,
-  ) {
-    if (onBatch == null || results == null || results.isEmpty) return;
-    final batch = <DanmuAnimeSearchResult>[];
-    final seen = <String>{};
-    for (final result in results) {
-      if (seen.add('${server.url}|${result.bangumiId}')) batch.add(result);
-    }
-    if (batch.isEmpty) return;
-    try {
-      onBatch(List<DanmuAnimeSearchResult>.unmodifiable(batch));
-    } catch (_) {
-      // A broken UI callback must not cancel or fail the underlying search.
-    }
   }
 
   /// Fetches episode list for [bangumiId] via `GET /api/v2/bangumi/:id`.

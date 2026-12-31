@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:vela_core/vela_core.dart';
 
+import '../../../app/playback_orchestrator/index.dart' show streamSubjectSeason;
 import '../../control_center/control_center_search_bar.dart';
+import '../history/history_thumbnail.dart' show historyProgress;
+import '../workspace_models.dart';
 import '../../shell/workspace_shell/workspace_history_and_labels.dart'
     show WorkspaceHistoryRow;
 import '../history/history_sections.dart';
@@ -42,6 +45,7 @@ final class SearchResult {
     this.setting,
     this.subject,
     this.disabledReason,
+    this.alternatives = const [],
   });
 
   final SearchActionId id;
@@ -49,6 +53,7 @@ final class SearchResult {
   final String title;
   final String subtitle;
   final String? disabledReason;
+  final List<SearchResult> alternatives;
 
   /// A secondary filename for explicit inspection. Multi-source rows retain
   /// all their original refs without guessing a selected item.
@@ -184,6 +189,7 @@ List<SearchResult> projectSearchResults({
   SearchGroup group = SearchGroup.all,
   int generation = 0,
   OnlineSearchResponse? online,
+  bool filteredIndex = false,
   Iterable<SettingsMatch>? settings,
 }) {
   final needle = query.trim();
@@ -261,11 +267,102 @@ List<SearchResult> projectSearchResults({
     }
   }
   // Retain server order and matches on remote aliases absent from the UI.
-  if (online != null && needle.isNotEmpty && online.generation == generation &&
+  if (online != null && (needle.isNotEmpty || filteredIndex) && online.generation == generation &&
       online.query.trim() == needle && (includeAll || group == SearchGroup.online)) {
     for (final subject in online.items) {
       if (subject.id > 0 && subject.type == 2) add(_subject(subject));
     }
   }
   return List<SearchResult>.unmodifiable(results.values);
+}
+
+/// Combine only verified season identities. Individual watch events remain
+/// distinct in the history group, including multiple versions of one episode.
+List<SearchResult> seriesSearchRows(
+  List<SearchResult> matches,
+  Iterable<WorkspaceSeriesCardModel> library, {
+  required bool localOnly,
+}) {
+  final cards = <String, WorkspaceSeriesCardModel?>{};
+  final owners = <int, int>{};
+  for (final card in library) {
+    cards[card.canonicalId] = cards.containsKey(card.canonicalId) ? null : card;
+    final id = card.discoverySubject?.id;
+    if (id != null && id > 0) owners[id] = (owners[id] ?? 0) + 1;
+  }
+  final history = <String, List<SearchResult>>{};
+  final catalog = <int, SearchResult>{};
+  for (final hit in matches) {
+    if (hit.subject case final subject?) catalog[subject.id] = hit;
+    if (hit.history?.workId case final work?) {
+      (history[work] ??= []).add(hit);
+    }
+  }
+  final rows = <SearchResult>[];
+  for (final hit in matches.where((item) => item.group == SearchGroup.series)) {
+    final id = hit.id.target;
+    final card = cards[id];
+    if (localOnly && card?.isOnlineOnly == true) continue;
+    final subject = card?.discoverySubject;
+    final season = card?.action.episode?.seasonNumber;
+    final single = card?.seasonCount == 1 && (season ?? 0) > 0;
+    final exactSubject = subject != null && subject.id > 0 && owners[subject.id] == 1 &&
+        card?.matchStatus != WorkspaceMatchStatus.unmatched;
+    final direct = exactSubject && id == 'bangumi:${subject.id}' && card!.isOnlineOnly;
+    final declared = subject == null ? null : streamSubjectSeason(subject);
+    final sameSubject = direct || single && exactSubject && declared == season;
+    final remote = sameSubject && !localOnly ? catalog[subject.id] : null;
+    final remoteSeason = remote == null ? null : streamSubjectSeason(remote.subject!);
+    final online = remote != null && (remoteSeason == null || remoteSeason == (direct ? declared : season))
+        ? catalog.remove(remote.subject!.id) : null;
+    final recent = history[id]?.where((item) {
+      final row = item.history!;
+      if (row.disabledReason != null || row.open == null || row.completed == true ||
+          (row.positionMs ?? 0) <= 0) {
+        return false;
+      }
+      if (row.online) {
+        return !localOnly && direct && (row.season == null
+            ? row.episodeKey.startsWith('$id:ep:') : row.season == declared);
+      }
+      return single && row.season == season && row.revision != null &&
+          row.sources.any((source) => source.episodeKey == row.episodeKey &&
+              source.seriesCanonicalId == id);
+    }).firstOrNull;
+    if (recent == null && online == null) {
+      rows.add(hit);
+      continue;
+    }
+    final main = recent ?? hit;
+    final label = recent == null ? hit.subtitle :
+        '继续观看 · ${recent.subtitle} · ${historyProgress(recent.history!).label}';
+    rows.add(SearchResult._(
+      id: main.id, title: hit.title, group: SearchGroup.series,
+      subtitle: label, entry: main.entry, history: main.history,
+      alternatives: [if (recent != null) hit, ?online],
+    ));
+  }
+  return [if (!localOnly) ...catalog.values, ...rows];
+}
+
+List<SearchResult> comprehensiveSearchRows(
+  List<SearchResult> raw,
+  List<SearchResult> series,
+  String query,
+) {
+  if (query.trim().isEmpty) {
+    final recent = raw.where((r) => r.group == SearchGroup.history).take(4);
+    return [
+      ...recent,
+      if (recent.isEmpty) ...series.take(2),
+      ...raw.where((r) => r.id.intent == 'discovery' || r.id.intent == 'rules' ||
+          r.group == SearchGroup.commands).take(2),
+    ];
+  }
+  final grouped = {for (final row in series) if (row.history != null) row.id};
+  return [
+    ...series,
+    for (final hit in raw)
+      if (hit.group != SearchGroup.series && hit.subject == null && !grouped.contains(hit.id)) hit,
+  ];
 }

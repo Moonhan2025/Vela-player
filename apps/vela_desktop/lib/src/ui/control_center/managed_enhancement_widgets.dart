@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
+import 'download_route_picker.dart';
 
 /// A fixed semantic slot that can use any verified chain in the current runtime.
 class EnhancementSlotBindingCard extends StatelessWidget {
@@ -923,6 +924,8 @@ class DownloadProgressCard extends StatelessWidget {
                   fontSize: 12,
                 ),
               ),
+              if (phase == EnhancementDownloadPhase.downloading && downloadState.route != null)
+                DownloadRoutePicker(notice: downloadState.route!),
               if (downloadState.proxyDisplay.trim().isNotEmpty)
                 Text(
                   '通道：${downloadState.proxyDisplay.trim()}',
@@ -1025,12 +1028,9 @@ class DownloadProgressCard extends StatelessWidget {
     if (activeId == null || activeId.trim().isEmpty) {
       return '';
     }
-    for (final comp in downloadState.components) {
-      if (comp.componentId == activeId) {
-        return comp.fileName;
-      }
-    }
-    return EnhancementManifest.official.componentById(activeId)?.fileName ??
+    final matches = downloadState.components.where((c) => c.componentId == activeId);
+    return matches.firstOrNull?.fileName ??
+        EnhancementManifest.official.componentById(activeId)?.fileName ??
         activeId;
   }
 

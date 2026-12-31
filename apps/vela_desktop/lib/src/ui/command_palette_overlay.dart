@@ -56,6 +56,8 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   String _query = '';
   int _selectedIndex = 0;
   bool _finished = false;
+  bool _revealPending = false;
+  double? _viewportHeight;
   late List<CommandPaletteEntry> _matches = CommandPaletteMatcher.filter(
     _combinedEntries(),
     _query,
@@ -71,9 +73,14 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
     if (widget.entries != oldWidget.entries ||
         widget.extraEntries != oldWidget.extraEntries) {
       // Playback telemetry may rebuild the host between an arrow and Enter.
-      final id = _matches.isEmpty ? null : _matches[_selectedIndex].id;
+      final previous = _matches;
+      final id = previous.isEmpty ? null : previous[_selectedIndex].id;
       _matches = CommandPaletteMatcher.filter(_combinedEntries(), _query);
       final index = _matches.indexWhere((entry) => entry.id == id);
+      if (_matches.isNotEmpty &&
+          (index != _selectedIndex || _rowHeightsChanged(previous, index))) {
+        _revealSelection();
+      }
       _selectedIndex = index < 0 ? 0 : index;
     }
   }
@@ -133,10 +140,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
         setState(() {
           _selectedIndex = (_selectedIndex + step) % _matches.length;
         });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final target = _selectionKey.currentContext;
-          if (target != null) Scrollable.ensureVisible(target);
-        });
+        _revealSelection();
       }
     } else {
       return KeyEventResult.ignored;
@@ -239,21 +243,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                                         ),
                                       ),
                                     )
-                                  : ExcludeFocus(
-                                      child: SingleChildScrollView(
-                                        controller: _scroll,
-                                        child: Column(
-                                          children: [
-                                            for (
-                                              var i = 0;
-                                              i < _matches.length;
-                                              i++
-                                            )
-                                              _buildEntry(tokens, i),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
+                                  : _results(tokens),
                             ),
                           ],
                         ),
@@ -268,6 +258,56 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
       ),
     );
   }
+
+  // A subtitle changes a dense tile from one line to two. Ignore label
+  // changes with the same line count and any rows after the selection.
+  bool _rowHeightsChanged(List<CommandPaletteEntry> previous, int index) {
+    for (var i = 0; i <= index; i++) {
+      if (previous[i].subtitle.isEmpty != _matches[i].subtitle.isEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Data changes, rapid key repeats and resizes can share one layout.
+  // Resolve the current row afterwards, without taking over a manual scroll
+  // when an unrelated playback update merely rebuilds equivalent entries.
+  void _revealSelection() {
+    if (_revealPending) return;
+    _revealPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealPending = false;
+      if (!mounted || _finished || !_scroll.hasClients) return;
+      final row = _selectionKey.currentContext?.findRenderObject();
+      if (row == null || !row.attached) return;
+      for (final edge in const [
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      ]) {
+        _scroll.position.ensureVisible(row, alignmentPolicy: edge);
+      }
+    });
+  }
+
+  Widget _results(VelaVisualTokens tokens) => ExcludeFocus(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        if (_viewportHeight != constraints.maxHeight) {
+          _viewportHeight = constraints.maxHeight;
+          _revealSelection();
+        }
+        return SingleChildScrollView(
+          controller: _scroll,
+          child: Column(
+            children: [
+              for (var i = 0; i < _matches.length; i++) _buildEntry(tokens, i),
+            ],
+          ),
+        );
+      },
+    ),
+  );
 
   Widget _buildEntry(VelaVisualTokens tokens, int index) {
     final entry = _matches[index];

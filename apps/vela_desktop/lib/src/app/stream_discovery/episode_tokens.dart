@@ -17,10 +17,45 @@ final _edition = RegExp(r'国配|粤配|中配|台配|国语|粤语|解说|预�
 
 Set<String> editions(String title) => {for (final m in _edition.allMatches(canonicalTitle(title))) m[0]!};
 
-Set<String> arcs(String title) {
+// Explicit release markers differ from a presentation preference such as a dub.
+// Descriptions can occupy the subtitle field, so only accept labels there.
+const _remakeMarker = r'(?:重[制製]版|重[制製][动動][画畫]|リメイク版|(?<![a-z])remake(?![a-z]))';
+const _releaseTags = r'(?:[\s·:：/-]*(?:[国國粤粵日][语語]|[国國粤粵中台]配|中字|'
+    r'[0-9]{3,4}[pi]|[48]k|[线線]路\s*[0-9]{1,3}))*';
+const _releaseEnd = r'(?=$|[\s\]】)）:：·/-])';
+final _remake = RegExp('$_remakeMarker$_releaseTags$_releaseEnd', caseSensitive: false);
+final _original = RegExp('原版$_releaseTags$_releaseEnd', caseSensitive: false);
+final _remakeLabel = RegExp(
+  r'^\s*[【(（\[]?\s*' '$_remakeMarker$_releaseTags' r'\s*[】)）\]]?\s*$',
+  caseSensitive: false,
+);
+
+bool candidateRemake(String title, String? subtitle) =>
+    _remake.hasMatch(title) || (subtitle != null && _remakeLabel.hasMatch(subtitle));
+
+// Generated season bases and translated names have no authority over one
+// another. Mixed evidence without a primary title requires explicit selection.
+bool? expectedRemake(String? primary, List<String> aliases) {
+  if (primary != null && primary.trim().isNotEmpty) return _remake.hasMatch(primary);
+  final versions = {for (final name in aliases) if (name.trim().isNotEmpty) _remake.hasMatch(name)};
+  return versions.length == 1 ? versions.single : null;
+}
+
+bool remakeConflict(bool? expected, List<String> titles, String? subtitle) {
+  if (expected == null) return false;
+  final marked = candidateRemake(titles.first, subtitle);
+  // An alternate can signal a conflict, never authorize a different release.
+  if (expected) return !marked || _original.hasMatch(titles.first);
+  return marked || titles.skip(1).any(_remake.hasMatch);
+}
+
+bool conflictingRelease(bool? expected, String label) =>
+    expected == true ? _original.hasMatch(label) : _remake.hasMatch(label);
+
+Set<String> arcs(String title, {String? fallback}) {
   final value = canonicalTitle(title);
   final markers = {for (final m in _arc.allMatches(value)) m[0]!.replaceAll(' ', '')};
-  return markers;
+  return markers.isEmpty && fallback != null ? arcs(fallback) : markers;
 }
 
 Set<int> workParts(String title) {

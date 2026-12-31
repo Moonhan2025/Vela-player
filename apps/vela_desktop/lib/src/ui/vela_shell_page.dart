@@ -55,6 +55,7 @@ import 'shell/workspace_shell_coordinator.dart';
 import 'vela_startup_splash.dart';
 import 'update_notice.dart';
 import 'vela_toast.dart';
+import 'workspace/search/search_host.dart';
 import 'workspace/stream_workspace.dart';
 import 'workspace/workspace.dart';
 
@@ -118,8 +119,9 @@ class _VelaShellPageState extends State<VelaShellPage>
   ({SettingsMatch match, int serial})? _settingsRequest;
   late ShellSearchActions _actions;
 
-  final StreamWorkspaceController _discoveryStreamController =
-      StreamWorkspaceController();
+  late final _discoveryStreamController = StreamWorkspaceController(
+    onOpenIndex: (index) => _workspaceCoordinator.navigation.openIndex(index),
+  );
   final WebViewPrewarmScheduler _webViewPrewarm = WebViewPrewarmScheduler();
   final ValueNotifier<int> _streamWorkspaceRefresh = ValueNotifier<int>(0);
   final FocusNode _shellFocusNode = FocusNode();
@@ -1247,21 +1249,32 @@ class _VelaShellPageState extends State<VelaShellPage>
     returnRefreshListenable: _streamWorkspaceRefresh,
   );
 
-  ShellSearchActions _bindSearch() => ShellSearchActions(
-    controller: widget.controller,
-    openSeries: (id) {
-      _workspaceCoordinator.navigation.saveSearch();
-      return _workspaceCoordinator.openSeriesFromCommandPalette(id);
-    },
-    openSource: _workspaceCoordinator.openSourceFromCommandPalette,
-    openSubject: _showSubject,
-    openDiscoveryTab: () => _navigate(WorkspaceTab.discovery),
-    openOnlineSourcesSegment: () {
-      _navigate(WorkspaceTab.sources);
-      _openOnlineSourcesSegment();
-    },
-    openSettings: (match, _) => _openControlCenter(match.section, match: match),
-  );
+  ShellSearchActions _bindSearch() {
+    late final ShellSearchActions binding;
+    final host = SearchHost(_discoveryStreamController,
+      current: () => mounted && _actions == binding && !widget.controller.mediaVisible &&
+          _workspaceCoordinator.navigation.page == WorkspacePage.search,
+      mount: () => setState(() => _discoveryTabMounted = true),
+      selected: () => _showSubject(null),
+    );
+    return binding = ShellSearchActions(
+      loadSearch: host.load,
+      searchSources: host.sources,
+      controller: widget.controller,
+      openSeries: (id) {
+        _workspaceCoordinator.navigation.saveSearch();
+        return _workspaceCoordinator.openSeriesFromCommandPalette(id);
+      },
+      openSource: _workspaceCoordinator.openSourceFromCommandPalette,
+      openSubject: _showSubject,
+      openDiscoveryTab: () => _navigate(WorkspaceTab.discovery),
+      openOnlineSourcesSegment: () {
+        _navigate(WorkspaceTab.sources);
+        _openOnlineSourcesSegment();
+      },
+      openSettings: (match, _) => _openControlCenter(match.section, match: match),
+    );
+  }
 
   void _navigate(WorkspaceTab tab) {
     final ws = _workspaceCoordinator;
@@ -1276,12 +1289,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     ws.selectTab(tab);
   }
 
-  void _showSubject(BangumiSubjectCandidate subject) {
+  void _showSubject(BangumiSubjectCandidate? subject) {
     final ws = _workspaceCoordinator;
     final origin = ws.activeTab;
     ws.navigation.saveSearch();
     ws.navigation.inDetail = ws.navigation.page != null;
-    _openDiscoverySubject(subject);
+    // The validated source chooser opens its own subject with its fallback.
+    subject == null ? _openDiscoveryTab() : _openDiscoverySubject(subject);
     if (ws.navigation.inDetail) setState(() => _detailReturnTab = origin);
   }
 

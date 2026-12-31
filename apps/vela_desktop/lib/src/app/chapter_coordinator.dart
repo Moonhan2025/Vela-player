@@ -108,15 +108,21 @@ class ChapterCoordinator {
     }
   }
 
-  bool _dispatchingAutoSkip = false;
-  bool get dispatchingAutoSkip => _dispatchingAutoSkip;
+  // The next synchronous seek binds its own command lifetime to this notice.
+  ValueSetter<ValueGetter<bool>>? _bindAutoSkip;
 
-  Future<void> _dispatchAutoSkip(Duration target) {
-    _dispatchingAutoSkip = true;
+  ValueSetter<ValueGetter<bool>>? takeAutoSkipBinding() {
+    final bind = _bindAutoSkip;
+    _bindAutoSkip = null;
+    return bind;
+  }
+
+  Future<void> _dispatchAutoSkip(Duration target, ValueSetter<ValueGetter<bool>> bind) {
+    _bindAutoSkip = bind;
     try {
       return seekTo(target, exact: true);
     } finally {
-      _dispatchingAutoSkip = false;
+      _bindAutoSkip = null;
     }
   }
 
@@ -124,6 +130,8 @@ class ChapterCoordinator {
     int generation,
     ChapterSkipSuggestion suggestion,
   ) async {
+    ValueGetter<bool>? ownsSeek;
+    bool current() => hasCurrentMedia(generation) && (ownsSeek?.call() ?? true);
     try {
       await serialize(() async {
         if (!hasCurrentMedia(generation)) return;
@@ -133,13 +141,13 @@ class ChapterCoordinator {
           _autoSkippedChapterIndices.remove(suggestion.chapter.index);
           return;
         }
-        await _dispatchAutoSkip(suggestion.targetPosition);
-        if (hasCurrentMedia(generation)) {
+        await _dispatchAutoSkip(suggestion.targetPosition, (check) => ownsSeek = check);
+        if (current()) {
           pushToast('已自动${suggestion.label}', kind: VelaToastKind.success);
         }
       });
     } catch (_) {
-      if (hasCurrentMedia(generation)) {
+      if (current()) {
         pushToast('无法${suggestion.label}', kind: VelaToastKind.error);
       }
     }

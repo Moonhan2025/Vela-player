@@ -87,15 +87,9 @@ abstract final class DanmuSearchTerms {
     r'(?<![a-z0-9])(ova|oad|sp|special)\s*0*(\d+)?(?![a-z0-9])',
     caseSensitive: false,
   );
-  static String? specialKind(String text) {
-    final kinds = specialToken
-        .allMatches(text)
-        .map(
-          (m) => m[1]!.toLowerCase() == 'special' ? 'sp' : m[1]!.toLowerCase(),
-        )
-        .toSet();
-    return kinds.length == 1 ? kinds.single : null;
-  }
+  static String? specialKind(String text) => specialToken.allMatches(text)
+      .map((m) => m[1]!.toLowerCase()).map((kind) => kind == 'special' ? 'sp' : kind)
+      .toSet().singleOrNull;
 
   // Inspect the original catalogue fields before cleanProviderTitle drops
   // bracketed edition information. Unknown specials are left to manual search.
@@ -334,12 +328,9 @@ abstract final class DanmuSearchTerms {
   static final _tagNumber = RegExp(r'\d+$');
   static final _englishWord = RegExp(r'^[a-z]+$');
 
-  static String? _wholeKind(String value) {
-    for (final kind in _kinds.entries) {
-      if (kind.value.matchAsPrefix(value)?.end == value.length) return kind.key;
-    }
-    return null;
-  }
+  static String? _wholeKind(String value) => _kinds.entries
+      .where((e) => e.value.matchAsPrefix(value)?.end == value.length)
+      .firstOrNull?.key;
 
   // A subtitle is prose. Only delimited metadata or a whole standalone
   // label can classify it. In particular, "电影之夜" is not a film tag.
@@ -388,15 +379,9 @@ abstract final class DanmuSearchTerms {
     return {for (final e in _kinds.entries) if (e.value.hasMatch(text)) e.key};
   }
 
-  static bool mediaAgrees(bool movie, Iterable<String> fields) {
-    for (final text in fields) {
-      for (final kind in mediaKind(text)) {
-        // ONA is also used for ordinary serialized streaming releases.
-        if (movie ? kind != 'movie' : kind != 'tv' && kind != 'ona') return false;
-      }
-    }
-    return true;
-  }
+  // ONA is also used for ordinary serialized streaming releases.
+  static bool mediaAgrees(bool movie, Iterable<String> fields) => fields.expand(mediaKind)
+      .every((kind) => movie ? kind == 'movie' : kind == 'tv' || kind == 'ona');
 
   static final _feedSuffix = RegExp(r'\bfrom\s+\S+\s*$');
   // U+30FB (・) is punctuation inside the kana range.
@@ -602,12 +587,33 @@ abstract final class DanmuSearchTerms {
     return (AnimeAliasCatalog.seasonNumberFor(cleanProviderTitle(raw)), tags).toString();
   }
 
+  // A word or fraction embedded in the same name is not a separate release tag.
+  static final _specialProse = RegExp(
+      r'^(?:(?:电影|预告(?=.[(（【])|\d+/\d+)(?![版片辑第话話集回篇部卷章季期段])'
+      r'(?=[\u4e00-\u9fff]+[(（【])|([\u4e00-\u9fff]+)(?<!第)\d+/\d+(?=[(（【]|$))');
   // Details can omit metadata. They cannot introduce an unrequested cut,
   // language or media kind, even when their title field is absent.
   static bool detailEditionAgrees(String raw, String detail, {
-    String searchType = '', String detailType = '', String episodeTitle = '', bool? movie,
+    String searchType = '', String detailType = '', String episodeTitle = '', bool? movie, String? selectedExtra,
   }) {
-    if (movie != null && !mediaAgrees(movie, [
+    final titles = selectedExtra == null ? '' : raw == detail && !_splitFeature.hasMatch(raw)
+        ? normalizeWidth(raw).replaceFirstMapped(_specialProse, (m) => m[1] ?? '') : '$raw | $detail';
+    final catalogue = selectedExtra == null ? '' : normalizeWidth('$titles | $searchType | $detailType');
+    if (selectedExtra != null && specialToken.hasMatch(catalogue)) {
+      // Compare printed ordinals independently of the provider's list position.
+      final row = normalizeWidth(selectedExtra);
+      final all = '$catalogue | $row';
+      final kind = specialKind(row);
+      if (movie != false || kind == null || kind != specialKind(all)) return false;
+      final type = normalizeWidth(detailType).replaceAll(specialToken, ' ');
+      if (type.replaceAll(_episodeToken, '').trim().isNotEmpty) return false;
+      if (RegExp(r'#\s*[.~～/:,+&–—至-]\s*\d').hasMatch(all.replaceAll(specialToken, '#'))) return false;
+      final other = all.replaceAllMapped(specialToken, (m) =>
+          m[0]!.trim() == m[1] ? ' ' : ' EP${m[2] ?? '0'}');
+      if (other.contains('特殊篇') || featureExtra(other) || mediaKind(other).isNotEmpty) return false;
+      final ordinal = episodeEvidence(other);
+      if (ordinal.conflict || ordinal.number == 0 || _featureFraction.hasMatch(other)) return false;
+    } else if (movie != null && !mediaAgrees(movie, [
       ..._tags(raw), searchType, ..._tags(detail), detailType, ..._tags(episodeTitle, episode: true),
     ])) {
       return false;
@@ -1143,18 +1149,12 @@ abstract final class DanmuSearchTerms {
       RegExp(r'^【([^】]+)】(?=\s*(?:$|第|\(|（|【))'),
       (m) => m[1]!,
     );
-    value = _preserveEdition(value);
-    value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
-    value = value.replaceAllMapped(
-      RegExp(r'[（(]([上中下])[）)]'),
-      (m) => ' ${m[1]}',
-    );
-    value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
-    value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
-    value = value.replaceAll(
-      RegExp(r'\bfrom\s+\S+\s*$', caseSensitive: false),
-      ' ',
-    );
+    value = _preserveEdition(value)
+        .replaceAll(RegExp(r'【[^】]*】'), ' ')
+        .replaceAllMapped(RegExp(r'[（(]([上中下])[）)]'), (m) => ' ${m[1]}')
+        .replaceAll(RegExp(r'（[^）]*）'), ' ')
+        .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+        .replaceAll(RegExp(r'\bfrom\s+\S+\s*$', caseSensitive: false), ' ');
     return value.replaceFirst(_presentation, '').replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 

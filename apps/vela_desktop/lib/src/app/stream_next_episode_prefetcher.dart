@@ -145,7 +145,7 @@ final class StreamNextEpisodePrefetcher {
           : null,
       manualWorkIndex: request.manualWorkIndex,
       manualWorkKeyword: request.manualWorkKeyword,
-      rememberedQueries: request.rememberedQueries,
+      rememberedQueries: request.queriesFor(rule),
       httpClient: request.httpClient,
       transport: request.transport,
       resolveProxyForTesting: request.resolveProxyForTesting,
@@ -244,7 +244,7 @@ final class StreamNextEpisodePrefetcher {
         request.confirmedRuleId != next.confirmedRuleId ||
         !identical(request.manualWorkItem, next.manualWorkItem) ||
         request.manualWorkKeyword != next.manualWorkKeyword ||
-        !listEquals(request.rememberedQueries, next.rememberedQueries) ||
+        !listEquals(request.queriesFor(prepared.match.rule), next.rememberedQueries) ||
         request.manualWorkIndex != next.manualWorkIndex ||
         request.manualRuleId != next.manualRuleId ||
         request.manualRoadIndex != next.manualRoadIndex ||

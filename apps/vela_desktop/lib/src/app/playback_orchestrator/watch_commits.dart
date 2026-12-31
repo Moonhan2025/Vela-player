@@ -54,19 +54,68 @@ final class WatchCommits {
     _lastReportedRemoteSource = null;
   }
 
-  Future<void> progressOnly(WatchSample sample) => _enqueueCommit(() => _persistProgressOnly(sample));
+  Future<void> recordStreamOpen(LogicalEpisodeKey episode, SourceItemKey source, int positionMs, int durationMs) {
+    final at = _nowUtc();
+    return _enqueueCommit(() async {
+      if (_disposed) return;
+      try {
+        await _workspaceLibrary.recordOpened(
+          episode, at, positionMs: positionMs, durationMs: durationMs, source: source,
+        );
+      } catch (_) {
+        // Read-only data directories must not interrupt playback.
+      }
+    });
+  }
 
-  Future<void> report(WatchSample sample, PlaybackReportEvent event, {bool dispatchRemote = true}) =>
-      _enqueueCommit(() => _persistAndDispatch(sample, event, dispatchRemote: dispatchRemote));
+  Future<void> progressOnly(WatchSample sample, {bool recommendNext = false}) {
+    final at = _nowUtc();
+    return _enqueueCommit(() => _persistProgressOnly(sample, at, recommendNext));
+  }
 
-  Future<StreamPartitionProgress?> readExactPartition(StreamIdentity? identity) async {
+  Future<void> report(WatchSample sample, PlaybackReportEvent event,
+      {bool dispatchRemote = true, bool recommendNext = false}) {
+    final at = _nowUtc();
+    return _enqueueCommit(() => _persistAndDispatch(sample, event, at, recommendNext, dispatchRemote: dispatchRemote));
+  }
+
+  Future<void> exactOnly(WatchSample sample) {
+    final at = _nowUtc();
+    return _enqueueCommit(() => _writeSample(sample, at, false));
+  }
+
+  Future<void> _writeSample(WatchSample snapshot, DateTime at, bool recommendNext) =>
+      writeExactPartition(
+        identity: snapshot.streamIdentity,
+        episode: snapshot.episode,
+        source: snapshot.source,
+        positionMs: snapshot.positionMs,
+        durationMs: snapshot.durationMs,
+        watchedMs: snapshot.watchedMs,
+        completed: EffectiveWatchPolicy.completed(
+          positionMs: snapshot.positionMs,
+          durationMs: snapshot.durationMs,
+          eof: snapshot.eof,
+        ),
+        eof: snapshot.eof,
+        recommendNext: recommendNext,
+        paused: snapshot.paused,
+        at: at,
+      );
+
+  Future<({bool available, StreamPartitionProgress? progress})> readExactPartition(
+    StreamIdentity? identity, bool Function() current,
+  ) async {
     final reader = readStreamPartition;
-    if (_disposed || identity == null || reader == null) return null;
-    try {
-      return await reader(identity);
-    } catch (_) {
-      return null;
+    if (identity == null || reader == null) return (available: true, progress: null);
+    for (var attempt = 0; attempt < 2 && !_disposed && current(); attempt++) {
+      try {
+        return (available: true, progress: await reader(identity));
+      } catch (_) {
+        // Retry the same identity once. A failed read cannot authorize a zero start.
+      }
     }
+    return (available: false, progress: null);
   }
 
   Future<void> writeExactPartition({
@@ -119,7 +168,7 @@ final class WatchCommits {
     return next;
   }
 
-  Future<void> _persistProgressOnly(WatchSample snapshot) async {
+  Future<void> _persistProgressOnly(WatchSample snapshot, DateTime at, bool recommendNext) async {
     if (_disposed) return;
     if (!EffectiveWatchPolicy.eligible(watchedMs: snapshot.watchedMs, durationMs: snapshot.durationMs)) {
       return;
@@ -128,36 +177,22 @@ final class WatchCommits {
     if (!_disposed && repo != null) {
       try {
         await repo.catalogTransaction((tx) async {
-          await _writeProgressInTx(tx, snapshot);
+          await _writeProgressInTx(tx, snapshot, at);
         });
       } catch (_) {
         // The global library projection is optional for external streams.
       }
     }
     if (_disposed) return;
-    await writeExactPartition(
-      identity: snapshot.streamIdentity,
-      episode: snapshot.episode,
-      source: snapshot.source,
-      positionMs: snapshot.positionMs,
-      durationMs: snapshot.durationMs,
-      watchedMs: snapshot.watchedMs,
-      completed: EffectiveWatchPolicy.completed(
-        positionMs: snapshot.positionMs,
-        durationMs: snapshot.durationMs,
-        eof: snapshot.eof,
-      ),
-      eof: snapshot.eof,
-      recommendNext: false,
-      paused: snapshot.paused,
-      at: _nowUtc(),
-    );
+    await _writeSample(snapshot, at, recommendNext);
     if (!_disposed) _workspaceLibrary.progressCommitted(snapshot.episode);
   }
 
   Future<void> _persistAndDispatch(
     WatchSample snapshot,
-    PlaybackReportEvent event, {
+    PlaybackReportEvent event,
+    DateTime at,
+    bool recommendNext, {
     bool dispatchRemote = true,
   }) async {
     if (_disposed) return;
@@ -172,7 +207,7 @@ final class WatchCommits {
             snapshot.source.kind != MediaSourceKind.localFile &&
             (await _workspaceLibrary.reporterForEndpointId(snapshot.source.endpointId)) != null;
         await repo.catalogTransaction((tx) async {
-          final nextRev = await _writeProgressInTx(tx, snapshot);
+          final nextRev = await _writeProgressInTx(tx, snapshot, at);
           if (shouldQueueRemote) {
             final played = EffectiveWatchPolicy.completed(
               positionMs: snapshot.positionMs,
@@ -191,7 +226,7 @@ final class WatchCommits {
               played: played,
               paused: snapshot.paused,
               revision: nextRev,
-              updatedAt: _nowUtc(),
+              updatedAt: at,
             );
             await tx.putPendingPlaybackReport(report);
             _lastReportedRemoteSource = snapshot.source;
@@ -203,23 +238,11 @@ final class WatchCommits {
     }
     if (_disposed) return;
 
-    await writeExactPartition(
-      identity: snapshot.streamIdentity,
-      episode: snapshot.episode,
-      source: snapshot.source,
-      positionMs: snapshot.positionMs,
-      durationMs: snapshot.durationMs,
-      watchedMs: snapshot.watchedMs,
-      completed: EffectiveWatchPolicy.completed(
-        positionMs: snapshot.positionMs,
-        durationMs: snapshot.durationMs,
-        eof: snapshot.eof,
-      ),
-      eof: snapshot.eof,
-      recommendNext: false,
-      paused: snapshot.paused,
-      at: _nowUtc(),
-    );
+    // EOF may admit Playing and Stopped together. Keep both reports, but
+    // only Stopped owns the exact partition for that terminal sample.
+    if (!snapshot.eof || event == PlaybackReportEvent.stopped) {
+      await _writeSample(snapshot, at, recommendNext);
+    }
 
     if (!_disposed) _workspaceLibrary.progressCommitted(snapshot.episode);
     if (dispatchRemote && shouldQueueRemote && !_disposed) {
@@ -229,7 +252,7 @@ final class WatchCommits {
     }
   }
 
-  Future<int> _writeProgressInTx(LibraryCatalogTransaction tx, WatchSample snapshot) async {
+  Future<int> _writeProgressInTx(LibraryCatalogTransaction tx, WatchSample snapshot, DateTime at) async {
     final existingEpisodes = await tx.episodes(snapshot.episode.resolvedSeriesId);
     final existingEp = existingEpisodes.where((e) => e.episodeKey == snapshot.episode.episodeKey).firstOrNull;
     // The projection chooses the highest revision across all merge members.
@@ -280,7 +303,7 @@ final class WatchCommits {
         durationMs: snapshot.durationMs,
         watchedMs: snapshot.watchedMs,
         revision: nextRev,
-        updatedAt: _nowUtc(),
+        updatedAt: at,
         eof: snapshot.eof,
       ),
     );

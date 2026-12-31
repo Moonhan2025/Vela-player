@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/index.dart' show VelaDataDir;
 import 'package:vela_desktop/src/media/bangumi/index.dart';
@@ -1191,30 +1193,40 @@ void main() {
     expect(t.binding.transientCallbackCount, 0);
   });
 
-  testWidgets('failed still keeps retrying over a local fallback and restores the remote frame', (t) async {
+  testWidgets('failed still keeps this episode thumbnail until a new batch retries successfully', (t) async {
     await _desktop(t);
     const url = 'https://image.tmdb.org/t/p/w500/retry.jpg';
     final cache = PaintingBinding.instance.imageCache;
-    final remote = File('remote-recovered.jpg');
     final local = File('local-fallback.jpg');
-    for (final file in [remote, local]) {
-      final provider = ResizeImage(FileImage(file), width: 400);
-      final key = await provider.obtainKey(ImageConfiguration.empty);
-      final frame = await t.runAsync(() => createTestImage(width: file == remote ? 20 : 10, height: 9));
-      cache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: frame!))));
-      addTearDown(() => cache.evict(key));
-    }
-    var attempts = 0;
-    StreamCoverImage.nowForTesting = t.binding.clock.now;
-    StreamCoverImage.resolveForTesting = (address, _) async {
-      expect(address, url);
-      return ++attempts == 1 ? null : remote;
-    };
-    addTearDown(() {
-      StreamCoverImage.nowForTesting = null;
-      StreamCoverImage.resolveForTesting = null;
+    final key = await ResizeImage(FileImage(local), width: 400).obtainKey(ImageConfiguration.empty);
+    final thumb = await t.runAsync(() => createTestImage(width: 10, height: 9));
+    cache.putIfAbsent(key, () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: thumb!))));
+    addTearDown(() => cache.evict(key));
+    final bytes = await t.runAsync(() async {
+      final image = await createTestImage(width: 20, height: 9);
+      final png = await image.toByteData(format: ImageByteFormat.png);
+      image.dispose();
+      return png!.buffer.asUint8List();
     });
-    final model = WorkDetailViewModel(
+    final root = Directory.systemTemp.createTempSync('detail-retry-');
+    final prior = StreamCoverCache.instance;
+    var attempts = 0;
+    final art = StreamCoverCache.instance = StreamCoverCache(
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
+      clientFactory: () async => MockClient((request) async {
+        expect(request.url.toString(), url);
+        if (++attempts == 1) return http.Response('', 429, headers: {'retry-after': '0'});
+        return http.Response.bytes(bytes!, 200, headers: {'content-type': 'image/png'});
+      }),
+    );
+    addTearDown(() async {
+      StreamCoverCache.instance = prior;
+      art.close();
+      await root.delete(recursive: true);
+    });
+    WorkDetailViewModel model(int generation) => WorkDetailViewModel(
+      generation: generation,
       workId: 'retry-still', title: 'Still',
       seasons: [
         WorkSeasonViewData(seasonKey: 's', label: 'Season', chapters: [
@@ -1222,18 +1234,31 @@ void main() {
         ]),
       ],
     );
-    await t.pumpWidget(_host(WorkDetailView(model: model)));
-    await t.pumpAndSettle();
     final image = find.descendant(of: _key('work-detail-chapter-still-ep'), matching: find.byType(RawImage));
+    Future<void> waitFor(bool Function() ready) async {
+      for (var i = 0; i < 150 && !ready(); i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await t.pump(const Duration(milliseconds: 5));
+      }
+      expect(ready(), isTrue);
+    }
+    await t.pumpWidget(_host(WorkDetailView(model: model(1))));
+    await waitFor(() => attempts == 1);
+    await t.pumpAndSettle();
     expect(t.widget<RawImage>(image).image?.width, 10);
     expect(attempts, 1);
     await t.pump(const Duration(seconds: 15));
     await t.pumpAndSettle();
-    expect(t.widget<RawImage>(image).image?.width, 20);
+    expect(attempts, 1);
+    expect(t.widget<RawImage>(image).image?.width, 10);
+    await t.pumpWidget(_host(WorkDetailView(model: model(2))));
+    await waitFor(() => attempts == 2 && (t.widget<RawImage>(image).image?.width ?? 0) > 10);
+    await t.pumpAndSettle();
+    expect(t.widget<RawImage>(image).image?.width, greaterThanOrEqualTo(20));
     expect(attempts, 2);
   });
 
-  testWidgets('chapters suppress shimmer and use canonical cacheWidth for fallback covers during flight', (t) async {
+  testWidgets('chapters never copy the poster during or after flight', (t) async {
     await _desktop(t);
     t.view.devicePixelRatio = 2.0;
     addTearDown(t.view.resetDevicePixelRatio);
@@ -1283,13 +1308,13 @@ void main() {
     flight.cancelActiveFlight();
     await t.pump();
     await t.pump();
-    final epCover = t.widget<StreamCoverImage>(
-      find.descendant(
-        of: _key('work-detail-chapter-ep1'),
-        matching: find.byType(StreamCoverImage),
-      ),
-    );
-    expect(epCover.cacheWidth, canonicalPosterCacheWidth(2.0));
+    for (var i = 1; i <= 4; i++) {
+      final card = _key('work-detail-chapter-ep$i');
+      expect(card, findsOneWidget);
+      expect(find.descendant(of: card, matching: find.byType(StreamCoverImage)), findsNothing);
+      expect(find.descendant(of: card, matching: find.byType(RawImage)), findsNothing);
+      expect(find.descendant(of: card, matching: find.byType(VelaSkeletonShimmer)), findsNothing);
+    }
   });
 
   testWidgets('1280x720 work detail exposes episode 1 cleanly above fold and keeps invariants', (t) async {

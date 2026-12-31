@@ -21,8 +21,13 @@ String danmakuSourceHealthStateLabel(
   DanmakuSourceHealthState.unavailable => '状态不可用',
 };
 
-String danmakuSourceHealthLabel(DanmakuSourceStatusSnapshot snapshot) =>
-    danmakuSourceHealthStateLabel(snapshot.state, hitCount: snapshot.hitCount);
+String danmakuSourceHealthLabel(DanmakuSourceStatusSnapshot snapshot) {
+  // Endpoint successes include empty replies and retries with alternate titles.
+  if (_isEndpoint(snapshot) && snapshot.state == DanmakuSourceHealthState.hit) {
+    return '已响应';
+  }
+  return danmakuSourceHealthStateLabel(snapshot.state, hitCount: snapshot.hitCount);
+}
 
 Color danmakuSourceHealthColor(
   BuildContext context,
@@ -110,8 +115,10 @@ class DanmakuSourceStatusBadge extends StatelessWidget {
   }
 }
 
-/// Wrapping strip of per-source state badges reused by the search dialog
-/// and the control center source section.
+bool _isEndpoint(DanmakuSourceStatusSnapshot row) =>
+    !row.providerManaged && row.sourceKey.startsWith('endpoint:');
+
+/// Recent service statistics and already loaded comments have different scopes.
 class DanmakuSourceStatusBadgeStrip extends StatelessWidget {
   const DanmakuSourceStatusBadgeStrip({
     super.key,
@@ -129,13 +136,41 @@ class DanmakuSourceStatusBadgeStrip extends StatelessWidget {
       if (empty == null) return const SizedBox.shrink();
       return Text(empty, style: controlCenterTextTheme(context).bodySmall);
     }
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: <Widget>[
-        for (final snapshot in snapshots)
-          DanmakuSourceStatusBadge(snapshot: snapshot),
-      ],
+    final managed = snapshots.any((row) => row.providerManaged);
+    final endpointOnly = snapshots.every(_isEndpoint);
+    final caption = managed ? '近期来源状态' : endpointOnly ? '仅显示服务状态' : '已加载的弹幕';
+    final style = controlCenterTextTheme(context).bodySmall;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 58),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 6,
+          children: [
+            Text(caption, style: style),
+            for (final (index, row) in snapshots.indexed)
+              if (!managed || !_isEndpoint(row))
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 116),
+                      child: Text(
+                        _isEndpoint(row) ? '服务 ${index + 1}' : row.displayName,
+                        style: style,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    DanmakuSourceStatusBadge(snapshot: row),
+                  ],
+                ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -221,6 +256,14 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
                   widget.onSourceEnabledChanged!(snapshot.sourceKey, enabled),
                 ),
         ),
+      if (widget.snapshots.isNotEmpty && widget.snapshots.every(_isEndpoint))
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Text(
+            '当前仅显示服务状态，暂时无法查看各来源的查询情况。',
+            style: controlCenterTextTheme(context).bodySmall,
+          ),
+        ),
       if (widget.snapshots.isEmpty)
         Padding(
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -297,8 +340,7 @@ class _DanmakuSourceRow extends StatelessWidget {
       style: controlCenterTextTheme(context).titleSmall,
     );
     // Endpoint breaker snapshots report connectivity, not a source preference.
-    final endpoint = !snapshot.providerManaged &&
-        snapshot.sourceKey.startsWith('endpoint:');
+    final endpoint = _isEndpoint(snapshot);
     final toggle = ControlCenterToggle(
       switchKey: ValueKey<String>('danmaku-source-toggle-${snapshot.sourceKey}'),
       value: snapshot.enabled,

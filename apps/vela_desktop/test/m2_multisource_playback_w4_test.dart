@@ -44,6 +44,7 @@ final class MultiSourceTestBackend extends ControlCenterFakePlayerBackend {
   final StreamController<PlaybackState> states =
       StreamController<PlaybackState>.broadcast(sync: true);
   final List<MediaOpenRequest> openRequests = <MediaOpenRequest>[];
+  Object? seekFailure;
   final Map<String, Object> failOpenByUri = <String, Object>{};
   PlaybackState _liveState = const PlaybackState(status: PlaybackStatus.idle);
   Duration defaultDuration = const Duration(minutes: 24);
@@ -82,6 +83,7 @@ final class MultiSourceTestBackend extends ControlCenterFakePlayerBackend {
 
   @override
   Future<void> seek(Duration position, {bool exact = false}) async {
+    if (seekFailure case final error?) throw error;
     _liveState = _liveState.copyWith(position: position);
   }
 

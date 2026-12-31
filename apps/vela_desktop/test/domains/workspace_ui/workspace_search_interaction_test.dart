@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -109,6 +110,102 @@ void main() {
       matching: find.byType(TextField));
   bool editing(WidgetTester tester) =>
       tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus;
+
+  testWidgets('close names its operation, clears hover on dismissal and leaves clear separate', (t) async {
+    await open(t);
+    await t.enterText(field, 'Show');
+    await t.pump();
+    final close = find.byIcon(Icons.close_rounded);
+    final clear = find.byIcon(Icons.clear_rounded);
+    expect(t.getSemantics(close).label, '关闭搜索');
+    expect(t.getSemantics(clear).label, '清空搜索');
+    await t.tap(clear);
+    await t.pumpAndSettle();
+    expect(closes, 0);
+    expect(clear, findsNothing);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(close));
+    await t.pump(const Duration(milliseconds: 650));
+    await t.pumpAndSettle();
+    expect(find.text('关闭搜索 · Esc'), findsOneWidget);
+    expect(find.byType(Tooltip), findsNothing);
+    await t.tap(close);
+    expect(closes, 1);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    expect(find.text('关闭搜索 · Esc'), findsNothing);
+  });
+
+  testWidgets('changing to local scope revokes late online display immediately', (t) async {
+    await open(t);
+    await t.enterText(field, '弹幕测试');
+    await t.pump();
+    await t.tap(find.text('在线搜索'));
+    await t.pump();
+    expect(player.requests, hasLength(1));
+    await t.tap(find.text('片源'));
+    await t.pump();
+    expect(player.aborted, ['弹幕测试']);
+    player.requests.single.complete(const [
+      BangumiSubjectCandidate(id: 12, name: 'Old', nameCn: '迟到结果'),
+    ]);
+    await t.pump();
+    await t.tap(find.text('综合'));
+    await t.pump();
+    expect(find.text('迟到结果'), findsNothing);
+    expect(find.text('弹幕测试'), findsWidgets);
+    expect(player.requests, hasLength(1));
+  });
+
+  testWidgets('only six primary groups, series owns all three scopes without dispatch', (t) async {
+    await open(t);
+    expect(find.text('在线'), findsNothing);
+    for (final group in ['综合', '番剧', '观看记录', '片源', '设置', '命令']) {
+      expect(find.text(group), findsOneWidget);
+    }
+    await t.enterText(field, 'Emby');
+    await t.tap(find.text('番剧'));
+    await t.pump();
+    for (final scope in ['在线目录', '播放来源', '仅本地']) {
+      await t.tap(find.text(scope));
+      await t.pump();
+      expect(field, findsOneWidget);
+    }
+    await t.tap(find.text('片源'));
+    await t.pump();
+    await t.tap(find.text('片源 · Emby 家庭库'));
+    expect(player.requests, isEmpty);
+    expect(events, ['emby']);
+  });
+
+  testWidgets('empty comprehensive entry bounds the suggestions, typing searches every row', (t) async {
+    entries = [for (var i = 0; i < 100; i++) _series('$i', 'Show $i')];
+    await open(t);
+    expect(find.byType(PaletteSearchRow).evaluate().length, lessThanOrEqualTo(6));
+    await t.enterText(field, 'Show 99');
+    await t.pump();
+    expect(find.text('Show 99'), findsWidgets);
+    expect(player.requests, isEmpty);
+  });
+
+  testWidgets('catalog failure keeps local matches and exposes explicit retry', (t) async {
+    await open(t);
+    await t.enterText(field, '弹幕测试');
+    await t.pump();
+    await t.tap(find.text('在线搜索'));
+    player.requests.single.completeError(StateError('unavailable'));
+    await t.pump();
+    expect(find.byType(PaletteSearchRow), findsWidgets);
+    expect(find.text('在线搜索失败，请重试'), findsOneWidget);
+    await t.tap(find.text('重试'));
+    await t.pump();
+    expect(player.requests, hasLength(2));
+    player.requests.last.complete([]);
+    await t.pump();
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('one embedded editor, groups, Tab and Ctrl+K preserve query', (tester) async {
     await open(tester);
