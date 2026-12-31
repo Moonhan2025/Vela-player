@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:vela_core/vela_core.dart' show LibraryWatchRecord, ManualBangumiSeriesBinding;
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
-import 'package:vela_desktop/src/media/bangumi/local_history_merge.dart' show historyBindingIds, historyEvidence;
+import 'package:vela_desktop/src/media/bangumi/local_history_merge.dart' show historyBindingIds, historyEvidence, historyIds;
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/storage/index.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_cursor_queries.dart'
@@ -1297,6 +1297,7 @@ void main() {
             tx, scopes, {for (var i = 0; i < 501; i++) 'key-$i'}, {'prefix'},
           );
           expect(read.history, isNull);
+          expect(read.expanded, isNull);
           expect(read.bindings[scope], scopes.contains(scope) ? liveBinding(scope) : null);
         });
         if (scopes.contains(scope)) {
@@ -1329,4 +1330,128 @@ void main() {
       expect(decoded, unorderedEquals(records.keys));
     });
   });
+
+  test('cold rebind reads the physical range once while retaining all legacy keys', () async {
+    final bound = version(10, subject: 99);
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
+    final extra = historyBindingIds(historyEvidence(bound.locator, bound.localFileRevision, bound.episodeIdentity));
+    await coldWrite([bound]);
+    final id = (await history()).single.recordId;
+    await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+    for (final t in [24, 26]) {
+      final next = version(t);
+      final keys = historyIds(historyEvidence(next.locator, next.localFileRevision, next.episodeIdentity));
+      await withCold((writer) async {
+        final queries = await observeProgress(() => writer.upsert(next));
+        expect(queries.map((q) => q.$1.trim().split(' ').first), ['SELECT', 'SELECT', 'INSERT']);
+        final (initial, params) = queries.first;
+        final (second, args) = queries[1];
+        expect(params, containsAll(['${keys.prefix}~', '${keys.prefix}~~', ...keys.exact]));
+        expect(args, containsAll([...keys.exact, ...extra]));
+        for (final (sql, values) in queries.take(2)) {
+          final plan = raw.select('EXPLAIN QUERY PLAN $sql', values).map((r) => r['detail']).join(' | ');
+          expect(plan, isNot(matches(RegExp(r'\bSCAN\b'))));
+          expect(plan, contains('SEARCH watch_history USING INDEX sqlite_autoindex_watch_history_1 (record_id=?)'));
+        }
+        expect(raw.select(initial, params).where((r) => r['record_id'] == id), hasLength(1));
+        expect(raw.select(second, args), isEmpty);
+        expect(args, unorderedEquals({...keys.exact, ...extra}));
+        expect(second, isNot(contains('record_id >= ?')));
+        expect(writer.entries.single.bangumiSubjectId, 99);
+      });
+      expect((await history()).single.recordId, id);
+      expect((await openReader()).entries.single.lastPosition.inSeconds, t);
+    }
+  });
+
+  test('an added exact key keeps its ID ahead of a matching physical copy in the range', () async {
+    final bound = version(11, hash: hashB, subject: 99);
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
+    final legacy = historyBindingIds(historyEvidence(bound.locator, bound.localFileRevision, bound.episodeIdentity)).first;
+    await coldWrite([bound]);
+    final range = (await history()).single.recordId;
+    raw.execute(
+      'INSERT INTO watch_history SELECT ?, endpoint_id, provider_item_id, series_id, opened_us, history '
+      'FROM watch_history WHERE record_id=?',
+      [legacy, range],
+    );
+    await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+    await withCold((writer) async {
+      final queries = await observeProgress(() => writer.upsert(version(24, hash: hashB)));
+      expect(queries.map((q) => q.$1.trim().split(' ').first), ['SELECT', 'SELECT', 'DELETE', 'INSERT']);
+      expect(queries[2].$2, [range]);
+    });
+    expect((await history()).single.recordId, legacy);
+    expect((await openReader()).entries.single.lastPosition.inSeconds, 24);
+  });
+
+  test('expanded reads preserve exact-first order and decode once across the batch boundary', () async {
+    await seed(3);
+    raw.execute("UPDATE watch_history SET record_id='local-p-test~a' WHERE record_id='id0'");
+    raw.execute("UPDATE watch_history SET record_id='local-p-test~b' WHERE record_id='id2'");
+    final records = {for (final row in await history()) row.recordId: row};
+    await db.transaction<void>((tx) async {
+      for (final mode in ['one batch', 'overflow', 'changed range', 'dropped key']) {
+        final ids = {'local-p-test~a', for (var i = 0; i < 498; i++) 'missing-$i'};
+        final decoded = <String>[];
+        final statements = <String>[];
+        final read = await readProgressInputs(tx, (sql, [List<Object?> args = const []]) async {
+          statements.add(sql);
+          return [for (final row in raw.select(sql, args)) Map<String, Object?>.of(row)];
+        }, {'folder:b'}, ids, {'local-p-test'}, (row) {
+          final id = row['record_id'] as String;
+          decoded.add(id);
+          return records[id]!;
+        });
+        expect(decoded, isEmpty);
+        ids.add('id1');
+        if (mode == 'overflow') ids.add('extra');
+        if (mode == 'dropped key') ids.remove('local-p-test~a');
+        final ranges = mode == 'changed range' ? {'other'} : {'local-p-test'};
+        final actual = await read.expanded!(ids, ranges);
+        final expected = await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: ranges);
+        expect(actual.keys.toList(), expected.keys.toList(), reason: mode);
+        expect(decoded, expected.keys.toList(), reason: mode);
+        expect(statements, hasLength(mode == 'overflow' ? 3 : 2), reason: mode);
+        expect(statements[1].contains('record_id >= ?'), mode != 'one batch', reason: mode);
+      }
+    });
+  });
+
+  for (final failure in ['initial read', 'second read', 'range JSON', 'exact JSON']) {
+    test('rebind rolls back on $failure failure and the next write recovers', () async {
+      final bound = version(11, hash: hashB, subject: 99);
+      final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
+      await coldWrite([bound]);
+      if (failure == 'exact JSON') {
+        final keys = historyBindingIds(historyEvidence(bound.locator, bound.localFileRevision, bound.episodeIdentity));
+        raw.execute('UPDATE watch_history SET record_id=?', [keys.first]);
+      }
+      final id = (await history()).single.recordId;
+      final saved = raw.select('SELECT history FROM watch_history').single['history'];
+      await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+      final corrupt = failure.endsWith('JSON');
+      if (corrupt) raw.execute("UPDATE watch_history SET history='{'");
+      var reads = 0;
+      debugLibraryQueryObserver = (sql, args) {
+        if (!sql.startsWith('SELECT')) return;
+        reads++;
+        if (!corrupt && reads == (failure == 'initial read' ? 1 : 2)) throw StateError(failure);
+      };
+      try {
+        await expectLater(store.upsert(version(24, hash: hashB)), corrupt ? throwsFormatException : throwsStateError);
+      } finally {
+        debugLibraryQueryObserver = null;
+      }
+      expect(reads, failure == 'initial read' ? 1 : 2);
+      expect(store.entries, isEmpty);
+      expect(store.manualBangumiBindings, isEmpty);
+      expect(raw.select('SELECT history FROM watch_history').single['history'], corrupt ? '{' : saved);
+      if (corrupt) raw.execute('UPDATE watch_history SET history=?', [saved]);
+      await store.upsert(version(26, hash: hashB));
+      expect((await history()).single.recordId, id);
+      expect(position(id), 26000);
+      expect((await openReader()).entries.single.bangumiSubjectId, 99);
+    });
+  }
 }

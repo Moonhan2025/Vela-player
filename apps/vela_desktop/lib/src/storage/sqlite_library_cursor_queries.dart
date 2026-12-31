@@ -83,7 +83,11 @@ void _decodeWatches(Map<String, LibraryWatchRecord> result, Iterable<SqlRow> row
   }
 }
 
-typedef ProgressRead = ({ManualBindings bindings, Map<String, LibraryWatchRecord> Function()? history});
+typedef ProgressRead = ({
+  ManualBindings bindings,
+  Map<String, LibraryWatchRecord> Function()? history,
+  Future<Map<String, LibraryWatchRecord>> Function(Set<String> ids, Set<String> prefixes)? expanded,
+});
 
 // The live binding may change the legacy keys. Defer decoding the history
 // until the caller knows whether this exact set of IDs is sufficient.
@@ -97,28 +101,42 @@ Future<ProgressRead> readProgressInputs(
 ) async {
   if (query == null || scopes.isEmpty || scopes.contains('') || ids.isEmpty ||
       prefixes.length != 1 || prefixes.single.isEmpty || scopes.length + ids.length > _keyBatchSize) {
-    return (bindings: await readManualBindings(tx, query, scopes), history: null);
+    return (bindings: await readManualBindings(tx, query, scopes), history: null, expanded: null);
   }
   const columns = 'record_id, endpoint_id, provider_item_id, series_id, opened_us, history';
   final prefix = prefixes.single;
+  final offset = scopes.length;
+  final args = [...scopes, ...ids, '$prefix~', '$prefix~~'];
   final rows = await query(
     'SELECT scope, payload, NULL AS record_id, NULL AS endpoint_id, NULL AS provider_item_id, '
     'NULL AS series_id, NULL AS opened_us, NULL AS history '
     'FROM manual_bangumi_bindings WHERE scope IN (${_placeholders(scopes.length)}) '
     'UNION ALL SELECT NULL, NULL, $columns FROM watch_history WHERE record_id IN (${_placeholders(ids.length)}) '
     'UNION ALL SELECT NULL, NULL, $columns $_watchRange',
-    [...scopes, ...ids, '$prefix~', '$prefix~~'],
+    args,
   );
   final bindings = <String, ManualBangumiSeriesBinding>{};
   for (final row in rows) {
     if (row['scope'] != null) _decodeBinding(bindings, row);
   }
-  Map<String, LibraryWatchRecord> history() {
-    final result = <String, LibraryWatchRecord>{};
+  Map<String, LibraryWatchRecord> merge(Map<String, LibraryWatchRecord> result) {
     _decodeWatches(result, rows.where((row) => row['scope'] == null), decode);
     return result;
   }
-  return (bindings: bindings, history: history);
+
+  // Only before the transaction's first write. The caller grows ids in
+  // place, so check against the exact keys sent in the initial statement.
+  Future<Map<String, LibraryWatchRecord>> expanded(Set<String> keys, Set<String> ranges) async {
+    if (ranges.length != 1 || ranges.single != prefix || keys.length > _keyBatchSize ||
+        !keys.containsAll(args.getRange(offset, args.length - 2))) {
+      return historyByIds(tx, keys, query, decode, prefixes: ranges);
+    }
+    // Match the single-batch UNION order: all exact hits precede the
+    // range. The original exact hits are already present and decode once.
+    final exact = await historyByIds(tx, keys, query, decode);
+    return merge(exact);
+  }
+  return (bindings: bindings, history: () => merge({}), expanded: expanded);
 }
 
 Future<Map<String, LibraryWatchRecord>> historyByIds(

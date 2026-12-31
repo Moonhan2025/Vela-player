@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,58 @@ class _Adapter extends Fake implements RemoteMediaSourceAdapter {
   @override
   Future<MediaOpenRequest> resolveSource(SourceItemRef ref) async =>
       MediaOpenRequest(uri: 'https://fixture.invalid/play/${ref.providerItemId}');
+}
+
+class _BookmarkTemp extends Fake implements File {
+  _BookmarkTemp(this.file, this.order);
+  final File file;
+  final List<String> order;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<File> writeAsString(String contents, {
+    FileMode mode = FileMode.write, Encoding encoding = utf8, bool flush = false,
+  }) async {
+    await file.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    return this;
+  }
+
+  @override
+  Future<File> rename(String newPath) async {
+    if (!entered.isCompleted) entered.complete();
+    await release.future;
+    final saved = await file.rename(newPath);
+    order.add('rename');
+    return saved;
+  }
+}
+
+class _BookmarkHost extends ControlCenterFakeSurfaceHost {
+  final order = <String>[];
+  @override
+  Future<void> closeWindow() async {
+    order.add('host');
+  }
+}
+
+class _ClosingBackend extends ControlCenterFakePlayerBackend {
+  _ClosingBackend(this.backend, this.host);
+  final MultiSourceTestBackend backend;
+  final _BookmarkHost host;
+  @override
+  NativeVideoSurfaceHost get surfaceHost => host;
+  @override
+  PlaybackState get currentState => backend.currentState;
+  @override
+  Stream<PlaybackState> get stateStream => backend.stateStream;
+  @override
+  Future<void> open(MediaOpenRequest request) => backend.open(request);
+  @override
+  Future<void> dispose() async {
+    await backend.dispose();
+    await super.dispose();
+  }
 }
 
 void main() {
@@ -58,6 +112,7 @@ void main() {
       if (protocol == MediaSourceProtocol.localDirectory) ('offline', 0),
       ('removed', 0), ('early seek', 301000), ('early rejected', 600000),
       if (protocol == MediaSourceProtocol.localDirectory) ...[
+        ('window reentry', 601000),
         ('replacement', 0), ('unscanned replacement', 0), ('original', 600000),
       ],
       ('rewind', 600000), ('seek', 300000), ('rejected', 600000),
@@ -138,9 +193,10 @@ void main() {
               watchedMs: 46000, revision: 1, updatedAt: prior));
         });
         final backend = MultiSourceTestBackend()..defaultDuration = const Duration(minutes: 30);
+        final host = scenario == 'window reentry' ? _BookmarkHost() : null;
         var elapsed = 0;
         final player = VelaPlayerController(
-          runtimeConfig: kTestRuntimeConfig, playerBackend: backend,
+          runtimeConfig: kTestRuntimeConfig, playerBackend: host == null ? backend : _ClosingBackend(backend, host),
           qualityEngine: ControlCenterFakeQualityEngine(), danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
           settingsStore: AppSettingsStore(persistToDisk: false),
           historyStore: LocalWatchHistoryStore(repository: repo),
@@ -261,6 +317,41 @@ void main() {
           }
         } else if (!switching && scenario != 'cancel') {
           emit(596);
+        }
+        if (host != null) {
+          emit(597);
+          await player.multiSourcePlayback.drainPendingCommits();
+          expect((await player.workspaceLibrary.lastOpened(episode))?.toUtc(), now);
+          emit(601);
+          final bookmark = File(data.child('recent_opens.json'));
+          final gate = _BookmarkTemp(File('${bookmark.path}.tmp'), host.order);
+          Object? position(File file) {
+            final saved = decodeVersionedJsonEnvelope(file.readAsStringSync(), currentSchemaVersion: 1);
+            return (saved.payload!.values.single as Map<String, Object?>)['positionMs'];
+          }
+          final media = IOOverrides.runZoned(player.closeCurrentMedia, createFile: (path) =>
+              path == gate.file.path ? gate : Zone.root.run(() => File(path)));
+          Future<void>? window;
+          try {
+            await Future.any([gate.entered.future, media]);
+            expect(gate.entered.isCompleted, isTrue);
+            expect(position(bookmark), 600000);
+            expect(position(gate.file), expected);
+            window = player.closeWindow();
+            expect(player.closeWindow(), same(window));
+            // Drain runnable close microtasks while the real rename is suspended.
+            await Future<void>(() {});
+          } finally {
+            gate.release.complete();
+            await Future.wait([media, ?window]);
+          }
+          final cold = WorkspaceLibraryCoordinator(catalogRepository: repo, dataDir: data, nowUtc: () => now);
+          addTearDown(cold.dispose);
+          final restored = await cold.resolveLegacyLocalResumeSource(episode);
+          expect(restored?.sourceKey, source.key);
+          expect(restored?.positionMs, expected);
+          expect(host.order, ['rename', 'host']);
+          return;
         }
         if (scenario == 'natural') emit(601);
         if (scenario == 'qualified') {

@@ -1153,19 +1153,18 @@ class LocalWatchHistoryStore
       var unbound = false;
       ManualBangumiSeriesBinding? binding;
       final prefixes = {for (final path in paths.values) path.prefix};
-      Map<String, LibraryWatchRecord> Function()? prefetched;
+      Map<String, LibraryWatchRecord>? prefetched;
       if (progress != null) {
-        (bindings: manual, history: prefetched) = await SqliteLibraryRepository.progressInputs(tx, scopes, ids, prefixes);
+        final read = await SqliteLibraryRepository.progressInputs(tx, scopes, ids, prefixes);
+        manual = read.bindings;
         binding = _bindingFor(scopes, manual);
-        final subject = progress.bangumiSubjectId;
-        unbound = binding == null && _wasUnbound(scopes, subject);
+        unbound = binding == null && _wasUnbound(scopes, progress.bangumiSubjectId);
         input = unbound ? progress._withMetadata(replaceBangumi: true) : progress._withBinding(binding);
-        if (subject != input.bangumiSubjectId) {
-          prefetched = null;
-          ids.addAll(historyBindingIds(input._evidence, base: paths[_normalizeLocator(progress.locator)]!.base));
-        }
+        final changed = progress.bangumiSubjectId != input.bangumiSubjectId;
+        if (changed) ids.addAll(historyBindingIds(input._evidence, base: paths[_normalizeLocator(progress.locator)]!.base));
+        prefetched = changed ? await read.expanded?.call(ids, prefixes) : read.history?.call();
       }
-      final existing = prefetched?.call() ?? await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: prefixes);
+      final existing = prefetched ?? await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: prefixes);
       final groups = <String, Map<String, RecentWatchEntry>>{};
       for (final row in existing.values) {
         final stored = RecentWatchEntry.fromJson(row.toHistoryRow());

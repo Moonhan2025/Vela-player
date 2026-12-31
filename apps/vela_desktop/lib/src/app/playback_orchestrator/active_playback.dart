@@ -37,6 +37,7 @@ final class ActivePlayback {
   int? _restoreBookmarkMs;
   int _restoreTargetMs = 0;
   List<MediaChapter>? _closingChapters;
+  Future<bool>? _finishing;
 
   void captureClosingChapters() {
     if (_activeOpened) _closingChapters ??= _chapters?.call();
@@ -383,6 +384,21 @@ final class ActivePlayback {
     bool flushRemote = false,
     Duration flushTimeout = const Duration(milliseconds: 800),
   }) async {
+    // A media close can already have detached its tracker while still
+    // replacing the bookmark. Window close must join that write as well.
+    final previous = _finishing;
+    final done = Completer<bool>();
+    var flushed = false;
+    _finishing = done.future;
+    try {
+      flushed = await _finishSession(previous, flushRemote, flushTimeout);
+    } finally {
+      done.complete(flushed);
+      if (identical(_finishing, done.future)) _finishing = null;
+    }
+  }
+
+  Future<bool> _finishSession(Future<bool>? previous, bool flushRemote, Duration flushTimeout) async {
     _activeSubtitleIdentity = null;
     _subtitleVersionEpoch++;
     if (!_awaitingOutput && _pendingLibraryOpen != null) _publishOpen();
@@ -427,6 +443,8 @@ final class ActivePlayback {
     _activeAdmission = null;
     _publishSnapshot();
 
+    // Capture and retire synchronously. A later open owns all live fields.
+    final alreadyFlushed = previous != null && await previous;
     if (tracker != null && source != null) {
       final stopEvents = tracker.close();
       final snapshot = (
@@ -485,6 +503,8 @@ final class ActivePlayback {
 
     final pending = commits.pending;
     if (pending != null) await pending;
+    // An overlapping close of the same session shares the remote deadline.
+    if (source == null && tracker == null && alreadyFlushed) return true;
     if (flushRemote &&
         !_disposed &&
         (tracker != null || commits.lastReportedRemoteSource != null) &&
@@ -500,7 +520,9 @@ final class ActivePlayback {
         timer.cancel();
         _flushDeadlines.remove(timer);
       }
+      return true;
     }
+    return false;
   }
 
   /// Invalidates active external subtitles (e.g. when track/source version

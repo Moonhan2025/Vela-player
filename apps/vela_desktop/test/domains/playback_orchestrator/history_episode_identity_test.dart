@@ -304,6 +304,10 @@ void main() {
       );
       final visible = rows.where((r) => r.workId == id || r.workId == 'other');
       if (reopen) {
+        expect(rows.where((r) => r.revision == null), isEmpty);
+        for (final recent in recents) {
+          expect(rows.where((r) => r.locator == recent.locator), hasLength(1));
+        }
         expect(visible.map((r) => r.episodeKey), ['s02e10', 's02e09']);
         expect(visible.map((r) => r.positionMs), [61125, 8375]);
         expect(visible.map((r) => r.revision), [5, 2]);
@@ -329,6 +333,16 @@ void main() {
         final standalone = visible.where((r) => r.revision == null);
         expect(standalone.map((r) => r.locator), unorderedEquals(recents.map((e) => e.locator)));
         expect(standalone.map((r) => r.positionMs), unorderedEquals(recents.map((e) => e.lastPosition.inMilliseconds)));
+        for (final row in standalone) {
+          if (mode == 'local') {
+            expect(row.detail, '本地视频');
+            if (row.open == null) expect(row.disabledReason, '本地文件不可用');
+          } else {
+            expect(row.detail, '远程记录');
+            expect(row.disabledReason, '远程记录无法直接续播');
+            expect(row.open, isNull);
+          }
+        }
         if (mode == 'local') expect(standalone.where((r) => r.open != null), hasLength(1));
         if (mode == 'wrong source' || mode == 'changed' || mode == 'disabled' || mode == 'offline') {
           expect(visible.singleWhere((r) => r.revision == 5).open, isNull);

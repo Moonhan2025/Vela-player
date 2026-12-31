@@ -12,7 +12,7 @@ import 'package:vela_desktop/src/app/stream_session_binding.dart' show encodeStr
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
-import 'package:vela_desktop/src/storage/index.dart' show StreamLibraryRepository;
+import 'package:vela_desktop/src/storage/index.dart' show SqliteLibraryRepository, StreamLibraryRepository;
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 
@@ -61,9 +61,11 @@ void main() {
     return file.path.replaceAll('\\', '/');
   }
 
-  Future<void> initialize(VelaPlayerController controller) async {
+  Future<void> initialize(VelaPlayerController controller, {bool borrowedProfile = false}) async {
     player = controller;
     addTearDown(player.dispose);
+    // The owning harness cannot drain writes made by a different player.
+    if (borrowedProfile) addTearDown(player.closeWindow);
     addTearDown(() {
       if (!release.isCompleted) release.complete();
     });
@@ -280,6 +282,8 @@ void main() {
 
   group('handoff and selection ownership', () {
     late _PickerLocal provider;
+    late SqliteLibraryRepository borrowedRepo;
+    Future<void> Function()? checkShutdown;
     late StreamPlayIntent intent;
     late void Function(Completer<void>?) blockServer;
     late void Function() serveSecond;
@@ -287,6 +291,9 @@ void main() {
     setUp(() async {
       final h = await f.start();
       addTearDown(h.close);
+      borrowedRepo = h.repo;
+      checkShutdown = null;
+      addTearDown(() async { await checkShutdown?.call(); });
       provider = _PickerLocal(history);
       intent = f.intent(rules: [f.rule(name: 'Alpha Rule', host: 'alpha')]);
       blockServer = (gate) => h.server.gate = gate;
@@ -299,7 +306,7 @@ void main() {
         settingsStore: AppSettingsStore(persistToDisk: false),
         catalogRepository: h.repo, dataDir: h.dataDir,
         streamHttpClient: h.server, streamLeaseFactory: h.leases.open,
-      ));
+      ), borrowedProfile: true);
     });
 
     Future<void> recent(String path) => player.openRecentEntry(RecentWatchEntry(
@@ -356,6 +363,16 @@ void main() {
       expect(player.localQueueSnapshot().current?.logicalEpisodeKey, intent.chapters.last.episode);
       expect(player.playbackState.currentUri, getUris().last);
       expect(errors, isEmpty);
+
+      final partition = player.multiSourcePlayback.activePartitionIdentity!;
+      bool? disposedAtFirstDrain;
+      player.drainHomeCoverJobsBeforeShutdown = () async {
+        disposedAtFirstDrain ??= player.isDisposed;
+      };
+      checkShutdown = () async {
+        expect(disposedAtFirstDrain, isFalse, reason: 'close the borrowing player before disposal');
+        expect((await borrowedRepo.readStreamProgress(partition))?.positionMs, 1000);
+      };
     });
 
     for (final subtitle in [false, true]) {

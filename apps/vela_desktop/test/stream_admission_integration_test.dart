@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/multi_source_playback_coordinator.dart';
+import 'package:vela_desktop/src/app/stream_play/index.dart' show PlaybackReportFlushSummary;
 import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
@@ -49,6 +50,28 @@ typedef _SourceSpec = ({
   String filename,
 });
 
+class _Reporter extends Fake implements PlaybackReporter {}
+
+class _FlushLibrary extends WorkspaceLibraryCoordinator {
+  _FlushLibrary(_Fixture f) : super(catalogRepository: f.repo, dataDir: f.dataDir);
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<PlaybackReporter?> reporterForEndpointId(String endpointId) async => _Reporter();
+
+  @override
+  Future<PlaybackReportFlushSummary?> flushPendingReports({String? endpointId}) async {
+    if (endpointId == null) {
+      calls++;
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return null;
+  }
+}
+
 final class _Fixture {
   _Fixture._();
 
@@ -86,6 +109,7 @@ final class _Fixture {
     bool strict = true,
     DateTime Function()? nowUtc,
     Future<void> Function()? beforeWrite,
+    WorkspaceLibraryCoordinator Function(_Fixture)? libraryFor,
     List<MediaChapter> chapters = const [],
   }) async {
     final fixture = _Fixture._();
@@ -171,7 +195,7 @@ final class _Fixture {
     }
     fixture.identities.addAll(identities);
     fixture.partitions.addAll(partitions);
-    fixture.library = WorkspaceLibraryCoordinator(
+    fixture.library = libraryFor?.call(fixture) ?? WorkspaceLibraryCoordinator(
       catalogRepository: fixture.repo,
       dataDir: fixture.dataDir,
       nowUtc: () => DateTime.utc(2026, 12, 17, 12),
@@ -362,6 +386,68 @@ String _identityKey(StreamIdentity identity) => <Object?>[
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final mode in ['duplicate', 'upgrade', 'next tracker']) {
+    test('global report flush on finish: $mode', () async {
+      final f = await _Fixture.create(sources: const [], libraryFor: _FlushLibrary.new);
+      addTearDown(f.close);
+      final library = f.library as _FlushLibrary;
+      final session = f.coordinator;
+      final source = SourceItemRef(
+        endpointId: 'community:demo', providerItemId: 'item', kind: MediaSourceKind.communityExtension,
+        locator: 'vela-source://community:demo/item', seriesCanonicalId: f.seriesId, episodeKey: f.episodeKey,
+      );
+      Future<PlaybackReportEvent> outbox() async =>
+          (await f.repo.readCatalogSnapshot((v) => v.pendingPlaybackReports())).single.event;
+      Future<void> start() async {
+        final opened = await session.openStreamCandidate(
+          episode: f.episode, source: source, title: 'Fixture', startPositionMs: 0,
+          identity: StreamIdentity(episode: f.episode, sourceKey: source.key,
+              assetRevision: 'asset-r1', bindingRevision: 'bind-r1'),
+          request: MediaOpenRequest(uri: 'https://fixture.invalid/play'),
+          queue: [PlaybackQueueEntry(logicalEpisodeKey: f.episode, item: MediaItem(
+            id: source.providerItemId, providerId: source.endpointId,
+            kind: source.kind, displayTitle: 'Fixture', locator: source.locator!,
+          ))],
+        );
+        expect(opened.succeeded, isTrue);
+        await f.watchTo30Seconds();
+        expect(await outbox(), PlaybackReportEvent.playing);
+      }
+
+      await start();
+      final generation = session.watchGeneration;
+      final pending = [session.finishActiveSession(flushRemote: mode != 'upgrade')];
+      var returned = 0;
+      void join() => pending.add(session.finishActiveSession(flushRemote: true).then<void>((_) { returned++; }));
+      try {
+        if (mode == 'upgrade') join();
+        await Future.any([library.entered.future, pending.last]);
+        expect(library.entered.isCompleted, isTrue);
+        expect(session.activeLogicalEpisode, isNull);
+        if (mode == 'duplicate') {
+          join();
+          join();
+        }
+        await Future<void>(() {});
+        expect(returned, 0);
+        expect(library.calls, 1);
+      } finally {
+        library.release.complete();
+        await Future.wait(pending);
+      }
+      expect(library.calls, 1);
+      expect(await outbox(), PlaybackReportEvent.stopped);
+      if (mode == 'next tracker') {
+        await start();
+        expect(session.watchGeneration, greaterThan(generation));
+        final before = library.calls;
+        await session.finishActiveSession(flushRemote: true);
+        expect(library.calls, before + 1);
+        expect(await outbox(), PlaybackReportEvent.stopped);
+      }
+    });
+  }
 
   test('a failed periodic save recovers on pause and closing in credits preserves the recommendation', () async {
     var calls = 0;

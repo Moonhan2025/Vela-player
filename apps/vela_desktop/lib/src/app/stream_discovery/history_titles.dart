@@ -204,12 +204,13 @@ final class StreamHistoryTitles {
           : item.bangumiChineseTitle ?? item.displayTitle;
       final number = item.episodeNumber;
       final valid = online ? !item.hasStreamIdentityConflict : live != null && !replaced;
+      final remoteOnly = !valid && !online && remote.containsKey(item.locator);
       final detail = online ? [
         if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
           '第 $number 集',
         if (item.episodeTitle.isNotEmpty && item.episodeTitle != title) item.episodeTitle,
         if (item.duration > Duration.zero) '${(item.progress * 100).round()}%',
-      ].join(' · ') : '本地视频';
+      ].join(' · ') : remoteOnly ? '远程记录' : '本地视频';
       rows.add((
         rowKey: jsonEncode([online ? 'stream' : 'file', item.locator, item.episodeKey, item.localFileRevision, item.normalizedStrongVersionKey]),
         workId: online ? parsed?.seriesId : item.seriesKey,
@@ -220,7 +221,8 @@ final class StreamHistoryTitles {
         title: title, detail: detail, rawQuery: item.displayTitle,
         at: item.lastOpenedAt, positionMs: item.lastPosition.inMilliseconds,
         durationMs: item.duration > Duration.zero ? item.duration.inMilliseconds : null,
-        completed: null, disabledReason: valid ? null : online ? '在线记录身份不符' : '本地文件不可用',
+        completed: null, disabledReason: valid ? null : online ? '在线记录身份不符' :
+            remoteOnly ? '远程记录无法直接续播' : '本地文件不可用',
         open: valid ? () async {
           if (!online && item.localFileRevision != null && !await unchanged(item)) return;
           if (current()) await openRecent(item);
