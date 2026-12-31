@@ -193,6 +193,8 @@ class WorkspaceLibraryCoordinator {
     return '$id.${deriveThumbnailCacheKey('${facts?.fileSizeBytes}:${facts?.modifiedAt?.millisecondsSinceEpoch}:${facts?.etag}')}';
   }
 
+  int? bookmarkRevision(LogicalEpisodeKey key) => _opened[_openKey(key)]?.revision;
+
   // Size and time can veto a resume. They never establish a shared timeline.
   bool matchesBookmark(LogicalEpisodeKey key, SourceItemRef source, SourceItemFacts? facts) {
     final mark = _opened[_openKey(key)];

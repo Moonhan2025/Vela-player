@@ -157,7 +157,6 @@ final class WorkspaceCatalogProjection {
     required WorkspaceHistory history,
     required void Function(String) forgetMedia,
     required void Function() resetAttempts,
-    required String? Function(String) backfilledCover,
   }) {
     cancelArtwork();
     final engine = IdentityResolutionEngine(data.overrides);
@@ -325,7 +324,6 @@ final class WorkspaceCatalogProjection {
           manualBinding?.bangumiSubjectId ??
           int.tryParse(series.externalIds['bangumi']?.trim() ?? '');
       final resolvedRemoteCoverUrl = _resolveLocalRemoteCoverUrl(
-        backfilled: backfilledCover(rootId),
         bgmSubjectId: bgmSubjectId,
         manualCoverUrl: manualBinding?.bangumiCoverUrl,
         seriesCoverUri: series.coverUri,
@@ -443,12 +441,11 @@ final class WorkspaceCatalogProjection {
   }
 
   String? _resolveLocalRemoteCoverUrl({
-    required String? backfilled,
     required int? bgmSubjectId,
     required String? manualCoverUrl,
     required String? seriesCoverUri,
   }) {
-    for (final candidate in [manualCoverUrl, seriesCoverUri, backfilled]) {
+    for (final candidate in [manualCoverUrl, seriesCoverUri]) {
       if (isHttpCoverUrl(candidate)) return candidate!.trim();
     }
     if (bgmSubjectId != null && bgmSubjectId > 0) {

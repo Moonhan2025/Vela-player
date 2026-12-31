@@ -60,13 +60,13 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       onlineDiscoveryHeroLoader: onlineDiscoveryHeroLoader, discoveryCache: discoveryCache,
     );
     _jobs = WorkspaceMediaJobs(
-      controller: _currentController, isDisposed: _isDisposed, onChanged: _cards.scheduleArtwork,
+      controller: _currentController, isDisposed: _isDisposed,
       cards: _cards, nav: _nav, history: _history, refresh: refresh,
       allowRemote: () => _effectiveAllowRemoteCoverFetch,
       allowFrames: () => _effectiveAllowFrameExtraction,
       homeLayout: () => _appearanceStore.preferences.homeLayoutMode,
       heroItems: () => _presentation.heroItems, endpoints: () => endpointModels,
-      rebuildHero: _cards.scheduleArtwork, invalidateRefresh: () => _refreshRevision++,
+      invalidateRefresh: () => _refreshRevision++,
       resetWarning: () => _dismissedWarning = null,
     );
     _actions = WorkspaceActions(
@@ -463,8 +463,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   void _applyCatalogData(WorkspaceCatalogData data) {
     final projected = _cards.apply(data, controller: _controller, history: _history,
-      forgetMedia: _jobs.forgetMedia, resetAttempts: _jobs.resetAttempts,
-      backfilledCover: _jobs.backfilledCover);
+      forgetMedia: _jobs.forgetMedia, resetAttempts: _jobs.resetAttempts);
     _presentation.rebuildHero();
     _actions.buildEndpointModels(data.endpoints, projected);
     _nav.reconcileEndpoints(data, remoteEndpointCount);

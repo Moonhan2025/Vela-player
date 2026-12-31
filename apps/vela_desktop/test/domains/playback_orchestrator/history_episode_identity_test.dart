@@ -183,6 +183,161 @@ void main() {
     expect(row.sourceRevision, await LocalFileMediaSourceProvider.localFileRevisionForAsync(file.path));
   });
 
+  for (final (protocol, mode) in [
+    for (final kind in [MediaSourceProtocol.emby, MediaSourceProtocol.jellyfin, MediaSourceProtocol.webdav])
+      (kind, 'reopen'),
+    for (final reason in [
+      'old revision', 'missing revision', 'orphan', 'short', 'no bookmark', 'unversioned', 'changed', 'wrong source', 'different bookmark',
+      'other episode', 'other number', 'other series', 'case', 'no duration', 'other duration', 'other position',
+      'offline', 'disabled', 'two sources', 'mixed', 'same address', 'old edit', 'strong', 'hash',
+      'local', 'partial catalog', 'malformed',
+    ]) (MediaSourceProtocol.emby, reason),
+  ]) {
+    test('private history ${protocol.name} $mode', () async {
+      final reopen = mode == 'reopen';
+      final data = VelaDataDir.resolve({'LOCALAPPDATA': dir.path});
+      final id = '${protocol.name}:edge:signal';
+      const cloud = MediaSourceKind.privateCloud;
+      final endpoint = MediaSourceEndpoint(
+        endpointId: 'edge', displayName: 'Signal', protocol: protocol, kind: cloud,
+        baseUri: Uri.parse('https://fixture.invalid/'), enabled: mode != 'disabled',
+      );
+      final local = await File(p.join(dir.path, 'S02E10.mkv')).writeAsBytes([1]);
+      final live = await LocalFileMediaSourceProvider.localFileRevisionForAsync(local.path);
+      expect(live, isNotNull);
+      await repo.m4Transaction((tx) async {
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: 'Signal', createdAt: at, updatedAt: at));
+        await tx.putEndpoint(endpoint);
+      });
+      final recents = <RecentWatchEntry>[];
+      for (final (n, provider, pos, dur, rev) in [
+        if (reopen) (9, 'nine', 8375, 165000, 2),
+        (10, 'I', 61125, 210000, 5),
+      ]) {
+        final key = LogicalEpisodeKey(id, n == 9 ? 's02e09' : 's02e10');
+        final stamp = at.add(Duration(minutes: n));
+        final path = protocol == MediaSourceProtocol.webdav ? 'Shows/$provider.mkv' : 'Items/$provider';
+        final url = 'https://fixture.invalid/$path';
+        final ref = SourceItemRef(endpointId: 'edge', providerItemId: provider, kind: cloud, locator: url,
+            seriesCanonicalId: id, episodeKey: key.episodeKey);
+        final facts = SourceItemFacts(sourceKey: ref.key, fileSizeBytes: 4000000 + n, directPlay: true,
+            availability: mode == 'offline' ? SourceItemAvailability.offline : SourceItemAvailability.available);
+        if (mode != 'orphan') {
+          await repo.m4Transaction((tx) async {
+            await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: key.episodeKey,
+                seasonNumber: 2, episodeNumber: n, title: 'Signal', updatedAt: stamp, revision: rev,
+                lastWatchedAt: mode == 'short' ? null : stamp, lastPositionMs: pos, durationMs: dur));
+            await tx.applyScanBatch(LibraryScanBatch(endpointId: 'edge', scanSessionId: 'pass',
+                items: [(item: ref, facts: facts, metadata: null)]));
+            if (mode == 'mixed' || mode == 'two sources' || mode == 'same address') {
+              final disk = mode == 'mixed';
+              await tx.putSourceItem(SourceItemRef(
+                endpointId: disk ? 'disk' : 'edge', providerItemId: 'other',
+                kind: disk ? MediaSourceKind.localFile : cloud, seriesCanonicalId: id,
+                episodeKey: mode == 'same address' ? null : key.episodeKey,
+                locator: disk ? local.path : mode == 'same address' ? url : '$url-alt',
+              ));
+            }
+          });
+          final moved = mode == 'different bookmark';
+          if (mode != 'no bookmark') {
+            final opened = moved ? stamp.add(const Duration(seconds: 1)) : stamp.subtract(const Duration(seconds: 1));
+            await library.recordOpened(key, opened, revision: mode == 'old revision' ? rev - 1 : mode == 'missing revision' ? null : rev,
+                source: mode == 'wrong source' ? (endpointId: 'edge', providerItemId: 'another') : ref.key,
+                sourceFacts: mode == 'unversioned' ? null : mode == 'changed'
+                    ? SourceItemFacts(sourceKey: ref.key, fileSizeBytes: 1) : facts,
+                positionMs: moved ? pos + 1 : pos, durationMs: dur);
+          }
+        }
+        RecentWatchEntry recent({String? revision}) => RecentWatchEntry(
+          locator: switch (mode) {
+            'case' => url.toLowerCase(),
+            'local' => local.path,
+            'malformed' => 'https://[invalid',
+            _ => url,
+          },
+          displayTitle: 'S02E$n', episodeKey: mode == 'other episode' ? 's01e10' : key.episodeKey,
+          episodeNumber: mode == 'other number' ? n + 1 : n, seriesKey: mode == 'other series' ? 'other' : id,
+          lastPosition: Duration(milliseconds: mode == 'other position' ? pos + 1 : pos),
+          duration: Duration(milliseconds: mode == 'no duration' ? 0 : mode == 'other duration' ? dur + 1 : dur),
+          lastOpenedAt: stamp.add(const Duration(milliseconds: 10)),
+          failureReason: n == 9 ? 'no_confident_bangumi_match' : null,
+          localFileRevision: revision,
+          strongVersionKey: mode == 'strong' ? 'different' : null,
+          partialHash16Mb: mode == 'hash' ? '11111111111111111111111111111111' : null,
+        );
+        recents.add(recent(revision: mode == 'local' ? live : null));
+        if (mode == 'old edit' || mode == 'local') recents.add(recent(revision: '1:2:3'));
+      }
+
+      if (reopen) {
+        final writer = LocalWatchHistoryStore(repository: repo);
+        await writer.load();
+        for (final recent in recents) {
+          await writer.upsert(recent);
+        }
+        await writer.close();
+        await library.dispose();
+        await repo.close();
+        repo = await SqliteLibraryRepository.open(data);
+        addTearDown(repo.close);
+        library = WorkspaceLibraryCoordinator(catalogRepository: repo, dataDir: data);
+        addTearDown(library.dispose);
+        final reader = LocalWatchHistoryStore(repository: repo);
+        addTearDown(reader.close);
+        await reader.load();
+        recents.clear();
+        recents.addAll(reader.entries);
+        expect(recents, hasLength(2));
+        expect(recents.singleWhere((e) => e.episodeNumber == 9).failureReason, 'no_confident_bangumi_match');
+      }
+      final catalog = mode == 'partial catalog' ? null : (await readWorkspaceCatalog(repo)).data;
+      final played = <LogicalEpisodeKey>[];
+      final rows = await StreamHistoryTitles.projectRows(
+        library: library, catalog: catalog, names: {id: 'Signal'}, subjects: const {},
+        recents: recents, entryTitle: (_) => null, current: () => true,
+        openRecent: (_) async => fail('a remote item may never be opened as a file'),
+        openLogical: (key, old) async {
+          expect(old, isNull);
+          played.add(key);
+        },
+      );
+      final visible = rows.where((r) => r.workId == id || r.workId == 'other');
+      if (reopen) {
+        expect(visible.map((r) => r.episodeKey), ['s02e10', 's02e09']);
+        expect(visible.map((r) => r.positionMs), [61125, 8375]);
+        expect(visible.map((r) => r.revision), [5, 2]);
+        expect(visible.map((r) => r.sources.single.providerItemId), ['I', 'nine']);
+        for (final row in visible) {
+          expect(row.disabledReason, isNull);
+          expect(row.at.toUtc(), at.add(Duration(minutes: row.episodeNumber!)));
+          final plan = await library.resolveEpisodePlaybackPlan(id, row.episodeKey);
+          expect(plan!.resumeSourceLost, isFalse);
+          expect(plan.resumeSource, row.sources.single.key);
+          await row.open!();
+        }
+        expect(played, [LogicalEpisodeKey(id, 's02e10'), LogicalEpisodeKey(id, 's02e09')]);
+        final stored = await repo.readSnapshot((view) => view.watchHistory());
+        expect(stored.map((r) => r.lastPositionMs), [61125, 8375]);
+        expect(stored.every((r) => r.sourceKey == null && r.seriesCanonicalId == null), isTrue);
+      } else {
+        if (mode == 'old revision') {
+          final plan = await library.resolveEpisodePlaybackPlan(id, 's02e10');
+          expect(plan!.resumeSourceLost, isTrue);
+          expect(visible.singleWhere((r) => r.revision == 5).open, isNull);
+        }
+        final standalone = visible.where((r) => r.revision == null);
+        expect(standalone.map((r) => r.locator), unorderedEquals(recents.map((e) => e.locator)));
+        expect(standalone.map((r) => r.positionMs), unorderedEquals(recents.map((e) => e.lastPosition.inMilliseconds)));
+        if (mode == 'local') expect(standalone.where((r) => r.open != null), hasLength(1));
+        if (mode == 'wrong source' || mode == 'changed' || mode == 'disabled' || mode == 'offline') {
+          expect(visible.singleWhere((r) => r.revision == 5).open, isNull);
+        }
+        if (mode == 'different bookmark') expect(visible.singleWhere((r) => r.revision == 5).positionMs, 61126);
+      }
+    });
+  }
+
   test('committed preference can precede revision while live apply waits', () async {
     final old = await readWorkspaceCatalog(repo);
     final revision = library.catalogRevisionListenable.value;

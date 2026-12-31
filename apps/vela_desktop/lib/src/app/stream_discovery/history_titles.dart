@@ -125,13 +125,25 @@ final class StreamHistoryTitles {
     final endpoints = {for (final e in catalog?.endpoints ?? const <MediaSourceEndpoint>[])
       if (e.enabled) e.endpointId};
     final selection = SourceSelectionPolicy(identity: engine, facts: catalog?.facts ?? const {});
+    // A library play can also leave a locator-only watch. Require one
+    // observation and one owner of the exact, case-sensitive public URL.
+    final remote = <String, RecentWatchEntry?>{};
+    final claimed = <String>{};
+    final mirrored = <String>{};
+    for (final item in recents) {
+      final url = item.locator;
+      if (url.startsWith('https://') || url.startsWith('http://')) {
+        remote[url] = remote.containsKey(url) ? null : item;
+      }
+    }
     for (final source in catalog?.allSourceItems ?? const <SourceItemRef>[]) {
+      final path = source.locator;
+      if (path != null && remote[path] != null && !claimed.add(path)) remote[path] = null;
       final root = engine.resolve(source);
       final key = source.episodeKey;
       if (root == null || key == null || !LogicalEpisodeKey.isValid(root, key)) continue;
       final logical = LogicalEpisodeKey(root, key);
       (byEpisode[logical] ??= []).add(source);
-      final path = source.locator;
       if (source.kind == MediaSourceKind.localFile && path != null && p.isAbsolute(path)) {
         (paths[localPathKey(path)] ??= {}).add(logical);
       }
@@ -234,12 +246,17 @@ final class StreamHistoryTitles {
           final n = ep.episodeNumber;
           final season = ep.seasonNumber;
           final refs = List<SourceItemRef>.unmodifiable(byEpisode[key] ?? const []);
+          final bookmarkRevision = library.bookmarkRevision(key);
           var valid = false;
           String? sourceRevision;
           for (final ref in selection.candidates(key, refs)) {
             if (!current()) return const [];
             if (!endpoints.contains(ref.endpointId) ||
                 (position ?? 0) > 0 && !library.matchesBookmark(key, ref, catalog.facts[ref.key])) {
+              continue;
+            }
+            if (ref.kind == MediaSourceKind.privateCloud && (position ?? 0) > 0 && !resume.completed &&
+                bookmarkRevision != null && bookmarkRevision != ep.revision) {
               continue;
             }
             if (ref.kind == MediaSourceKind.localFile) {
@@ -251,6 +268,30 @@ final class StreamHistoryTitles {
             }
             valid = true;
             break;
+          }
+          final source = refs.singleOrNull;
+          final item = remote[source?.locator];
+          if (valid && bookmarkRevision == ep.revision && source != null &&
+              source.kind == MediaSourceKind.privateCloud && item != null &&
+              source.seriesCanonicalId == entry.key && item.seriesKey == entry.key &&
+              item.episodeKey == ep.episodeKey && n != null && n > 0 && item.episodeNumber == n &&
+              item.localFileRevision == null && item.partialHash16Mb == null && item.strongVersionKey == null &&
+              ep.lastWatchedAt != null && ep.revision > 0 && ep.lastPositionMs > 0 &&
+              ep.durationMs >= ep.lastPositionMs && ep.lastPositionMs == position && ep.durationMs == duration &&
+              item.lastPosition.inMilliseconds == position && item.duration.inMilliseconds == duration) {
+            final endpoint = catalog.endpoints.where((e) => e.endpointId == source.endpointId).singleOrNull;
+            final facts = catalog.facts[source.key];
+            final uri = Uri.tryParse(item.locator);
+            // The candidate already matched with its facts. A bookmark that
+            // also accepts a bare source key does not prove this edition.
+            if (endpoint?.kind == MediaSourceKind.privateCloud && endpoint?.protocol != null &&
+                uri != null && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
+                facts != null && facts.availability == SourceItemAvailability.available &&
+                (facts.seasonNumber == null || facts.seasonNumber == season) &&
+                (facts.episodeNumber == null || facts.episodeNumber == n) &&
+                !library.matchesBookmark(key, source, null)) {
+              mirrored.add(item.locator);
+            }
           }
           rows.add((
             rowKey: jsonEncode(['episode', entry.key, season, ep.episodeKey]),
@@ -274,6 +315,11 @@ final class StreamHistoryTitles {
           ));
         }
       }
+    }
+    // Keep the catalog row (including its own bookmark and open action)
+    // intact. Never import a server URL as a legacy local bookmark.
+    if (mirrored.isNotEmpty) {
+      rows.removeWhere((row) => row.revision == null && mirrored.contains(row.locator));
     }
     rows.sort((a, b) {
       final byDate = b.at.compareTo(a.at);

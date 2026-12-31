@@ -14,9 +14,9 @@ import 'workspace_preferences_and_nav.dart';
 final class WorkspaceMediaJobs {
   WorkspaceMediaJobs({
     required this.controller, required this.cards, required this.nav, required this.history,
-    required this.isDisposed, required this.onChanged, required this.refresh,
+    required this.isDisposed, required this.refresh,
     required this.allowRemote, required this.allowFrames, required this.homeLayout,
-    required this.heroItems, required this.endpoints, required this.rebuildHero,
+    required this.heroItems, required this.endpoints,
     required this.invalidateRefresh, required this.resetWarning,
   }) : _matchGeneration = controller().workspaceLibrary.matchGeneration;
 
@@ -25,7 +25,7 @@ final class WorkspaceMediaJobs {
   final WorkspaceNavigation nav;
   final WorkspaceHistory history;
   final bool Function() isDisposed, allowRemote, allowFrames;
-  final void Function() onChanged, rebuildHero, invalidateRefresh, resetWarning;
+  final void Function() invalidateRefresh, resetWarning;
   final Future<void> Function() refresh;
   final HomeLayoutMode Function() homeLayout;
   final List<WorkspaceHeroItem> Function() heroItems;
@@ -43,10 +43,6 @@ final class WorkspaceMediaJobs {
   final _retryCounts = <String, int>{};
   final _retryTimers = <String, Timer>{};
 
-  final _backfilledLocalCoverUrls = <String, String>{};
-  final _localCoverBackfillAttempted = <String>{};
-  final _localCoverBackfillQueue = <({String canonicalId, String title})>[];
-  int _activeLocalCoverBackfills = 0;
   final _pendingRemoteCoverJobs = <String>{};
   final _running = <String, Object>{};
   final _attempted = <String>{};
@@ -65,7 +61,6 @@ final class WorkspaceMediaJobs {
 
   void dispose() {
     _cancelCoverJobs();
-    _localCoverBackfillQueue.clear();
     _activeCoverAborts.clear();
   }
 
@@ -88,7 +83,6 @@ final class WorkspaceMediaJobs {
   void scheduleCatalog(WorkspaceCatalogData data) {
     _scheduleChapterGroups(data.allSourceItems);
     scheduleLandingItems();
-    _scheduleLocalCoverBackfill(cards.libraryItems);
     if (_rematchLocal && allowRemote() && controller().canInspectRecentBangumi) {
       _rematchLocal = false;
       // Visible cards always take priority. Backfill only metadata for the
@@ -101,149 +95,6 @@ final class WorkspaceMediaJobs {
       ].iterator;
       _drainMediaJobs();
     }
-  }
-
-  String? backfilledCover(String id) => _backfilledLocalCoverUrls[id];
-
-  void _scheduleLocalCoverBackfill(List<WorkspaceSeriesCardModel> cards) {
-    if (isDisposed() || !allowRemote()) return;
-    for (final card in cards) {
-      if (card.isOnlineOnly ||
-          card.posterFile != null ||
-          (card.remoteCoverUrl?.trim().isNotEmpty ?? false)) {
-        continue;
-      }
-      final title = card.title.trim();
-      if (title.isEmpty) continue;
-      if (!_localCoverBackfillAttempted.add(card.canonicalId)) continue;
-      _localCoverBackfillQueue.add((canonicalId: card.canonicalId, title: title));
-    }
-    _pumpLocalCoverBackfillQueue();
-  }
-
-  void _pumpLocalCoverBackfillQueue() {
-    if (isDisposed() || !allowRemote()) return;
-    while (_activeLocalCoverBackfills < 2 && _localCoverBackfillQueue.isNotEmpty) {
-      final job = _localCoverBackfillQueue.removeAt(0);
-      _activeLocalCoverBackfills++;
-      unawaited(_runLocalCoverBackfillJob(job));
-    }
-  }
-
-  Future<void> _runLocalCoverBackfillJob(
-    ({String canonicalId, String title}) job,
-  ) async {
-    final abort = Completer<void>();
-    _activeCoverAborts.add(abort);
-    final client = HttpBangumiSearchClient();
-    try {
-      final results = await client.searchAnime(
-        job.title,
-        abortTrigger: abort.future,
-      );
-      if (isDisposed() || results.isEmpty) return;
-      String? coverUrl;
-      for (final candidate in results) {
-        if (WorkspaceCatalogProjection.isHttpCoverUrl(candidate.coverUrl)) {
-          coverUrl = candidate.coverUrl!.trim();
-          break;
-        }
-        if (candidate.id > 0) {
-          coverUrl = bangumiSubjectLargeCoverUrl(candidate.id);
-          break;
-        }
-      }
-      if (coverUrl == null) return;
-      _backfilledLocalCoverUrls[job.canonicalId] = coverUrl;
-      // Search results are artwork hints only. Only a confirmed binding
-      // may change where clicking the card navigates.
-      _applyBackfilledLocalCover(job.canonicalId, coverUrl);
-    } catch (_) {
-      // Fail-open: keep gradient placeholder when offline or unmatched.
-    } finally {
-      client.close();
-      _activeCoverAborts.remove(abort);
-      _activeLocalCoverBackfills = (_activeLocalCoverBackfills - 1).clamp(0, 2);
-      if (!isDisposed()) {
-        _pumpLocalCoverBackfillQueue();
-      }
-    }
-  }
-
-  void _applyBackfilledLocalCover(
-    String canonicalId,
-    String coverUrl,
-  ) {
-    if (isDisposed()) return;
-    var changed = false;
-    final updatedLibrary = <WorkspaceSeriesCardModel>[];
-    for (final card in cards.libraryItems) {
-      if (card.canonicalId == canonicalId &&
-          card.posterFile == null &&
-          (card.remoteCoverUrl?.trim().isEmpty ?? true)) {
-        changed = true;
-        updatedLibrary.add(
-          WorkspaceSeriesCardModel(
-            canonicalId: card.canonicalId,
-            title: card.title,
-            episodeCount: card.episodeCount,
-            action: card.action,
-            originalTitle: card.originalTitle,
-            alternateTitles: card.alternateTitles,
-            isPureSpecialOnly: card.isPureSpecialOnly,
-            matchStatus: card.matchStatus,
-            hasCover: true,
-            isMovie: card.isMovie,
-            seasonCount: card.seasonCount,
-            mediaType: card.mediaType,
-            movieYearOrDuration: card.movieYearOrDuration,
-            protocols: card.protocols,
-            posterFile: card.posterFile,
-            remoteCoverUrl: coverUrl,
-            discoverySubject: card.discoverySubject,
-            isOnlineOnly: card.isOnlineOnly,
-            fallbackThumbnailFile: card.fallbackThumbnailFile,
-            gradientPlaceholder: card.gradientPlaceholder,
-            originalResolutionLabel: card.originalResolutionLabel,
-            enhancementStatusLabel: card.enhancementStatusLabel,
-            lastWatchedAt: card.lastWatchedAt,
-            addedAt: card.addedAt,
-          ),
-        );
-      } else {
-        updatedLibrary.add(card);
-      }
-    }
-    final updatedContinue = <WorkspaceContinueCardModel>[];
-    for (final card in cards.continueItems) {
-      if (card.seriesCanonicalId == canonicalId &&
-          card.posterFile == null &&
-          (card.remoteCoverUrl?.trim().isEmpty ?? true)) {
-        changed = true;
-        updatedContinue.add(
-          WorkspaceContinueCardModel(
-            seriesCanonicalId: card.seriesCanonicalId,
-            title: card.title,
-            action: card.action,
-            thumbnailFile: card.thumbnailFile,
-            posterFile: card.posterFile,
-            remoteCoverUrl: coverUrl,
-            discoverySubject: card.discoverySubject,
-            isOnlineOnly: card.isOnlineOnly,
-            gradientPlaceholder: card.gradientPlaceholder,
-            originalResolutionLabel: card.originalResolutionLabel,
-            enhancementStatusLabel: card.enhancementStatusLabel,
-            sourceLabel: card.sourceLabel, onlineRecent: card.onlineRecent,
-          ),
-        );
-      } else {
-        updatedContinue.add(card);
-      }
-    }
-    if (!changed) return;
-    cards.replaceCoverCards(updatedLibrary, updatedContinue);
-    rebuildHero();
-    onChanged();
   }
 
   void forgetMedia(String id) {
