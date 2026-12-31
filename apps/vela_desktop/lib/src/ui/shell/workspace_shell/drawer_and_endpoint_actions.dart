@@ -32,15 +32,11 @@ final class WorkspaceActions {
   final WorkspacePresentation presentation;
   final Future<String?> Function()? localDirectoryPicker;
 
-  List<WorkspaceSourceEndpointModel> _endpointModels =
-      const <WorkspaceSourceEndpointModel>[];
-  final Set<String> _scanningEndpointIds = <String>{};
-  final Map<String, WorkspaceSourceScanProgress> _scanProgressByEndpoint =
-      <String, WorkspaceSourceScanProgress>{};
-  final Map<String, ConnectionReport> _connectionReportsByEndpoint =
-      <String, ConnectionReport>{};
+  List<WorkspaceSourceEndpointModel> _endpointModels = const [];
+  final Map<String, WorkspaceSourceScanProgress> _scanProgressByEndpoint = {};
+  final Map<String, ConnectionReport> _connectionReportsByEndpoint = {};
 
-  bool get isScanning => _scanningEndpointIds.isNotEmpty;
+  bool get isScanning => _scanProgressByEndpoint.isNotEmpty;
   List<WorkspaceSourceEndpointModel> get endpointModels => _endpointModels;
 
   Future<void> playSeries(
@@ -337,7 +333,6 @@ final class WorkspaceActions {
     await controller().workspaceLibrary.removeEndpoint(endpointId);
     _connectionReportsByEndpoint.remove(endpointId);
     _scanProgressByEndpoint.remove(endpointId);
-    _scanningEndpointIds.remove(endpointId);
     nav.removedEndpoint(endpointId);
     await refresh();
   }
@@ -360,15 +355,18 @@ final class WorkspaceActions {
     await refresh();
   }
 
+  void _notifyScanChange() {
+    buildEndpointModels(cards.endpoints);
+    onChanged();
+  }
+
   Future<void> scanEndpoint(String endpointId) async {
-    if (isDisposed() || _scanningEndpointIds.contains(endpointId)) return;
-    _scanningEndpointIds.add(endpointId);
+    if (isDisposed() || _scanProgressByEndpoint.containsKey(endpointId)) return;
     _scanProgressByEndpoint[endpointId] = const WorkspaceSourceScanProgress(
       statusLabel: '正在扫描片源…',
     );
     publish();
-    buildEndpointModels(cards.endpoints);
-    onChanged();
+    _notifyScanChange();
     try {
       final summary = await controller().workspaceLibrary.scanEndpoint(
         endpointId,
@@ -389,18 +387,22 @@ final class WorkspaceActions {
         );
       }
     } finally {
-      _scanningEndpointIds.remove(endpointId);
       _scanProgressByEndpoint.remove(endpointId);
       if (!isDisposed()) {
         jobs.syncMatchGeneration();
         publish();
+        _notifyScanChange();
         await refresh();
       }
     }
   }
 
   Future<void> cancelEndpointScan(String endpointId) async {
-    if (isDisposed()) return;
+    if (isDisposed() || _scanProgressByEndpoint[endpointId]?.cancelling != false) return;
+    _scanProgressByEndpoint[endpointId] = const WorkspaceSourceScanProgress(
+      statusLabel: '正在取消扫描…', cancelling: true,
+    );
+    _notifyScanChange();
     await controller().workspaceLibrary.cancelEndpointScan(endpointId);
   }
 

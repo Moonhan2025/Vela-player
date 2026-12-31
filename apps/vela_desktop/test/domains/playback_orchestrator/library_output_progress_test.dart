@@ -10,6 +10,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/media/remote/auth/playback_auth_session.dart' show PlaybackConnectionFailure;
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
 import 'package:vela_desktop/src/storage/index.dart';
 
@@ -17,12 +18,15 @@ import '../../control_center_ui_test.dart';
 import '../../m2_multisource_playback_w4_test.dart' show MultiSourceTestBackend;
 
 class _Adapter extends Fake implements RemoteMediaSourceAdapter {
-  _Adapter(this.endpoint);
+  _Adapter(this.endpoint, this.preflight);
+  final void Function() preflight;
   @override
   final MediaSourceEndpoint endpoint;
   @override
-  Future<MediaOpenRequest> resolveSource(SourceItemRef ref) async =>
-      MediaOpenRequest(uri: 'https://fixture.invalid/play/${ref.providerItemId}');
+  Future<MediaOpenRequest> resolveSource(SourceItemRef ref) async {
+    preflight();
+    return MediaOpenRequest(uri: 'https://fixture.invalid/play/${ref.providerItemId}');
+  }
 }
 
 class _BookmarkTemp extends Fake implements File {
@@ -59,7 +63,10 @@ class _BookmarkHost extends ControlCenterFakeSurfaceHost {
 }
 
 class _ClosingBackend extends ControlCenterFakePlayerBackend {
-  _ClosingBackend(this.backend, this.host);
+  _ClosingBackend(this.backend, this.host, [this.onStop]);
+  final Future<void> Function()? onStop;
+  @override
+  Future<void> stop() => onStop?.call() ?? super.stop();
   final MultiSourceTestBackend backend;
   final _BookmarkHost host;
   @override
@@ -106,6 +113,14 @@ void main() {
   for (final protocol in [MediaSourceProtocol.localDirectory, MediaSourceProtocol.emby,
       MediaSourceProtocol.jellyfin, MediaSourceProtocol.webdav]) {
     for (final (scenario, expected) in [
+      if (protocol != MediaSourceProtocol.localDirectory) ...[
+        ('preflight unsupported', 600000), ('preflight silent', 600000), ('preflight from zero', 600000),
+        ('preflight authentication', 600000), ('preflight forbidden', 600000),
+        ('preflight redirect', 600000), ('preflight not found', 600000),
+      ],
+      if (protocol == MediaSourceProtocol.emby) ...[
+        ('superseded preflight', 600000), ('reentrant preflight', 600000),
+      ],
       ('no selected track', 600000), ('interrupted', 600000), ('no output eof', 600000),
       if (protocol != MediaSourceProtocol.localDirectory) ...[('server original', 600000), ('server replacement', 0)],
       ('qualified', 640000), ('different revision', 0), ('zero revision', 0), ('restart', 0), ('disabled', 0), ('missing', 0), ('denied', 0),
@@ -193,22 +208,108 @@ void main() {
               watchedMs: 46000, revision: 1, updatedAt: prior));
         });
         final backend = MultiSourceTestBackend()..defaultDuration = const Duration(minutes: 30);
-        final host = scenario == 'window reentry' ? _BookmarkHost() : null;
+        final reentrant = scenario == 'reentrant preflight';
+        final superseded = scenario == 'superseded preflight' || reentrant;
+        final host = scenario == 'window reentry' || superseded ? _BookmarkHost() : null;
+        final closing = Completer<void>(), release = Completer<void>();
+        Future<void> holdStop() async {
+          if (!closing.isCompleted) closing.complete();
+          await release.future;
+        }
+        final failure = switch (scenario) {
+          'preflight unsupported' || 'preflight silent' || 'preflight from zero' => ConnectionStatus.unsupported,
+          'superseded preflight' || 'reentrant preflight' => ConnectionStatus.unsupported,
+          'preflight authentication' => ConnectionStatus.authFailed,
+          'preflight forbidden' => ConnectionStatus.forbidden,
+          'preflight redirect' => ConnectionStatus.redirectedCrossOrigin,
+          'preflight not found' => ConnectionStatus.notFound,
+          _ => null,
+        };
+        var checks = 0;
         var elapsed = 0;
         final player = VelaPlayerController(
-          runtimeConfig: kTestRuntimeConfig, playerBackend: host == null ? backend : _ClosingBackend(backend, host),
+          runtimeConfig: kTestRuntimeConfig, playerBackend: host == null ? backend : _ClosingBackend(backend, host, superseded ? holdStop : null),
           qualityEngine: ControlCenterFakeQualityEngine(), danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
           settingsStore: AppSettingsStore(persistToDisk: false),
           historyStore: LocalWatchHistoryStore(repository: repo),
           mediaProvider: ControlCenterFakeMediaProvider(), identityResolver: ControlCenterFakeMediaProvider(),
           dataDir: data, catalogRepository: repo, credentialStore: MemoryCredentialStore(),
-          remoteAdapterFactory: (ep, _) => _Adapter(ep),
+          remoteAdapterFactory: (ep, _) => _Adapter(ep, () {
+            checks++;
+            if (failure != null) throw PlaybackConnectionFailure(ConnectionReport(status: failure));
+          }),
           watchElapsedMs: () => elapsed, nowUtc: () => now,
         );
         addTearDown(player.dispose);
         await player.initialize();
         await player.workspaceLibrary.recordOpened(episode, prior, positionMs: scenario == 'zero revision' ? 0 : 600000,
             durationMs: 1800000, revision: 1, source: source.key, sourceFacts: revision ? observed : null);
+        if (failure != null) {
+          final silent = scenario == 'preflight silent';
+          final fromZero = scenario == 'preflight from zero';
+          final previous = player.activeToast;
+          Future<MultiSourcePlaybackResult>? replacement;
+          Future<MultiSourcePlaybackResult> selectMissing() =>
+              player.openLogicalEpisode(LogicalEpisodeKey('show', 's02e99'));
+          if (reentrant) {
+            await player.playbackQueueCoordinator.setLocalPlaylist([file.path], file.path);
+            expect(player.queueListenable.value.entries, isNotEmpty);
+            void onEmpty() {
+              if (player.queueListenable.value.entries.isNotEmpty) return;
+              player.queueListenable.removeListener(onEmpty);
+              replacement = selectMissing();
+            }
+            player.queueListenable.addListener(onEmpty);
+          }
+          final opening = player.openLogicalEpisode(episode,
+              startPositionMs: fromZero ? 0 : null, showToast: !silent);
+          if (superseded) {
+            final int? notice;
+            try {
+              await closing.future;
+              final newer = await (reentrant ? replacement! : selectMissing());
+              expect(newer.outcome, MultiSourcePlaybackOutcome.unavailable);
+              expect(player.activeToast?.title, newer.message);
+              notice = player.activeToast?.id;
+              expect(notice, isNotNull);
+            } finally {
+              release.complete();
+            }
+            final old = await opening;
+            expect(player.activeToast?.id, notice);
+            expect(old.outcome, MultiSourcePlaybackOutcome.cancelled);
+            expect(checks, 1);
+            expect(backend.openRequests, isEmpty);
+            expect((await player.workspaceLibrary.resolveLegacyLocalResumeSource(episode))?.positionMs, expected);
+            return;
+          }
+          final result = await opening;
+          expect(checks, 1);
+          expect(result.outcome, MultiSourcePlaybackOutcome.failed);
+          expect(result.connectionStatus, failure);
+          expect(backend.openRequests, isEmpty);
+          if (silent) {
+            expect(player.activeToast, same(previous));
+          } else {
+            expect(player.activeToast?.title, '无法播放');
+            expect(player.activeToast?.subtitle, result.message);
+            expect(player.activeToast?.kind.name, 'error');
+          }
+          final db = await SqliteLibraryRepository.open(data);
+          addTearDown(db.close);
+          final cold = WorkspaceLibraryCoordinator(catalogRepository: db, dataDir: data, nowUtc: () => now);
+          addTearDown(cold.dispose);
+          final proof = await cold.resolveLegacyLocalResumeSource(episode);
+          expect(proof?.sourceKey, source.key);
+          expect(proof?.positionMs, expected);
+          expect((await cold.lastOpened(episode))?.toUtc(), prior);
+          final row = (await cold.episodesForResolvedSeries('show')).single;
+          expect((row.lastPositionMs, row.watchedMs, row.revision), (expected, 46000, 1));
+          final recoverable = !fromZero && protocol != MediaSourceProtocol.webdav &&
+              failure == ConnectionStatus.unsupported;
+          expect(result.message, recoverable ? '原版本无法续播，请重选片源' : failure.safeMessage);
+          return;
+        }
         if (scenario.endsWith(' revision')) {
           // A different cut committed to SQLite while replacement of the
           // optional projection failed, then its endpoint was removed.

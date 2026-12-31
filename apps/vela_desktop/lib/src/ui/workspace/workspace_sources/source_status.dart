@@ -95,6 +95,7 @@ String availabilityLabel(WorkspaceSourceEndpointModel item) {
   return switch (report.status) {
     ConnectionStatus.forbidden => '无访问权限',
     ConnectionStatus.authFailed => '需要认证',
+    ConnectionStatus.ok when item.scanProgress?.cancelling == true => '已连接 · 取消中',
     ConnectionStatus.ok when item.scanProgress != null => '已连接 · 扫描中',
     ConnectionStatus.ok when item.endpoint.lastScannedAt == null &&
         item.seriesCount == 0 && item.episodeCount == 0 => '已连接 · 尚未扫描',

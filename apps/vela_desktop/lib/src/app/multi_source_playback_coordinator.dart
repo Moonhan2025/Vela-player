@@ -113,7 +113,14 @@ class MultiSourcePlaybackCoordinator {
     _nowUtc,
     _pushToast,
     _publishSnapshot,
-    _closeCurrentSession,
+    () {
+      // A fresh close cancels one pending open. Joining a close cancels none.
+      // A queue listener can select again synchronously, before stop even starts.
+      final lastOwned = _logicalOperationSeq + 1;
+      final done = _closeCurrentSession();
+      final seq = _logicalOperationSeq;
+      return (done: done, current: () => !_disposed && seq <= lastOwned && seq == _logicalOperationSeq);
+    },
     (key) => _failedByEpisode[key] ?? const <SourceItemKey>{},
     _failures,
   );

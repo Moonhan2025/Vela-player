@@ -219,7 +219,7 @@ final class SourceAdmission {
   final DateTime Function() _nowUtc;
   final void Function(String, {String? subtitle, VelaToastKind kind}) _pushToast;
   final void Function() _publishSnapshot;
-  final Future<void> Function() _closeCurrentSession;
+  final ({Future<void> done, bool Function() current}) Function() _closeCurrentSession;
   final Set<SourceItemKey> Function(LogicalEpisodeKey) _previousFailures;
   final CandidateFailures Function(LogicalEpisodeKey) _failures;
 
@@ -359,6 +359,7 @@ final class SourceAdmission {
     }
 
     ConnectionReport? lastFailure;
+    var reselectVersion = false;
     for (final candidate in plan.candidates) {
       if (!current()) {
         return cancelledOpen;
@@ -560,6 +561,12 @@ final class SourceAdmission {
       if (outcome.result case final result?) return result;
       if (!current()) return cancelledOpen;
       failedSet.record(candidate.key);
+      // Only the last failed preflight can explain the final refusal.
+      final protocol = plan.endpointsById[candidate.endpointId]?.protocol;
+      reselectVersion = !outcome.attempted &&
+          outcome.failure?.status == ConnectionStatus.unsupported &&
+          resume && target.bookmarkMs > 0 && candidate.kind == MediaSourceKind.privateCloud &&
+          (protocol == MediaSourceProtocol.emby || protocol == MediaSourceProtocol.jellyfin);
       if (!outcome.attempted) {
         lastFailure = outcome.failure;
         _publishSnapshot();
@@ -585,8 +592,12 @@ final class SourceAdmission {
     if (!current()) {
       return cancelledOpen;
     }
-    await _closeCurrentSession();
-    final safeMsg = lastFailure?.safeMessage ?? unavailableMessage(PlaybackUnavailableReason.noPlayableSource);
+    final closing = _closeCurrentSession();
+    await closing.done;
+    if (!closing.current()) return cancelledOpen;
+    final safeMsg = reselectVersion
+        ? '原版本无法续播，请重选片源'
+        : lastFailure?.safeMessage ?? unavailableMessage(PlaybackUnavailableReason.noPlayableSource);
     if (showToast) {
       _pushToast('无法播放', subtitle: safeMsg, kind: VelaToastKind.error);
     }

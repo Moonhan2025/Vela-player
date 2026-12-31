@@ -544,12 +544,14 @@ final class WorkspaceSourceLibraryViewOption {
 final class WorkspaceSourceScanProgress {
   const WorkspaceSourceScanProgress({
     required this.statusLabel,
+    this.cancelling = false,
     this.processedCount = 0,
     this.totalCount,
     this.fraction,
   });
 
   final String statusLabel;
+  final bool cancelling;
   final int processedCount;
   final int? totalCount;
   final double? fraction;
@@ -564,10 +566,8 @@ final class WorkspaceSourceEndpointModel {
     this.episodeCount = 0,
     this.connectionReport,
     this.scanProgress,
-    List<WorkspaceSourceLibraryViewOption> views =
-        const <WorkspaceSourceLibraryViewOption>[],
-    List<WorkspaceSeriesCardModel> previewSeries =
-        const <WorkspaceSeriesCardModel>[],
+    List<WorkspaceSourceLibraryViewOption> views = const [],
+    List<WorkspaceSeriesCardModel> previewSeries = const [],
     this.directPlaySupported = true,
     this.credentialProtected = true,
   }) : views = List.unmodifiable(views),

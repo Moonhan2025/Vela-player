@@ -1,15 +1,24 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/playback_orchestrator/index.dart';
+import 'package:vela_desktop/src/config/index.dart';
+import 'package:vela_desktop/src/media/bangumi/index.dart' show LocalWatchHistoryStore;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/home_matrix_background.dart';
+import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sources/source_status.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_sources_view.dart';
+
+import '../../control_center_ui_test.dart';
+import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
 
 const _darkPrefs = AppearancePreferences(
   surfaceTheme: VelaSurfaceTheme.chromaticDark,
@@ -78,7 +87,132 @@ WorkspaceSourceEndpointModel _embyEndpoint({
   );
 }
 
+class _ScanLibrary extends WorkspaceLibraryCoordinator {
+  _ScanLibrary({super.catalogRepository, super.dataDir}) : super(remoteAdapterFactory: (_, _) => null);
+  Completer<void>? nextRead;
+  final cancellations = <String>[];
+  @override
+  Future<LibraryCatalogRepository?> ensureRepository() async {
+    final held = nextRead;
+    nextRead = null;
+    if (held != null) await held.future;
+    return super.ensureRepository();
+  }
+  @override
+  Future<ConnectionReport> testEndpointConnection(MediaSourceEndpoint endpoint) async =>
+      ConnectionReport(status: ConnectionStatus.ok);
+  @override
+  Future<WorkspaceScanSummary> scanEndpoint(String id) => id == 'other'
+      ? Future.value(const WorkspaceScanSummary(endpointId: 'other', succeeded: true, relinked: 1))
+      : super.scanEndpoint(id);
+  @override
+  Future<void> cancelEndpointScan(String endpointId) {
+    cancellations.add(endpointId);
+    return super.cancelEndpointScan(endpointId);
+  }
+}
+
+class _ScanPlayer extends VelaPlayerController {
+  _ScanPlayer(this.workspaceLibrary, VelaDataDir data) : super(
+    runtimeConfig: kTestRuntimeConfig, playerBackend: ControlCenterFakePlayerBackend(),
+    qualityEngine: ControlCenterFakeQualityEngine(), danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+    mediaProvider: ControlCenterFakeMediaProvider(), identityResolver: ControlCenterFakeMediaProvider(),
+    historyStore: LocalWatchHistoryStore(persistToDisk: false), dataDir: data,
+  );
+  @override
+  final _ScanLibrary workspaceLibrary;
+}
+
 void main() {
+  testWidgets('source cancellation is visible until the suspended scan settles', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('source-cancel-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': dir.path});
+    final fixture = emptyShellFixture(dir).controller;
+    addTearDown(fixture.dispose);
+    final repo = fixture.workspaceLibrary.currentRepository!;
+    final endpoint = _embyEndpoint(report: ConnectionReport(status: ConnectionStatus.ok)).endpoint;
+    final id = endpoint.endpointId;
+    await repo.catalogTransaction((tx) async {
+      await tx.putEndpoint(endpoint);
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'other', kind: MediaSourceKind.privateCloud,
+          protocol: MediaSourceProtocol.jellyfin, displayName: 'Other', baseUri: Uri.parse('https://other.invalid')));
+    });
+    final library = _ScanLibrary(catalogRepository: repo, dataDir: data);
+    addTearDown(library.dispose);
+    final player = _ScanPlayer(library, data);
+    addTearDown(player.dispose);
+    final appearance = AppearanceStore(directory: dir);
+    addTearDown(appearance.dispose);
+    final shell = WorkspaceShellCoordinator(controller: player, appearanceStore: appearance,
+        allowRemoteCoverFetch: false, allowFrameExtraction: false);
+    addTearDown(shell.dispose);
+    await shell.refresh();
+    await shell.testEndpointConnection(id);
+    shell.selectEndpoint(id);
+    late Future<void> pending;
+    await tester.pumpWidget(_wrap(ListenableBuilder(listenable: shell, builder: (_, _) => WorkspaceSourcesView(
+      endpoints: shell.endpointModels, selectedEndpointId: shell.selectedEndpointId,
+      onSelectEndpoint: shell.selectEndpoint, onScanEndpoint: (key) { pending = shell.scanEndpoint(key); },
+      onCancelScan: (key) => unawaited(shell.cancelEndpointScan(key)),
+    )), _darkPrefs));
+    final scan = find.byKey(const ValueKey('workspace-sources-scan'));
+    final cancel = find.byKey(const ValueKey('workspace-sources-cancel-scan'));
+    final held = library.nextRead = Completer<void>();
+    await tester.tap(scan);
+    try {
+      await tester.pump();
+      expect(find.text('正在扫描片源…'), findsOneWidget);
+      await tester.tap(cancel);
+      expect(shell.endpointModels.singleWhere((e) => e.scanProgress != null).scanProgress?.statusLabel, '正在取消扫描…');
+      await shell.cancelEndpointScan(id);
+      await tester.pump();
+      expect(find.text('正在取消扫描…'), findsOneWidget);
+      expect(find.text('已连接 · 取消中'), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(cancel).onPressed, isNull);
+      expect(library.cancellations, [id]);
+      await tester.tap(find.byKey(const ValueKey('workspace-source-item-other')));
+      await tester.pump();
+      expect(scan, findsOneWidget);
+      await shell.scanEndpoint('other');
+      expect(player.activeToast?.title, '扫描完成，已恢复 1 个文件的关联');
+      shell.selectEndpoint(id);
+      await tester.pump();
+      expect(tester.widget<OutlinedButton>(cancel).onPressed, isNull);
+      expect(shell.isScanning, isTrue);
+      // Hold the subsequent catalog refresh. Settling a scan must remove
+      // its disabled cancel action even when the next read cannot finish.
+      final refresh = library.nextRead = Completer<void>();
+      held.complete();
+      try {
+        await tester.pump();
+        expect(library.nextRead, isNull);
+        expect(shell.isScanning, isFalse);
+        expect(scan, findsOneWidget);
+        expect(cancel, findsNothing);
+        expect(find.text('已连接 · 取消中'), findsNothing);
+      } finally {
+        refresh.complete();
+      }
+    } finally {
+      if (!held.isCompleted) held.complete();
+      await pending;
+    }
+    await tester.pump();
+    expect(player.activeToast?.title, '已取消扫描');
+    expect(shell.isScanning, isFalse);
+    expect(scan, findsOneWidget);
+    await shell.scanEndpoint(id);
+    expect(player.activeToast?.title, '扫描失败');
+    expect(shell.endpointModels.every((e) => e.scanProgress == null), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    shell.dispose();
+    await shell.cancelEndpointScan(id);
+    expect(library.cancellations, [id]);
+  });
+
   for (final size in const <Size>[Size(1280, 720), Size(1920, 1080)]) {
     testWidgets(
       'discovery removes redundant headings while retaining navigation and actions at ${size.width.toInt()}x${size.height.toInt()}',

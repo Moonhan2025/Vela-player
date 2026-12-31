@@ -180,7 +180,7 @@ Widget buildDetailPane(
                     'workspace-sources-cancel-scan',
                   ),
                   style: secondaryOutlinedStyle(tokens),
-                  onPressed: () => onCancelScan(ep.endpointId),
+                  onPressed: scan.cancelling ? null : () => onCancelScan(ep.endpointId),
                   icon: const Icon(Icons.stop_circle_outlined, size: 16),
                   label: const Text('取消扫描'),
                 ),
@@ -221,7 +221,7 @@ Widget buildDetailPane(
           ],
           if (scan != null) ...<Widget>[
             const SizedBox(height: 14),
-            _buildActiveScanCard(scan, tokens),
+            Semantics(liveRegion: true, child: _buildActiveScanCard(scan, tokens)),
           ],
           const SizedBox(height: 14),
           _buildStatsStrip(selected, ep, protocol, tokens),
