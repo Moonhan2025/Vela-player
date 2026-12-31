@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
@@ -116,6 +115,7 @@ final class StreamHistoryTitles {
     required Future<void> Function(LogicalEpisodeKey, RecentWatchEntry?) openLogical,
     required bool Function() current,
   }) async {
+    final catalogRevision = library.catalogRevisionListenable.value;
     final openedAt = await library.openedSnapshot();
     if (!current()) return const [];
     final rows = <HistoryEpisodeRow>[];
@@ -137,25 +137,50 @@ final class StreamHistoryTitles {
       }
     }
 
-    Future<bool> exists(String? path) async {
-      if (path == null || !p.isAbsolute(path)) return false;
-      try {
-        return await File(path).exists();
-      } on FileSystemException {
-        return false;
-      }
+    // Reuse the existing asynchronous existence check to identify a file.
+    // Only inspect paths needed by this snapshot, once per path.
+    final inspected = <String, Future<String?>>{};
+    Future<String?> revisionFor(String? path) {
+      if (path == null || !p.isAbsolute(path)) return Future.value();
+      return inspected.putIfAbsent(path,
+          () => LocalFileMediaSourceProvider.localFileRevisionForAsync(path));
     }
 
+    Future<bool> unchanged(RecentWatchEntry item) async {
+      if (!current()) return false;
+      final live = await LocalFileMediaSourceProvider.localFileRevisionForAsync(item.locator);
+      return live != null && live == item.localFileRevision && current() &&
+          library.catalogRevisionListenable.value == catalogRevision;
+    }
+
+    final localCounts = <String, int>{};
+    for (final item in recents) {
+      if (p.isAbsolute(item.locator)) {
+        localCounts.update(localPathKey(item.locator), (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
     final exact = <LogicalEpisodeKey, RecentWatchEntry>{};
     for (final item in recents) {
       if (!current()) return const [];
       final online = isStreamRecentLocator(item.locator);
       final parsed = parseStreamRecentLocator(item.locator);
-      if (!online && p.isAbsolute(item.locator)) {
-        final key = paths[localPathKey(item.locator)]?.singleOrNull;
-        if (key != null && catalog!.episodesByResolvedSeries[key.resolvedSeriesId]
-            ?.any((e) => e.episodeKey == key.episodeKey) == true) {
-          exact.putIfAbsent(key, () => item);
+      final live = online ? null : await revisionFor(item.locator);
+      final replaced = item.localFileRevision != null && item.localFileRevision != live;
+      if (catalog != null && !online && live != null && live == item.localFileRevision &&
+          !item.locator.replaceAll(r'\', '/').startsWith('//')) {
+        final path = localPathKey(item.locator);
+        final key = paths[path]?.singleOrNull;
+        final ref = byEpisode[key]?.singleOrNull;
+        // An edition-specific bookmark cannot be carried into an action
+        // that may open a different edit or a re-bound work.
+        if (key != null && ref != null && localCounts[path] == 1 &&
+            ref.seriesCanonicalId == key.resolvedSeriesId &&
+            endpoints.contains(ref.endpointId) && item.episodeKey == key.episodeKey &&
+            item.seriesKey == key.resolvedSeriesId && (item.episodeNumber ?? 0) > 0 &&
+            catalog.episodesByResolvedSeries[key.resolvedSeriesId]?.where(
+              (e) => e.episodeKey == key.episodeKey && e.episodeNumber == item.episodeNumber,
+            ).singleOrNull != null) {
+          exact[key] = item;
           continue;
         }
       }
@@ -166,7 +191,7 @@ final class StreamHistoryTitles {
               (id != null ? 'Bangumi #$id' : parsed?.seriesId ?? item.displayTitle)
           : item.bangumiChineseTitle ?? item.displayTitle;
       final number = item.episodeNumber;
-      final valid = online ? !item.hasStreamIdentityConflict : await exists(item.locator);
+      final valid = online ? !item.hasStreamIdentityConflict : live != null && !replaced;
       final detail = online ? [
         if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
           '第 $number 集',
@@ -184,7 +209,10 @@ final class StreamHistoryTitles {
         at: item.lastOpenedAt, positionMs: item.lastPosition.inMilliseconds,
         durationMs: item.duration > Duration.zero ? item.duration.inMilliseconds : null,
         completed: null, disabledReason: valid ? null : online ? '在线记录身份不符' : '本地文件不可用',
-        open: valid ? () async { if (current()) await openRecent(item); } : null,
+        open: valid ? () async {
+          if (!online && item.localFileRevision != null && !await unchanged(item)) return;
+          if (current()) await openRecent(item);
+        } : null,
       ));
     }
     if (catalog != null) {
@@ -207,18 +235,28 @@ final class StreamHistoryTitles {
           final season = ep.seasonNumber;
           final refs = List<SourceItemRef>.unmodifiable(byEpisode[key] ?? const []);
           var valid = false;
+          String? sourceRevision;
           for (final ref in selection.candidates(key, refs)) {
-            if (!endpoints.contains(ref.endpointId)) continue;
-            if (ref.kind != MediaSourceKind.localFile || await exists(ref.locator)) {
-              valid = true;
-              break;
+            if (!current()) return const [];
+            if (!endpoints.contains(ref.endpointId) ||
+                (position ?? 0) > 0 && !library.matchesBookmark(key, ref, catalog.facts[ref.key])) {
+              continue;
             }
+            if (ref.kind == MediaSourceKind.localFile) {
+              final live = await revisionFor(ref.locator);
+              if (live == null) continue;
+              if (refs.length == 1 && paths[localPathKey(ref.locator!)]?.length == 1) {
+                sourceRevision = live;
+              }
+            }
+            valid = true;
+            break;
           }
           rows.add((
             rowKey: jsonEncode(['episode', entry.key, season, ep.episodeKey]),
             workId: entry.key, season: season, episodeKey: ep.episodeKey, episodeNumber: n,
-            online: false, locator: old?.locator ?? refs.singleOrNull?.locator,
-            sources: refs, revision: ep.revision, sourceRevision: old?.localFileRevision,
+            online: false, locator: refs.singleOrNull?.locator,
+            sources: refs, revision: ep.revision, sourceRevision: sourceRevision,
             title: names[entry.key] ?? ep.title,
             detail: n == null ? ep.title : '${season == null ? '' : '第 $season 季 · '}第 $n 集',
             rawQuery: [ep.title, ?old?.displayTitle, for (final ref in refs)
@@ -226,8 +264,13 @@ final class StreamHistoryTitles {
                 p.basename(ref.locator!)].join(' '),
             at: dates.last, positionMs: position, durationMs: (duration ?? 0) > 0 ? duration : null,
             completed: resume.lastWatchedAt == null ? null : resume.completed,
-            disabledReason: valid ? null : '暂无可用片源',
-            open: valid ? () async { if (current()) await openLogical(key, legacy); } : null,
+            disabledReason: valid ? null : (position ?? 0) > 0 && refs.isNotEmpty ? '原版本不可用，请重新选源' : '暂无可用片源',
+            open: valid ? () async {
+              if (legacy != null && !await unchanged(legacy)) return;
+              if (current() && library.catalogRevisionListenable.value == catalogRevision) {
+                await openLogical(key, legacy);
+              }
+            } : null,
           ));
         }
       }

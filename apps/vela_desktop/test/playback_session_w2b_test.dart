@@ -53,11 +53,14 @@ class _Backend extends ControlCenterFakePlayerBackend {
     calls.add('open ${request.uri}');
     if (!entered.isCompleted) entered.complete();
     await openGate?.future;
-    states.add(PlaybackState(
+    final state = PlaybackState(
       currentUri: request.uri,
       status: rejectOpen ? PlaybackStatus.error : PlaybackStatus.playing,
+      tracks: rejectOpen ? const [] : const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
       position: const Duration(seconds: 3),
-    ));
+    );
+    if (!rejectOpen) states.add(state.copyWith(position: const Duration(milliseconds: 2960)));
+    states.add(state);
     calls.add('done ${request.uri}');
   }
 

@@ -115,12 +115,25 @@ final class VersionedFileStore {
       final temp = await _temp.writeAsString(contents, flush: true);
       // File.rename replaces an existing file, including on Windows. Keep the
       // destination in place if the replacement fails (e.g. a sharing lock).
-      await temp.rename(_file.path);
+      await replaceFlushed(temp, _file.path);
     } on FileSystemException {
       await _deleteTemp(_temp);
       rethrow;
     }
   });
+
+  /// The caller owns the temporary file, path queue and failure cleanup.
+  static Future<void> replaceFlushed(File temp, String destination) async {
+    try {
+      await temp.rename(destination);
+    } on FileSystemException catch (error) {
+      // Keep the same flushed bytes and the per-path queue slot. Retrying
+      // outside _serial could overwrite a newer successful writer.
+      if (!Platform.isWindows || !const {5, 32, 33}.contains(error.osError?.errorCode)) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+      await temp.rename(destination);
+    }
+  }
 
   Future<bool> _backupCorruptFile() async {
     try {

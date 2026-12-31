@@ -41,6 +41,8 @@ abstract final class WebdavPropfindParser {
   static List<WebdavEntry> parseMultistatus(
     String xmlBody, {
     required Uri baseHttpUri,
+    List<String>? directory,
+    void Function()? onIncomplete,
   }) {
     final XmlDocument doc;
     try {
@@ -55,16 +57,34 @@ abstract final class WebdavPropfindParser {
     }
 
     final entries = <WebdavEntry>[];
-    for (final response in root.childElements.where(
-      (e) => _isDavLocal(e, 'response'),
-    )) {
-      final hrefElem = _firstChild(response, 'href');
-      if (hrefElem == null) continue;
+    final seen = <String>{};
+    var self = false;
+    for (final response in root.childElements) {
+      if (!_isDavLocal(response, 'response')) {
+        if (response.name.local.toLowerCase() == 'response' ||
+            _isDavLocal(response, 'error')) {
+          onIncomplete?.call();
+        }
+        continue;
+      }
+      final href = response.childElements
+          .where((child) => _isDavLocal(child, 'href')).singleOrNull;
+      if (href == null || href.innerText.trim().isEmpty) {
+        onIncomplete?.call();
+        continue;
+      }
       final segments = WebdavPath.decodeHrefToRelativeSegments(
         baseHttpUri,
-        hrefElem.innerText,
+        href.innerText,
       );
       final relPath = WebdavPath.joinSegments(segments);
+      final status = _firstChild(response, 'status')?.innerText.trim();
+      if (directory != null && (!seen.add(relPath) ||
+          (status != null && !_okStatus.hasMatch(status)) ||
+          _firstChild(response, 'error') != null)) {
+        onIncomplete?.call();
+        continue;
+      }
 
       String? displayName;
       var isDir = false;
@@ -78,9 +98,15 @@ abstract final class WebdavPropfindParser {
         (e) => _isDavLocal(e, 'propstat'),
       )) {
         final status = _firstChild(propstat, 'status')?.innerText.trim();
-        if (status == null || !_okStatus.hasMatch(status)) continue;
         final prop = _firstChild(propstat, 'prop');
-        if (prop == null) continue;
+        if (status == null || !_okStatus.hasMatch(status) || prop == null) {
+          // An unsupported optional property is separate from the resource.
+          if (prop == null || _firstChild(prop, 'resourcetype') != null ||
+              status == null || !_notFound.hasMatch(status)) {
+            onIncomplete?.call();
+          }
+          continue;
+        }
 
         final dn = _firstChild(prop, 'displayname')?.innerText.trim();
         if (dn != null && dn.isNotEmpty) displayName = dn;
@@ -113,6 +139,16 @@ abstract final class WebdavPropfindParser {
         }
       }
 
+      if (directory != null) {
+        final isSelf = relPath == WebdavPath.joinSegments(directory);
+        if (!resourceTypeKnown || (isSelf && !isDir) || (!isSelf &&
+            (segments.length != directory.length + 1 ||
+             !directory.asMap().entries.every((e) => segments[e.key] == e.value)))) {
+          onIncomplete?.call();
+          continue;
+        }
+        self |= isSelf;
+      }
       entries.add(
         WebdavEntry(
           relativePath: relPath,
@@ -130,8 +166,14 @@ abstract final class WebdavPropfindParser {
       );
     }
 
+    if (directory != null && !self) onIncomplete?.call();
     return List.unmodifiable(entries);
   }
+
+  static final _notFound = RegExp(
+    r'^HTTP/\d+(?:\.\d+)?\s+404(?:\s|$)',
+    caseSensitive: false,
+  );
 
   static bool _isDavLocal(XmlElement element, String localName) {
     if (element.name.local.toLowerCase() != localName) return false;

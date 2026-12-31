@@ -534,7 +534,9 @@ void main() {
       addTearDown(player.dispose);
       await player.initialize();
       await player.handleDroppedPaths(['1.mkv']);
-      final first = backend.currentState;
+      final first = backend.currentState.copyWith(
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      );
       backend.emitState(first.copyWith(position: const Duration(seconds: 60)));
       for (var i = 0; i < 3; i++) {
         await player.seekBy(const Duration(seconds: 5));
@@ -584,9 +586,11 @@ void main() {
       final generation = player.qaPlaybackGeneration;
       expect(generation, greaterThan(oldGeneration));
       final live = backend.currentState.copyWith(
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
         status: status, position: const Duration(milliseconds: 710),
       );
       expect(live.currentUri, previous.currentUri);
+      backend.emitState(live.copyWith(status: PlaybackStatus.playing, position: const Duration(milliseconds: 670)));
       backend.emitState(live);
       // A queued sample reaches the listener after the backend has moved on.
       backend.states.add(previous.copyWith(
@@ -625,7 +629,11 @@ void main() {
     final old = backend.currentState;
     await player.handleDroppedPaths(['first.mkv']);
     await player.handleDroppedPaths(['second.mkv']);
-    final end = old.copyWith(status: PlaybackStatus.completed, position: old.duration);
+    final video = old.copyWith(
+      position: const Duration(milliseconds: 40), tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    );
+    backend.emitState(video);
+    final end = video.copyWith(status: PlaybackStatus.completed, position: old.duration);
     backend.states.add(end);
     expect(player.playbackState.status, PlaybackStatus.playing);
     // Same payload, but now the live backend also claims EOF. No origin
@@ -672,6 +680,10 @@ void main() {
       final a = await item(file), b = await item(copy);
       await player.openMediaItem(a);
       const position = Duration(milliseconds: 6130);
+      backend.emitState(backend.currentState.copyWith(
+        position: const Duration(milliseconds: 6090),
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      ));
       backend.emitState(backend.currentState.copyWith(status: PlaybackStatus.paused, position: position));
       await player.closeCurrentMedia();
       final saved = history.findByLocator(a.locator)!;
@@ -772,6 +784,10 @@ void main() {
       final open = player.handleDroppedPaths([item.locator]);
       await first;
       await pumpEventQueue();
+      backend.emitState(backend.currentState.copyWith(
+        position: const Duration(milliseconds: 1),
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      ));
       backend.emitState(backend.currentState.copyWith(position: const Duration(milliseconds: 41)));
       await pumpEventQueue();
       final initial = history.findByLocator(item.locator)!;
@@ -879,6 +895,15 @@ void main() {
       if (kind == 'manual') await history.setManualTitle(item.locator, 'Custom');
       backend.defaultDuration = const Duration(milliseconds: 18123);
       await player.handleDroppedPaths([item.locator]);
+      void startVideo(Duration start) {
+        for (final at in [1, 41]) {
+          backend.emitState(backend.currentState.copyWith(
+            position: start + Duration(milliseconds: at),
+            tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+          ));
+        }
+      }
+      startVideo(Duration.zero);
       for (final pos in [6080, 6130, 7000]) {
         final value = Duration(milliseconds: pos);
         await player.seekTo(value, exact: true);
@@ -897,6 +922,7 @@ void main() {
           await player.closeCurrentMedia();
           await player.handleDroppedPaths([item.locator]);
           expect(backend.openRequests.last.startPosition, value);
+          startVideo(value);
         }
       }
     });

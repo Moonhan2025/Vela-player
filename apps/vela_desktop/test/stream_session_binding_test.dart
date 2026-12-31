@@ -526,6 +526,7 @@ final class _Harness {
   }
 
   Future<void> close() async {
+    await controller.closeWindow();
     controller.dispose();
     await _settle(10);
     await backend.dispose();
@@ -892,10 +893,17 @@ void main() {
         sourceMode: mode,
         initialLocalTarget: mode == StreamSourceMode.onlineOnly ? null : (episode: local(1), source: files[1]!),
       );
+      if (mode != StreamSourceMode.onlineOnly) {
+        await h.controller.workspaceLibrary.recordOpened(local(1), now, positionMs: 600000,
+            durationMs: 1440000, source: files[1]!.key);
+      }
       final initial = mode == StreamSourceMode.onlineOnly
           ? await _openWithVideoOutput(h, intent)
           : await h.controller.openStreamPlay(intent);
       expect(initial.opened, isTrue, reason: initial.message);
+      if (mode != StreamSourceMode.onlineOnly) {
+        expect(h.backend.openRequests.single.startPosition.inSeconds, inInclusiveRange(595, 600));
+      }
       expect(h.controller.localQueueSnapshot().length, 3);
       for (final n in [2, 3]) {
         h.server.episodeName = '第二季 第$n集';
@@ -1095,19 +1103,19 @@ void main() {
 
   testWidgets('Q06 natural EOF from recent playback advances verified EP02 output', (tester) async {
     final (h, first) = (await tester.runAsync(() => recentQueue(false)))!;
+    Future<void> waitFor(bool Function() predicate) async {
+      for (var i = 0; i < 200 && !predicate(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(predicate(), isTrue);
+    }
+
     try {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       await tester.pumpWidget(VelaDesktopApp(controller: h.controller, disposeController: false));
       await _pumpAsync(tester);
       final open = h.controller.openRecentEntry(first);
-      Future<void> waitFor(bool Function() predicate) async {
-        for (var i = 0; i < 200 && !predicate(); i++) {
-          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-          await tester.pump(const Duration(milliseconds: 10));
-        }
-        expect(predicate(), isTrue);
-      }
-
       await waitFor(() => h.backend.openRequests.isNotEmpty);
       final uri = h.backend.openRequests.single.uri;
       h.backend.emitState(_videoState(uri, const Duration(seconds: 1)));
@@ -1132,7 +1140,11 @@ void main() {
       expect(h.controller.playbackState.position, const Duration(seconds: 2));
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(h.close);
+      var closed = false;
+      // Pump both the widget clock and real I/O until the whole fixture is closed.
+      final closing = h.close().whenComplete(() => closed = true);
+      await waitFor(() => closed);
+      await closing;
       await tester.binding.setSurfaceSize(null);
     }
   });
@@ -3040,6 +3052,7 @@ void main() {
           PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: uri,
+            tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: const Duration(seconds: 20),
             duration: const Duration(minutes: 24),
           ),
@@ -3206,6 +3219,7 @@ void main() {
           PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: backend.openRequests.last.uri,
+            tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: const Duration(seconds: 20),
             duration: const Duration(minutes: 24),
           ),
@@ -3232,6 +3246,7 @@ void main() {
           PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: backend.openRequests.last.uri,
+            tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: const Duration(seconds: 20),
             duration: const Duration(minutes: 24),
           ),

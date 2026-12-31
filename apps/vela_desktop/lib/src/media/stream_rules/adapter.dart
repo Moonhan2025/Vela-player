@@ -351,6 +351,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
         chapters.add(
           _makeChapter(
             episodeIndex: chapters.length,
+            sourceSlot: index,
             name: name,
             rawUrl: _requireRaw(rawUrl),
             baseUri: baseUri,
@@ -397,7 +398,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
       final roadName = _cleanText(_extract(document, config.roadNamePlan, roadContext)) ?? _xpathRoadName(document, roadContext);
       final episodeNodes = document.selectListFrom(episodePlan, roadContext);
       final episodes = <StreamRuleChapter>[];
-      for (final node in episodeNodes) {
+      for (final (slot, node) in episodeNodes.indexed) {
         totalEpisodes += 1;
         if (totalEpisodes > maxChapters) {
           throw const StreamRuleFormatException('too_many_chapters');
@@ -422,6 +423,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
           episodes.add(
             _makeChapter(
               episodeIndex: episodes.length,
+              sourceSlot: slot,
               name: name,
               rawUrl: _requireRaw(rawUrl),
               baseUri: baseUri,
@@ -545,6 +547,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
       for (final entry in row.episodes) {
         final episode = _makeChapter(
           episodeIndex: episodes.length,
+          sourceSlot: entry.slot,
           name: _requireText(_cleanText(entry.name)),
           rawUrl: entry.url,
           baseUri: baseUri,
@@ -574,6 +577,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
 
   StreamRuleChapter _makeChapter({
     required int episodeIndex,
+    int? sourceSlot,
     required String name,
     required String rawUrl,
     required Uri? baseUri,
@@ -594,6 +598,7 @@ final class StreamRuleAdapter with StreamRequestTemplates {
     }
     return StreamRuleChapter(
       episodeIndex: episodeIndex,
+      sourceSlot: sourceSlot == episodeIndex ? null : sourceSlot,
       name: name,
       url: StreamRuleUrlGuard.resolveUrl(normalized, baseUri: baseUri),
       rawUrl: trimmed,

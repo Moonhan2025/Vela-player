@@ -83,6 +83,7 @@ class _Page {
   Future<List<String>?> Function()? picker;
   Future<String?> Function()? paste;
   Future<SqliteLibraryRepository?> Function()? resolveWrite;
+  Future<SqliteLibraryRepository?> Function()? readOverride;
 
   Future<void> start() async {
     late File file;
@@ -134,7 +135,7 @@ class _Page {
                   if (write != null && currentRuleEditor?.base != null) {
                     return write();
                   }
-                  return db;
+                  return readOverride == null ? db : await readOverride!();
                 },
                 initialTab: StreamRepositoryTab.manage,
                 pickDirectRuleFiles: picker,
@@ -185,10 +186,10 @@ class _Page {
     }
   }
 
-  Future<List<String>> snapshots() async {
+  Future<List<String>> snapshots([SqliteLibraryRepository? target]) async {
     List<String>? snapshots;
     await tester.runAsync(() async {
-      final query = db.listStreamRuleSnapshots(kStreamSourceSnapshotScopeKey);
+      final query = (target ?? db).listStreamRuleSnapshots(kStreamSourceSnapshotScopeKey);
       unawaited(
         query.then((rows) {
           snapshots = rows.map((r) => r.rulesJson).toList();
@@ -285,6 +286,39 @@ void main() {
       expect(_key('direct-preview'), findsOneWidget);
       await page.tap('direct-cancel');
       expect((page.saves, page.plays), (0, 0));
+    });
+  }
+
+  for (final missing in [true, false]) {
+    testWidgets('direct import cannot continue on ${missing ? "empty" : "stale"} readback', (tester) async {
+      final page = _Page(tester);
+      await page.start();
+      final previous = Directory.systemTemp.createTempSync('vela-previous-');
+      final other = (await tester.runAsync(() => SqliteLibraryRepository.open(
+        VelaDataDir.resolve({'LOCALAPPDATA': previous.path}),
+      )))!;
+      addTearDown(() async {
+        await other.close();
+        await previous.delete(recursive: true);
+      });
+      final binding = StreamSourceSnapshotBinding(repositoryResolver: () async => other);
+      addTearDown(binding.cache.dispose);
+      final preview = binding.previewFrom(null, StreamSourceSnapshotAggregate.empty().copyWith(
+        workPreferences: {'prior': true},
+      ));
+      await tester.runAsync(() => binding.confirm(preview));
+      await page.request(_paste);
+      page.resolveWrite = () async {
+        page.readOverride = () async => missing ? null : other;
+        return page.db;
+      };
+      await tester.tap(_key('direct-confirm'));
+      await page.settle();
+      await page.snapshots(other);
+      expect(await page.snapshots(), hasLength(1));
+      expect((page.saves, page.plays), (0, 0));
+      expect(find.textContaining('重新打开核对'), findsWidgets);
+      expect(_key('result-stage'), findsNothing);
     });
   }
 

@@ -46,12 +46,8 @@ final class SourceOpenAndQueue {
       :plan,
       :candidate,
       :resumeMs,
-      :bookmarkMs,
       :partitionIdentity,
       :decision,
-      :inheritedCompleted,
-      :inheritedRecommendNext,
-      :inheritedWatchedMs,
     ) = target;
     final episode = plan.logicalKey;
     final providedRequest = online?.request;
@@ -71,6 +67,9 @@ final class SourceOpenAndQueue {
       final resolved = await _resolveCandidateRequest(
         candidate: candidate,
         endpointsById: plan.endpointsById,
+        expected: candidate.kind == MediaSourceKind.privateCloud || target.lockSource || target.bookmarkMs > 0
+            ? plan.facts[candidate.key] : null,
+        resuming: target.bookmarkMs > 0,
         startPositionMs: resumeMs,
       );
       if (!current()) {
@@ -128,7 +127,7 @@ final class SourceOpenAndQueue {
       }
     }
 
-    _active.beginOpen(target, request.uri);
+    _active.beginOpen(target, request.uri, _nowUtc());
     ConnectionReport? failure;
     var opened = false;
     try {
@@ -161,40 +160,8 @@ final class SourceOpenAndQueue {
     }
     if (opened) {
       _active.opened();
-      // Community opens are provisional until this generation produces video.
-      if (candidate.kind != MediaSourceKind.communityExtension) {
-        await _active.commits.writeExactPartition(
-          identity: partitionIdentity,
-          episode: episode,
-          source: candidate,
-          positionMs: bookmarkMs,
-          durationMs: _active.durationMs,
-          watchedMs: _active.trackedEpisode == null ? inheritedWatchedMs : _active.activeWatchedMs,
-          completed: inheritedCompleted,
-          eof: false,
-          recommendNext: inheritedRecommendNext,
-          paused: false,
-          at: _nowUtc(),
-        );
-        if (!current()) {
-          return cancelled;
-        }
-        try {
-          await _workspaceLibrary.recordOpened(
-            episode,
-            _nowUtc(),
-            positionMs: bookmarkMs,
-            durationMs: _active.durationMs,
-            revision: plan.episode?.revision,
-            source: candidate.key,
-          );
-        } catch (_) {
-          // Read-only data directories must not interrupt playback.
-        }
-        if (!current()) {
-          return cancelled;
-        }
-      }
+      if (candidate.kind != MediaSourceKind.communityExtension) await _active.commits.pending;
+      if (!current()) return cancelled;
       return (
         failure: null,
         attempted: true,
@@ -214,12 +181,17 @@ final class SourceOpenAndQueue {
   Future<({MediaOpenRequest? request, ConnectionReport? failure})> _resolveCandidateRequest({
     required SourceItemRef candidate,
     required Map<String, MediaSourceEndpoint> endpointsById,
+    required SourceItemFacts? expected,
+    required bool resuming,
     required int startPositionMs,
   }) async {
     final start = Duration(milliseconds: math.max(0, startPositionMs));
     if (candidate.kind == MediaSourceKind.localFile) {
       final path = _resolveLocalFilePath(candidate);
-      if (path == null || !await File(path).exists()) {
+      final stat = path == null ? null : await File(path).stat();
+      if (path == null || stat == null || stat.type != FileSystemEntityType.file ||
+          expected?.fileSizeBytes != null && stat.size != expected!.fileSizeBytes ||
+          expected?.modifiedAt != null && stat.modified.millisecondsSinceEpoch != expected!.modifiedAt!.millisecondsSinceEpoch) {
         return (request: null, failure: ConnectionReport(status: ConnectionStatus.notFound));
       }
       final subs = _localMediaProvider != null
@@ -236,7 +208,9 @@ final class SourceOpenAndQueue {
       return (request: null, failure: ConnectionReport(status: ConnectionStatus.unsupported));
     }
     try {
-      final resolved = await adapter.resolveSource(candidate);
+      final resolved = adapter is MediaServerAdapterBase
+          ? await adapter.resolveSource(candidate, expectedFacts: expected, resuming: resuming)
+          : await adapter.resolveSource(candidate);
       return (
         request: MediaOpenRequest(
           uri: resolved.uri,

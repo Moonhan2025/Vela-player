@@ -615,6 +615,18 @@ Future<void> _seedSampleCatalog(
   });
 }
 
+void showFixtureVideo(VelaPlayerController player) {
+  final backend = player.playerBackend as _W6PlayerBackend;
+  final initial = backend.currentState;
+  for (final ms in [40, 80]) {
+    backend._state = initial.copyWith(
+      position: initial.position + Duration(milliseconds: ms),
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    );
+    backend._states.add(backend._state);
+  }
+}
+
 /// Reuse the W6 in-memory catalog and shell backend for cold-start transitions.
 ({VelaPlayerController controller, Future<void> Function() seed}) emptyShellFixture(
   Directory directory,

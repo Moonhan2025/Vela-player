@@ -125,7 +125,7 @@ void main() {
     expect(tester.widget<WorkspaceStarOrbitEmptyState>(orbit).brandMarkKey, slot.brandMarkKey);
     for (final text in [
       '拖入本地视频，即刻开始播放',
-      '拖放视频、字幕或弹幕均可开始 · 支持本地目录 / WebDAV / Emby / Jellyfin',
+      '拖入视频或本地目录开始观看，播放时可拖入字幕或弹幕',
       '打开本地视频', '添加本地番剧目录', '连接 NAS / 媒体库',
     ]) {
       expect(find.descendant(of: orbit, matching: find.text(text)), findsOneWidget);

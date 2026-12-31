@@ -16,12 +16,7 @@ import '../common/remote_scan_batch_builder.dart';
 import 'webdav_path.dart';
 import 'webdav_propfind_parser.dart';
 
-typedef WebdavScanResult = ({
-  List<LibrarySeriesRecord> series,
-  List<LibraryScanBatch> batches,
-  LibraryScanCompletion completion,
-  int videoCount,
-});
+typedef WebdavScanResult = RemoteScanResult;
 
 typedef _WebdavVideo = ({
   WebdavEntry entry,
@@ -215,10 +210,12 @@ final class WebdavMediaSourceAdapter
     String? rootFolderId,
     int maxDepth = 16,
     int chunkSize = 100,
+    void Function()? checkActive,
+    Future<List<SourceItemRef>> Function(Set<String> seen)? unseen,
   }) async {
     final segments = _resolveFolderSegments(rootFolderId);
-    final discovered =
-        await _walkVideos(segments, maxDepth: maxDepth, fullScan: true);
+    final scan = RemoteScanBatchBuilder(checkActive);
+    final discovered = await _walkVideos(segments, maxDepth: maxDepth, scan: scan);
     final now = DateTime.now().toUtc();
     final seriesById = <String, LibrarySeriesRecord>{};
     final scanItems = <LibraryScanItem>[];
@@ -302,20 +299,45 @@ final class WebdavMediaSourceAdapter
       scanItems.add((item: ref, facts: facts, metadata: metadata));
     }
 
-    return (
-      series: List<LibrarySeriesRecord>.unmodifiable(seriesById.values),
-      batches: RemoteScanBatchBuilder.buildBatches(
-        endpointId: endpoint.endpointId,
-        scanSessionId: scanSessionId,
-        items: scanItems,
-        chunkSize: chunkSize,
-      ),
-      completion: RemoteScanBatchBuilder.buildCompletion(
-        endpointId: endpoint.endpointId,
-        scanSessionId: scanSessionId,
-      ),
-      videoCount: scanItems.length,
+    if (segments.isEmpty && scan.complete && unseen != null) {
+      final prior = await unseen({for (final item in scanItems) item.item.providerItemId});
+      await _confirmMissing(scan, prior);
+    }
+    return scan.build(
+      endpointId: endpoint.endpointId,
+      scanSessionId: scanSessionId,
+      series: seriesById.values,
+      items: scanItems,
+      chunkSize: chunkSize,
+      wholeEndpoint: segments.isEmpty,
     );
+  }
+
+  // A syntactically valid 207 can silently omit a subtree. Avoid an unbounded
+  // series of HEAD requests on broad permission loss or a changed root.
+  Future<void> _confirmMissing(
+    RemoteScanBatchBuilder scan,
+    List<SourceItemRef> prior,
+  ) async {
+    if (prior.length > 4) {
+      scan.incomplete();
+      return;
+    }
+    for (final item in prior) {
+      scan.checkActive?.call();
+      try {
+        await _readItem(item, 'HEAD', confirmation: scan);
+        scan.incomplete();
+        return;
+      } on FormatException {
+        scan.incomplete();
+        return;
+      } on PlaybackConnectionFailure catch (error) {
+        if (error.report.status == ConnectionStatus.notFound) continue;
+        scan.incomplete(error.report.status);
+        return;
+      }
+    }
   }
 
   @override
@@ -406,43 +428,21 @@ final class WebdavMediaSourceAdapter
     int start = 0,
     int? end,
   }) async {
-    if (item.endpointId != endpoint.endpointId) {
-      throw ArgumentError('Source belongs to another endpoint');
-    }
     if (start < 0 || (end != null && end < start)) {
       throw ArgumentError('Invalid byte range');
     }
-    final segments = _resolveItemSegments(
-      providerItemId: item.providerItemId,
-      locator: item.locator,
-    );
-    final uri = WebdavPath.buildRequestUri(_httpBaseUri, segments);
-    final rangeHeader = 'bytes=$start-${end ?? ''}';
-
-    final outcome = await runSafeCredentialOperation<RemoteHttpResponse>(
-      store: _credentialStore,
-      endpoint: endpoint,
-      serverName: 'WebDAV',
-      action: (cred) async {
-        final result = await _transport.send(
-          method: 'GET',
-          uri: uri,
-          serverName: 'WebDAV',
-          headers: _authHeaders(cred),
-          rangeHeader: rangeHeader,
-          expectedStatuses: const {200, 206},
-        );
-        return (report: result.report, value: result.response);
-      },
-    );
-    if (!outcome.report.ok || outcome.value == null) {
-      throw PlaybackConnectionFailure(outcome.report);
-    }
-    return outcome.value!;
+    return _readItem(item, 'GET', range: 'bytes=$start-${end ?? ''}');
   }
 
-  /// Performs an authenticated `HEAD` probe on a WebDAV resource.
-  Future<RemoteHttpResponse> headItem(SourceItemRef item) async {
+  Future<RemoteHttpResponse> headItem(SourceItemRef item) => _readItem(item, 'HEAD');
+
+  Future<RemoteHttpResponse> getItem(SourceItemRef item) => _readItem(item, 'GET');
+
+  Future<RemoteHttpResponse> _readItem(
+    SourceItemRef item, String method, {
+    String? range,
+    RemoteScanBatchBuilder? confirmation,
+  }) async {
     if (item.endpointId != endpoint.endpointId) {
       throw ArgumentError('Source belongs to another endpoint');
     }
@@ -451,48 +451,26 @@ final class WebdavMediaSourceAdapter
       locator: item.locator,
     );
     final uri = WebdavPath.buildRequestUri(_httpBaseUri, segments);
+    if (confirmation != null && item.locator != null && item.locator != uri.toString()) {
+      throw const FormatException('Changed WebDAV root');
+    }
+    // A redirect target's 404 says nothing about the old resource.
+    final transport = confirmation == null ? _transport : RemoteHttpTransport(
+      createClient: _createClient, timeout: _timeout, maxRedirects: 0,
+    );
     final outcome = await runSafeCredentialOperation<RemoteHttpResponse>(
       store: _credentialStore,
       endpoint: endpoint,
       serverName: 'WebDAV',
       action: (cred) async {
-        final result = await _transport.send(
-          method: 'HEAD',
+        confirmation?.checkActive?.call();
+        final result = await transport.send(
+          method: method,
           uri: uri,
           serverName: 'WebDAV',
           headers: _authHeaders(cred),
-          expectedStatuses: const {200},
-        );
-        return (report: result.report, value: result.response);
-      },
-    );
-    if (!outcome.report.ok || outcome.value == null) {
-      throw PlaybackConnectionFailure(outcome.report);
-    }
-    return outcome.value!;
-  }
-
-  /// Performs a full `GET` read of a WebDAV resource (useful for small files/verification).
-  Future<RemoteHttpResponse> getItem(SourceItemRef item) async {
-    if (item.endpointId != endpoint.endpointId) {
-      throw ArgumentError('Source belongs to another endpoint');
-    }
-    final segments = _resolveItemSegments(
-      providerItemId: item.providerItemId,
-      locator: item.locator,
-    );
-    final uri = WebdavPath.buildRequestUri(_httpBaseUri, segments);
-    final outcome = await runSafeCredentialOperation<RemoteHttpResponse>(
-      store: _credentialStore,
-      endpoint: endpoint,
-      serverName: 'WebDAV',
-      action: (cred) async {
-        final result = await _transport.send(
-          method: 'GET',
-          uri: uri,
-          serverName: 'WebDAV',
-          headers: _authHeaders(cred),
-          expectedStatuses: const {200},
+          rangeHeader: range,
+          expectedStatuses: range == null ? const {200} : const {200, 206},
         );
         return (report: result.report, value: result.response);
       },
@@ -544,23 +522,18 @@ final class WebdavMediaSourceAdapter
 
   Future<List<WebdavEntry>> _listDirectory(
     List<String> segments, {
-    bool fullScan = false,
+    RemoteScanBatchBuilder? scan,
   }) async {
     final outcome = await runSafeCredentialOperation<List<WebdavEntry>>(
       store: _credentialStore,
       endpoint: endpoint,
       serverName: 'WebDAV',
-      action: (cred) => _propfind(segments, depth: '1', credential: cred),
+      action: (cred) => _propfind(segments, depth: '1', credential: cred, scan: scan),
     );
     if (!outcome.report.ok || outcome.value == null) {
       throw PlaybackConnectionFailure(outcome.report);
     }
     final entries = outcome.value!;
-    if (fullScan && entries.any((entry) => !entry.resourceTypeKnown)) {
-      throw PlaybackConnectionFailure(ConnectionReport(
-        status: ConnectionStatus.protocolError, serverName: 'WebDAV',
-      ));
-    }
     final selfPath = WebdavPath.joinSegments(segments);
     return entries.where((entry) => entry.relativePath != selfPath).toList();
   }
@@ -569,7 +542,9 @@ final class WebdavMediaSourceAdapter
     List<String> segments, {
     required String depth,
     required RemoteCredentialPayload? credential,
+    RemoteScanBatchBuilder? scan,
   }) async {
+    scan?.checkActive?.call();
     final uri =
         WebdavPath.buildRequestUri(_httpBaseUri, segments, isDirectory: true);
     final result = await _transport.send(
@@ -587,9 +562,13 @@ final class WebdavMediaSourceAdapter
     if (!result.report.ok || result.response == null) {
       return (report: result.report, value: null);
     }
+    scan?.checkActive?.call();
+    if (result.response!.statusCode != 207) scan?.incomplete();
     final parsed = WebdavPropfindParser.parseMultistatus(
       result.response!.bodyText,
       baseHttpUri: _httpBaseUri,
+      directory: scan == null ? null : segments,
+      onIncomplete: scan?.incomplete,
     );
     return (report: result.report, value: parsed);
   }
@@ -597,7 +576,7 @@ final class WebdavMediaSourceAdapter
   Future<List<_WebdavVideo>> _walkVideos(
     List<String> rootSegments, {
     required int maxDepth,
-    bool fullScan = false,
+    RemoteScanBatchBuilder? scan,
   }) async {
     final results = <_WebdavVideo>[];
     final visitedDirs = <String>{};
@@ -605,11 +584,20 @@ final class WebdavMediaSourceAdapter
       ..add((segments: rootSegments, depth: 0));
 
     while (queue.isNotEmpty) {
+      scan?.checkActive?.call();
       final current = queue.removeFirst();
       final relPath = WebdavPath.joinSegments(current.segments);
       if (!visitedDirs.add(relPath)) continue;
 
-      final entries = await _listDirectory(current.segments, fullScan: fullScan);
+      final List<WebdavEntry> entries;
+      try {
+        entries = await _listDirectory(current.segments, scan: scan);
+      } on PlaybackConnectionFailure catch (error) {
+        if (scan == null || current.depth == 0) rethrow;
+        scan.incomplete(error.report.status);
+        break;
+      }
+      scan?.checkActive?.call();
       entries.sort(
         (a, b) => RemoteScanBatchBuilder.naturalCompare(a.name, b.name),
       );
@@ -617,6 +605,8 @@ final class WebdavMediaSourceAdapter
         if (entry.isDirectory) {
           if (current.depth < maxDepth) {
             queue.add((segments: entry.segments, depth: current.depth + 1));
+          } else {
+            scan?.incomplete();
           }
         } else if (_isVideoFile(entry.name)) {
           final subs = _matchSiblingSubtitles(entry.name, entries);

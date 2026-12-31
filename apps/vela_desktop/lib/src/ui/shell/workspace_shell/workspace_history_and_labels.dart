@@ -145,29 +145,31 @@ final class WorkspaceHistory {
   Future<void> showHistory(BuildContext context) async {
     final rows = await historyRows();
     if (isDisposed() || !context.mounted) return;
-    final play = await showDialog<VoidCallback>(context: context, builder: (ctx) {
-      final tokens = VelaAppearanceScope.of(context);
+    final play = await showControlCenterDialog<VoidCallback>(context: context, builder: (ctx) {
+      final tokens = VelaAppearanceScope.of(ctx);
+      final primary = controlCenterSettingLabel.copyWith(color: tokens.textPrimaryColor);
+      final secondary = controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
       return Dialog(backgroundColor: tokens.surfaceColor, child: SizedBox(
         width: 510, height: 550, child: Column(children: [
-          ListTile(leading: Icon(Icons.history_rounded, color: tokens.accentColor),
-            title: const Text('观看历史', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+          ListTile(leading: Icon(Icons.history_rounded, color: tokens.accentTextColor),
+            title: Text('观看历史', style: primary.copyWith(fontSize: VelaTypographyTokens.title)),
             trailing: IconButton(tooltip: '关闭', onPressed: () => Navigator.pop(ctx),
-              icon: const Icon(Icons.close, color: Colors.white70))),
+              icon: Icon(Icons.close, color: tokens.iconSecondaryColor))),
           Divider(height: 1, color: tokens.hairlineBorderColor),
           Expanded(child: rows.isEmpty
-              ? const Center(child: Text('暂无观看历史', style: controlCenterSecondaryText))
+              ? Center(child: Text('暂无观看历史', style: secondary))
               : ListView.builder(itemCount: rows.length, itemBuilder: (_, i) {
                   final row = rows[i];
                   final t = row.at.toLocal();
                   String pad(int n) => n.toString().padLeft(2, '0');
                   return ListTile(
-                    leading: const Icon(Icons.play_circle_outline, color: Colors.white60),
+                    leading: Icon(Icons.play_circle_outline, color: tokens.iconSecondaryColor),
                     title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: controlCenterSettingLabel),
+                        style: primary),
                     subtitle: Text(row.detail, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: controlCenterSecondaryText),
+                        style: secondary),
                     trailing: Text('${t.year}-${pad(t.month)}-${pad(t.day)}  ${pad(t.hour)}:${pad(t.minute)}',
-                        style: controlCenterSecondaryText),
+                        style: secondary),
                     onTap: () => Navigator.pop(ctx, row.open));
                 })),
         ])));
@@ -342,7 +344,7 @@ final class WorkspaceHistory {
             discoverySubject: candidate,
             isOnlineOnly: true,
             gradientPlaceholder: gradient,
-            sourceLabel: '在线',
+            sourceLabel: '在线', onlineRecent: recent,
           ),
           watchedAt: recent.lastOpenedAt,
         ));

@@ -29,6 +29,21 @@ final class DirectPlayValidationResult {
   final int? fileSizeBytes;
   final List<RemoteSubtitleTrack> subtitles;
   final String? rejectionReason;
+
+  String? get revision {
+    final id = mediaSourceId;
+    return id == null || id.isEmpty
+        ? null
+        : 'ms1-${RemoteScanBatchBuilder.safeHashId(id, hexLength: 64)}';
+  }
+
+  bool matchesTarget(Uri target, {required bool multiple}) {
+    final ids = target.queryParametersAll.entries
+        .where((e) => e.key.toLowerCase() == 'mediasourceid')
+        .expand((e) => e.value);
+    if (ids.isEmpty) return !multiple;
+    return ids.length == 1 && ids.single == mediaSourceId;
+  }
 }
 
 /// M2-R06 strict Direct Play validator for Emby and Jellyfin MediaSources.
@@ -99,12 +114,14 @@ abstract final class DirectPlayValidator {
     return baseWithSlash.resolve(trimmed);
   }
 
-  /// Inspects all [mediaSources] for an item and returns either the first valid
-  /// Direct Play candidate or a descriptive rejection preserving metadata hints.
+  /// Preserve the first valid source for fresh discovery. A pinned version
+  /// must match uniquely. A legacy resume cannot choose between valid cuts.
   static DirectPlayValidationResult evaluateItem({
     required Uri baseHttpUri,
     required String itemId,
     required List<Object?> mediaSources,
+    String? expectedRevision,
+    bool resuming = false,
   }) {
     if (mediaSources.isEmpty) {
       return const DirectPlayValidationResult(
@@ -114,6 +131,7 @@ abstract final class DirectPlayValidator {
     }
 
     DirectPlayValidationResult? firstFailure;
+    DirectPlayValidationResult? selected;
     for (final raw in mediaSources) {
       if (raw is! Map<Object?, Object?>) continue;
       final result = evaluateMediaSource(
@@ -121,11 +139,20 @@ abstract final class DirectPlayValidator {
         itemId: itemId,
         mediaSource: raw,
       );
-      if (result.isValid) return result;
-      firstFailure ??= result;
+      if (expectedRevision != null && result.revision != expectedRevision) continue;
+      if (!result.isValid) {
+        if (expectedRevision != null) return result;
+        firstFailure ??= result;
+      } else if (expectedRevision == null && !resuming) {
+        return result;
+      } else if (selected != null) {
+        return const DirectPlayValidationResult(isValid: false, rejectionReason: 'ambiguous_source');
+      } else {
+        selected = result;
+      }
     }
 
-    return firstFailure ??
+    return selected ?? firstFailure ??
         const DirectPlayValidationResult(
           isValid: false,
           rejectionReason: 'no_media_sources',

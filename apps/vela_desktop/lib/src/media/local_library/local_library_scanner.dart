@@ -50,6 +50,7 @@ final class LocalScanResult {
     this.skippedUnchangedFiles = 0,
     this.markedMissingFiles = 0,
     this.relinkedFiles = 0,
+    this.moves = const [],
     this.relinkReviewFiles = 0,
     this.affectedSeriesIds = const [],
     this.errorCode,
@@ -65,6 +66,7 @@ final class LocalScanResult {
   final int skippedUnchangedFiles;
   final int markedMissingFiles;
   final int relinkedFiles;
+  final List<(SourceItemRef, SourceItemFacts, SourceItemRef, SourceItemFacts)> moves;
   final int relinkReviewFiles;
   final List<String> affectedSeriesIds;
   final String? errorCode;
@@ -448,9 +450,10 @@ class LocalLibraryScanner {
     var skippedUnchanged = 0;
     var markedMissing = 0;
     var relinkedFiles = 0;
+    final moves = <(SourceItemRef, SourceItemFacts, SourceItemRef, SourceItemFacts)>[];
     var relinkReviewFiles = 0;
     var remainingChecks = 4;
-    final stillPresent = <SourceItemKey>{};
+    final stillPresent = <SourceItemKey>{}, unresolved = <SourceItemKey>{};
     Map<int, List<_MoveCandidate>>? moveCandidates;
     var batchCount = 0;
     var cancelled = false;
@@ -515,18 +518,17 @@ class LocalLibraryScanner {
                 moveCandidates ??= await repository.readCatalogSnapshot(_moveCandidates);
                 final possible = moveCandidates?[dto.sizeBytes];
                 if (possible == null) continue;
-                if (possible.length != 1 || remainingChecks == 0) {
+                if (possible.length != 1) {
                   review.add(dto.providerItemId);
                   continue;
                 }
                 final prior = possible.single;
                 final old = prior.source;
                 if (stillPresent.contains(old.key)) continue;
-                if (old.endpointId == endpoint.endpointId &&
-                    seenProviderItemIds.contains(old.providerItemId)) {
-                  continue;
-                }
-                if (_conflictingMove(prior, dto)) {
+                if (old.endpointId == endpoint.endpointId && seenProviderItemIds.contains(old.providerItemId)) continue;
+                final conflict = _conflictingMove(prior, dto);
+                if (conflict || remainingChecks == 0) {
+                  if (!conflict) unresolved.add(old.key);
                   review.add(dto.providerItemId);
                   continue;
                 }
@@ -538,24 +540,25 @@ class LocalLibraryScanner {
                     stillPresent.add(old.key);
                     continue;
                   }
-                  if (await FileSystemEntity.type(dto.locator, followLinks: false) !=
-                      FileSystemEntityType.file) {
+                  if (await FileSystemEntity.type(dto.locator, followLinks: false) != FileSystemEntityType.file) {
+                    unresolved.add(old.key);
                     review.add(dto.providerItemId);
                     continue;
                   }
                   remainingChecks--;
                   final hash = await verify(dto.locator);
                   final stat = await FileStat.stat(dto.locator);
-                  if (hash?.toLowerCase() != prior.entry.partialHash16Mb!.toLowerCase() ||
-                      await FileSystemEntity.type(old.locator!, followLinks: false) !=
-                          FileSystemEntityType.notFound ||
-                      stat.size != dto.sizeBytes ||
-                      stat.modified.millisecondsSinceEpoch != dto.modifiedMs) {
+                  final stable = hash != null && stat.size == dto.sizeBytes &&
+                      stat.modified.millisecondsSinceEpoch == dto.modifiedMs &&
+                      await FileSystemEntity.type(old.locator!, followLinks: false) == FileSystemEntityType.notFound;
+                  if (!stable) unresolved.add(old.key);
+                  if (!stable || hash.toLowerCase() != prior.entry.partialHash16Mb!.toLowerCase()) {
                     review.add(dto.providerItemId);
                     continue;
                   }
                   matches[dto.providerItemId] = prior;
                 } on FileSystemException {
+                  unresolved.add(old.key);
                   review.add(dto.providerItemId);
                 }
               }
@@ -684,6 +687,7 @@ class LocalLibraryScanner {
                     episode: move.entry.episodeIdentity,
                     seasonNumber: season,
                   ));
+                  moves.add((move.source, move.facts, itemRef, facts));
                   relinkedFiles++;
                 }
                 final boundExisting =
@@ -820,6 +824,7 @@ class LocalLibraryScanner {
         skippedUnchangedFiles: skippedUnchanged,
         markedMissingFiles: markedMissing,
         relinkedFiles: relinkedFiles,
+        moves: List.unmodifiable(moves.where((m) => !unresolved.contains(m.$1.key) && !stillPresent.contains(m.$1.key))),
         relinkReviewFiles: relinkReviewFiles,
         affectedSeriesIds: List<String>.unmodifiable(allAffectedSeries),
       );

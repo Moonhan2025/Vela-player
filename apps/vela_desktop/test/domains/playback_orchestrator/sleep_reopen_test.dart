@@ -391,8 +391,9 @@ class _Backend extends ControlCenterFakePlayerBackend {
       currentState = currentState.copyWith(
         status: PlaybackStatus.playing,
         currentUri: request.uri,
-        position: Duration.zero,
+        position: const Duration(milliseconds: 40),
         duration: const Duration(seconds: 24),
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
       ),
     );
   }

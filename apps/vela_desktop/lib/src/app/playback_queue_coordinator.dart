@@ -91,7 +91,7 @@ class PlaybackQueueCoordinator {
   final VoidCallback _onChanged;
   final bool Function() _skipNonMainFeatureOnAutoNext;
 
-  late final HomeShelfCoordinator<RecentWatchEntry> homeShelf = LocalHomeShelfCoordinator(
+  late final LocalHomeShelfCoordinator homeShelf = LocalHomeShelfCoordinator(
     historyStore: historyStore, openEntry: _selectLocal,
     onChanged: () {
       if (_disposed) return;
@@ -102,6 +102,11 @@ class PlaybackQueueCoordinator {
   final _queue = ValueNotifier<PlaybackQueue>(const PlaybackQueue.empty());
   ValueListenable<PlaybackQueue> get queueListenable => _queue;
   Future<int?>? _localDropTail;
+  Completer<void>? _dropScan;
+  void _cancelDropScan() {
+    _dropScan?.complete();
+    _dropScan = null;
+  }
   DroppedOpen? _directDropReplacement;
   int _dropId = 0, _navigationRequest = 0, _playlistId = 0;
   int? _dropGeneration; // Unbound while a queued open is assigning its own generation.
@@ -116,7 +121,10 @@ class PlaybackQueueCoordinator {
     final request = ++_navigationRequest;
     _queueTarget = null;
     _revisions.cancelSelection();
-    if (!folder) _dropId++; // A scanned folder must not invalidate the next queued folder.
+    if (!folder) {
+      _dropId++; // A scanned folder must not invalidate the next queued folder.
+      _cancelDropScan();
+    }
     _pendingLogical = null;
     if (preparing && cancelPending) _cancelPendingOpen?.call();
     if (request == _navigationRequest) _manualNavigationGeneration = preparing ? _mediaSessionGeneration : null;
@@ -148,8 +156,12 @@ class PlaybackQueueCoordinator {
   bool _isCurrentMediaSession(int generation) => !_disposed && _mediaSessionGeneration == generation;
 
   void confirmUserSeek(int generation) => _progressTracker.confirmUserSeek(generation);
+  void Function()? prepareLocalSeek(int generation) => _progressTracker.prepareLocalSeek(generation);
   void onItemRetired() => _progressTracker.onItemRetired();
-  void onMediaSessionAdvanced() => _revisions.cancelSession();
+  void onMediaSessionAdvanced() {
+    _cancelDropScan();
+    _revisions.cancelSession();
+  }
 
   void resetInheritance({bool hadDirectHistory = true, bool queueOpen = false}) {
     _replacePlaylist();
@@ -160,7 +172,11 @@ class PlaybackQueueCoordinator {
   void clearPendingInheritance({bool releaseTarget = false}) =>
       _progressTracker.clearPendingInheritance(releaseTarget: releaseTarget);
 
-  void protectResume(Duration? target) => _progressTracker.protectResume(target);
+  void protectResume(Duration? target, {Duration? directStart}) =>
+      _progressTracker.protectResume(target, directStart: directStart);
+
+  bool admitDirectSample(PlaybackState state, {required bool video, required bool interrupted}) =>
+      _progressTracker.admitDirectSample(state, video: video, interrupted: interrupted);
 
   void markManualSeek() => _progressTracker.markManualSeek();
 
@@ -218,7 +234,19 @@ class PlaybackQueueCoordinator {
       final recovered = video && previous?.recovery == generation;
       if (submitted != generation && owner != generation && !recovered) return null;
       _dropGeneration = generation;
-      final selection = scan ? await expandDroppedPaths(paths) : null;
+      ({List<String> paths, bool expandedDirectory})? selection;
+      if (scan) {
+        final cancel = _dropScan = Completer<void>();
+        try {
+          selection = await Future.any<({List<String> paths, bool expandedDirectory})?>([
+            expandDroppedPaths(paths),
+            cancel.future.then((_) => null),
+          ]);
+          if (selection == null) return null;
+        } finally {
+          if (identical(_dropScan, cancel)) _dropScan = null;
+        }
+      }
       if (!_isCurrentMediaSession(generation) || id != _dropId) return null;
       if (!video && selection != null && selection.paths.any(LocalFileMediaSourceProvider.isSupportedVideoPath)) {
         request = beginSelection(preparing: true, folder: true);
@@ -265,7 +293,7 @@ class PlaybackQueueCoordinator {
       final paths = videos.where((p) => seen.add(localQueuePathKey(p))).take(maxLocalDropVideos);
       final entries = launch && videos.length == 1 && _mediaProvider is! LocalFileMediaSourceProvider
           ? _revisions.placeholders([videos.first])
-          : await _revisions.prepare(paths.toList(), videos.first, currentRequest);
+          : await _revisions.prepare(paths.toList(), videos.first, currentRequest, directory: expandedDirectory);
       while (currentRequest()) {
         final pending = _pendingManualSwitch?.call();
         if (pending == null) break;
@@ -323,7 +351,8 @@ class PlaybackQueueCoordinator {
     });
   }
 
-  Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
+  Future<void> removeRecentEntry(String locator, {RecentWatchEntry? expected}) =>
+      homeShelf.remove(locator, expected: expected);
 
   /// Claim a match once, synchronously. The sink merges its evidence before
   /// any seek, slot restoration or downstream notification can observe it.
@@ -382,12 +411,22 @@ class PlaybackQueueCoordinator {
 
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistIndex(_queue.value.currentIndex - 1);
 
-  int? nextAutoPlayIndex() => localQueueSnapshot().nextPlayableIndex(skipNonMainFeature: _skipNonMainFeatureOnAutoNext());
-  PlaybackQueueEntry? nextAutoPlayEntry() => localQueueSnapshot().nextPlayable(skipNonMainFeature: _skipNonMainFeatureOnAutoNext());
+  ({int? index, PlaybackQueueEntry? next, String? issue}) _automaticTarget() {
+    final queue = localQueueSnapshot();
+    final index = queue.nextPlayableIndex(skipNonMainFeature: _skipNonMainFeatureOnAutoNext());
+    final next = index == null ? null : queue.entries[index];
+    final issue = next == null ? null : automaticEpisodeIssue(queue.current!, next);
+    return issue == null ? (index: index, next: next, issue: null) : (index: null, next: null, issue: issue);
+  }
 
-  PlaybackEndState buildCompletedEndState({String message = ''}) => PlaybackEndState.completed(
-    queue: localQueueSnapshot(), skipNonMainFeature: _skipNonMainFeatureOnAutoNext(), message: message,
-  );
+  int? nextAutoPlayIndex() => _automaticTarget().index;
+  PlaybackQueueEntry? nextAutoPlayEntry() => _automaticTarget().next;
+
+  PlaybackEndState buildCompletedEndState({String message = ''}) {
+    final target = _automaticTarget();
+    return PlaybackEndState(reason: PlaybackEndReason.completed,
+        canAutoAdvance: target.next != null, next: target.next, message: target.issue ?? message);
+  }
 
   /// Manual navigation includes every entry. Completion uses the live preference.
   Future<void> playNextLocalEpisode({bool silent = false, bool respectSkipNonMainFeature = false}) =>
@@ -494,6 +533,7 @@ class PlaybackQueueCoordinator {
     _queueTarget = null;
     _progressTracker.clearOpenState();
     _revisions.dispose();
+    _cancelDropScan();
     _localDropTail = null;
     _progressTracker.dispose();
     _queue.dispose();

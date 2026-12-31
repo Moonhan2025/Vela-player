@@ -88,6 +88,127 @@ final class _Frames implements ThumbnailFrameDecoder {
 }
 
 void main() {
+  test('a missing image cannot displace a unique same-season date, in either order', () async {
+    for (final order in [[1, 2], [2, 1]]) {
+      for (final other in ['2026-01-08', '2026-01-02', null]) {
+        var requests = 0;
+        final client = HttpBangumiSearchClient(client: MockClient((request) async {
+          if (request.url.host == 'api.bgm.tv') {
+            return json({'id': 1, 'infobox': [
+              {'key': 'MyAnimeList', 'value': 'https://myanimelist.net/anime/290'},
+            ]});
+          }
+          requests++;
+          return json({'mappings': {'mal_id': 290}, 'episodes': {
+            for (final n in order)
+              '$n': {
+                'seasonNumber': 2, 'episodeNumber': 1,
+                if (n == 1) ...image(1),
+                'airDate': n == 1 ? '2026-01-01' : other,
+              },
+            '3': {...image(3), 'seasonNumber': 2, 'episodeNumber': 3},
+          }});
+        }));
+        addTearDown(client.close);
+        await client.fetchSubjectDetail(1);
+        for (final (season, withDate) in [(1, true), (2, true), (2, false), (2, true)]) {
+          final mapped = await client.fetchEpisodeStills(1, name: 'Test', seasonNumber: season,
+              episodeCount: 3, catalogComplete: true,
+              airDates: {1: withDate ? DateTime.utc(2026) : null, 2: DateTime.utc(2026, 1, 8), 3: null});
+          expect(mapped[1], season == 2 && withDate && other == '2026-01-08' ? image(1)['image'] : null,
+              reason: '$order $other dated=$withDate calls=$requests');
+          expect(mapped[2], isNull);
+        }
+        expect(requests, 1);
+      }
+    }
+  });
+
+  for (final field in ['episodeNumber', 'absoluteEpisodeNumber']) {
+    test('ambiguous $field never prefers the first API row', () async {
+      for (final order in [[1, 2], [2, 1]]) {
+        final client = clientFor({
+          for (final i in [...order, 3])
+            '$i': {
+              ...image(i),
+              'seasonNumber': 1,
+              'episodeNumber': i,
+              'absoluteEpisodeNumber': i,
+              if (i == 2) field: 1,
+            },
+        });
+        addTearDown(client.close);
+        final mapped = await client.fetchEpisodeStills(1, name: 'Test', seasonNumber: 1);
+        expect(mapped, {3: image(3)['image']}, reason: '$order');
+      }
+    });
+  }
+
+  test('nine public season-one schedules keep regular rows through projection', () async {
+    // Anonymous first-ten directory observations. Synthetic subject and image
+    // paths deliberately avoid fetching artwork or storing the public payload.
+    const schedules = {
+      39535: '2021-01-11', 12189: '2012-04-23', 9756: '2011-01-07',
+      47917: '2022-10-09', 9253: '2011-04-06', 5680: '2009-04-03',
+      54959: '2023-06-29', 14741: '2012-10-04', 61578: '2026-10-04',
+    };
+    var total = 0;
+    for (final MapEntry(key: id, value: start) in schedules.entries) {
+      final subject = id + 1000000;
+      DateTime day(int n) {
+        final slot = switch (id) {
+          54959 => n < 3 ? 0 : n - 3,
+          61578 when n >= 9 => n,
+          _ => n - 1,
+        };
+        return DateTime.parse('${start}T00:00:00Z').add(Duration(days: 7 * slot));
+      }
+      String url(int n) => 'https://artworks.thetvdb.com/banners/episodes/$id/$n.jpg';
+      final requests = <String>[];
+      final client = HttpBangumiSearchClient(client: MockClient((request) async {
+        if (request.url.host == 'api.bgm.tv') {
+          return json({'id': subject, 'infobox': [
+            {'key': 'MyAnimeList', 'value': 'https://myanimelist.net/anime/$id'},
+          ]});
+        }
+        requests.add(request.url.query);
+        return json({
+          'mappings': {'mal_id': id},
+          'episodes': {
+            'S1': {...image(91), 'episodeType': 'SPECIAL'},
+            for (var i = 1; i <= 10; i++)
+              '$i': {
+                'image': url(i), 'episodeNumber': i, 'seasonNumber': 1,
+                'absoluteEpisodeNumber': i,
+                'airDate': day(i).toIso8601String().substring(0, 10),
+              },
+          },
+        });
+      }));
+      addTearDown(client.close);
+      await client.fetchSubjectDetail(subject);
+      final mapped = await client.fetchEpisodeStills(
+        subject, seasonNumber: 1,
+        airDates: {for (var i = 1; i <= 10; i++) i: day(i)},
+      );
+      final chapters = applyStreamEpisodeStills([
+        WorkSeasonViewData(
+          seasonKey: 's1', label: '1',
+          chapters: [
+            for (var i = 1; i <= 10; i++)
+              WorkChapterViewData(
+                chapterKey: 'ep$i', title: 'Episode $i', seasonNumber: 1, episodeNumber: i,
+              ),
+          ],
+        ),
+      ], mapped, targetSeason: 1).single.chapters;
+      expect(requests, ['mal_id=$id']);
+      expect(chapters.map((c) => c.stillUrl), [for (var i = 1; i <= 10; i++) url(i)]);
+      total += chapters.length;
+    }
+    expect(total, 90);
+  });
+
   test(
     'verified MAL link outranks search and replaces a negative cache entry',
     () async {

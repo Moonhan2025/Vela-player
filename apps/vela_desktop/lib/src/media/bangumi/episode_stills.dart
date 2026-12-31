@@ -12,7 +12,7 @@ import 'request_transport.dart';
 import 'still_matching.dart';
 import 'subject_details.dart';
 
-typedef _StillRows = ({StillMapping mapping, List<DateTime> rawDates});
+typedef _StillRows = ({StillMapping mapping, List<DateTime> rawDates, Set<int> dateOnly});
 
 /// Holds the per-subject mapping and generation used by memory and disk.
 final class BangumiEpisodeStills {
@@ -34,11 +34,14 @@ final class BangumiEpisodeStills {
   })>{};
   final _stillGenerations = <int, int>{};
 
-  void _rememberStill(int subjectId, StillMapping mapping, List<DateTime> rawDates) {
-    _episodeStillsCache[subjectId] = (mapping: mapping, rawDates: rawDates);
+  _StillRows _rememberStill(int subjectId, StillMapping mapping, List<DateTime> rawDates,
+      [Set<int> dateOnly = const {}]) {
+    final value = (mapping: mapping, rawDates: rawDates, dateOnly: dateOnly);
+    _episodeStillsCache[subjectId] = value;
     if (_episodeStillsCache.length > 256) {
       _episodeStillsCache.remove(_episodeStillsCache.keys.first);
     }
+    return value;
   }
 
   void clearMemory() => _episodeStillsCache.clear();
@@ -103,7 +106,8 @@ final class BangumiEpisodeStills {
         airDates[1]?.toIso8601String(),
       ],
     ]);
-    Map<int, String> project(StillMapping mapping, List<DateTime> rawDates) {
+    Map<int, String> project(_StillRows directory) {
+      final (:mapping, :rawDates, :dateOnly) = directory;
       final snapshot = mapping.snapshot;
       // Direct identifiers bypass AniList. The current target, not the
       // parameters of the first cache fill, decides whether gaps are safe.
@@ -112,8 +116,21 @@ final class BangumiEpisodeStills {
           : snapshot.finishedCount == airDates.length
           ? snapshot.finishedCount
           : null;
+      // Never use a duplicate ordinal as proof. The one pictured row may
+      // still have an exact key, season and independently unique broadcast day.
+      // Check the current reader, including on a warm cache hit.
+      final eligible = Map.of(snapshot.rows);
+      for (final key in dateOnly) {
+        final row = eligible[key]!, date = row.date;
+        if (!catalogComplete || targetSeason == null || targetSeason != row.seasonNumber ||
+            row.episodeNumber != key || date == null || airDates[key] != date ||
+            airDates.values.nonNulls.where((d) => d.difference(date).inDays.abs() <= 1).length != 1 ||
+            rawDates.where((d) => d.difference(date).inDays.abs() <= 1).length != 1) {
+          eligible.remove(key);
+        }
+      }
       final aligned = alignStills(
-        snapshot.rows,
+        eligible,
         airDates,
         finished,
         rawDates: rawDates,
@@ -157,7 +174,7 @@ final class BangumiEpisodeStills {
     if (cached != null &&
         cached.mapping.snapshot.evidence == evidence &&
         _clock().isBefore(cached.mapping.snapshot.expires)) {
-      return project(cached.mapping, cached.rawDates);
+      return project(cached);
     }
     final original = name?.trim() ?? '';
     final clean = original
@@ -208,7 +225,7 @@ final class BangumiEpisodeStills {
         if (abortTrigger != null) abortTrigger.then((_) => null),
       ]);
       if (raw == null || watcher.cancelled || !current()) return const {};
-      return project(raw.mapping, raw.rawDates);
+      return project(raw);
     } finally {
       task.readers.remove(reader);
       if (task.readers.isEmpty && identical(_pending[key]?.stop, task.stop)) {
@@ -236,8 +253,7 @@ final class BangumiEpisodeStills {
     if (!valid()) return null;
     if (disk != null) {
       final rawDates = disk.snapshot.rows.values.map((row) => row.date).nonNulls.toList();
-      _rememberStill(subjectId, disk, rawDates);
-      return (mapping: disk, rawDates: rawDates);
+      return _rememberStill(subjectId, disk, rawDates);
     }
     try {
       final match = direct ? null : await resolve(abortTrigger);
@@ -248,12 +264,14 @@ final class BangumiEpisodeStills {
       var lastNumber = 0;
       var continuous = true;
       final sourceSeasons = <int?>{};
-      final episodeNumbers = <int>{};
-      final absoluteNumbers = <int>{};
-      bool validNumber(Object? raw, Set<int> seen) {
+      final episodeNumbers = <int, List<int>>{}, absoluteNumbers = <int, List<int>>{};
+      final dateOnly = <int>{};
+      bool validNumber(Object? raw, Map<int, List<int>> seen, int key) {
         if (raw == null) return true;
         final value = int.tryParse('$raw');
-        return value != null && value > 0 && '$value' == '$raw' && seen.add(value);
+        if (value == null || value <= 0 || '$value' != '$raw') return false;
+        (seen[value] ??= []).add(key);
+        return true;
       }
 
       if (direct || match != null) {
@@ -311,8 +329,9 @@ final class BangumiEpisodeStills {
               (rawSeason != null && (season == null || season <= 0 || '$season' != '$rawSeason'))) {
             continue;
           }
-          if (!validNumber(value['episodeNumber'], episodeNumbers) ||
-              !validNumber(value['absoluteEpisodeNumber'], absoluteNumbers)) {
+          final local = validNumber(value['episodeNumber'], episodeNumbers, number);
+          final absolute = validNumber(value['absoluteEpisodeNumber'], absoluteNumbers, number);
+          if (!local || !absolute) {
             continuous = false;
             continue;
           }
@@ -343,6 +362,22 @@ final class BangumiEpisodeStills {
             episodeNumber: int.tryParse('${value['episodeNumber']}'),
             absoluteEpisodeNumber: int.tryParse('${value['absoluteEpisodeNumber']}'),
           );
+        }
+        // Evaluate the complete group, independent of the API iteration order.
+        final rejected = <int>{};
+        for (final group in absoluteNumbers.values) {
+          if (group.length > 1) rejected.addAll(group);
+        }
+        for (final group in episodeNumbers.values) {
+          if (group.length < 2) continue;
+          final pictured = group.where((k) => rows[k]?.url.isNotEmpty == true).singleOrNull;
+          if (pictured != null && group.every((k) => rows[k]?.date != null) && !rejected.contains(pictured)) {
+            dateOnly.add(pictured);
+          }
+          rejected.addAll(group.where((k) => !dateOnly.contains(k)));
+        }
+        for (final key in rejected) {
+          rows.remove(key);
         }
         allRowsRetained = rows.length == episodes.length;
         continuous = continuous && sourceSeasons.length == 1 && allRowsRetained;
@@ -375,7 +410,7 @@ final class BangumiEpisodeStills {
         continuous: continuous,
         season: sourceSeasons.singleOrNull,
       );
-      _rememberStill(subjectId, mapping, rawDates);
+      final value = _rememberStill(subjectId, mapping, rawDates, dateOnly);
       // Disk rows require a valid URL. Never persist a lossy projection
       // which would drop a conflict when this subject is opened again.
       if (allRowsRetained && rows.values.every((row) => row.url.isNotEmpty)) {
@@ -386,7 +421,7 @@ final class BangumiEpisodeStills {
           () => valid() && identical(_episodeStillsCache[subjectId]?.mapping, mapping),
         );
       }
-      return valid() ? (mapping: mapping, rawDates: rawDates) : null;
+      return valid() ? value : null;
     } catch (_) {
       return null;
     }

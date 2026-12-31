@@ -54,6 +54,12 @@ final class _ScanWrite extends Fake implements LibraryCatalogTransaction {
   Future<List<LibrarySeriesRecord>> series() => tx.series();
 
   @override
+  Future<List<MediaSourceEndpoint>> endpoints() => tx.endpoints();
+
+  @override
+  Future<Map<SourceItemKey, SourceItemFacts>> factsForKeys(Iterable<SourceItemKey> keys) => tx.factsForKeys(keys);
+
+  @override
   Future<void> putSeries(LibrarySeriesRecord series) => tx.putSeries(series);
 
   @override
@@ -77,7 +83,7 @@ void main() {
   late int requests;
 
   http.Response movie(String id) => http.Response(
-    '{"Items":[{"Id":"$id","Name":"$id","Type":"Movie"}]}',
+    '{"Items":[{"Id":"$id","Name":"$id","Type":"Movie"}],"TotalRecordCount":1}',
     200,
   );
 
@@ -216,6 +222,37 @@ void main() {
       await library.cancelEndpointScan('remote');
     });
     expect((await pending).cancelled, isTrue);
+    await expectUnchanged();
+  });
+
+  test('new remote request owns the endpoint when the first finishes late', () async {
+    final old = library.scanEndpoint('remote');
+    await requested.future;
+    expect((await library.scanEndpoint('remote')).succeeded, isTrue);
+    reply.complete(movie('stale'));
+    expect((await old).cancelled, isTrue);
+    expect(library.catalogRevisionListenable.value, 1);
+    final items = await repo.readCatalogSnapshot((view) => view.sourceItems());
+    expect(items.single.providerItemId, 'fresh');
+  });
+
+  test('disabled endpoint rejects an in-flight response', () async {
+    final old = library.scanEndpoint('remote');
+    await requested.future;
+    await library.setEndpointEnabled('remote', false);
+    reply.complete(movie('stale'));
+    expect((await old).cancelled, isTrue);
+    expect(await repo.readCatalogSnapshot((view) => view.sourceItems()), isEmpty);
+  });
+
+  test('cancellation stops a full page without a total before the next GET', () async {
+    final old = library.scanEndpoint('remote');
+    await requested.future;
+    await library.cancelEndpointScan('remote');
+    final items = List.filled(200, '{"Id":"X","Name":"X","Type":"Movie"}');
+    reply.complete(http.Response('{"Items":[${items.join(',')}]}', 200));
+    expect((await old).cancelled, isTrue);
+    expect(requests, 1);
     await expectUnchanged();
   });
 

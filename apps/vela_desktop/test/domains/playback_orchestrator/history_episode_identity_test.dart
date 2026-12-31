@@ -84,6 +84,105 @@ void main() {
     expect(await rows(), isEmpty);
   });
 
+  test('different edits retain separate rows and never donate a bookmark', () async {
+    final recents = <RecentWatchEntry>[];
+    for (final suffix in ['one', 'two']) {
+      final file = await File(p.join(dir.path, 's03e01-$suffix.mkv')).create();
+      recents.add(RecentWatchEntry(
+        locator: file.path, displayTitle: 'Same', episodeKey: 's03e01',
+        seriesKey: 'show', episodeNumber: 1,
+        lastPosition: Duration(seconds: suffix == 'one' ? 31 : 51),
+        duration: Duration.zero, lastOpenedAt: at,
+        localFileRevision: await LocalFileMediaSourceProvider.localFileRevisionForAsync(file.path),
+      ));
+    }
+    final data = (await readWorkspaceCatalog(repo)).data;
+    for (final items in [recents, recents.reversed.toList()]) {
+      final played = <String>[];
+      final rows = await StreamHistoryTitles.projectRows(
+        library: library, catalog: data, recents: items, names: const {},
+        subjects: const {}, entryTitle: (_) => null, current: () => true,
+        openRecent: (old) async => played.add(old.locator),
+        openLogical: (_, _) async => fail('a changed route cannot carry the old time'),
+      );
+      final versions = rows.where((r) => r.episodeKey == 's03e01');
+      expect(versions.map((r) => r.positionMs), unorderedEquals([31000, 51000]));
+      for (final row in versions) {
+        await row.open!();
+        expect(played.last, row.locator);
+      }
+    }
+  });
+
+  test('one trusted file supplies a revision but only a live exact edit can resume', () async {
+    final file = await File(p.join(dir.path, 's04e01.mkv')).writeAsBytes([1]);
+    final revision = await LocalFileMediaSourceProvider.localFileRevisionForAsync(file.path);
+    expect(revision, isNotNull);
+    await repo.m4Transaction((tx) async {
+      await tx.putEpisode(LibraryEpisodeRecord(
+        seriesCanonicalId: 'show', episodeKey: 's04e01', seasonNumber: 4, episodeNumber: 1,
+        title: 'Same', updatedAt: at, revision: 4,
+      ));
+      await tx.putSourceItem(SourceItemRef(
+        endpointId: 'disk', providerItemId: 'one', kind: MediaSourceKind.localFile,
+        locator: file.path, seriesCanonicalId: 'show', episodeKey: 's04e01',
+      ));
+    });
+    final data = (await readWorkspaceCatalog(repo)).data;
+    final played = <RecentWatchEntry?>[];
+    Future<HistoryEpisodeRow> project({String key = 's04e01', String? version}) async {
+      final rows = await StreamHistoryTitles.projectRows(
+        library: library, catalog: data, names: const {}, subjects: const {},
+        entryTitle: (_) => null, current: () => true,
+        recents: [RecentWatchEntry(
+          locator: file.path, displayTitle: 'Same', episodeKey: key, episodeNumber: 1,
+          seriesKey: 'show', lastPosition: const Duration(seconds: 31),
+          duration: Duration.zero, lastOpenedAt: at, localFileRevision: version,
+        )],
+        openRecent: (_) async => fail('unexpected raw handoff'),
+        openLogical: (_, old) async => played.add(old),
+      );
+      return rows.singleWhere((r) => r.locator == file.path);
+    }
+
+    expect((await project()).revision, isNull);
+    expect((await project(key: 's01e01', version: revision)).revision, isNull);
+    final row = await project(version: revision);
+    expect(row.revision, 4);
+    expect(row.sourceRevision, revision);
+    await row.open!();
+    expect(played.single?.lastPosition.inSeconds, 31);
+    await file.writeAsBytes([1, 2, 3]);
+    await row.open!();
+    expect(played, hasLength(1));
+    final replaced = await project(version: revision);
+    expect(replaced.revision, isNull);
+    expect(replaced.open, isNull);
+  });
+
+  test('catalog-only history has a display revision for a single local source', () async {
+    final file = await File(p.join(dir.path, 's05e01.mkv')).writeAsBytes([7]);
+    await repo.m4Transaction((tx) async {
+      await tx.putEpisode(LibraryEpisodeRecord(
+        seriesCanonicalId: 'show', episodeKey: 's05e01', seasonNumber: 5, episodeNumber: 1,
+        title: 'Same', updatedAt: at, revision: 5, lastWatchedAt: at, lastPositionMs: 41000,
+      ));
+      await tx.putSourceItem(SourceItemRef(
+        endpointId: 'disk', providerItemId: 'single', kind: MediaSourceKind.localFile,
+        locator: file.path, seriesCanonicalId: 'show', episodeKey: 's05e01',
+      ));
+    });
+    final rows = await StreamHistoryTitles.projectRows(
+      library: library, catalog: (await readWorkspaceCatalog(repo)).data,
+      names: const {}, subjects: const {}, recents: const [],
+      entryTitle: (_) => null, current: () => true,
+      openRecent: (_) async => fail('unexpected'), openLogical: (_, _) async => fail('unexpected'),
+    );
+    final row = rows.singleWhere((r) => r.season == 5);
+    expect(row.positionMs, 41000);
+    expect(row.sourceRevision, await LocalFileMediaSourceProvider.localFileRevisionForAsync(file.path));
+  });
+
   test('committed preference can precede revision while live apply waits', () async {
     final old = await readWorkspaceCatalog(repo);
     final revision = library.catalogRevisionListenable.value;

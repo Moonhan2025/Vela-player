@@ -13,7 +13,9 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
+import 'package:vela_desktop/src/storage/index.dart' show SqliteLibraryRepository;
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
@@ -804,6 +806,58 @@ void main() {
 
       expect(tapped, 0);
       expect(rightClickPos, isNotNull);
+    });
+
+    testWidgets('the shelf menu removes only its selected revision after a SQLite reopen', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final dir = Directory.systemTemp.createTempSync('vela_history_menu_');
+      addTearDown(() => dir.delete(recursive: true));
+      final data = VelaDataDir.resolve({'LOCALAPPDATA': dir.path});
+      final repo = (await tester.runAsync(() => SqliteLibraryRepository.open(data)))!;
+      final history = (await tester.runAsync(() async => LocalWatchHistoryStore(repository: repo)))!;
+      final client = MockClient((_) async => _jsonResponse({'data': <Object?>[]}));
+      addTearDown(client.close);
+      final controller = _TestController(historyStore: history,
+          bangumiClient: HttpBangumiSearchClient(client: client));
+      addTearDown(controller.dispose);
+      const locator = 'season/Show 01.mkv';
+      RecentWatchEntry revision(int n) => RecentWatchEntry.fromJson({
+        ..._entry(locator, subjectId: 42, order: n).toJson(), 'localFileRevision': 'rev$n',
+      })!;
+      await tester.runAsync(() async {
+        await history.upsert(revision(1));
+        await history.upsert(revision(2));
+        await history.load();
+      });
+      expect(history.entries, hasLength(2));
+      expect(controller.homeShelf.entries.single.localFileRevision, 'rev2');
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: EmptyStageHome(controller: controller))));
+      await tester.pumpAndSettle();
+      await tester.tapAt(tester.getCenter(find.byKey(const ValueKey(locator))), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移出最近观看'));
+      await tester.pumpAndSettle();
+      // The gesture starts the write in FakeAsync. Pump its continuations
+      // while the SQLite isolate replies on the real event loop.
+      var flushed = false;
+      unawaited(history.close().then((_) => repo.close()).then((_) => flushed = true));
+      for (var i = 0; !flushed && i < 100; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(flushed, isTrue);
+      final rows = await tester.runAsync(() async {
+        final reopened = await SqliteLibraryRepository.open(data);
+        try {
+          return await reopened.readSnapshot((r) => r.watchHistory());
+        } finally {
+          await reopened.close();
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(rows!.map((r) => r.toHistoryRow()), [revision(1).toJson()]);
+      expect(controller.homeShelf.entries.single.toJson(), revision(1).toJson());
     });
 
     testWidgets('EmptyStageHome right-click menu supports remove, missing-file toast, and BangumiRebindDialog flow', (

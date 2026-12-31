@@ -219,7 +219,7 @@ void main() {
     expect(lock.isActive, isTrue);
     final blockedStop = backend.stopGate = Completer<void>();
     await controller.setSleepTimerAction(SleepTimerAction.systemSleep);
-    backend.emit(playing.copyWith(status: PlaybackStatus.completed));
+    backend.emit(playing.copyWith(status: PlaybackStatus.completed, position: playing.duration));
     await pumpEventQueue();
     backend.emit(playing);
     final activeDuringShutdown = lock.isActive;
@@ -471,7 +471,7 @@ void main() {
       await pumpEventQueue();
       Future<void>? next;
       if (action == 'override EOF') {
-        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed, position: backend.currentState.duration));
         next = controller.playNextLocalEpisode(
           silent: true, respectSkipNonMainFeature: true,
         );
@@ -502,7 +502,7 @@ void main() {
       await pumpEventQueue();
       expect(controller.busy, isTrue);
       if (automatic) {
-        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed, position: backend.currentState.duration));
         expect(controller.autoNextEnabled, isTrue);
       }
       Future<void> next() => controller.playNextLocalEpisode(
@@ -532,7 +532,7 @@ void main() {
     final first = controller.switchQualitySlot(1);
     await pumpEventQueue();
     final selection = controller.playLocalQueueIndex(2);
-    backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+    backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed, position: backend.currentState.duration));
     final automatic = controller.playNextLocalEpisode(
       silent: true, respectSkipNonMainFeature: true,
     );
@@ -560,7 +560,7 @@ void main() {
       await pumpEventQueue();
       expect(controller.busy, isTrue);
       final playing = backend.currentState;
-      backend.emit(playing.copyWith(status: PlaybackStatus.completed));
+      backend.emit(playing.copyWith(status: PlaybackStatus.completed, position: playing.duration));
       final next = controller.playNextLocalEpisode(
         silent: true, respectSkipNonMainFeature: true,
       );
@@ -643,6 +643,34 @@ void main() {
     expect(host.reassertions, 1);
   });
 
+  test('splash completion between sleep disposal and shell replacement cannot reattach', () async {
+    final retired = _Controller(_Backend());
+    var current = retired;
+    final replacement = _Controller(_Backend());
+    addTearDown(replacement.dispose);
+    final covers = HomeShelfCoverCoordinator(
+      readController: () => current,
+      readCache: _BlockingCoverCache.new,
+      readLibmpvPath: () => null,
+      readContext: _Context.new,
+      isMounted: () => true,
+    );
+    addTearDown(covers.dispose);
+    await covers.backfillHomeCovers();
+    final before = retired.revisionReads;
+    expect(before, isPositive);
+    final startup = Completer<void>();
+    final lateBackfill = startup.future.then((_) => covers.backfillHomeCovers());
+    retired.dispose();
+    startup.complete();
+    await lateBackfill;
+    expect(retired.revisionReads, before);
+    current = replacement;
+    covers.onControllerChanged();
+    await covers.backfillHomeCovers();
+    expect(replacement.revisionReads, isPositive);
+  });
+
   test('cover coordinator drops pending captures and isolates active results on dispose', () async {
     final controller = _Controller(_Backend());
     addTearDown(controller.dispose);
@@ -691,6 +719,13 @@ class _Controller extends VelaPlayerController {
     settingsStore: settings,
     danmakuBindingCache: bindings,
   );
+
+  int revisionReads = 0;
+  @override
+  int get homeMetadataRevision {
+    revisionReads++;
+    return super.homeMetadataRevision;
+  }
 
   final directListeners = <VoidCallback>[];
 
@@ -741,12 +776,15 @@ class _Backend extends ControlCenterFakePlayerBackend {
   @override
   Future<void> open(MediaOpenRequest request) async {
     openCount++;
-    emit(PlaybackState(
+    final playing = PlaybackState(
       currentUri: request.uri,
       status: PlaybackStatus.playing,
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
       position: const Duration(seconds: 5),
       duration: const Duration(minutes: 20),
-    ));
+    );
+    emit(playing.copyWith(position: const Duration(milliseconds: 4960)));
+    emit(playing);
   }
 
   @override

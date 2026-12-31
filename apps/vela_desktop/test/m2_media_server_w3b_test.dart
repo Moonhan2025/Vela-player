@@ -126,12 +126,18 @@ Future<void> verifyRemoteRescan(
   ScanPages next, {
   ConnectionStatus? status = ConnectionStatus.ok,
   int itemCount = 2,
+  bool partial = false,
+  String? addedId,
+  bool? missing,
+  int? priorDepth,
+  ScanPages? preflight,
+  bool? nextDirectPlay,
 }) async {
   final root = await Directory.systemTemp.createTemp('vela_remote_');
   addTearDown(() => root.delete(recursive: true));
   final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
-  final repo = await SqliteLibraryRepository.open(data);
-  addTearDown(repo.close);
+  var repo = await SqliteLibraryRepository.open(data);
+  addTearDown(() => repo.close());
   final endpoint = MediaSourceEndpoint(
     endpointId: 'nas', kind: MediaSourceKind.privateCloud, displayName: 'NAS',
     baseUri: Uri.parse('https://nas.example.invalid'), protocol: protocol,
@@ -147,12 +153,15 @@ Future<void> verifyRemoteRescan(
   late ScanPages pages;
   final requests = <String>[];
   http.Client client() => MockClient((request) async {
-    requests.add(request.url.queryParameters['StartIndex'] ?? request.url.path);
+    final range = request.headers['Range'];
+    requests.add(request.method == 'HEAD' ? 'HEAD ${request.url.path}' :
+        range != null ? '$range ${request.url.path}' :
+        request.url.queryParameters['Ids'] ?? request.url.queryParameters['StartIndex'] ?? request.url.path);
     if (requests.length > pages.length) return http.Response('', 500);
     if (status == null && pages == next) await library.cancelEndpointScan('nas');
     return pages[requests.length - 1].$2;
   });
-  library = WorkspaceLibraryCoordinator(
+  WorkspaceLibraryCoordinator connect() => WorkspaceLibraryCoordinator(
     catalogRepository: repo, dataDir: data, credentialStore: store,
     remoteAdapterFactory: (ep, creds) => switch (protocol) {
       MediaSourceProtocol.emby => EmbyMediaSourceAdapter(
@@ -164,15 +173,40 @@ Future<void> verifyRemoteRescan(
       _ => throw UnsupportedError(protocol.name),
     },
   );
-  addTearDown(library.dispose);
+  library = connect();
+  addTearDown(() => library.dispose());
   Future<WorkspaceScanSummary> scan(ScanPages responses) async {
     pages = responses;
     requests.clear();
     return library.scanEndpoint('nas');
   }
 
-  final seed = await scan(initial);
-  expect((seed.succeeded, seed.itemCount), (true, 2));
+  Future<void> fullScan() async {
+    if (priorDepth == null) {
+      final seed = await scan(initial);
+      expect((seed.succeeded, seed.itemCount), (true, 2));
+      return;
+    }
+    // An older, deeper traversal really had this file in the catalog.
+    pages = initial;
+    requests.clear();
+    final adapter = library.adapterForEndpoint(endpoint) as WebdavMediaSourceAdapter;
+    final seed = await adapter.scanToBatches(scanSessionId: 'deep',
+        maxDepth: priorDepth);
+    expect(requests, initial.map((page) => page.$1));
+    expect(seed.completion.mayMarkMissing, isTrue);
+    expect(seed.videoCount, 2);
+    await repo.catalogTransaction((tx) async {
+      for (final series in seed.series) {
+        await tx.putSeries(series);
+      }
+      for (final batch in seed.batches) {
+        await tx.applyScanBatch(batch);
+      }
+      await tx.finishScan(seed.completion);
+    });
+  }
+  await fullScan();
   final b = await repo.readCatalogSnapshot((v) async =>
       (await v.sourceItems()).singleWhere((i) => i.providerItemId == bId));
   await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
@@ -184,36 +218,201 @@ Future<void> verifyRemoteRescan(
   Future<DateTime?> lastScan() => repo.readCatalogSnapshot(
       (v) async => (await v.endpoints()).single.lastScannedAt);
 
-  Future<void> check(
-    ScanPages responses, ConnectionStatus? expected, int count,
-  ) async {
+  Future<void> verifyPlayable() async {
+    if (preflight == null) return;
+    final plan = await library.resolveEpisodePlaybackPlan(
+        b.seriesCanonicalId!, b.episodeKey!);
+    final candidate = plan!.candidates.single;
+    expect(candidate.key, b.key);
+    expect(plan.episode!.lastPositionMs, 55000);
+    requests.clear();
+    pages = preflight;
+    final open = await library.adapterForEndpoint(endpoint)!.resolveSource(candidate);
+    expect(requests, preflight.map((page) => page.$1));
+    expect(Uri.parse(open.uri).path, preflight.last.$1.split(' ').last);
+  }
+
+  await verifyPlayable();
+  Future<void> check(ScanPages responses, ConnectionStatus? expected,
+      int count, {bool incomplete = false, bool? removed}) async {
     final previousScan = await lastScan();
     expect(previousScan, isNotNull);
     final revision = library.catalogRevisionListenable.value;
+    final elapsed = Stopwatch()..start();
     final result = await scan(responses);
+    elapsed.stop();
     final success = expected == ConnectionStatus.ok;
-    final absent = success && count < 2;
-    await repo.readCatalogSnapshot((v) async {
+    final absent = removed ?? (success && count < 2);
+    final published = library.catalogRevisionListenable.value;
+    final availability = <SourceItemAvailability>[];
+    final stamps = <DateTime?>[];
+    final direct = <bool?>[];
+    final inspectRow = nextDirectPlay != null && responses == next;
+    Future<void> verify(bool reopened) => repo.readCatalogSnapshot((v) async {
       final facts = (await v.factsForKeys([b.key])).values.single;
+      if (preflight != null && protocol != MediaSourceProtocol.webdav && facts.directPlay == true) {
+        expect(facts.etag, matches(RegExp(r'^ms1-[a-f0-9]{64}$')));
+      }
       final episode = (await v.episodes(b.seriesCanonicalId!)).single;
-      expect((episode.lastPositionMs, episode.watchedMs, episode.revision), (55000, 35000, 1));
-      expect(facts.availability, absent
-          ? SourceItemAvailability.missing : SourceItemAvailability.available);
+      final progress = (episode.lastPositionMs, episode.durationMs,
+          episode.watchedMs, episode.revision);
+      final stamp = (await v.endpoints()).single.lastScannedAt;
+      availability.add(facts.availability);
+      stamps.add(stamp);
+      direct.add(facts.directPlay);
+      if (inspectRow) {
+        // ignore: avoid_print
+        print('${protocol.name} complete=$success reopened=$reopened B=${facts.availability.name} '
+            'direct=${facts.directPlay} progress=$progress');
+      }
+      if (incomplete) {
+        // ignore: avoid_print
+        print('${protocol.name} ${requests.length} requests ${elapsed.elapsedMilliseconds}ms '
+            'reopened=$reopened B=${facts.availability.name} progress=$progress '
+            'advanced=${stamp != previousScan}');
+      }
+      expect(progress, (55000, 120000, 35000, 1));
+      if (addedId != null) {
+        final added = (await v.sourceItems()).singleWhere((i) => i.providerItemId == addedId);
+        final addedFacts = (await v.factsForKeys([added.key])).values.single;
+        expect(addedFacts.directPlay, isFalse);
+        expect(addedFacts.availability,
+            incomplete ? SourceItemAvailability.available : SourceItemAvailability.missing);
+      }
     });
+    await verify(false);
+    if (incomplete || inspectRow) {
+      await library.dispose();
+      await repo.close();
+      repo = await SqliteLibraryRepository.open(data);
+      library = connect();
+      await verify(true);
+    }
+    expect(availability, everyElement(absent
+        ? SourceItemAvailability.missing : SourceItemAvailability.available));
+    if (!success) expect(stamps, everyElement(previousScan));
+    if (incomplete) expect(result.message, contains('重试'));
     expect(requests, responses.map((page) => page.$1));
-    expect(result.itemCount, success ? count : 0);
+    expect(result.itemCount, success || incomplete ? count : 0);
     expect((result.succeeded, result.cancelled, result.connectionStatus),
         (success, expected == null, expected));
     if (!success) expect(await lastScan(), previousScan);
-    expect(library.catalogRevisionListenable.value, revision + (success ? 1 : 0));
+    expect(published, revision + (success || (incomplete && count > 0) ? 1 : 0));
+    if (inspectRow && nextDirectPlay == false) {
+      final plan = await library.resolveEpisodePlaybackPlan(b.seriesCanonicalId!, b.episodeKey!);
+      expect(plan?.candidates ?? [], isEmpty);
+    } else if (!absent) {
+      await verifyPlayable();
+    }
+    if (inspectRow) expect(direct, [nextDirectPlay, nextDirectPlay]);
   }
 
-  await check(next, status, itemCount);
-  if (itemCount < 2) await check(initial, ConnectionStatus.ok, 2);
+  await check(next, status, itemCount, incomplete: partial, removed: missing);
+  if (priorDepth != null) {
+    await fullScan();
+    final facts = await repo.readCatalogSnapshot((v) => v.factsForKeys([b.key]));
+    expect(facts[b.key]!.availability, SourceItemAvailability.available);
+  } else if (itemCount < 2 || partial || nextDirectPlay != null) {
+    await check(initial, ConnectionStatus.ok, 2);
+  }
 }
 
 void main() {
   for (final protocol in [MediaSourceProtocol.emby, MediaSourceProtocol.jellyfin]) {
+    const a = {'Id': 'source-alpha', 'Size': 400, 'SupportsDirectPlay': true};
+    const b = {'Id': 'source-beta', 'Size': 400, 'SupportsDirectPlay': true};
+    const aId = 'source-alpha';
+    const bId = 'source-beta';
+    const path = '/Videos/I/stream?static=true';
+    const wrongAddress = {...a, 'DirectStreamUrl': '$path&MediaSourceId=$bId'};
+    for (final (label, current, pinned, resuming, wanted) in [
+      ('reordered', [b, a], true, true, aId),
+      ('removed', [b], true, true, null),
+      ('reordered new open', [b, a], true, false, aId),
+      ('refused', [{...a, 'SupportsDirectPlay': false}, b], true, true, null),
+      ('duplicate', [a, b, a], true, true, null),
+      ('changed size', [{...a, 'Size': 401}], true, true, null),
+      ('missing size', [{'Id': aId, 'SupportsDirectPlay': true}], true, true, null),
+      ('conflicting URL', [wrongAddress, b], true, true, null),
+      ('duplicate query', [{...a, 'DirectStreamUrl': '$path&mediaSourceId=$aId&MediaSourceId=$bId'}], true, true, null),
+      ('unbound URL', [{...a, 'DirectStreamUrl': path}, b], true, true, null),
+      ('redirected version', [a, b], true, true, null),
+      ('same version hop', [a, b], true, true, aId),
+      ('second hop change', [a, b], true, true, null),
+      ('legacy ambiguous', [b, a], false, true, null),
+      ('legacy single', [a], false, true, aId),
+      ('legacy one valid', [{...b, 'SupportsDirectPlay': false}, a], false, true, aId),
+      ('legacy new open', [b, a], false, false, bId),
+    ]) {
+      test('$protocol same item revision $label', () async {
+        final endpoint = MediaSourceEndpoint(
+          endpointId: 'nas', kind: MediaSourceKind.privateCloud, displayName: 'NAS',
+          baseUri: Uri.parse('https://nas.example.invalid'), protocol: protocol,
+          credentialRef: 'vault:nas',
+        );
+        final store = MemoryCredentialStore();
+        await writeEndpointCredential(store, 'vault:nas', const RemoteCredentialPayload(
+          userId: 'viewer', accessToken: 'stub',
+        ), endpoint: endpoint);
+        final reads = <String?>[];
+        final ranges = <(String?, String?)>[];
+        http.Client client() => MockClient((request) async {
+          if (request.url.path == '/Users/viewer/Items') {
+            reads.add(request.url.queryParameters['Ids']);
+            return http.Response(jsonEncode({
+              'TotalRecordCount': 1,
+              'Items': [
+                {'Id': 'I', 'Name': 'I', 'Type': 'Movie', 'MediaSources': reads.length <= 2 ? [a, b] : current},
+              ],
+            }), 200);
+          }
+          final target = request.url.queryParameters['mediaSourceId'] ?? request.url.queryParameters['MediaSourceId'];
+          ranges.add((request.headers['Range'], target));
+          if (reads.length == 3 && target == aId && ranges.length == 1 &&
+              (label == 'same version hop' || label == 'second hop change')) {
+            return http.Response('', 302, headers: {'location': '$path&mediaSourceId=$aId&next=1'});
+          }
+          if (reads.length == 3 && target == aId &&
+              (label == 'redirected version' || label == 'second hop change')) {
+            return http.Response('', 302, headers: {'location': '$path&mediaSourceId=$bId'});
+          }
+          return http.Response('x', 206);
+        });
+        final adapter = protocol == MediaSourceProtocol.emby
+            ? EmbyMediaSourceAdapter(endpoint: endpoint, credentialStore: store, createClient: client)
+            : JellyfinMediaSourceAdapter(endpoint: endpoint, credentialStore: store, createClient: client);
+        final scan = await adapter.scanToBatches(scanSessionId: 'revisions');
+        final row = scan.batches.single.items.single;
+        expect(row.facts.directPlay, isTrue);
+        final first = await adapter.resolveSource(row.item);
+        expect(Uri.parse(first.uri).queryParameters['mediaSourceId'], aId);
+        ranges.clear();
+        String? actual;
+        try {
+          final opened = await adapter.resolveSource(
+            row.item, expectedFacts: pinned ? row.facts : null, resuming: resuming,
+          );
+          actual = Uri.parse(opened.uri).queryParameters['mediaSourceId'];
+          expect(wanted, isNotNull, reason: 'unexpected Range $ranges');
+        } on PlaybackConnectionFailure catch (e) {
+          expect(e.report.status, ConnectionStatus.unsupported);
+          expect(wanted, isNull);
+        }
+        // ignore: avoid_print
+        print('pinned=$pinned resuming=$resuming requested=$ranges actual=$actual');
+        expect(actual, wanted);
+        expect(ranges, [
+          if (wanted != null) ('bytes=0-0', wanted),
+          if (label == 'redirected version' || label == 'same version hop' || label == 'second hop change')
+            ('bytes=0-0', aId),
+          if (label == 'second hop change') ('bytes=0-0', aId),
+        ]);
+        expect(reads, [null, 'I', 'I']);
+        expect(row.facts.etag, matches(RegExp(r'^ms1-[a-f0-9]{64}$')));
+        expect(row.item.locator, isNot(contains(aId)));
+      });
+    }
+
     http.Response page(List<String> ids, [int? total]) => http.Response(jsonEncode({
       'Items': [for (final id in ids) {'Id': id, 'Name': id, 'Type': 'Movie'}],
       'TotalRecordCount': ?total,
@@ -223,18 +422,20 @@ void main() {
     final full = ('0', page(List.filled(200, 'A')));
     void rescan(String name, ScanPages pages, {
       ConnectionStatus? status = ConnectionStatus.ok, int itemCount = 2,
+      bool partial = false,
     }) => test('$protocol rescan $name', () => verifyRemoteRescan(
-        protocol, 'B', initial, pages, status: status, itemCount: itemCount));
+        protocol, 'B', initial, pages, status: status, itemCount: itemCount,
+        partial: partial));
 
     rescan('short then B', [short, ('1', page(['B'], 2))]);
     for (final ids in [<String>[], ['A']]) {
       rescan('stalled $ids', [short, ('1', page(ids, 2))],
-          status: ConnectionStatus.protocolError);
+          status: ConnectionStatus.protocolError, partial: true, itemCount: 1);
     }
     rescan('later total omitted', [short, ('1', page([]))],
-        status: ConnectionStatus.protocolError);
+        status: ConnectionStatus.protocolError, partial: true, itemCount: 1);
     rescan('later total shrinks', [short, ('1', page([], 1))],
-        status: ConnectionStatus.protocolError);
+        status: ConnectionStatus.protocolError, partial: true, itemCount: 1);
     for (final body in [
       '{}', '{"Items":{}}', '{"Items":[null]}', '{"Items":[{"Id":""}]}',
       '{"Items":[],"TotalRecordCount":-1}', '{"Items":[],"TotalRecordCount":0.5}',
@@ -244,10 +445,13 @@ void main() {
     }
     rescan('auth', [('0', http.Response('', 401))], status: ConnectionStatus.authFailed);
     rescan('cancel', [('0', page(['A'], 1))], status: null);
-    rescan('no total', [full, ('200', page(['B']))]);
-    rescan('no total repeated page', [full, ('200', full.$2)], itemCount: 1);
+    rescan('no total', [full, ('200', page(['B']))],
+        status: ConnectionStatus.protocolError, partial: true);
+    rescan('no total repeated page', [full, ('200', full.$2)], itemCount: 1,
+        status: ConnectionStatus.protocolError, partial: true);
     rescan('empty', [('0', page([], 0))], itemCount: 0);
-    rescan('empty no total', [('0', page([]))], itemCount: 0);
+    rescan('empty no total', [('0', page([]))], itemCount: 0,
+        status: ConnectionStatus.protocolError, partial: true);
     rescan('remove and restore', [('0', page(['A'], 1))], itemCount: 1);
   }
 

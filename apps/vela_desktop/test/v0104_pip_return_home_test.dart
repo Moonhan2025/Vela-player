@@ -66,14 +66,15 @@ void main() {
     await controller.togglePictureInPicture();
     expect(controller.windowState.isPip, isTrue);
 
-    backend.emitState(
-      const PlaybackState(
-        status: PlaybackStatus.completed,
-        currentUri: 'ep02.mkv',
-        position: Duration(minutes: 24),
-        duration: Duration(minutes: 24),
-      ),
+    const video = PlaybackState(
+      status: PlaybackStatus.playing,
+      tracks: [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      currentUri: 'ep02.mkv',
+      position: Duration(milliseconds: 40),
+      duration: Duration(minutes: 24),
     );
+    backend.emitState(video);
+    backend.emitState(video.copyWith(status: PlaybackStatus.completed, position: video.duration));
     await Future<void>.delayed(Duration.zero);
     expect(controller.playbackState.status, PlaybackStatus.completed);
 

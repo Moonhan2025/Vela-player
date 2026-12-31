@@ -65,11 +65,13 @@ class _SessionPipeline extends VelaDanmakuPipeline {
 }
 
 class _Archive implements OfflineDanmakuArchive {
+  Completer<void>? listingGate;
   final reads = <String>[];
   final writes = <DanmakuBindingKey>[];
   @override
   Future<List<OfflineDanmakuIndexEntry>> list(DanmakuBindingKey episode) async {
     reads.add(episode.episodeKey);
+    if (listingGate != null) await listingGate!.future;
     return [];
   }
 
@@ -588,6 +590,40 @@ void main() {
       await pumpEventQueue(times: 50);
       expect(pipeline.lastMatchedEpisodeId, 101);
       expect(client.matches, 1);
+    });
+
+    test('preload transfers ownership before an outstanding archive lookup returns', () async {
+      item = online(26);
+      final listing = archive.listingGate = Completer<void>();
+      final merged = Completer<int>();
+      var owns = true, staleCalls = 0;
+      void inspect() {
+        final id = pipeline.lastMatchedEpisodeId;
+        if (id != null && !merged.isCompleted) merged.complete(id);
+      }
+      pipeline.timelineChanges.addListener(inspect);
+      try {
+        session.preloadStream(item, () {
+          if (!owns) staleCalls++;
+          return owns;
+        });
+        session.loadForCurrent(item, generation);
+        owns = false;
+        await pumpEventQueue(times: 50);
+        expect(archive.reads, isNotEmpty);
+        expect(client.matches, 0);
+        expect(pipeline.lastMatchedEpisodeId, isNull);
+        listing.complete();
+        expect(await merged.future.timeout(const Duration(milliseconds: 150)), 101);
+        await pumpEventQueue(times: 50);
+        expect(pipeline.lastMatchedEpisodeId, 101);
+        expect(pipeline.totalMergedCount, isPositive);
+        expect(staleCalls, 0);
+        expect(client.matches, 1);
+      } finally {
+        if (!listing.isCompleted) listing.complete();
+        pipeline.timelineChanges.removeListener(inspect);
+      }
     });
 
     test('failed logical navigation keeps the playing pool', () async {

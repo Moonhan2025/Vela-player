@@ -584,7 +584,7 @@ void main() {
           expect(find.byType(WorkspaceStarOrbitEmptyState), findsOneWidget);
           final headline = tester.widget<Text>(find.text('拖入本地视频，即刻开始播放'));
           final caption = tester.widget<Text>(
-            find.textContaining('拖放视频、字幕或弹幕'),
+            find.textContaining('播放时可拖入字幕或弹幕'),
           );
           expect(headline.style!.color, tokens.textPrimaryColor);
           expect(caption.style!.color, tokens.textSecondaryColor);

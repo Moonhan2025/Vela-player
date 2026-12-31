@@ -107,6 +107,63 @@ void main() {
     await player.initialize();
   });
 
+  const gapId = 'gap';
+  final eleven = LogicalEpisodeKey(gapId, 's01e11');
+  final thirteen = LogicalEpisodeKey(gapId, 's01e13');
+  Future<void> gapFixture({bool done = true}) async {
+    final now = DateTime.utc(2026);
+    await repo.catalogTransaction((tx) => tx.putSeries(LibrarySeriesRecord(
+      canonicalId: gapId, displayTitle: 'Gap', createdAt: now, updatedAt: now,
+    )));
+    await scan([for (final n in [11, 13]) episode('s01e$n', 1, n, series: gapId,
+        filename: 'Gap S01E$n.mkv')]);
+    await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
+      episode: eleven, positionMs: done ? 1440000 : 600000,
+      durationMs: 1440000, watchedMs: 600000, eof: done, revision: 1, updatedAt: now,
+    )));
+  }
+
+  test('a series action exposes a missing twelve without starting thirteen', () async {
+    await gapFixture();
+    final plan = await player.workspaceLibrary.resolveSeriesAction(gapId);
+    expect(plan.skippedGapFromEpisode, 12);
+    expect(plan.episode?.episodeKey, thirteen.episodeKey);
+    final result = await player.openSeriesAction(gapId);
+    expect(result.succeeded, isFalse);
+    expect(backend.openRequests, isEmpty);
+    expect(result.message, contains('12'));
+    await scan([episode('s01e12', 1, 12, series: gapId, filename: 'Gap S01E12.mkv')]);
+    expect(backend.openRequests, isEmpty);
+    expect((await player.openSeriesAction(gapId)).succeeded, isTrue);
+    expect(player.multiSourcePlayback.activeLogicalEpisode?.episodeKey, 's01e12');
+  });
+
+  test('the end card and deferred auto action both stop at a gap, manual jump survives', () async {
+    await gapFixture(done: false);
+    expect((await player.openSeriesAction(gapId)).succeeded, isTrue);
+    expect(player.multiSourcePlayback.activeLogicalEpisode, eleven);
+    final coordinator = player.playbackQueueCoordinator;
+    expect(coordinator.buildCompletedEndState().canAutoAdvance, isFalse);
+    expect(coordinator.buildCompletedEndState().message, contains('12'));
+    await player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+    expect(backend.openRequests, hasLength(1));
+    await player.playNextLocalEpisode();
+    expect(player.multiSourcePlayback.activeLogicalEpisode, thirteen);
+    expect(backend.openRequests, hasLength(2));
+  });
+
+  test('stale explicit cut cannot fall through to the available copy', () async {
+    final missing = SourceItemRef(
+      endpointId: 'local', providerItemId: 'retired',
+      kind: MediaSourceKind.localFile, locator: p.join(root.path, 'retired.mkv'),
+      seriesCanonicalId: _series, episodeKey: _key(7).episodeKey,
+    );
+    final result = await player.openLogicalEpisode(_key(7), preferredSource: missing, lockSource: true);
+    expect(result.succeeded, isFalse);
+    expect(backend.openRequests, isEmpty);
+    expect((await player.openLogicalEpisode(_key(7))).succeeded, isTrue);
+  });
+
   void checkCurrent(int n) {
     expect(player.multiSourcePlayback.activeLogicalEpisode, _key(n));
     final queue = player.localQueueSnapshot();
@@ -115,6 +172,17 @@ void main() {
     expect(queue.current!.logicalEpisodeKey, _key(n));
     expect(queue.current!.localPath, backend.openRequests.last.uri);
     expect(player.seriesPreference.activeSeriesId, _series);
+  }
+
+  // These tests feed subsequent clock/EOF samples directly to the coordinator.
+  // Admit the real session first, including its asynchronous activity projection.
+  Future<void> confirmLibraryVideo() async {
+    backend.emitState(backend.currentState.copyWith(
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      position: const Duration(milliseconds: 40),
+    ));
+    backend.emitState(backend.currentState.copyWith(position: const Duration(milliseconds: 80)));
+    await player.multiSourcePlayback.drainPendingCommits();
   }
 
   test('P12 merged progress advances past a live transitive member revision', () async {
@@ -129,6 +197,7 @@ void main() {
     await player.mergeSeries(fromId: 'alias', toId: 'middle');
     await player.mergeSeries(fromId: 'middle', toId: _series);
     expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    await confirmLibraryVideo();
     // A late write after plan resolution must be visible inside the commit.
     await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
       episode: LogicalEpisodeKey('alias', _key(1).episodeKey),
@@ -250,7 +319,8 @@ void main() {
       displayTitle: 'Standalone', locator: file.path,
     ));
     const position = Duration(seconds: 77);
-    backend.emitState(backend.currentState.copyWith(position: position));
+    backend.emitState(backend.currentState.copyWith(position: position,
+        tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)]));
     expect(history.findByLocator(file.path)?.lastPosition, isNot(position));
     expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
     expect(history.findByLocator(file.path)?.lastPosition, position);
@@ -262,6 +332,7 @@ void main() {
 
   test('P12 closing on the admission tick waits for both EOF events', () async {
     expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    await confirmLibraryVideo();
     final activity = player.workspaceLibrary.activityListenable;
     final before = activity.value!.seq;
     elapsedMs = 30000;
@@ -284,6 +355,7 @@ void main() {
 
   test('P12 synchronous listener can close the session at EOF', () async {
     expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    await confirmLibraryVideo();
     final playback = player.multiSourcePlayback;
     final activity = player.workspaceLibrary.activityListenable;
     final before = activity.value!.seq;
@@ -384,6 +456,7 @@ void main() {
       backend.chaptersJson = '[{"title":"Main","time":0},{"title":"ED","time":1350}'
           '${tail ? ',{"title":"Part C","time":1430}' : ''}]';
       await player.openLogicalEpisode(_key(1));
+      await confirmLibraryVideo();
       await pumpEventQueue();
       expect(player.chaptersListenable.value[1].kind, ChapterSegmentKind.ending);
       await player.seekTo(const Duration(seconds: 1325));
@@ -482,7 +555,11 @@ void main() {
     )));
     await tester.pump();
     expect(player.autoNextEnabled, isTrue);
-    final done = backend.currentState.copyWith(status: PlaybackStatus.completed);
+    backend.emitState(backend.currentState.copyWith(
+      position: backend.defaultDuration - const Duration(milliseconds: 500),
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    ));
+    final done = backend.currentState.copyWith(status: PlaybackStatus.completed, position: backend.defaultDuration);
     backend.emitState(done);
     backend.emitState(done);
     Future<void> tick() async {

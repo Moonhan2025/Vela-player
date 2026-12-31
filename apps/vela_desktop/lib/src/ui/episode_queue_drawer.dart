@@ -306,14 +306,15 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
   @override
   Widget build(BuildContext context) {
     final recent = widget.recent;
-    final progress = recent?.progress ?? 0.0;
+    final completed = widget.isCurrent && widget.controller.playbackState.status == PlaybackStatus.completed;
+    final progress = completed ? 1.0 : recent?.progress ?? 0.0;
     final percent = (progress * 100).round();
     final fallbackTitle = _fallbackTitle;
     final current = widget.isCurrent;
     final tokens = VelaAppearanceScope.of(context);
 
     final badge = tokens.statusColors(tokens.accentColor);
-    final status = current
+    final status = current && !completed
         ? (percent > 0 && progress < 0.98 ? '正在播放 · 已看 $percent%' : '正在播放')
         : progress >= 0.98
         ? '已看完'

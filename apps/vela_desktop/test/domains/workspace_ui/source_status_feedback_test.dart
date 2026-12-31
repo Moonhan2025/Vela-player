@@ -393,7 +393,7 @@ void main() {
     final id = rule.document.id;
     var attempts = 0;
     final pending = Completer<void>();
-    await tester.pumpWidget(_host(WorkSourceProbeSheet(
+    Widget probe() => _host(WorkSourceProbeSheet(
       workTitle: 'Fixture', rules: [rule], keywords: const ['Fixture'],
       probePool: const StreamSourceProbePool(),
       initialCachedResults: {
@@ -407,13 +407,19 @@ void main() {
         if (++attempts == 1) throw StateError('fixture failure');
         await pending.future;
       },
-    )));
+    ));
     for (var i = 0; i < 2; i++) {
+      await tester.pumpWidget(probe());
       await _tap(tester, 'work-source-probe-menu-$id');
       await tester.tap(find.text('设为本作品偏好来源'));
       await tester.pumpAndSettle();
       expect(find.text('偏好'), findsNothing);
-      expect(find.text(i == 0 ? '未确认偏好保存结果，请重试' : '正在保存偏好…'), findsOneWidget);
+      expect(find.text(i == 0 ? '未确认偏好保存结果，请重新打开核对' : '正在保存偏好…'), findsOneWidget);
+      if (i == 0) {
+        expect(attempts, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
     }
     pending.complete();
     await tester.pumpAndSettle();

@@ -1,4 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart' show SqliteLibraryRepository;
+import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
@@ -64,7 +70,7 @@ class _Player extends Fake implements MultiSourcePlaybackCoordinator {
   bool verify = true;
 
   @override
-  void onVerifiedOutput(int generation) => expect(generation, opened.length);
+  void onVerifiedOutput(int generation, {int? samplePositionMs}) => expect(generation, opened.length);
   @override
   bool Function() cancelPendingOpen() =>
       () => true;
@@ -506,6 +512,46 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await s.handoffs.last.release();
     expect(s.released, hasLength(2));
+  });
+
+  test('a reopened SQLite preference reaches the verified stream handoff', () async {
+    final root = await Directory.systemTemp.createTemp('pref_play');
+    final data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    var repo = await SqliteLibraryRepository.open(data);
+    addTearDown(() async {
+      await repo.close();
+      await root.delete(recursive: true);
+    });
+    final writer = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+    final rules = [rule('normal'), rule('preferred')];
+    final initial = StreamRuleBindingSnapshot(rules: [
+      for (final r in rules) StreamRuleStoredRule(document: r.document, enabled: true, compiled: r),
+    ]);
+    await writer.confirm(writer.previewFrom(null, StreamSourceSnapshotAggregate.empty().copyWith(ruleBinding: initial)));
+    final base = (await writer.read())!;
+    final chosen = base.top!.enabledSources.last;
+    await writer.savePreference('work-id', chosen.ruleId, chosen.version, base: base, current: () => true);
+    writer.cache.dispose();
+    await repo.close();
+    repo = await SqliteLibraryRepository.open(data);
+    final reader = StreamSourceSnapshotBinding(repositoryResolver: () async => repo);
+    addTearDown(reader.cache.dispose);
+    final s = Scenario(), player = _Player();
+    final r = s.request([for (final row in (await reader.read())!.top!.enabledSources) row.compiled]);
+    expect(r.rules.first.document.id, isNot(chosen.ruleId));
+    final binding = player.binding = StreamSessionBinding(
+      coordinator: player,
+      onFeedback: (_) {},
+      httpClient: s.client,
+      leaseFactory: r.leaseFactory,
+      preferredRuleForWork: (id) async =>
+          (await reader.read())!.aggregate.workPreferences['workPreferredRule:$id'] as String?,
+    );
+    addTearDown(binding.dispose);
+    final intent = StreamPlayIntent(workId: 'work-id', chapters: [_chapter(r)], selectedEpisode: r.episode, rules: r.rules);
+    expect((await binding.play(intent)).opened, isTrue);
+    expect(s.client.requests.first.host, 'preferred.example.test');
+    expect(player.opened.single.endpointId, 'stream-rule:${chosen.ruleId}');
   });
 
   test('work preference promotes the matching enabled rule and permits fallback', () async {

@@ -803,6 +803,8 @@ class _FakePlayerBackend implements PlayerBackend {
     _state = _state.copyWith(
       status: PlaybackStatus.playing,
       currentUri: request.uri,
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      position: const Duration(milliseconds: 40),
       duration: const Duration(minutes: 24),
     );
     _stateController.add(_state);

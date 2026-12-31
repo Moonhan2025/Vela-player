@@ -284,6 +284,29 @@ void main() {
     expect(backend.openRequests.map((r) => r.uri), gets);
   });
 
+  for (final preflight in [true, false]) {
+    test('locked selection never substitutes a sibling (preflight=$preflight)', () async {
+      await seed([_a, _b]);
+      if (preflight) offline.add(_a.locator);
+      final result = await controller.openLogicalEpisode(_episode, preferredSource: _a, lockSource: true);
+      if (preflight) {
+        expect(result.outcome, MultiSourcePlaybackOutcome.failed);
+        expect(backend.openRequests, isEmpty);
+      } else {
+        expect(result.activeSource?.key, _a.key);
+        await controller.multiSourcePlayback.onPlaybackState(
+          controller.streamPlaybackSession.generation,
+          PlaybackState(status: PlaybackStatus.error, currentUri: _a.locator),
+        );
+        await streamFixtures.wait(() => backend.openRequests.length > 1 ||
+            controller.activeToast?.title == '所选版本播放失败，请重新选择来源');
+        expect(backend.openRequests.single.uri, _a.locator);
+      }
+      expect(gets, [_a.locator]);
+      expect((await play(preferred: _b)).activeSource?.key, _b.key);
+    });
+  }
+
   test('07 ordinary play keeps a healthy alternative ahead of a failed source', () async {
     await seed([_a, _b]);
     offline.add(_a.locator);
@@ -444,6 +467,7 @@ void main() {
       status: status,
       currentUri: _a.locator,
       position: Duration(milliseconds: ms),
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
       duration: Duration(milliseconds: duration),
     ));
   }

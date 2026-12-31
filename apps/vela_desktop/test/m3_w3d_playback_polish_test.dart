@@ -90,6 +90,9 @@ class _DrawerController implements VelaPlayerController {
   void requestDisplayInfoForPaths(List<String> rawPaths) {}
 
   @override
+  PlaybackState get playbackState => const PlaybackState(status: PlaybackStatus.playing);
+
+  @override
   PlaybackQueue localQueueSnapshot() => queue;
 
   @override

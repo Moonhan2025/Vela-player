@@ -316,6 +316,60 @@ void main() {
     expect((await openReader()).entries, isEmpty);
   });
 
+  for (final load in ['single', 'both', 'cold']) {
+    test('remove cannot guess between two revisions after $load load', () async {
+      final a = entry(0, t: 12), b = entry(0, t: 10, rev: 'rev2');
+      await store.upsert(a);
+      await coldWrite([b]);
+      final ids = {for (final r in await history()) r.metadata['localFileRevision']: r.recordId};
+      expect(ids, hasLength(2));
+      if (load == 'both') await store.load();
+      final writer = load == 'cold' ? await openReader() : store;
+      await writer.remove(a.locator);
+      final rows = await history();
+      expect(rows.map((e) => e.recordId), unorderedEquals([
+        if (load != 'single') ids['rev1'], ids['rev2'],
+      ]));
+      final reader = await openReader();
+      expect(reader.findByLocator(a.locator, fileRevision: 'rev2')!.toJson(), b.toJson());
+      if (load != 'single') {
+        final selected = writer.findByLocator(a.locator, fileRevision: 'rev2')!;
+        await writer.remove(a.locator, expected: selected);
+        expect((await history()).single.recordId, ids['rev1']);
+        expect((await openReader()).entries.single.toJson(), a.toJson());
+      }
+    });
+  }
+
+  test('a selected row changed by another writer cannot remove its replacement', () async {
+    final first = entry(0, t: 11);
+    await store.upsert(first);
+    final selected = store.entries.single;
+    final latest = entry(0, t: 19);
+    await coldWrite([latest]);
+    await expectLater(store.remove(first.locator, expected: selected), throwsStateError);
+    expect(store.entries.single.toJson(), first.toJson());
+    expect((await openReader()).entries.single.toJson(), latest.toJson());
+  });
+
+  test('aborted removal keeps cached membership and confirmations on an unrelated save', () async {
+    await coldPair();
+    final original = await history();
+    final before = store.entries;
+    raw.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON watch_history "
+        "BEGIN SELECT RAISE(ABORT, 'failed removal'); END");
+    await expectLater(store.remove(entry(0).locator), throwsA(isA<LibrarySqliteFailure>()));
+    raw.execute('DROP TRIGGER reject_delete');
+    final observed = store.entries;
+    final stillConfirmed = confirmed(store);
+    await store.upsert(entry(7, t: 54));
+    final reader = await openReader();
+    expect((await history()).map((r) => r.recordId), containsAll(original.map((r) => r.recordId)));
+    expect(observed, before);
+    expect(stillConfirmed, isTrue);
+    expect(confirmed(reader), isTrue);
+  });
+
   test('B23 cold delete removes the unseen confirmation before rebuild', () async {
     await seedHashedPair();
     await withCold((cold) async {
@@ -558,6 +612,12 @@ void main() {
     final rows = await history();
     expect(rows, hasLength(35));
     await store.remove(entry(0).locator);
+    expect(await history(), hasLength(35));
+    for (final selected in store.entries) {
+      final before = store.entries.length;
+      await store.remove(selected.locator, expected: selected);
+      expect(store.entries, hasLength(before - 1));
+    }
     expect((await history()).single.recordId, rows.first.recordId);
     await coldWrite([version(36, subject: 35)]);
     final saved = (await history()).single;
@@ -794,6 +854,26 @@ void main() {
       expect(plan, contains('SEARCH watch_history $index (record_id=?)'));
       expect(plan, contains('SEARCH w $index (record_id>? AND record_id<?)'));
       expect(plan, isNot(matches(RegExp(r'SCAN (watch_history|w)\b'))));
+    });
+  });
+
+  test('exact and range overlap decodes each physical watch record once', () async {
+    await seed(2);
+    raw.execute("UPDATE watch_history SET record_id='local-p-test~ab' WHERE record_id='id0'");
+    final records = {for (final row in await history()) row.recordId: row};
+    await db.transaction<void>((tx) async {
+      final decoded = <String>[];
+      final saved = await historyByIds(tx, records.keys.toSet(), (sql, [List<Object?> args = const []]) async {
+        final matches = raw.select(sql, args);
+        expect(matches, hasLength(3));
+        return [for (final row in matches) Map<String, Object?>.of(row)];
+      }, (row) {
+        final id = row['record_id'] as String;
+        decoded.add(id);
+        return records[id]!;
+      }, prefixes: {'local-p-test'});
+      expect(saved, records);
+      expect(decoded, unorderedEquals(records.keys));
     });
   });
 

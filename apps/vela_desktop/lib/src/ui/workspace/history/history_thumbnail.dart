@@ -37,6 +37,22 @@ WorkspaceSeriesCardModel? historyLibraryCard(
   Iterable<WorkspaceSeriesCardModel> library,
 ) => library.where((card) => card.canonicalId == row.workId).singleOrNull;
 
+/// An artwork-only association must never change the details or play action.
+WorkspaceSeriesCardModel? historyPosterCard(
+  WorkspaceHistoryRow row,
+  Iterable<WorkspaceSeriesCardModel> library,
+) {
+  if (!row.online) return historyLibraryCard(row, library);
+  final direct = library.where((card) => card.canonicalId == row.workId);
+  if (direct.isNotEmpty) return direct.singleOrNull;
+  // The shelf suppresses an online card when the exact Bangumi subject
+  // is already represented by a local work. A title is never sufficient.
+  final id = _identity(row);
+  if (id is! int) return null;
+  return library.where((card) =>
+      !card.isOnlineOnly && card.discoverySubject?.id == id).singleOrNull;
+}
+
 Object? _identity(WorkspaceHistoryRow row) {
   final work = row.workId;
   final path = row.locator;
@@ -79,14 +95,28 @@ Object? _identity(WorkspaceHistoryRow row) {
 }
 
 bool _sameSeason(WorkspaceHistoryRow row, WorkspaceSeriesCardModel card) {
-  if (card.canonicalId != row.workId || card.isPureSpecialOnly || card.seasonCount > 1) {
-    return false;
-  }
+  if (card.isPureSpecialOnly) return false;
   final subject = card.discoverySubject;
   final declared = subject == null ? null : streamSubjectSeason(subject);
   if (row.online) {
-    if (subject == null || subject.id != streamWorkSubjectId(card.canonicalId)) return false;
-    return row.season == null || declared == row.season;
+    if (subject == null || subject.id != streamWorkSubjectId(row.workId!) ||
+        (row.season != null && declared != row.season)) {
+      return false;
+    }
+    if (card.isOnlineOnly) {
+      return card.canonicalId == row.workId && card.seasonCount <= 1;
+    }
+  } else if (card.canonicalId != row.workId) {
+    return false;
+  }
+  if (card.seasonCount > 1 || row.online) {
+    // A multi-season card's resume action and file poster can represent
+    // a sibling season. Reuse only the explicitly bound subject's own URL.
+    final url = MediaDisplayInfo.normalizeCoverUrl(card.remoteCoverUrl);
+    return !card.isOnlineOnly && !card.isMovie && subject != null &&
+        subject.type == 2 && subject.id > 0 && (row.online || declared == row.season) &&
+        card.matchStatus != WorkspaceMatchStatus.unmatched &&
+        url != null && url == MediaDisplayInfo.normalizeCoverUrl(subject.coverUrl);
   }
   final episode = card.action.episode;
   return !card.isOnlineOnly && card.seasonCount == 1 &&
@@ -141,6 +171,7 @@ class HistoryThumbnail extends StatelessWidget {
               row.episodeKey, row.episodeNumber, source, row.locator,
               row.revision, row.sourceRevision,
             )),
+            urlOnly: row.online,
             read: () async {
               final card = await lookup(row);
               return card != null && _sameSeason(row, card) ? card : null;
@@ -154,10 +185,11 @@ class HistoryThumbnail extends StatelessWidget {
 }
 
 class _Poster extends StatefulWidget {
-  const _Poster({required super.key, required this.read, required this.fallback});
+  const _Poster({required super.key, required this.read, required this.fallback, required this.urlOnly});
 
   final Future<WorkspaceSeriesCardModel?> Function() read;
   final Widget fallback;
+  final bool urlOnly;
 
   @override
   State<_Poster> createState() => _PosterState();
@@ -206,7 +238,7 @@ class _PosterState extends State<_Poster> {
     final card = _card;
     if (card == null) return widget.fallback;
     final width = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(context));
-    final poster = card.posterFile;
+    final poster = card.seasonCount > 1 || widget.urlOnly ? null : card.posterFile;
     if (poster != null) {
       return Image(
         image: canonicalPosterFileProvider(FileImage(poster), width),

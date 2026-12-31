@@ -5,6 +5,18 @@ import '../../config/index.dart';
 import '../../media/bangumi/index.dart';
 import '../stream_discovery/session_models.dart';
 
+// Only discovered rows carry numbering. Explicit playlists retain their order.
+String? automaticEpisodeIssue(PlaybackQueueEntry from, PlaybackQueueEntry to) {
+  if (from.isNonMainFeature || to.isNonMainFeature) return null;
+  final a = from.episodeNumber, b = to.episodeNumber;
+  if (a == null || b == null || a < 1 || b < 1) return null;
+  final season = from.seasonNumber ?? 1, next = to.seasonNumber ?? 1;
+  if (next == season && b == a + 1) return null;
+  if (next == season + 1 && (b == 1 || b == a + 1)) return null;
+  if (next == season && b > a + 1) return '缺少第 ${a + 1} 集，请手动选集';
+  return '季集顺序不连续，请手动选集';
+}
+
 // Only a matching structured queue entry can supply the series name.
 StreamWatchTitles? queueWatchTitles(PlaybackQueueEntry? queued, MediaItem item) {
   if (parseStreamRecentLocator(item.locator) == null) return null;

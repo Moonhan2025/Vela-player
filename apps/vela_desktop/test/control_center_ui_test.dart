@@ -1791,6 +1791,21 @@ class ControlCenterFakeSurfaceHost implements NativeVideoSurfaceHost {
   }
 }
 
+// Revision tests control the exact save and filesystem observation point.
+// Deliver two video samples without starting an automatic save between them.
+void publishLocalVideo(VelaPlayerController player, PlaybackState state) {
+  final video = state.copyWith(tracks: const [
+    TrackInfo(id: '1', type: TrackType.video, isSelected: true),
+  ]);
+  if (state.isPlaying) {
+    final queue = player.playbackQueueCoordinator;
+    final before = video.copyWith(position: video.position - const Duration(milliseconds: 40));
+    expect(queue.admitDirectSample(before, video: true, interrupted: false), isTrue);
+    expect(queue.admitDirectSample(video, video: true, interrupted: false), isTrue);
+  }
+  player.streamPlaybackSession.events.publish(video);
+}
+
 class ControlCenterFakePlayerBackend implements PlayerBackend {
   ControlCenterFakePlayerBackend() : surfaceHost = ControlCenterFakeSurfaceHost();
 

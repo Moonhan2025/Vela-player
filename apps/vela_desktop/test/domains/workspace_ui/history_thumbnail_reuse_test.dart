@@ -69,7 +69,8 @@ WorkspaceHistoryRow _row({
 
 WorkspaceSeriesCardModel _card({
   String work = 'show', int season = 1, int seasons = 1, File? poster, File? frame,
-  int? subject, String? url,
+  int? subject, String? url, BangumiSubjectCandidate? localSubject,
+  WorkspaceMatchStatus status = WorkspaceMatchStatus.unmatched,
 }) => WorkspaceSeriesCardModel(
   canonicalId: work,
   title: 'Same',
@@ -87,7 +88,8 @@ WorkspaceSeriesCardModel _card({
     selection: SourceSelectionPolicy(identity: IdentityResolutionEngine(const [])),
   ),
   isOnlineOnly: subject != null,
-  discoverySubject: subject == null ? null : BangumiSubjectCandidate(
+  matchStatus: status,
+  discoverySubject: subject == null ? localSubject : BangumiSubjectCandidate(
     id: subject, name: 'Same 第$season季', nameCn: '', coverUrl: url,
   ),
   posterFile: poster,
@@ -207,6 +209,86 @@ void main() {
       expect(find.byType(Image), findsNothing);
       expect(_placeholder, findsOneWidget);
     }
+  });
+
+  testWidgets('only an explicitly bound season supplies an aggregate poster', (t) async {
+    const url = 'https://lain.bgm.tv/pic/cover/l/ab/cd/321.jpg';
+    final aggregate = await _warm(t, 203);
+    final reads = <String>[];
+    StreamCoverImage.resolveForTesting = (uri, _) async {
+      reads.add(uri);
+      return null;
+    };
+    addTearDown(() => StreamCoverImage.resolveForTesting = null);
+    var generation = 0;
+    Future<void> show({
+      String name = 'Same 第2季',
+      String? remote = url,
+      int season = 2,
+      WorkspaceMatchStatus status = WorkspaceMatchStatus.manual,
+    }) async {
+      final card = _card(
+        seasons: 3, poster: aggregate, url: remote, status: status,
+        localSubject: BangumiSubjectCandidate(
+          id: 321, name: name, nameCn: '', coverUrl: url,
+        ),
+      );
+      await t.pumpWidget(_host(HistoryThumbnail(
+        row: _row(season: season), generation: generation++, lookup: (_) async => card,
+      )));
+      await t.pumpAndSettle();
+      expect(find.byType(Image), findsNothing);
+    }
+
+    await show(name: 'Same');
+    await show(season: 1);
+    await show(remote: 'https://lain.bgm.tv/pic/cover/l/ab/cd/999.jpg');
+    await show(status: WorkspaceMatchStatus.unmatched);
+    expect(reads, isEmpty);
+    await show();
+    await show(status: WorkspaceMatchStatus.matched);
+    expect(reads, [url, url]);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a deduplicated online subject borrows only its bound local URL', (t) async {
+    const url = 'https://lain.bgm.tv/pic/cover/l/ab/cd/987.jpg';
+    const work = 'bangumi:987';
+    final poster = await _warm(t, 204);
+    final reads = <String>[];
+    StreamCoverImage.resolveForTesting = (uri, _) async {
+      reads.add(uri);
+      return null;
+    };
+    addTearDown(() => StreamCoverImage.resolveForTesting = null);
+    WorkspaceHistoryRow row(String key, [int? season]) => _row(
+      online: true, work: work, chapter: key, season: season,
+      path: 'vela-stream://${Uri.encodeComponent(work)}/${Uri.encodeComponent(key)}',
+    );
+    final local = _card(
+      seasons: 2, poster: poster, url: url, status: WorkspaceMatchStatus.matched,
+      localSubject: BangumiSubjectCandidate(
+        id: 987, name: 'Same 第2季', nameCn: '', coverUrl: url,
+      ),
+    );
+    final official = row('$work:ep:344');
+    expect(historyLibraryCard(official, [local]), isNull);
+    var generation = 0;
+    Future<void> show(WorkspaceHistoryRow item, List<WorkspaceSeriesCardModel> cards) async {
+      await t.pumpWidget(_host(HistoryThumbnail(
+        row: item, generation: generation++, lookup: (r) async => historyPosterCard(r, cards),
+      )));
+      await t.pumpAndSettle();
+      expect(find.byType(Image), findsNothing);
+    }
+    await show(official, [local, local]);
+    await show(row('provisional:v1:b987:s1:main:1', 1), [local]);
+    await show(row('bangumi:988:ep:344'), [local]);
+    expect(reads, isEmpty);
+    await show(official, [local]);
+    await show(row('provisional:v1:b987:s2:main:1', 2), [local]);
+    expect(reads, [url, url]);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('online subject, exact chapter and provisional season use only the library URL',

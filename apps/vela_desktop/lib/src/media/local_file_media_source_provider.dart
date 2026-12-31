@@ -84,8 +84,15 @@ class RecentWatchEntry {
     return url == null ? null : deriveThumbnailCacheKey(url);
   }
 
-  FilenameMediaClaims get titleClaims =>
-      MediaTitleSanitizer.parseFilename(displayTitle);
+  // Only the immutable filename parse can be shared. Folder and binding keys depend on each entry.
+  static (String, FilenameMediaClaims)? _lastTitle;
+  FilenameMediaClaims get titleClaims {
+    final last = _lastTitle;
+    if (last != null && last.$1 == displayTitle) return last.$2;
+    final claims = MediaTitleSanitizer.parseFilename(displayTitle);
+    _lastTitle = (displayTitle, claims);
+    return claims;
+  }
 
   String get homeTitle {
     if (_manualTitle case final title?) return title;
@@ -96,7 +103,7 @@ class RecentWatchEntry {
   }
 
   String get thumbnailSourceKey => deriveThumbnailCacheKey(
-    '${partialHash16Mb ?? ''}\n${LocalWatchHistoryStore._normalizeLocator(locator)}',
+    jsonEncode([normalizeHistoryLocator(locator), localFileRevision, partialHash16Mb, episodeKey, normalizedStrongVersionKey]),
   );
 
   String get versionToken => _localVersionToken(
@@ -119,10 +126,8 @@ class RecentWatchEntry {
     if (identity == null) return false;
     final entryHash = normalizedPartialHash(partialHash16Mb);
     final queryHash = normalizedPartialHash(identity.partialFileHash16Mb);
-    if (entryHash != null && queryHash != null) {
-      return entryHash != queryHash;
-    }
-    return conflictsWithEpisodeMetadata(identity);
+    return entryHash != null && queryHash != null && entryHash != queryHash ||
+        conflictsWithEpisodeMetadata(identity);
   }
 
   /// Identity view for [matchExactMediaEpisode]. Only stored evidence is
@@ -306,8 +311,6 @@ class LocalWatchHistoryStore
   final _byLocator = <String, Set<RecentWatchEntry>>{};
   final _legacyIds = <String>{};
   String? _legacyJson;
-  // Only cache derived lookup keys. The transaction still reads current bindings.
-  ((String, String, String), List<String>)? _progressScopes;
   int _savedDigestEntries = 0;
   Map<String, String> _savedTitles = {};
   Map<String, ManualBangumiSeriesBinding> _savedManual = {};
@@ -960,14 +963,10 @@ class LocalWatchHistoryStore
     String? seriesKey,
     int? episodeNumber,
   }) => _ordered(() async {
-    final normalized = _normalizeLocator(locator);
-    final index = _entries.indexWhere((e) => _normalizeLocator(e.locator) == normalized);
-    if (index < 0) return;
-    final entry = _entries[index];
-    if (expectedThumbnailSourceKey != null &&
-        entry.thumbnailSourceKey != expectedThumbnailSourceKey) {
-      return;
-    }
+    final entry = _byLocator[_normalizeLocator(locator)]?.where(
+      (e) => expectedThumbnailSourceKey == null || e.thumbnailSourceKey == expectedThumbnailSourceKey,
+    ).singleOrNull;
+    if (entry == null) return;
     if (seriesKey != null &&
         entry.seriesKey != null &&
         normalizedHistorySeriesKey(seriesKey) != normalizedHistorySeriesKey(entry.seriesKey)) {
@@ -977,14 +976,7 @@ class LocalWatchHistoryStore
       return;
     }
     final manualSeries = findManualBangumiBindingForEntry(entry);
-    if (manualSeries != null &&
-        bangumiSubjectId != null &&
-        bangumiSubjectId != manualSeries.bangumiSubjectId) {
-      bangumiSubjectId = null;
-      bangumiChineseTitle = null;
-      bangumiCoverUrl = null;
-    }
-    if (bangumiSubjectId != null && bangumiSubjectId == entry.rejectedBangumiSubjectId) {
+    if (manualSeries != null || bangumiSubjectId != null && bangumiSubjectId == entry.rejectedBangumiSubjectId) {
       bangumiSubjectId = null;
       bangumiChineseTitle = null;
       bangumiCoverUrl = null;
@@ -1057,15 +1049,22 @@ class LocalWatchHistoryStore
     return List<RecentWatchEntry>.unmodifiable(edits.values);
   }
 
-  Future<void> remove(String locator) => _ordered(() async {
-    final normalized = _normalizeLocator(locator);
-    _entries.removeWhere((entry) {
-      if (_normalizeLocator(entry.locator) != normalized) return false;
-      if (repository == null) _forget(entry);
-      _revokeSide(_side(entry));
-      return true;
-    });
-    await _save();
+  Future<void> remove(String locator, {RecentWatchEntry? expected}) => _ordered(() async {
+    final selected = _byLocator[_normalizeLocator(locator)]?.where((e) =>
+        expected == null || identical(e.lastOpenedAt, expected.lastOpenedAt) &&
+            e._persistedFields == expected._persistedFields).singleOrNull;
+    if (selected == null) {
+      if (expected != null) throw StateError('History selection changed');
+      return;
+    }
+    if (repository case final repo?) {
+      if (!await _saveLibrary(repo, removal: selected)) throw StateError('History changed');
+    } else {
+      _entries.remove(selected);
+      _forget(selected);
+      _revokeSide(_side(selected));
+      await _save();
+    }
   });
 
   bool _wasUnbound(Set<String> scopes, int? subject) => scopes.any((key) {
@@ -1097,6 +1096,7 @@ class LocalWatchHistoryStore
     LibraryRepository repo, {
     Map<RecentWatchEntry, RecentWatchEntry> edits = const {},
     List<RecentWatchEntry>? bindingResults,
+    RecentWatchEntry? removal,
     RecentWatchEntry? progress,
     bool forwardOnly = false,
   }) async {
@@ -1115,9 +1115,7 @@ class LocalWatchHistoryStore
       ?progress: null,
       for (final edit in edits.entries) edit.value: edit.key,
     };
-    final removed = _entries.length < _saved.length
-        ? _saved.keys.toSet().difference(_entries.toSet())
-        : const <RecentWatchEntry>{};
+    final removed = <RecentWatchEntry>{?removal};
     final ids = <String>{for (final entry in removed) _saved[entry]!.id};
     final paths = <String, HistoryIds>{};
     for (final entry in changes.keys) {
@@ -1134,7 +1132,7 @@ class LocalWatchHistoryStore
     ids.addAll(owners.keys);
     if (_savedDigestEntries != 0 || _confirmationsBySide.isNotEmpty) {
       for (final entry in _entries) {
-        if (entry == progress || edits.containsKey(entry)) continue;
+        if (entry == removal || entry == progress || edits.containsKey(entry)) continue;
         final saved = _saved[entry]!;
         if (saved.digests.isEmpty && _confirmationsBySide.isEmpty) continue;
         final now = _confirmationDigestsForEntry(saved.side, peers);
@@ -1146,17 +1144,12 @@ class LocalWatchHistoryStore
     }
     final titles = displayOverrides;
     var manual = _manualBangumiBindings;
-    final scopes = <String>{};
+    final scopes = progress == null ? <String>{} : scopeKeysForEntry(progress).toSet();
     final committed = <RecentWatchEntry, _SavedWatch>{};
     final replacements = <RecentWatchEntry, RecentWatchEntry>{};
     final revoked = <String>{};
     final duplicates = <String>{};
     var legacyJson = _legacyJson;
-    if (progress != null) {
-      final key = (progress.locator, progress.displayTitle, progress.episodeKey);
-      if (_progressScopes?.$1 != key) _progressScopes = (key, scopeKeysForEntry(progress));
-      scopes.addAll(_progressScopes!.$2);
-    }
     Future<bool> write(LibraryTransaction tx) async {
       var input = progress;
       var unbound = false;
@@ -1167,7 +1160,8 @@ class LocalWatchHistoryStore
         final subject = progress.bangumiSubjectId;
         unbound = binding == null && _wasUnbound(scopes, subject);
         input = unbound ? progress._withMetadata(replaceBangumi: true) : progress._withBinding(binding);
-        if (subject != input.bangumiSubjectId) ids.addAll(historyIds(input._evidence).exact);
+        final base = paths[_normalizeLocator(progress.locator)]!.base;
+        if (subject != input.bangumiSubjectId) ids.addAll(historyBindingIds(input._evidence, base: base));
       }
       final existing = await SqliteLibraryRepository.watchHistoryByIds(
         tx, ids, prefixes: paths.values.map((path) => path.prefix).toSet(),
@@ -1191,9 +1185,8 @@ class LocalWatchHistoryStore
       for (final entry in removed) {
         final id = _saved[entry]!.id;
         final group = groups[_normalizeLocator(entry.locator)];
-        if (group == null) continue;
-        final old = group[id];
-        if (old == null || !sameHistoryPartition(entry._evidence, old._evidence)) continue;
+        final old = group?[id];
+        if (group == null || old == null || old._persistedFields != entry._persistedFields) return false;
         group.remove(id);
         revoke(historyDigests(existing[id]));
         deletes.add(id);
@@ -1282,7 +1275,7 @@ class LocalWatchHistoryStore
             ? old!.toHistoryRow()
             : mergeLocalHistory(incoming.toJson(), entry.lastOpenedAt, old,
                 progress: isProgress ? query : null,
-                bindingEdit: bindingEdit);
+                bindingEdit: bindingEdit, observed: isProgress || bindingEdit ? null : prior?.toJson());
         // Playback identifies its unresolved write by the timestamp instance.
         DateTime? owner;
         if (isProgress) {
@@ -1356,7 +1349,11 @@ class LocalWatchHistoryStore
           return true;
         });
       }
-      removed.forEach(_forget);
+      if (removal != null) {
+        _entries.remove(removal);
+        _forget(removal);
+        _revokeSide(_side(removal));
+      }
       final inPlace = <RecentWatchEntry, RecentWatchEntry>{};
       for (final change in replacements.entries) {
         final next = change.value;
@@ -1366,12 +1363,16 @@ class LocalWatchHistoryStore
         if (edits.containsKey(prior)) bindingResults?.add(next);
         if (prior != null) {
           _forget(prior);
-          _replaceSide(prior, next);
+          if (_confirmationsBySide.isNotEmpty) _replaceSide(prior, next);
           if (change.key != progress) inPlace[prior] = next;
         }
         if (change.key == progress) {
-          if (prior != null) _entries.remove(prior);
-          _entries.insert(0, next);
+          if (prior != null && identical(prior, _entries.firstOrNull)) {
+            _entries[0] = next;
+          } else {
+            if (prior != null) _entries.remove(prior);
+            _entries.insert(0, next);
+          }
         }
         snapshot.digests.removeAll(revoked);
         if (snapshot.digests.isNotEmpty) {
@@ -1407,7 +1408,7 @@ class LocalWatchHistoryStore
   }
 
   Future<void>? _closing;
-  Future<void> close() => _closing ??= flush();
+  Future<void> close() => _closing ??= flush().whenComplete(() { RecentWatchEntry._lastTitle = null; });
 
   // Queue the cache mutation itself behind any cold read. Enqueuing only
   // its disk write would let load() replace the caller's newer entry.

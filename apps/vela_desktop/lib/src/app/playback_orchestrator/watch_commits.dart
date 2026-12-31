@@ -54,13 +54,26 @@ final class WatchCommits {
     _lastReportedRemoteSource = null;
   }
 
-  Future<void> recordStreamOpen(LogicalEpisodeKey episode, SourceItemKey source, int positionMs, int durationMs) {
-    final at = _nowUtc();
+  Future<void> recordStreamOpen(LogicalEpisodeKey episode, SourceItemKey source, int positionMs, int durationMs, {
+    ({AdmittedSource target, DateTime at, int watchedMs})? library,
+  }) {
+    final at = library?.at ?? _nowUtc();
     return _enqueueCommit(() async {
       if (_disposed) return;
+      if (library != null) {
+        final target = library.target;
+        await writeExactPartition(
+          identity: target.partitionIdentity, episode: episode, source: target.candidate,
+          positionMs: positionMs, durationMs: durationMs, watchedMs: library.watchedMs,
+          completed: target.inheritedCompleted, eof: false, recommendNext: target.inheritedRecommendNext,
+          paused: false, at: at,
+        );
+      }
       try {
         await _workspaceLibrary.recordOpened(
           episode, at, positionMs: positionMs, durationMs: durationMs, source: source,
+          revision: library?.target.plan.episode?.revision,
+          sourceFacts: library?.target.plan.facts[source],
         );
       } catch (_) {
         // Read-only data directories must not interrupt playback.
@@ -176,9 +189,7 @@ final class WatchCommits {
     final repo = await _workspaceLibrary.ensureRepository();
     if (!_disposed && repo != null) {
       try {
-        await repo.catalogTransaction((tx) async {
-          await _writeProgressInTx(tx, snapshot, at);
-        });
+        _lastCommittedRevision = await repo.catalogTransaction((tx) => _writeProgressInTx(tx, snapshot, at));
       } catch (_) {
         // The global library projection is optional for external streams.
       }
@@ -206,7 +217,7 @@ final class WatchCommits {
         shouldQueueRemote =
             snapshot.source.kind != MediaSourceKind.localFile &&
             (await _workspaceLibrary.reporterForEndpointId(snapshot.source.endpointId)) != null;
-        await repo.catalogTransaction((tx) async {
+        _lastCommittedRevision = await repo.catalogTransaction((tx) async {
           final nextRev = await _writeProgressInTx(tx, snapshot, at);
           if (shouldQueueRemote) {
             final played = EffectiveWatchPolicy.completed(
@@ -229,9 +240,10 @@ final class WatchCommits {
               updatedAt: at,
             );
             await tx.putPendingPlaybackReport(report);
-            _lastReportedRemoteSource = snapshot.source;
           }
+          return nextRev;
         });
+        if (shouldQueueRemote) _lastReportedRemoteSource = snapshot.source;
       } catch (_) {
         // The global library/outbox projection is optional for external streams.
       }
@@ -279,7 +291,6 @@ final class WatchCommits {
     final existingReports = await tx.pendingPlaybackReports(endpointId: snapshot.source.endpointId);
     final existingRep = existingReports.where((r) => r.reportKey == reportKey).firstOrNull;
     final nextRev = math.max(_lastCommittedRevision, math.max(latestRevision, existingRep?.revision ?? 0)) + 1;
-    _lastCommittedRevision = nextRev;
 
     final record = snapshot.episodeRecord;
     if (existingEp == null && record != null) {

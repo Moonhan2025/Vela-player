@@ -292,6 +292,11 @@ void main() {
     expect(backend.requests.map((e) => e.startPosition.inSeconds), [42, 0, 0]);
     expect(provider.ids, ['id-1', 'id-2', 'id-3']);
     expect(player.currentIdentity?.series.canonicalId, 'original');
+    expect(history.findByLocator('file-3.mkv'), isNull);
+    publishLocalVideo(player, backend.currentState.copyWith(
+      position: const Duration(seconds: 4), duration: const Duration(minutes: 24),
+    ));
+    await player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
     expect(history.findByLocator('file-3.mkv')?.episodeKey, 'original-3');
     await player.closeCurrentMedia();
     expect(player.mediaVisible, isFalse);

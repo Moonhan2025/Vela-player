@@ -87,6 +87,14 @@ void main() {
 
   Iterable<String> getUris() => backend.openRequests.map((request) => request.uri);
 
+  void finishVideo(PlaybackState live) {
+    final video = live.copyWith(
+      position: const Duration(milliseconds: 40), tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    );
+    backend.emitState(video);
+    backend.emitState(video.copyWith(status: PlaybackStatus.completed, position: live.duration));
+  }
+
   for (final scenario in [
     'local then online, local returns first',
     'local then online, online returns first',
@@ -244,7 +252,7 @@ void main() {
       }
       final live = backend.currentState;
       expect(live.currentUri, b);
-      backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+      finishVideo(live);
       final end = player.playbackEndState!;
       if (scenario == 'EOF' || scenario == 'siblings ready' || scenario == 'denied') {
         if (end.canAutoAdvance) await player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
@@ -483,7 +491,7 @@ void main() {
         await entered.future.timeout(const Duration(seconds: 3));
         await f.wait(() => player.currentItem?.locator == b && !player.openingMediaNotifier.value.isOpening);
         final live = backend.currentState;
-        backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+        finishVideo(live);
         expect(player.playbackEndState!.canAutoAdvance, isFalse);
         final gate = Completer<void>();
         addTearDown(() { if (!gate.isCompleted) gate.complete(); });
@@ -611,7 +619,7 @@ void main() {
         await f.wait(() => player.currentItem?.locator == b && !player.openingMediaNotifier.value.isOpening);
         expect(player.localQueueSnapshot().entries.single.item.locator, b);
         final live = backend.currentState;
-        backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+        finishVideo(live);
         expect(player.playbackEndState!.canAutoAdvance, isFalse);
         final ready = Completer<void>();
         player.queueListenable.addListener(() {
@@ -681,7 +689,7 @@ void main() {
 
     Future<void> eof() {
       final live = backend.currentState;
-      backend.emitState(live.copyWith(status: PlaybackStatus.completed, position: live.duration));
+      finishVideo(live);
       expect(player.playbackEndState?.canAutoAdvance, isTrue);
       return player.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
     }

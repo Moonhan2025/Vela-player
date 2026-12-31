@@ -348,4 +348,206 @@ void main() {
     expect(raw, findsNWidgets(6));
     await close(t);
   });
+
+  testWidgets('first paint keeps 11 and 12 while the first ten recover once', (
+    t,
+  ) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(12));
+    await show(t, entries, first: 10, last: 11, reduced: false);
+    arrive(10);
+    arrive(11);
+    await tick(t);
+    await tick(t, 2500);
+    expect(raw, findsNWidgets(2));
+    await show(t, entries, last: 11, reduced: false);
+    for (var i = 0; i < 9; i++) {
+      arrive(i);
+      await tick(t, 100);
+      expect(raw, findsNWidgets(2));
+    }
+    await t.tap(find.byKey(const ValueKey('c0')));
+    expect(taps, 1);
+    arrive(9);
+    await tick(t, 1000);
+    expect(raw, findsNWidgets(12));
+    for (final key in ['c10', 'c11']) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(FadeTransition),
+        ),
+        findsNothing,
+      );
+    }
+    await close(t);
+  });
+
+  testWidgets('late all-miss recovery is bounded and revoked on leaving', (
+    t,
+  ) async {
+    await prepare(t, [0, 1, 2, 3]);
+    await show(t, [episode(0)]);
+    await tick(t, 2500);
+    expect(raw, findsNothing);
+    arrive(0);
+    await tick(t);
+    await tick(t, 1000);
+    expect(raw, findsOneWidget);
+    await show(t, [episode(1)], generation: 2);
+    await tick(t, 2500);
+    await show(t, [episode(1)], generation: 2, visible: false);
+    arrive(1);
+    await tick(t, 2000);
+    expect(raw, findsNothing);
+    await show(t, [episode(2), episode(3)], generation: 3);
+    await tick(t, 2500);
+    arrive(2);
+    await tick(t);
+    await tick(t, 30000);
+    expect(raw, findsOneWidget);
+    arrive(3);
+    await tick(t, 30000);
+    expect(raw, findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('a hot frame beats a cold neighbour without a second fade', (t) async {
+    await prepare(t, [0, 1]);
+    await show(t, [episode(0)]);
+    arrive(0);
+    await tick(t);
+    await close(t);
+    await show(t, [episode(0), episode(1)], reduced: false);
+    expect(raw, findsOneWidget);
+    expect(find.byType(FadeTransition), findsNothing);
+    await tick(t, 2500);
+    expect(raw, findsOneWidget);
+    arrive(1);
+    await tick(t);
+    await tick(t, 1000);
+    expect(raw, findsNWidgets(2));
+    expect(find.byType(FadeTransition), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('cold first window owns four slots and recovers via the same requests', (t) async {
+    cache.close();
+    final unlock = Completer<void>();
+    final sent = <String>[];
+    int active = 0, peak = 0;
+    cache = StreamCoverCache.instance = StreamCoverCache(
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
+      clientFactory: () async => MockClient((r) async {
+        sent.add(r.url.toString());
+        active++;
+        if (active > peak) peak = active;
+        await unlock.future;
+        active--;
+        return http.Response.bytes(png, 200, headers: {'content-type': 'image/png'});
+      }),
+    );
+    Future<void> waitFor(bool Function() ready) async {
+      for (var n = 0; n < 200 && !ready(); n++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tick(t, 10);
+      }
+      expect(ready(), isTrue, reason: '$sent');
+    }
+    final entries = List.generate(12, episode);
+    await show(t, entries, first: 8, last: 11);
+    await waitFor(() => sent.length == 4);
+    expect(sent, unorderedEquals([url(8), url(9), url(10), url(11)]));
+    await tick(t, 2500);
+    expect(raw, findsNothing);
+    unlock.complete();
+    await waitFor(() => raw.evaluate().length == 4);
+    await show(t, entries, last: 11);
+    expect(raw, findsNWidgets(12));
+    expect(sent, unorderedEquals(List.generate(12, url)));
+    expect(peak, 4);
+    await close(t);
+  });
+
+  testWidgets('short season retries only returning transport failures after cooldown', (t) async {
+    cache.close();
+    final sent = <String, int>{};
+    final pending = Completer<void>();
+    var now = DateTime.now();
+    cache = StreamCoverCache.instance = StreamCoverCache(
+      cooldownClock: () => now,
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
+      clientFactory: () async => MockClient((r) async {
+        final key = r.url.toString();
+        final count = sent.update(key, (n) => n + 1, ifAbsent: () => 1);
+        if (count == 1 && List.generate(4, url).contains(key)) await pending.future;
+        if (key == url(1) && count > 1) {
+          return http.Response('', 429, headers: {'retry-after': '0'});
+        }
+        if (key == url(30)) return http.Response('', 429, headers: {'retry-after': '90'});
+        return http.Response.bytes(png, 200, headers: {'content-type': 'image/png'});
+      }),
+    );
+    Future<void> waitFor(bool Function() ready) async {
+      for (var n = 0; n < 200 && !ready(); n++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tick(t, 5);
+      }
+      expect(ready(), isTrue, reason: '$sent');
+    }
+    final entries = List.generate(12, episode);
+    final initial = {for (var i = 0; i < 12; i++) url(i): 1};
+    Future<void> away() => show(t, entries, first: 6, last: 11);
+    await show(t, entries);
+    await waitFor(() => sent.length == 4);
+    await tick(t, 2500);
+    await tick(t, 5600);
+    await waitFor(() => sent.length == 12 && raw.evaluate().length == 2);
+    pending.complete();
+    await tick(t, 2500);
+    await away();
+    expect(raw, findsNWidgets(6));
+    now = now.add(const Duration(milliseconds: 14999));
+    expect(cache.canRetryStill(url(0)), isFalse);
+    await show(t, entries);
+    expect(raw, findsNWidgets(2));
+    expect(sent, initial);
+    now = now.add(const Duration(milliseconds: 1));
+    expect(cache.canRetryStill(url(0)), isTrue);
+    await show(t, entries);
+    expect(sent, initial);
+    await away();
+    await show(t, entries, last: 1);
+    await waitFor(() => raw.evaluate().length == 1);
+    final recovered = {...initial, url(0): 2, url(1): 2};
+    expect(sent, recovered);
+    expect(cache.peek(url(0)), isNotNull);
+    expect(cache.peek(url(1)), isNull);
+    for (var i = 0; i < 3; i++) {
+      await away();
+      await show(t, entries, last: 1);
+      await tick(t, 100);
+      expect(raw, findsOneWidget);
+    }
+    var finished = false;
+    final throttle = cache.resolve(url(30), still: true).whenComplete(() => finished = true);
+    await waitFor(() => finished);
+    expect(await throttle, isNull);
+    expect(cache.canRetryStill(url(2)), isFalse);
+    await show(t, entries, last: 5);
+    await tick(t, 3000);
+    expect(sent, {...recovered, url(30): 1});
+    expect(raw, findsNWidgets(3));
+    now = now.add(const Duration(minutes: 2));
+    expect(cache.canRetryStill(url(2)), isTrue);
+    await show(t, entries, last: 5);
+    expect(sent, {...recovered, url(30): 1});
+    await away();
+    await show(t, entries);
+    await waitFor(() => raw.evaluate().length == 5);
+    expect(sent, {...recovered, url(30): 1, url(2): 2, url(3): 2});
+    await close(t);
+  });
 }

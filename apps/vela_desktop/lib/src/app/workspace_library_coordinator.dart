@@ -27,6 +27,8 @@ final class EpisodePlaybackPlan {
     this.series,
     this.episode,
     this.preference,
+    this.resumeSourceLost = false,
+    this.resumeSource,
   });
 
   final LogicalEpisodeKey logicalKey;
@@ -36,6 +38,8 @@ final class EpisodePlaybackPlan {
   final LibrarySeriesRecord? series;
   final LibraryEpisodeRecord? episode;
   final SeriesPreference? preference;
+  final bool resumeSourceLost;
+  final SourceItemKey? resumeSource;
 }
 
 final class LegacyLocalResumeProof {
@@ -144,7 +148,7 @@ class WorkspaceLibraryCoordinator {
 
   // Bounded local bookmarks, independent of watch statistics and remote reports.
   // v1 timestamp-only entries remain readable. Never persist stream URIs.
-  final _opened = <String, ({int at, int? position, int duration, int? revision, bool ed, String? source})>{};
+  var _opened = <String, ({int at, int? position, int duration, int? revision, bool ed, String? source})>{};
   final _digests = <LogicalEpisodeKey, String>{};
   late final _openedPath = _dataDir == null ? null : File(_effectiveDataDir.child('recent_opens.json'));
   late final _openedFile = _openedPath == null ? null : VersionedFileStore(
@@ -183,27 +187,60 @@ class WorkspaceLibraryCoordinator {
       '${key.resolvedSeriesId.length}:${key.resolvedSeriesId}${key.episodeKey}'));
   }
 
-  String _sourceDigest(SourceItemKey key) => deriveThumbnailCacheKey(
-      '${key.endpointId.length}:${key.endpointId}${key.providerItemId}');
+  String _sourceDigest(SourceItemKey key, [SourceItemFacts? facts]) {
+    final id = deriveThumbnailCacheKey('${key.endpointId.length}:${key.endpointId}${key.providerItemId}');
+    if (facts?.fileSizeBytes == null && facts?.modifiedAt == null && facts?.etag == null) return id;
+    return '$id.${deriveThumbnailCacheKey('${facts?.fileSizeBytes}:${facts?.modifiedAt?.millisecondsSinceEpoch}:${facts?.etag}')}';
+  }
+
+  // Size and time can veto a resume. They never establish a shared timeline.
+  bool matchesBookmark(LogicalEpisodeKey key, SourceItemRef source, SourceItemFacts? facts) {
+    final mark = _opened[_openKey(key)];
+    if (mark?.source?.contains('.') == true) return mark!.source == _sourceDigest(source.key, facts);
+    return (mark?.source == null || mark!.source == _sourceDigest(source.key)) &&
+        (mark == null || (facts?.modifiedAt?.millisecondsSinceEpoch ?? 0) <= mark.at);
+  }
 
   Future<void> recordOpened(LogicalEpisodeKey key, DateTime at, {
     int? positionMs, int durationMs = 0, int? revision, bool terminalEd = false,
-    SourceItemKey? source,
+    SourceItemKey? source, SourceItemFacts? sourceFacts,
   }) async {
     await loadRecentOpens();
-    final digest = _openKey(key);
-    final previous = _opened.remove(digest);
-    _opened[digest] = (at: at.millisecondsSinceEpoch, position: positionMs, duration: durationMs, revision: revision, ed: terminalEd,
-      source: source == null ? previous?.source : _sourceDigest(source));
-    while (_opened.length > 200) { _opened.remove(_opened.keys.first); }
-    _notifyActivity(key, committed: false);
-    await _openedFile?.write(_opened.map((k, v) => MapEntry(k, v.position == null
-        ? v.at : {'at': v.at, 'positionMs': v.position, 'durationMs': v.duration, 'revision': v.revision, if (v.ed) 'terminalEd': true,
-          if (v.source != null) 'source': v.source})));
+    return _updateOpened(key, at.millisecondsSinceEpoch, positionMs, durationMs, revision, terminalEd,
+        source == null ? null : _sourceDigest(source, sourceFacts));
+  }
+
+  // Serialize snapshot creation as well as file writes. Never expose a
+  // relocation before it is durable or leak it into the next episode's save.
+  Future<void>? _savingOpens;
+  Future<void> _updateOpened(LogicalEpisodeKey key, int at, int? positionMs, int durationMs, int? revision,
+      bool terminalEd, String? source, {bool Function()? canRelocate}) async {
+    final prior = _savingOpens, done = Completer<void>();
+    _savingOpens = done.future;
+    try {
+      if (prior != null) await prior;
+      if (canRelocate != null && !canRelocate()) return;
+      final digest = _openKey(key);
+      final next = Map.of(_opened);
+      if (canRelocate == null) next.remove(digest);
+      next[digest] = (at: at, position: positionMs, duration: durationMs, revision: revision,
+          ed: terminalEd, source: source ?? _opened[digest]?.source);
+      if (next.length > 200) next.remove(next.keys.first);
+      await _openedFile?.write(next.map((k, v) => MapEntry(k, v.position == null
+          ? v.at : {'at': v.at, 'positionMs': v.position, 'durationMs': v.duration, 'revision': v.revision,
+            if (v.ed) 'terminalEd': true, if (v.source != null) 'source': v.source})));
+      _opened = next;
+      if (canRelocate == null) _notifyActivity(key, committed: false);
+    } finally {
+      done.complete();
+      if (_savingOpens == done.future) _savingOpens = null;
+    }
   }
 
   Future<DateTime? Function(LogicalEpisodeKey)> openedSnapshot() async {
     await loadRecentOpens();
+    // A read following first output observes the completed save or its rollback.
+    if (_savingOpens != null) await _savingOpens;
     final opened = _opened.map((k, v) => MapEntry(k, v.at));
     return (LogicalEpisodeKey key) {
       final t = opened[_openKey(key)];
@@ -483,15 +520,7 @@ class WorkspaceLibraryCoordinator {
     final cached = _adapterCache[endpointId];
     final cachedEndpoint = _endpointCache[endpointId];
     if (cached != null && cachedEndpoint != null) return cached;
-    final repo = await ensureRepository();
-    if (repo == null) return null;
-    final endpoint = await repo.readCatalogSnapshot((view) async {
-      final all = await view.endpoints();
-      for (final ep in all) {
-        if (ep.endpointId == endpointId) return ep;
-      }
-      return null;
-    });
+    final endpoint = (await listEndpoints()).where((ep) => ep.endpointId == endpointId).firstOrNull;
     if (endpoint == null) return null;
     return adapterForEndpoint(endpoint);
   }
@@ -519,15 +548,7 @@ class WorkspaceLibraryCoordinator {
   Future<PlaybackReporter?> reporterForEndpointId(String endpointId) async {
     final cached = cachedReporterForEndpointId(endpointId);
     if (cached != null) return cached;
-    final repo = await ensureRepository();
-    if (repo == null) return null;
-    final endpoint = await repo.readCatalogSnapshot((view) async {
-      final all = await view.endpoints();
-      for (final ep in all) {
-        if (ep.endpointId == endpointId) return ep;
-      }
-      return null;
-    });
+    final endpoint = (await listEndpoints()).where((ep) => ep.endpointId == endpointId).firstOrNull;
     if (endpoint == null) return null;
     return reporterForEndpoint(endpoint);
   }
@@ -594,10 +615,7 @@ class WorkspaceLibraryCoordinator {
     );
   }
 
-  /// Read-only proof for strict local/private resume: only a previously
-  /// recorded source digest, an explicit preferred source, or a unique
-  /// local/private source can supply a legacy bookmark. Ambiguous multi-source
-  /// chapters without source proof intentionally return null.
+  /// Never reinterpret a vanished source as the last remaining version.
   Future<LegacyLocalResumeProof?> resolveLegacyLocalResumeSource(
     LogicalEpisodeKey episode, {
     SourceItemRef? preferredSource,
@@ -615,9 +633,7 @@ class WorkspaceLibraryCoordinator {
       }
       final key = LogicalEpisodeKey(resolvedId, episode.episodeKey);
       final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
-      final episodeRow = episodes
-          .where((row) => row.episodeKey == episode.episodeKey)
-          .firstOrNull;
+      final episodeRow = episodes.where((row) => row.episodeKey == episode.episodeKey).firstOrNull;
       final sources = (await view.sourcesForEpisode(
         resolvedId,
         episode.episodeKey,
@@ -625,37 +641,20 @@ class WorkspaceLibraryCoordinator {
           source.kind == MediaSourceKind.localFile ||
           source.kind == MediaSourceKind.privateCloud).toList(growable: false);
       if (sources.isEmpty) return null;
-      SourceItemKey? sourceKey;
-      if (preferPreferredSource &&
-          preferredSource != null &&
-          (preferredSource.kind == MediaSourceKind.localFile ||
-              preferredSource.kind == MediaSourceKind.privateCloud) &&
-          sources.any((source) => source.key == preferredSource.key)) {
-        sourceKey = preferredSource.key;
+      final facts = await view.factsForKeys(sources.map((s) => s.key));
+      final preferred = preferPreferredSource ? preferredSource?.key : null;
+      final available = sources.where((s) => matchesBookmark(key, s, facts[s.key]));
+      final source = preferred != null ? sources.where((s) => s.key == preferred).singleOrNull
+          : available.singleOrNull;
+      if (source == null || preferred == null && sources.length > 1 && _opened[_openKey(key)]?.source == null) {
+        return null;
       }
-      final openedSource = _opened[_openKey(key)]?.source;
-      if (sourceKey == null && openedSource != null) {
-        sourceKey = sources
-            .where((source) => _sourceDigest(source.key) == openedSource)
-            .firstOrNull
-            ?.key;
-      }
-      sourceKey ??= sources.length == 1 ? sources.single.key : null;
-      if (sourceKey == null) return null;
-      final projected = episodeRow == null ? null : resumeEpisode(episodeRow);
-      int? positionMs;
-      DateTime? at;
-      if (projected != null &&
-          !projected.completed &&
-          projected.lastPositionMs > 0) {
-        positionMs = projected.lastPositionMs;
-        at = projected.lastWatchedAt ?? projected.updatedAt;
-      }
-      return LegacyLocalResumeProof(
-        sourceKey: sourceKey,
-        positionMs: positionMs,
-        at: at,
-      );
+      final row = episodeRow == null ? null : resumeEpisode(episodeRow);
+      final evidenceRevision = _opened[_openKey(key)]?.revision;
+      final resume = row != null && !row.completed && row.lastPositionMs > 0 && available.contains(source) &&
+          (evidenceRevision == null || evidenceRevision == row.revision);
+      return LegacyLocalResumeProof(sourceKey: source.key,
+          positionMs: resume ? row.lastPositionMs : null, at: resume ? row.lastWatchedAt ?? row.updatedAt : null);
     });
   }
 
@@ -750,18 +749,16 @@ class WorkspaceLibraryCoordinator {
       final sources = await view.sourcesForEpisode(resolvedId, episodeKey);
       final facts = await view.factsForKeys(sources.map((s) => s.key));
       final endpoints = await view.endpoints();
-      final endpointsById = {
-        for (final ep in endpoints) ep.endpointId: ep,
-      };
-      final disabledEndpoints = {
-        for (final ep in endpoints)
-          if (!ep.enabled) ep.endpointId,
-      };
-      final last = _opened[_openKey(logicalKey)]?.source;
+      final endpointsById = {for (final ep in endpoints) ep.endpointId: ep};
+      final disabledEndpoints = endpoints.where((ep) => !ep.enabled).map((ep) => ep.endpointId).toSet();
+      final mark = _opened[_openKey(logicalKey)];
+      final progress = episode == null ? null : resumeEpisode(episode);
+      final resume = mark?.source != null && progress != null && !progress.completed && progress.lastPositionMs > 0;
+      final previous = mark?.source == null ? null :
+          sources.where((s) => matchesBookmark(logicalKey, s, facts[s.key])).firstOrNull;
       final candidates = SourceSelectionPolicy(
         manualSource: preferredSource?.key,
-        lastSource: last == null ? null :
-            sources.where((s) => _sourceDigest(s.key) == last).firstOrNull?.key,
+        lastSource: previous?.key,
         previousSource: previousSource,
         preferQuality: preferQuality,
         identity: engine,
@@ -775,6 +772,9 @@ class WorkspaceLibraryCoordinator {
         candidates: candidates,
         facts: facts,
         endpointsById: endpointsById,
+        resumeSource: resume ? previous?.key : null,
+        resumeSourceLost: resume && (previous == null || !candidates.any((s) => s.key == previous.key) ||
+            mark?.revision != null && mark?.revision != episode?.revision),
         series: series,
         episode: episode,
         preference: preference,
@@ -948,6 +948,39 @@ class WorkspaceLibraryCoordinator {
     return ConnectionReport(status: ConnectionStatus.unsupported);
   }
 
+  // Only completed scans return moves. A repeated copy of the same old file
+  // cannot resolve its original timeline, even if both content probes passed.
+  Future<void> _relocateBookmarks(LibraryCatalogRepository repo, void Function() check,
+      List<(SourceItemRef, SourceItemFacts, SourceItemRef, SourceItemFacts)> moves) async {
+    await loadRecentOpens();
+    for (final (old, before, next, after) in moves) {
+      final id = old.seriesCanonicalId, ep = old.episodeKey;
+      if (id == null || ep == null || id != next.seriesCanonicalId || ep != next.episodeKey ||
+          old.endpointId != next.endpointId || before.modifiedAt != after.modifiedAt ||
+          moves.where((m) => m.$1.key == old.key).length != 1) {
+        continue;
+      }
+      final key = LogicalEpisodeKey(id, ep), digest = _sourceDigest(old.key, before);
+      final mark = _opened[_openKey(key)];
+      if (mark == null || mark.source != digest || mark.revision == null) continue;
+      final verified = await repo.readCatalogSnapshot((v) async {
+        final rows = await v.sourcesForEpisode(id, ep);
+        final facts = await v.factsForKeys(rows.map((s) => s.key));
+        final live = rows.where((s) => facts[s.key]?.availability == SourceItemAvailability.available);
+        return facts[old.key]?.availability == SourceItemAvailability.missing && live.singleOrNull?.key == next.key &&
+            _sourceDigest(next.key, facts[next.key]) == _sourceDigest(next.key, after) &&
+            (await v.episodes(id)).where((e) => e.episodeKey == ep).singleOrNull?.revision == mark.revision;
+      });
+      check();
+      if (!verified) continue;
+      await _updateOpened(key, mark.at, mark.position, mark.duration, mark.revision, mark.ed,
+          _sourceDigest(next.key, after), canRelocate: () {
+            check();
+            return _opened[_openKey(key)] == mark;
+          });
+    }
+  }
+
   Future<WorkspaceScanSummary> scanEndpoint(String endpointId) async {
     // Register before the first await. A retry gets its own ID even if an
     // earlier request is still waiting for the repository or the network.
@@ -968,10 +1001,10 @@ class WorkspaceLibraryCoordinator {
     }
   }
 
-  Future<WorkspaceScanSummary> _runEndpointScan(
-    String endpointId,
-    int scanId,
-  ) async {
+  Future<WorkspaceScanSummary> _runEndpointScan(String endpointId, int scanId) async {
+    WorkspaceScanSummary failure(String message, [ConnectionStatus? status]) =>
+        WorkspaceScanSummary(endpointId: endpointId, succeeded: false, message: message, connectionStatus: status);
+
     void checkActive() {
       if (_disposed || !_activeScans.containsKey(scanId)) {
         throw StateError('Scan cancelled');
@@ -980,43 +1013,16 @@ class WorkspaceLibraryCoordinator {
 
     final repo = await ensureRepository();
     checkActive();
-    if (repo == null) {
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        message: '媒体库未就绪',
-      );
-    }
+    if (repo == null) return failure('媒体库未就绪');
     final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
     checkActive();
-    final endpoint = endpoints
-        .where((ep) => ep.endpointId == endpointId)
-        .firstOrNull;
-    if (endpoint == null) {
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        connectionStatus: ConnectionStatus.notFound,
-        message: ConnectionStatus.notFound.safeMessage,
-      );
-    }
-    if (!endpoint.enabled) {
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        message: '片源已禁用',
-      );
-    }
+    final endpoint = endpoints.where((ep) => ep.endpointId == endpointId).firstOrNull;
+    if (endpoint == null) return failure(ConnectionStatus.notFound.safeMessage, ConnectionStatus.notFound);
+    if (!endpoint.enabled) return failure('片源已禁用');
     if (endpoint.kind == MediaSourceKind.localFile) {
       final scanner = await ensureLocalScanner();
       checkActive();
-      if (scanner == null) {
-        return WorkspaceScanSummary(
-          endpointId: endpointId,
-          succeeded: false,
-          message: '扫描器不可用',
-        );
-      }
+      if (scanner == null) return failure('扫描器不可用');
       // Fence old poster jobs before the scanner rewrites their source keys.
       _matchGeneration++;
       await negativeCache.clearAll();
@@ -1025,6 +1031,15 @@ class WorkspaceLibraryCoordinator {
         endpoint,
         knownEndpoints: endpoints,
       );
+      if (result.completed && !result.cancelled && result.moves.isNotEmpty) {
+        try {
+          await _relocateBookmarks(repo, checkActive, result.moves);
+        } on FileSystemException {
+          checkActive();
+          _notifyCatalogChanged(result.affectedSeriesIds);
+          return failure('已扫描，移动文件的续播记录未能保存，请重新选择来源');
+        }
+      }
       _notifyCatalogChanged(result.affectedSeriesIds);
       return WorkspaceScanSummary(
         endpointId: endpointId,
@@ -1039,96 +1054,92 @@ class WorkspaceLibraryCoordinator {
       );
     }
 
+    _activeScans.removeWhere((id, target) => id < scanId && target == endpointId);
     final adapter = adapterForEndpoint(endpoint);
-    if (adapter == null) {
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        connectionStatus: ConnectionStatus.unsupported,
-        message: ConnectionStatus.unsupported.safeMessage,
-      );
+    void checkRemote() {
+      if (!identical(adapter, _adapterCache[endpointId])) _activeScans.remove(scanId);
+      checkActive();
     }
 
-    final scanSessionId =
-        'remote_${scanId}_${_nowUtc().microsecondsSinceEpoch}';
+    final session = 'remote_${scanId}_${_nowUtc().microsecondsSinceEpoch}';
     try {
-      final List<LibrarySeriesRecord> series;
-      final List<LibraryScanBatch> batches;
-      final LibraryScanCompletion completion;
-      final int itemCount;
-      if (adapter is WebdavMediaSourceAdapter) {
-        final res = await adapter.scanToBatches(scanSessionId: scanSessionId);
-        series = res.series;
-        batches = res.batches;
-        completion = res.completion;
-        itemCount = res.videoCount;
-      } else if (adapter is MediaServerAdapterBase) {
-        final res = await adapter.scanToBatches(scanSessionId: scanSessionId);
-        series = res.series;
-        batches = res.batches;
-        completion = res.completion;
-        itemCount = res.itemCount;
-      } else {
-        return WorkspaceScanSummary(
-          endpointId: endpointId,
-          succeeded: false,
-          connectionStatus: ConnectionStatus.unsupported,
-          message: ConnectionStatus.unsupported.safeMessage,
-        );
-      }
+      final scan = switch (adapter) {
+        WebdavMediaSourceAdapter() => await adapter.scanToBatches(
+          scanSessionId: session,
+          checkActive: checkRemote,
+          unseen: (seen) => repo.readCatalogSnapshot((view) async {
+            final prior = (await view.sourceItems()).where((s) =>
+                s.endpointId == endpointId && !seen.contains(s.providerItemId));
+            final facts = await view.factsForKeys(prior.map((s) => s.key));
+            return prior.where((s) =>
+                facts[s.key]?.availability != SourceItemAvailability.missing).toList();
+          }),
+        ),
+        MediaServerAdapterBase() => await adapter.scanToBatches(
+          scanSessionId: session, checkActive: checkRemote,
+        ),
+        _ => throw PlaybackConnectionFailure(
+          ConnectionReport(status: ConnectionStatus.unsupported),
+        ),
+      };
 
-      checkActive();
+      checkRemote();
+      final complete = scan.completion.mayMarkMissing;
       final affected = <String>{};
-      await repo.catalogTransaction((tx) async {
-        // The write can queue behind another transaction. Throwing before
-        // the callback returns also rolls back any partial batches.
-        checkActive();
-        final existingSeriesIds = (await tx.series())
-            .map((s) => s.canonicalId)
-            .toSet();
-        checkActive();
-        for (final record in series) {
-          if (existingSeriesIds.add(record.canonicalId)) {
-            await tx.putSeries(record);
-            checkActive();
-            affected.add(record.canonicalId);
+      if (complete || scan.batches.isNotEmpty || scan.series.isNotEmpty) {
+        await repo.catalogTransaction((tx) async {
+          checkRemote();
+          final current = (await tx.endpoints()).where((ep) =>
+              ep.endpointId == endpointId).firstOrNull;
+          if (current == null || !mapEquals(current.toJson(), endpoint.toJson())) {
+            _activeScans.remove(scanId);
           }
-        }
-        for (final batch in batches) {
-          await tx.applyScanBatch(batch);
-          checkActive();
-          for (final item in batch.items) {
-            final sid = item.item.seriesCanonicalId;
-            if (sid != null) affected.add(sid);
+          checkRemote();
+          final existing = (await tx.series()).map((s) => s.canonicalId).toSet();
+          checkRemote();
+          for (final record in scan.series) {
+            if (existing.add(record.canonicalId)) {
+              await tx.putSeries(record);
+              checkRemote();
+              affected.add(record.canonicalId);
+            }
           }
-        }
-        await tx.finishScan(completion);
-        checkActive();
-      });
-      _notifyCatalogChanged(affected.toList(growable: false));
+          for (var batch in scan.batches) {
+            if (adapter is MediaServerAdapterBase) {
+              final unknown = batch.items.where((i) => i.facts.directPlay == null);
+              if (unknown.isNotEmpty) {
+                final known = await tx.factsForKeys(unknown.map((i) => i.item.key));
+                checkRemote();
+                batch = scan.withPriorPlayHints(batch, known);
+              }
+            }
+            await tx.applyScanBatch(batch);
+            checkRemote();
+            for (final item in batch.items) {
+              final sid = item.item.seriesCanonicalId;
+              if (sid != null) affected.add(sid);
+            }
+          }
+          // finishScan also advances last_scanned_at, even for partial input.
+          if (complete) await tx.finishScan(scan.completion);
+          checkRemote();
+        });
+        _notifyCatalogChanged(affected.toList(growable: false));
+      }
       return WorkspaceScanSummary(
         endpointId: endpointId,
-        succeeded: true,
-        itemCount: itemCount,
-        connectionStatus: ConnectionStatus.ok,
-        message: '扫描完成',
+        succeeded: complete,
+        itemCount: scan.itemCount,
+        connectionStatus: scan.status,
+        message: complete ? '扫描完成' :
+            '${scan.status.safeMessage}，已保留原有片源，请重试扫描',
       );
     } on PlaybackConnectionFailure catch (error) {
-      checkActive();
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        connectionStatus: error.report.status,
-        message: error.report.safeMessage,
-      );
+      checkRemote();
+      return failure('${error.report.safeMessage}，请重试扫描', error.report.status);
     } catch (_) {
-      checkActive();
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        connectionStatus: ConnectionStatus.unknown,
-        message: ConnectionStatus.unknown.safeMessage,
-      );
+      checkRemote();
+      return failure(ConnectionStatus.unknown.safeMessage, ConnectionStatus.unknown);
     }
   }
 

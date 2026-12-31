@@ -10,8 +10,7 @@ import '../../app/stream_play/management_index.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 
-/// Selected work item payload emitted when the user taps play on a probed
-/// source item inside [WorkSourceProbeSheet].
+import 'stream_source_snapshot_binding.dart' show PreferenceIssue;
 @immutable
 final class WorkSourceProbePlaySelection {
   const WorkSourceProbePlaySelection({
@@ -179,7 +178,8 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
       <String, StreamRequestCancellation>{};
   String? _preferredRuleId;
   bool _savingPreference = false;
-  bool _preferenceFailed = false;
+  bool get _canSave => !_savingPreference && _preferenceError == null && widget.onSetPreferredRule != null;
+  String? _preferenceError;
   bool _autoExpandedFirstHit = false;
   late final TextEditingController _searchController;
   late List<String> _activeKeywords;
@@ -497,15 +497,15 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
 
   Future<void> _handleSetPreferred(String ruleId, String ruleName) async {
     final save = widget.onSetPreferredRule;
-    if (save == null || _savingPreference || widget.allowProbe?.call() == false) return;
+    if (save == null || !_canSave || widget.allowProbe?.call() == false) return;
     setState(() => _savingPreference = true);
     try {
       await save(ruleId, ruleName).timeout(const Duration(seconds: 30));
       if (!mounted || widget.allowProbe?.call() == false) return;
       _preferredRuleId = ruleId;
-      _preferenceFailed = false;
-    } catch (_) {
-      if (mounted) _preferenceFailed = true;
+      _preferenceError = null;
+    } catch (error) {
+      if (mounted) _preferenceError = error is PreferenceIssue ? error.message : '未确认偏好保存结果，请重新打开核对';
     } finally {
       if (mounted) setState(() => _savingPreference = false);
     }
@@ -557,9 +557,9 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _buildHeader(tokens, subtitle, isProbing),
-              if (_savingPreference || _preferenceFailed)
+              if (_savingPreference || _preferenceError != null)
                 Text(
-                  _savingPreference ? '正在保存偏好…' : '未确认偏好保存结果，请重试',
+                  _savingPreference ? '正在保存偏好…' : _preferenceError!,
                   textAlign: TextAlign.center,
                   style: TextStyle(color: _savingPreference ? tokens.textSecondaryColor
                       : tokens.statusFg(kControlCenterWarning), fontSize: 12),
@@ -888,10 +888,10 @@ class _WorkSourceProbeSheetState extends State<WorkSourceProbeSheet> {
                     itemBuilder: (_) => <PopupMenuEntry<_SourceRowMenuAction>>[
                       PopupMenuItem<_SourceRowMenuAction>(
                         value: _SourceRowMenuAction.setPreferred,
-                        enabled: !_savingPreference && widget.onSetPreferredRule != null,
+                        enabled: _canSave,
                         child: Text(
                           '设为本作品偏好来源',
-                          style: TextStyle(color: _savingPreference || widget.onSetPreferredRule == null
+                          style: TextStyle(color: !_canSave
                               ? tokens.textDisabledColor : tokens.textPrimaryColor, fontSize: 13),
                         ),
                       ),

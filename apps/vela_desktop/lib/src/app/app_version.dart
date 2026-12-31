@@ -4,7 +4,7 @@
 /// [kAppVersion] is the SemVer part without the `+build` metadata, because
 /// that is what release tags and the update check compare.
 /// `test/app_version_test.dart` guards the pair.
-const String kAppVersion = '1.2.4';
+const String kAppVersion = '1.3.0';
 
 /// Windows installer and portable archive names use the release SemVer.
 const String kAppReleaseChannel = kAppVersion;

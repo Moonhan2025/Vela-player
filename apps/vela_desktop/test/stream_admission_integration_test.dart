@@ -264,8 +264,8 @@ final class _Fixture {
     if (failingUris.contains(preResolvedRequest.uri)) return false;
     final next = ++generation;
     onGenerationAssigned(next);
+    coordinator.onVerifiedOutput(next);
     if (sourceRef.kind == MediaSourceKind.communityExtension) {
-      coordinator.onVerifiedOutput(next);
       await beforeReturn?.call(next, preResolvedRequest.uri);
     }
     opens.add(

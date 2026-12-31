@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../config/vela_data_dir.dart';
+import '../../config/versioned_file_store.dart';
 import 'credential_store.dart';
 
 const _invalid = CredentialStoreException(CredentialFailure.invalidCiphertext);
@@ -73,7 +74,7 @@ final class Win32DpapiCredentialStore implements CredentialStore {
       await temp.create(exclusive: true);
       try {
         await temp.writeAsBytes(record, flush: true);
-        await temp.rename(file.path);
+        await VersionedFileStore.replaceFlushed(temp, file.path);
       } on FileSystemException {
         try {
           await temp.delete();

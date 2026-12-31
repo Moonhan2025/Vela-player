@@ -12,6 +12,8 @@ typedef WatchProgressSession = ({
   PlaybackState playback, bool visible, bool open,
 });
 
+enum _FileOutput { waiting, firstFrame, confirmed, rejected }
+
 /// Tracks cross-locator resume and progress writes for one playback queue.
 final class LocalWatchProgressTracker {
   LocalWatchProgressTracker({
@@ -87,6 +89,7 @@ final class LocalWatchProgressTracker {
 
   void onItemRetired() {
     clearOpenState();
+    _fileOutput = null;
     _clearProgressWrites();
     _revisions.retireItem();
   }
@@ -108,11 +111,54 @@ final class LocalWatchProgressTracker {
   }
 
   Duration? _protectedTarget;
-  void protectResume(Duration? target) => _protectedTarget = target;
+  _FileOutput? _fileOutput;
+  Duration _fileAnchor = Duration.zero;
+  void protectResume(Duration? target, {Duration? directStart}) {
+    _protectedTarget = target;
+    _fileOutput = directStart == null ? null : _FileOutput.waiting;
+    _fileAnchor = directStart ?? Duration.zero;
+  }
+
+  // The backend URI and generation have already been checked. Keep the
+  // first frame provisional until forward output or a normal final save.
+  bool admitDirectSample(PlaybackState state, {required bool video, required bool interrupted}) {
+    final phase = _fileOutput;
+    if (phase == null) return true;
+    if (phase == _FileOutput.rejected) return false;
+    if (state.status == PlaybackStatus.error) {
+      _fileOutput = _FileOutput.rejected;
+      return true;
+    }
+    final advanced = video && state.position > _fileAnchor;
+    if (state.status == PlaybackStatus.completed) {
+      final known = state.duration > Duration.zero || _playbackState.duration > Duration.zero;
+      if (interrupted || !known || state.position <= Duration.zero || phase == _FileOutput.waiting) {
+        _fileOutput = _FileOutput.rejected;
+        return false;
+      }
+      _fileOutput = _FileOutput.confirmed;
+    } else if (state.isPlaying && advanced) {
+      _fileOutput = phase == _FileOutput.waiting ? _FileOutput.firstFrame : _FileOutput.confirmed;
+      _fileAnchor = state.position;
+    }
+    return true;
+  }
 
   void markManualSeek() {
     _manualSeekSinceOpen = true;
-    _releasePendingInheritance();
+    clearPendingInheritance(releaseTarget: false);
+  }
+
+  // A command can fail after publishing its target. Keep the original
+  // bookmark until SeekEchoWindow confirms both the command and the echo.
+  void Function()? prepareLocalSeek(int generation) {
+    final target = _protectedTarget;
+    if (target == null || target <= Duration.zero) return null;
+    return () {
+      if (!_isCurrentMediaSession(generation) || !_currentItemIsOpen) return;
+      _fileAnchor = Duration.zero;
+      _releasePendingInheritance();
+    };
   }
 
   RecentWatchEntry? claimInheritance(MediaItem item, MediaEpisodeIdentity identity, int generation,
@@ -191,22 +237,31 @@ final class LocalWatchProgressTracker {
 
   void maybePersistProgress(Future<void> Function({required bool force}) persistCurrentWatchProgress) {
     if (_isDisposed() || !_readSession().visible || _currentItem == null) return;
-    unawaited((_openZone ?? Zone.current).run(() => persistCurrentWatchProgress(force: false)));
+    final completed = _playbackState.status == PlaybackStatus.completed;
+    unawaited((_openZone ?? Zone.current).run(() => persistCurrentWatchProgress(force: completed)));
   }
 
   Future<void> persistCurrentWatchProgress({required bool force}) async {
     if (_isDisposed()) return;
     final item = _currentItem;
-    if (item == null || !_canPersist()) return;
+    // Keep revision probing on its existing schedule. Admission is checked
+    // again before submission, including after an asynchronous recovery.
+    if (item == null || !_canPersist(probe: force)) return;
     final generation = _mediaSessionGeneration, owner = _readItemGeneration?.call() ?? generation;
     await _revisions.withRevision(item, owner, retired: owner != generation, force: force,
         submit: (revision) => _saveProgress(item, generation, owner, revision, force));
   }
 
-  bool _canPersist() {
+  bool _canPersist({bool probe = false}) {
     if (!_currentItemIsOpen || _shouldPersistWatchProgress?.call() == false) return false;
+    final phase = _fileOutput;
+    if (phase == _FileOutput.rejected) return false;
+    if (!probe && phase != null && phase != _FileOutput.confirmed) {
+      if (phase != _FileOutput.firstFrame || _readItemGeneration?.call() == _mediaSessionGeneration) return false;
+    }
     final target = _protectedTarget;
-    return target == null || _playbackState.position > target || _playbackState.status == PlaybackStatus.completed;
+    return target == null || _playbackState.position > target ||
+        phase == null && _playbackState.status == PlaybackStatus.completed;
   }
 
   Future<void> _saveProgress(MediaItem item, int generation, int owner, String? itemRevision, bool force) async {

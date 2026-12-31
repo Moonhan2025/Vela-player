@@ -12,6 +12,7 @@ import '../app/playback_orchestrator/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'chromatic_mist_background.dart';
 import 'empty_stage_home.dart';
+import 'vela_micro_widgets.dart' show VelaFocusableButton;
 import 'shell/workspace_shell_coordinator.dart';
 import 'shell/shell_command_palette_helper.dart';
 import 'shell/shell_stream_palette.dart';
@@ -23,8 +24,6 @@ import 'workspace/package_review_binding.dart';
 import 'workspace/workspace.dart';
 import 'workspace/workspace_transition.dart';
 
-/// The workspace landing view mounted by the shell when no media is visible.
-///
 /// Keep the legacy shelf for recent files until a workspace source exists.
 class HomeLandingSlot extends StatelessWidget {
   const HomeLandingSlot({
@@ -158,11 +157,13 @@ class HomeLandingSlot extends StatelessWidget {
         final ws = workspaceCoordinator;
         if (ws == null) return _buildLegacyEmptyHome(prefs);
         void show(String id, BangumiSubjectCandidate? subject, {bool play = false}) {
-          if (subject != null) {
-            onOpenDiscoverySubject?.call(subject);
-          } else {
-            unawaited(play ? ws.playSeries(id) : ws.openSeriesDrawer(id));
+          if (subject == null) return unawaited(play ? ws.playSeries(id) : ws.openSeriesDrawer(id));
+          final recent = play ? ws.continueItems.where((c) => c.isOnlineOnly &&
+              c.seriesCanonicalId == id).singleOrNull?.onlineRecent : null;
+          if (recent != null && controller.recentWatch.contains(recent)) {
+            return unawaited(controller.openRecentEntry(recent));
           }
+          onOpenDiscoverySubject?.call(subject);
         }
         void details(WorkspaceSeriesCardModel item) => show(item.canonicalId, item.discoverySubject);
         ws.onOpenDiscoverySubject = onOpenDiscoverySubject;
@@ -368,9 +369,7 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
     final hasOnline = widget.onlineBuilder != null;
     final activeSegment = hasOnline ? widget.segment : WorkspaceSourcesSegment.local;
     if (activeSegment == WorkspaceSourcesSegment.local) _localBuilt = true;
-    if (activeSegment == WorkspaceSourcesSegment.online) {
-      _onlineBuilt = true;
-    }
+    if (activeSegment == WorkspaceSourcesSegment.online) _onlineBuilt = true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -505,10 +504,10 @@ class _SegmentPillButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
+    return VelaFocusableButton(
+      label: label, selected: selected, onActivate: onTap,
       child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+        behavior: HitTestBehavior.opaque, excludeFromSemantics: true,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
@@ -615,7 +614,7 @@ class _TabStageState extends State<_TabStage> {
       final library = ws.libraryItems;
       return WorkspaceHistoryPage(binding: (c, c.library), revision: _version, active: !widget.blocked,
         load: ws.projectedRows, onBack: nav.back,
-        lookup: (r) async => historyLibraryCard(r, library), posterRevision: Object.hashAll(library),
+        lookup: (r) async => historyPosterCard(r, library), posterRevision: Object.hashAll(library),
         detailsFor: (row) {
           final card = historyLibraryCard(row, library);
           if (card == null) return null;

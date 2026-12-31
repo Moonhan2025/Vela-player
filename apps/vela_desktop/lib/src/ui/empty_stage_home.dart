@@ -216,7 +216,7 @@ class EmptyStageHome extends StatelessWidget {
                       gridLayout: gridLayout,
                       thumbnails: thumbnails,
                       onOpen: (e) => unawaited(controller.openRecentEntry(e)),
-                      onRemove: (e) => unawaited(controller.removeRecentEntry(e.locator)),
+                      onRemove: (entry) => unawaited(_removeRecent(context, entry)),
                       onContextMenu: (e, pos) => unawaited(_showPosterContextMenu(context, e, pos)),
                     ),
                   ],
@@ -274,6 +274,14 @@ class EmptyStageHome extends StatelessWidget {
         glow(const Alignment(.75, .7), 1.15, Color(palette.secondaryGlowArgb)),
       ],
     );
+  }
+
+  Future<void> _removeRecent(BuildContext context, RecentWatchEntry entry) async {
+    try {
+      await controller.removeRecentEntry(entry.locator, expected: entry);
+    } catch (_) {
+      if (context.mounted) controller.pushToast('移除失败，请刷新后重试');
+    }
   }
 
   Future<void> _showPosterContextMenu(
@@ -335,7 +343,7 @@ class EmptyStageHome extends StatelessWidget {
       case _PosterCardAction.openFolder:
         await controller.openContainingFolder(entry.locator);
       case _PosterCardAction.removeRecent:
-        await controller.removeRecentEntry(entry.locator);
+        await _removeRecent(context, entry);
     }
   }
 
@@ -562,13 +570,14 @@ class _RecentWatchSection extends StatelessWidget {
       );
     }
 
+    final locators = <String>{};
     final posterWrap = Wrap(
       spacing: gridLayout.gap,
       runSpacing: gridLayout.gap,
       children: <Widget>[
         for (final (index, entry) in entries.take(entryLimit).indexed)
           SizedBox(
-            key: ValueKey(entry.locator),
+            key: locators.add(entry.locator) ? ValueKey(entry.locator) : ObjectKey(entry),
             width: gridLayout.cardWidth,
             child: VelaFirstScreenStagger(
               index: index,

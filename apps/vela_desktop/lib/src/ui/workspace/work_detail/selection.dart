@@ -4,7 +4,8 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../../app/playback_orchestrator/index.dart';
+import '../../../app/playback_orchestrator/index.dart' show StreamPlayPhaseState;
+import '../stream_source_snapshot_binding.dart' show PreferenceIssue;
 import '../../../app/stream_play/management_index.dart' show decodeStreamRuleSourceId;
 import '../../appearance_tokens_ext.dart';
 import '../workspace_transition.dart';
@@ -263,6 +264,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
         season.seasonKey;
     setState(() {
       _selectedSeasonKey = season.seasonKey;
+      localNotice = null;
       if (!currentStillInSeason) {
         _selectedChapterKey = season.chapters.firstOrNull?.chapterKey;
       }
@@ -275,6 +277,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     final seasonKey = widget.model.seasonKeyOfChapter(chapter.chapterKey);
     setState(() {
       _selectedChapterKey = chapter.chapterKey;
+      localNotice = null;
       if (seasonKey != null) _selectedSeasonKey = seasonKey;
     });
     _emitIntent();
@@ -471,34 +474,24 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
 
   Future<List<WorkPlayRouteViewData>> chapterRoads(String sourceId, String chapterKey);
 
-  Future<bool> _savePreferredRule(StreamPlaybackState workspace, String workId, String ruleId) async {
-    final binding = workspace.snapshotBinding;
-    if (binding == null) return false;
-    try {
-      for (var attempt = 0; attempt < 3; attempt++) {
-        final preview = await binding.preview(
-          (current) => current.copyWith(
-            workPreferences: {...current.workPreferences, 'workPreferredRule:$workId': ruleId},
-          ),
-        );
-        if (preview == null) return false;
-        final result = await binding.confirm(preview);
-        if (result.outcome == StreamRuleSnapshotSaveOutcome.added) {
-          workspace.workPreferredRuleIds[workId] = ruleId;
-          return true;
-        }
-        if (result.outcome != StreamRuleSnapshotSaveOutcome.conflict) return false;
-      }
-    } catch (_) {}
-    return false;
-  }
-
   Future<void> openSourcePicker(WorkChapterViewData chapter, {Offset? anchor}) async {
     _selectChapter(chapter);
     final current = resolveSelection(chapter);
     final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
     final generation = widget.model.generation;
     final attempt = workspace?.playAttempt;
+    final route = workspace?.ruleRoute;
+    bool valid() => mounted && generation == widget.model.generation && selectedChapter?.chapterKey == chapter.chapterKey &&
+        (workspace == null || workspace.mounted && workspace.playAttempt == attempt &&
+            workspace.ruleRoute == route && widget.model.networkScope == workspace.store.scope);
+    final base = await workspace?.snapshotBinding?.read().timeout(
+        const Duration(seconds: 2), onTimeout: () => null);
+    if (!mounted || !valid()) return;
+    final preferred = base?.aggregate.workPreferences['workPreferredRule:${widget.model.workId}'];
+    final saved = current?.explicit == true || current?.source.isLocal == true ||
+        chapter.resumePreferredRuleId != null || preferred == null ? null :
+        _sourcesForMode(chapter).where((s) => _sourceUsable(s) &&
+            decodeStreamRuleSourceId(s.sourceId)?.ruleId == preferred).firstOrNull;
     final result = await showSourcePicker(
       context: context,
       builder: (_) => SourcePickerDialog(
@@ -506,16 +499,14 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
         loadRoads: workspace == null ? null : chapterRoads,
         chapter: chapter,
         sources: _sourcesForMode(chapter),
-        initialSourceId: current?.source.sourceId ?? chapter.preferredSourceId,
-        initialRouteId: current?.route.routeId ?? chapter.preferredRouteId,
-        initialScope: _initialScopeIsWorkPreference(chapter, current)
+        initialSourceId: saved?.sourceId ?? current?.source.sourceId ?? chapter.preferredSourceId,
+        initialRouteId: saved == null ? current?.route.routeId ?? chapter.preferredRouteId : null,
+        initialScope: saved != null || _initialScopeIsWorkPreference(chapter, current)
             ? WorkSourcePickScope.workPreference
             : WorkSourcePickScope.thisTime,
       ),
     );
-    if (!mounted || result == null || generation != widget.model.generation || workspace?.playAttempt != attempt) {
-      return;
-    }
+    if (!valid() || result == null) return;
     if (result.addSource) {
       await handleAddPlaySource();
       return;
@@ -537,9 +528,20 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     widget.onSourceSelected?.call(choice);
     final rule = decodeStreamRuleSourceId(sourceId);
     if (workspace != null && rule != null && choice.scope == WorkSourcePickScope.workPreference) {
-      final saved = await _savePreferredRule(workspace, choice.workId, rule.ruleId);
-      if (!mounted || generation != widget.model.generation || choice.workId != widget.model.workId) return;
-      setState(() => localNotice = saved ? '已保存本作品偏好来源' : '偏好保存失败，仅本次使用');
+      bool currentChoice() => valid() && workspace.onlineAllowed && choice.workId == widget.model.workId &&
+          identical(_sessionChoices[chapter.chapterKey]?.choice, choice);
+      setState(() => localNotice = '正在保存偏好…');
+      try {
+        await workspace.saveWorkPreference(choice.workId, rule.ruleId, rule.version, currentChoice, base);
+        if (currentChoice()) setState(() => localNotice = '已保存本作品偏好来源');
+      } on PreferenceIssue catch (issue) {
+        if (currentChoice()) setState(() => localNotice = '${issue.message}，当前选择仅本次使用');
+      } finally {
+        if (mounted && localNotice == '正在保存偏好…' && !currentChoice() &&
+            identical(_sessionChoices[chapter.chapterKey]?.choice, choice)) {
+          setState(() => localNotice = null);
+        }
+      }
     }
   }
 

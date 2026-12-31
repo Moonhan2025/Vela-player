@@ -11,6 +11,7 @@ import '../workspace_transition.dart';
 import '../../../app/playback_orchestrator/index.dart';
 import '../stream_workspace/session.dart';
 import '../../appearance_tokens_ext.dart';
+import '../../vela_micro_widgets.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
@@ -368,6 +369,13 @@ abstract class WorkChaptersState extends WorkHeroState {
           colors: [tokens.insetSurfaceColor, tokens.sidebarSurfaceColor],
         ),
       ),
+      child: Center(
+        child: Icon(
+          Icons.image_not_supported_outlined,
+          color: tokens.textSecondaryColor,
+          size: 24,
+        ),
+      ),
     );
     final flying = _flight?.isTransitioning ?? false;
     final localThumb = flying ? null : thumbnailFile;
@@ -406,15 +414,15 @@ abstract class WorkChaptersState extends WorkHeroState {
     const radius = VelaVisualTokensFlutterX.cardRadius;
     final rim = tokens.glassRimDecoration(radius);
     final highlight = isLoadingPhase || selected || isHovered;
+    final showSource = fallback || isHovered || state.focused;
+    void activate() => isLoadingPhase ? widget.onCancelPlayPhase?.call() : tapChapter(chapter);
     final card = MouseRegion(
       onEnter: (_) => state.hover(true),
       onExit: (_) => state.hover(false),
       child: GestureDetector(
         key: ValueKey<String>('work-detail-chapter-${chapter.chapterKey}'),
         behavior: HitTestBehavior.opaque,
-        onTap: isLoadingPhase
-            ? () => widget.onCancelPlayPhase?.call()
-            : () => tapChapter(chapter),
+        onTap: activate,
         onSecondaryTapUp: (tap) => openSourcePicker(chapter, anchor: tap.globalPosition),
         child: AspectRatio(
           aspectRatio: 16 / 9,
@@ -432,7 +440,11 @@ abstract class WorkChaptersState extends WorkHeroState {
                 if (mapped && !flying)
                   KeyedSubtree(
                     key: imageKey,
-                    child: frames.background(chapter.chapterKey, local),
+                    // A successfully extracted frame already represents this
+                    // edition. Do not blink back to a late online replacement.
+                    child: state.frame != null && localThumb == state.frame
+                        ? local
+                        : frames.background(chapter.chapterKey, local),
                   )
                 else
                   local,
@@ -475,11 +487,11 @@ abstract class WorkChaptersState extends WorkHeroState {
                           ),
                         ),
                       AnimatedOpacity(
-                        duration: duration,
-                        opacity: fallback || isHovered ? 1.0 : 0.0,
+                        duration: state.focused ? Duration.zero : duration,
+                        opacity: showSource ? 1.0 : 0.0,
                         alwaysIncludeSemantics: true,
                         child: IgnorePointer(
-                          ignoring: !fallback && !isHovered,
+                          ignoring: !showSource,
                           child: buildSourceButton(tokens, chapter, grid: true),
                         ),
                       ),
@@ -584,7 +596,12 @@ abstract class WorkChaptersState extends WorkHeroState {
     return VelaTactilePress(
       key: isLoadingPhase ? activePhaseCardKey : null,
       enableHoverLift: false,
-      child: card,
+      child: VelaFocusableButton(
+        onActivate: activate,
+        onFocusChange: state.focus,
+        selected: selected,
+        child: card,
+      ),
     );
   }
 
@@ -598,12 +615,11 @@ abstract class WorkChaptersState extends WorkHeroState {
     final leading = chapterLeadingLabel(chapter);
     final isLoadingPhase = activePhase != null;
 
-    final row = GestureDetector(
+    void activate() => isLoadingPhase ? widget.onCancelPlayPhase?.call() : tapChapter(chapter);
+    final content = GestureDetector(
       key: ValueKey<String>('work-detail-chapter-${chapter.chapterKey}'),
       behavior: HitTestBehavior.opaque,
-      onTap: isLoadingPhase
-          ? () => widget.onCancelPlayPhase?.call()
-          : () => tapChapter(chapter),
+      onTap: activate,
       onSecondaryTapUp: (tap) => openSourcePicker(chapter, anchor: tap.globalPosition),
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
@@ -724,6 +740,7 @@ abstract class WorkChaptersState extends WorkHeroState {
       ),
     );
 
+    final row = VelaFocusableButton(onActivate: activate, selected: selected, child: content);
     if (isLoadingPhase) {
       return KeyedSubtree(key: activePhaseCardKey, child: row);
     }
@@ -771,6 +788,7 @@ class _GridCard extends StatefulWidget {
 
 class _GridCardState extends State<_GridCard> {
   bool hovered = false;
+  bool focused = false;
   bool loading = false;
   final attempted = <String>{};
   final failedFiles = <String>{};
@@ -805,6 +823,9 @@ class _GridCardState extends State<_GridCard> {
   }
 
   void hover(bool value) => setState(() => hovered = value);
+  void focus(bool value) {
+    if (mounted && focused != value) setState(() => focused = value);
+  }
   void refresh() => setState(() {});
 
   @override

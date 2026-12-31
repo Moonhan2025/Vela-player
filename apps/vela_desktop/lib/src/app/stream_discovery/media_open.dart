@@ -237,8 +237,8 @@ extension _MediaOpen on PlaybackSession {
     if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
     // Activate the incoming tracker only after saving the outgoing item.
     sourceContext?.onGenerationAssigned(generation);
+    _streamTelemetryVideo = false;
     if (sourceContext != null && item.kind == MediaSourceKind.communityExtension) {
-      _streamTelemetryVideo = false;
       await streamSessionBinding.onStreamGenerationAssigned(generation, startPositionMs: sourceContext.startPositionMs);
       if (!isCurrent(generation)) return null;
     }
@@ -357,14 +357,15 @@ extension _MediaOpen on PlaybackSession {
       await enhancementCoordinator.switchEngineSlot(0, isCurrent: () => isCurrent(generation));
       if (!isCurrent(generation)) return null;
     }
-
     enhancementCoordinator.clearFilterFailure();
     _backendOpeningGeneration = generation;
     _backendOpeningUri = request.uri;
     _backendOpeningError = null;
     _backendStartPosition = request.startPosition;
     playbackQueueCoordinator.protectResume(item.metadata[LocalFileMediaSourceProvider.revisionUnavailableKey] == '1'
-        ? Duration.zero : history == null || history.lastPosition <= Duration.zero ? null : request.startPosition);
+        ? Duration.zero : history == null || history.lastPosition <= Duration.zero ? null
+        : preferences.autoResumeLastPosition && !unverified ? resolved.startPosition : request.startPosition,
+        directStart: sourceContext == null && localFile ? request.startPosition : null);
     await tracks.resetEngineDelays(generation);
     if (!isCurrent(generation)) return null;
     await tracks.prepareSubtitlePresentation(item, generation);

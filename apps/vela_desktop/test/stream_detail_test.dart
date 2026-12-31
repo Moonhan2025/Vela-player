@@ -412,6 +412,11 @@ void main() {
         );
         await _tapVisible(
           tester,
+          find.byKey(const ValueKey<String>('work-detail-source-option-local-1')),
+        );
+        expect(find.byKey(const ValueKey('work-detail-scope-workPreference')), findsNothing);
+        await _tapVisible(
+          tester,
           find.byKey(const ValueKey<String>('work-detail-source-option-online-1')),
         );
         await _tapVisible(

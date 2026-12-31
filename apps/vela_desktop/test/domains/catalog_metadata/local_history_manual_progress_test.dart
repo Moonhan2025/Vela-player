@@ -78,6 +78,32 @@ void main() {
     addTearDown(b.close);
   });
 
+  test('identical titles share only parsed claims until replacement or close', () async {
+    final first = _entry(1);
+    final other = _entry(2, path: 'another/Atlas 01.mkv', subject: 88, rev: 'rev2');
+    final claims = first.titleClaims;
+    expect(other.titleClaims, same(claims));
+    final left = LocalWatchHistoryStore.scopeKeysForEntry(first);
+    final right = LocalWatchHistoryStore.scopeKeysForEntry(other);
+    expect(left.first, isNot(right.first));
+    await a.setManualBangumiBinding(_binding(42, left.first));
+    await b.setManualBangumiBinding(_binding(88, right.first));
+    await a.load();
+    expect(a.findManualBangumiBindingForEntry(first)?.bangumiSubjectId, 42);
+    expect(a.findManualBangumiBindingForEntry(other)?.bangumiSubjectId, 88);
+    final next = RecentWatchEntry.fromJson({
+      ...first.toJson(), 'displayTitle': 'Atlas S02E03.mkv',
+    })!;
+    expect(next.titleClaims.seasonNumber, 2);
+    expect(next.titleClaims.episodeNumber, 3);
+    final again = first.titleClaims;
+    expect(again, isNot(same(claims)));
+    expect(again.seasonNumber, claims.seasonNumber);
+    expect(again.episodeNumber, claims.episodeNumber);
+    await a.close();
+    expect(first.titleClaims, isNot(same(again)));
+  });
+
   void insert(String id, RecentWatchEntry e) => db.execute(
     'INSERT INTO watch_history(record_id,opened_us,history) VALUES(?,?,?)',
     [id, e.lastOpenedAt.microsecondsSinceEpoch, jsonEncode(e.toJson())]);
@@ -342,6 +368,24 @@ void main() {
   }
   Set<String> exact(RecentWatchEntry e) =>
       historyIds(historyEvidence(e.locator, e.localFileRevision, e.episodeIdentity)).exact;
+  test('a live rebind adds exactly the missing legacy chapter keys', () {
+    for (final hash in [null, _hash]) {
+      for (final from in [null, 42, 99]) {
+        final before = exact(_entry(1, subject: from, hash: hash));
+        for (final to in [null, 42, 99]) {
+          final next = _entry(1, subject: to, hash: hash);
+          final prior = _entry(1, subject: from, hash: hash);
+          final base = historyIds(historyEvidence(prior.locator, prior.localFileRevision, prior.episodeIdentity)).base;
+          final evidence = historyEvidence(next.locator, next.localFileRevision, next.episodeIdentity);
+          final delta = historyBindingIds(evidence, base: base);
+          expect(delta, historyBindingIds(evidence));
+          expect(delta, hasLength(3));
+          expect(before.union(delta), before.union(exact(next)));
+          if (from != to) expect(delta, exact(next).difference(before));
+        }
+      }
+    }
+  });
   for (final s in [42, 99]) {
     test('C14 subject-specific legacy IDs $s', () async {
       await b.setManualBangumiBinding(_binding(99));
@@ -530,12 +574,19 @@ void main() {
     await seed();
     noise();
     await a.load();
+    final before = a.entries;
+    expect(before, hasLength(2001));
+    expect(before.first.locator, _path);
     final expected = Map.of(a.manualBangumiBindings)..[_scope] = _binding(99);
     expect(expected, hasLength(2001));
     await rebind();
     corrupt();
     await a.upsert(_entry(30));
     expect(a.entries.first.toJson(), _bound(_entry(30, subject: 99)));
+    final after = a.entries;
+    expect(after, hasLength(before.length));
+    expect(after.first, same(a.findByLocator(_path)));
+    expect(after.skip(1), orderedEquals(before.skip(1)));
     expect(a.manualBangumiBindings, expected);
     expected['title:12'] = _binding(8, 'title:12');
     await a.setManualBangumiBinding(expected['title:12']!);
@@ -749,6 +800,62 @@ void main() {
       });
     }
 
+    for (final kind in ['thumbnail', 'metadata', 'rejection', 'manual']) {
+      test('same instant late $kind keeps the current physical row after reopen', () async {
+        final first = _entry(1, subject: null);
+        await a.upsert(first);
+        final id = disk().keys.single;
+        await b.load();
+        await b.upsert(RecentWatchEntry.fromJson({
+          ...first.toJson(), 'lastPositionMs': 600000, 'lastSlot': 3, 'durationMs': 1800000,
+        })!);
+        if (kind == 'rejection') {
+          await b.updateRecentBangumi(b.entries.single, rejectedSubjectId: 99);
+        } else if (kind == 'manual') {
+          await b.applyManualBangumiBinding(b.entries.single, _binding(73));
+        }
+        final before = b.entries.single.toJson();
+        check(b, id, before);
+        final thumb = kind == 'thumbnail';
+        await a.updateRecentMetadata(_path,
+          thumbnailKey: thumb ? 'late' : null,
+          bangumiSubjectId: thumb ? null : 99,
+          bangumiChineseTitle: thumb ? null : 'Stale',
+        );
+        final expected = {
+          ...before,
+          if (thumb) 'thumbnailKey': 'late',
+          if (kind == 'metadata') ...{'bangumiSubjectId': 99, 'bangumiChineseTitle': 'Stale'},
+        };
+        expect(disk(), {id: expected});
+        final reopened = cold();
+        addTearDown(reopened.close);
+        await reopened.load();
+        check(reopened, id, expected);
+        if (kind == 'manual') {
+          expect(reopened.findManualBangumiBindingForEntry(reopened.entries.single)?.bangumiSubjectId, 73);
+        }
+      });
+    }
+
+    test('same path and partial hash with a new revision cannot take the old image', () async {
+      final first = _entry(1, hash: _hash);
+      final other = _entry(2, hash: _hash, rev: 'rev2');
+      await a.upsert(first);
+      await a.upsert(other);
+      await a.updateRecentMetadata(_path, expectedThumbnailSourceKey: first.thumbnailSourceKey,
+          thumbnailKey: 'old-frame');
+      await b.load();
+      expect(b.findByLocator(_path, fileRevision: 'rev2')!.toJson(), other.toJson());
+      expect(b.entries, hasLength(2));
+    });
+
+    test('same hash and different chapter cannot inherit a direct bookmark', () async {
+      final first = _entry(1, hash: _hash), other = _entry(2, hash: _hash, episode: 2);
+      await a.upsert(first);
+      expect(first.conflictsWithEpisodeIdentity(other.episodeIdentity), isTrue);
+    });
+
     test('a stale upsert cannot claim newer disk progress', () async {
       final stale = _entry(1), newer = _entry(2);
       await b.upsert(newer);
@@ -799,6 +906,7 @@ void main() {
           } else {
             await a.updateRecentMetadata(_path, thumbnailKey: 'late');
             expect(a.findByLocator(_path)!.thumbnailKey, 'late');
+            check(a, id, {...changed, 'thumbnailKey': 'late'});
           }
           expect(opened(), first.lastOpenedAt);
           expect(opened(), isNot(same(first.lastOpenedAt)));

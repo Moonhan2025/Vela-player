@@ -172,6 +172,7 @@ void main() {
           backend.emitState(
             backend.currentState.copyWith(
               position: Duration(seconds: seconds),
+              tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
               status: status,
             ),
           );

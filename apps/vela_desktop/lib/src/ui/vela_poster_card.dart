@@ -27,6 +27,7 @@ class VelaPosterCard extends StatefulWidget {
     this.onDelete,
     this.onMorePressed,
     this.onQuickPlay,
+    this.quickPlayHint,
     this.gradientPlaceholder,
     this.badgeText,
     this.topRightBadge,
@@ -49,6 +50,7 @@ class VelaPosterCard extends StatefulWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onMorePressed;
   final VoidCallback? onQuickPlay;
+  final String? quickPlayHint;
   final CoverGradientSpec? gradientPlaceholder;
   final String? badgeText;
   final String? topRightBadge;
@@ -387,6 +389,8 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
       ],
     );
 
+    final quick = widget.onQuickPlay;
+    final hint = widget.quickPlayHint ?? widget.title;
     final caption = Padding(
       padding: home ? const EdgeInsets.only(top: 10) : const EdgeInsets.fromLTRB(10, 8, 10, 10),
       child: Column(
@@ -405,15 +409,36 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
           ),
           if (subtitle != null && subtitle.isNotEmpty) ...<Widget>[
             const SizedBox(height: 4),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: home ? tokens.textSecondaryColor : tokens.textMutedColor,
-                fontSize: home ? VelaTypographyTokens.label : 11.5,
+            if (quick != null)
+              VelaFocusableButton(
+                key: const ValueKey('continue-quick-play'),
+                label: hint,
+                onActivate: quick,
+                child: Tooltip(
+                  message: hint,
+                  child: GestureDetector(
+                    excludeFromSemantics: true,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: quick,
+                    child: Row(children: [
+                      Icon(Icons.play_circle_outline_rounded, color: tokens.actionAccentColor, size: 16),
+                      const SizedBox(width: 4),
+                      Expanded(child: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label))),
+                    ]),
+                  ),
+                ),
+              )
+            else
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: home ? tokens.textSecondaryColor : tokens.textMutedColor,
+                  fontSize: home ? VelaTypographyTokens.label : 11.5,
+                ),
               ),
-            ),
           ],
           if (!home && progress != null) ...<Widget>[
             const SizedBox(height: 8),

@@ -524,7 +524,8 @@ class _AudioBackend extends ControlCenterFakePlayerBackend {
   @override
   Future<void> open(MediaOpenRequest request) async => _emit(_state.copyWith(
     status: PlaybackStatus.playing, currentUri: request.uri,
-    position: Duration.zero, duration: const Duration(seconds: 24),
+    position: const Duration(milliseconds: 40), duration: const Duration(seconds: 24),
+    tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
   ));
 
   @override

@@ -202,7 +202,7 @@ final class DetailCatalogPreheat {
       final workId = model.workId;
       final saved = workspace.cachedRuleAggregate(raw).workPreferences['workPreferredRule:$workId'];
       final preferred = chapter.resumePreferredRuleId ??
-          (saved is String ? saved : workspace.workPreferredRuleIds[workId]);
+          (saved is String && rules.any((rule) => rule.document.id == saved) ? saved : null);
       final key = (
         _target,
         catalogRulesRevision(rules),

@@ -195,20 +195,22 @@ final class SafeRedirectGuard {
   Future<RedirectDecision> preflight(Uri uri, {
     required Map<String, String> headers,
     bool allowPublicRedirect = false,
-  }) => _get(uri, headers, allowPublicRedirect, null);
+    bool Function(Uri)? matchesVersion,
+  }) => _get(uri, headers, allowPublicRedirect, null, matchesVersion);
 
   /// Consume the very response that passed the guard. Subtitles always use
   /// strict 2A. No second GET and no forwarding to an untrusted origin.
   Future<ConnectionReport> download(Uri uri, {
     required Map<String, String> headers,
     required Future<void> Function(http.StreamedResponse) consume,
-  }) async => (await _get(uri, headers, false, consume)).report;
+  }) async => (await _get(uri, headers, false, consume, null)).report;
 
   Future<RedirectDecision> _get(
     Uri uri,
     Map<String, String> headers,
     bool allowPublic,
     Future<void> Function(http.StreamedResponse)? consume,
+    bool Function(Uri)? matchesVersion,
   ) async {
     headers = Map.unmodifiable(headers);
     var crossed = false;
@@ -224,6 +226,9 @@ final class SafeRedirectGuard {
             !visited.add(uri) ||
             (crossed && !allowPublic)) {
           break;
+        }
+        if (matchesVersion != null && !matchesVersion(uri)) {
+          return ConnectionReport(status: ConnectionStatus.unsupported);
         }
         final request = http.Request('GET', uri)..followRedirects = false;
         if (!crossed) request.headers.addAll(headers);

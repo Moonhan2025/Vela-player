@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/remote/auth/playback_auth_session.dart';
@@ -24,13 +25,15 @@ void main() {
         '<status>HTTP/1.1 $code</status></propstat>';
     String entry(String path, String props) =>
         '<response><href>$path</href>$props</response>';
-    http.Response multi(String body) =>
-        http.Response('<multistatus xmlns="DAV:">$body</multistatus>', 207);
+    http.Response multi(String body, [String? self = '/']) =>
+        http.Response('<multistatus xmlns="DAV:">'
+            '${self == null ? '' : entry(self, prop('<resourcetype><collection/></resourcetype>', 200))}'
+            '$body</multistatus>', 207);
     final file = prop('<resourcetype/>', 200);
     const folder = '<resourcetype><collection/></resourcetype>';
     final known = prop(folder, 200);
     final a = entry('/A.mkv', file);
-    final child = ('/dir/', multi(entry('/dir/B.mkv', file)));
+    final child = ('/dir/', multi(entry('/dir/B.mkv', file), '/dir/'));
     (String, http.Response) root(String props) =>
         ('/', multi(a + entry('/dir/', props)));
     final initial = [root(known), child];
@@ -38,7 +41,8 @@ void main() {
       ConnectionStatus status = ConnectionStatus.ok, int itemCount = 2,
     }) => test(name, () => verifyRemoteRescan(
         MediaSourceProtocol.webdav, WebdavPath.encodeProviderItemId('/dir/B.mkv'),
-        initial, pages, status: status, itemCount: itemCount));
+        initial, pages, status: status, partial: status != ConnectionStatus.ok,
+        itemCount: status == ConnectionStatus.ok ? itemCount : 1));
 
     for (final code in [403, 404, 500]) {
       rescan('unknown folder $code', [root(prop(folder, code))],
@@ -50,14 +54,85 @@ void main() {
         status: ConnectionStatus.protocolError);
     rescan('unknown self', [
       root(known),
-      ('/dir/', multi(entry('/dir/', prop(folder, 403)))),
+      ('/dir/', multi(entry('/dir/', prop(folder, 403)), null)),
     ], status: ConnectionStatus.protocolError);
     final optional = prop('<getetag/>', 404);
     rescan('optional 404', [
       root(known + optional),
-      ('/dir/', multi(entry('/dir/B.mkv', optional + file))),
+      ('/dir/', multi(entry('/dir/B.mkv', optional + file), '/dir/')),
     ]);
-    rescan('remove and restore', [('/', multi(a))], itemCount: 1);
+    rescan('remove and restore', [
+      ('/', multi(a)), ('HEAD /dir/B.mkv', http.Response('', 404)),
+    ], itemCount: 1);
+    rescan('missing href', [('/', multi('$a<response>$file</response>'))],
+        status: ConnectionStatus.protocolError);
+    rescan('missing self', [('/', multi(a, null))],
+        status: ConnectionStatus.protocolError);
+    rescan('failed resource even with good properties', [
+      ('/', multi(a + entry('/dir/', '<status>HTTP/1.1 403</status>$known'))),
+    ], status: ConnectionStatus.protocolError);
+    rescan('subdirectory forbidden', [
+      root(known), ('/dir/', http.Response('', 403)),
+    ], status: ConnectionStatus.forbidden);
+    rescan('silently omitted resource still present', [
+      ('/', multi(a)), ('HEAD /dir/B.mkv', http.Response('', 200)),
+    ], status: ConnectionStatus.protocolError);
+    rescan('silently omitted resource permission changed', [
+      ('/', multi(a)), ('HEAD /dir/B.mkv', http.Response('', 403)),
+    ], status: ConnectionStatus.forbidden);
+    rescan('do not follow a redirect to establish absence', [
+      ('/', multi(a)),
+      ('HEAD /dir/B.mkv', http.Response('', 302, headers: {'location': '/other'})),
+    ], status: ConnectionStatus.protocolError);
+    rescan('207 includes unrelated grandchild', [
+      ('/', multi(a + entry('/dir/other.mkv', file))),
+    ], status: ConnectionStatus.protocolError);
+    rescan('duplicate file with conflicting type', [
+      ('/', multi(a + entry('/A.mkv', known))),
+    ], status: ConnectionStatus.protocolError);
+    rescan('truncated subdirectory XML', [
+      root(known), ('/dir/', http.Response('<multistatus><response>', 207)),
+    ], status: ConnectionStatus.protocolError);
+    for (final (count, cancel, expectedHeads) in [
+      (4, false, 4), (5, false, 0), (4, true, 1),
+    ]) {
+      test('unseen $count, cancel $cancel bounds confirmation requests', () async {
+        final ep = MediaSourceEndpoint(
+          endpointId: 'nas', kind: MediaSourceKind.privateCloud,
+          baseUri: Uri.parse('https://nas.example.invalid'),
+          protocol: MediaSourceProtocol.webdav, displayName: 'NAS',
+        );
+        final requests = <String>[];
+        final adapter = WebdavMediaSourceAdapter(
+          endpoint: ep,
+          createClient: () => MockClient((req) async {
+            requests.add('${req.method} ${req.url.path}');
+            if (req.method == 'PROPFIND') return multi(a);
+            return http.Response('', 404);
+          }),
+        );
+        final result = adapter.scanToBatches(
+          scanSessionId: 'bounded',
+          unseen: (_) async => [
+            for (var i = 0; i < count; i++) SourceItemRef(
+              endpointId: ep.endpointId, kind: ep.kind,
+              providerItemId: WebdavPath.encodeProviderItemId('/old/$i.mkv'),
+            ),
+          ],
+          checkActive: () {
+            if (cancel && requests.length > 1) throw StateError('cancelled');
+          },
+        );
+        if (cancel) {
+          await expectLater(result, throwsStateError);
+        } else {
+          expect((await result).completion.mayMarkMissing, count == 4);
+        }
+        expect(requests, [
+          'PROPFIND /', for (var i = 0; i < expectedHeads; i++) 'HEAD /old/$i.mkv',
+        ]);
+      });
+    }
   });
 
   group('WebDAV path encoding & XML namespace tolerance (unit)', () {

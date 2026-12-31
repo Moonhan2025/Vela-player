@@ -360,6 +360,7 @@ class PlaybackSession {
       readStreamPartition: binding.readForAdmission,
       writeStreamPartition: binding.writeStreamPartition,
     );
+    events.libraryOutput = () => _currentItemIsLibrary ? multiSourcePlaybackCoordinator.libraryOutput : null;
     events.prepareUserSeek = multiSourcePlaybackCoordinator.prepareUserSeek;
     final providedWebViewSniffer = streamWebViewSniffer;
     _ownsStreamWebViewSniffer = providedWebViewSniffer == null;
@@ -699,20 +700,18 @@ class PlaybackSession {
     }
   }
 
-  bool _hasVideoOutputEvidence(PlaybackState state) =>
-      state.tracks.any((track) => track.type == TrackType.video) || _streamTelemetryVideo;
-
   void _onOpeningSample(int generation, PlaybackState state) {
     if (!isCurrent(generation)) return;
     final streamItem = _currentItem?.kind == MediaSourceKind.communityExtension;
     final advanced = state.isPlaying && state.position > _backendStartPosition;
-    final verifiedStream = streamItem && advanced && _hasVideoOutputEvidence(state);
-    if (advanced && (!streamItem || verifiedStream)) {
-      library?.timing.markFirstPlayback();
-    }
-    if (verifiedStream) {
+    final video = events.hasVideoOutput(generation, state) || streamItem && _streamTelemetryVideo;
+    final verified = advanced && video;
+    if (verified) library?.timing.markFirstPlayback();
+    if (verified && streamItem) {
       danmakuSessionCoordinator.recordMeasurement(state, generation);
       unawaited(streamSessionBinding.onVerifiedOutput(generation));
+    } else if (_currentItemIsOpen && _currentItemIsLibrary && !streamItem && state.isPlaying && video) {
+      multiSourcePlaybackCoordinator.onVerifiedOutput(generation, samplePositionMs: state.position.inMilliseconds);
     }
     if (streamItem) {
       final failed =
@@ -763,7 +762,7 @@ class PlaybackSession {
       SeriesLaunch(:final id, :final isMovie, :final showToast) =>
         _launchSeries(id, isMovie: isMovie, showToast: showToast),
       EpisodeLaunch e => _openLocalLogicalEpisode(e.episode, startPositionMs: e.startPositionMs,
-          preferredSource: e.preferredSource, showToast: e.showToast, automatic: e.automatic,
+          preferredSource: e.preferredSource, lockSource: e.lockSource, showToast: e.showToast, automatic: e.automatic,
           legacyBookmark: e.legacyBookmark, legacySourceKey: e.legacySourceKey),
       StreamPlayIntent stream => _launchStream(stream),
     }) as Future<T>;
@@ -827,28 +826,17 @@ class PlaybackSession {
     if (!isCurrent(startGeneration) || revision != _launchRevision) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
-    switch (action.kind) {
-      case SeriesPlaybackActionKind.openDrawer:
-        return MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.openDrawer, action: action);
-      case SeriesPlaybackActionKind.unavailable:
-        final message = switch (action.reason) {
-          PlaybackUnavailableReason.noPlayableSource => '没有可播放的片源',
-          PlaybackUnavailableReason.ambiguousEpisode => '剧集信息不明确，无法播放',
-          _ => '缺少可播放的剧集',
-        };
-        if (showToast) pushToast(message, kind: VelaToastKind.warning);
-        return MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.unavailable, action: action, message: message);
-      case SeriesPlaybackActionKind.play:
-        final ep = action.episode!;
-        final key = LogicalEpisodeKey(ep.seriesCanonicalId, ep.episodeKey);
-        return _openLocalLogicalEpisode(key, showToast: showToast);
-    }
+    final blocked = multiSourcePlaybackCoordinator.checkSeriesAction(action, showToast: showToast);
+    if (blocked != null) return blocked;
+    final ep = action.episode!;
+    return _openLocalLogicalEpisode(LogicalEpisodeKey(ep.seriesCanonicalId, ep.episodeKey), showToast: showToast);
   }
 
   Future<MultiSourcePlaybackResult> _openLocalLogicalEpisode(
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    bool lockSource = false,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
     bool showToast = true,
@@ -860,7 +848,7 @@ class PlaybackSession {
     return multiSourcePlaybackCoordinator.openLocalEpisode(
       episode,
       startPositionMs: startPositionMs,
-      preferredSource: preferredSource,
+      preferredSource: preferredSource, lockSource: lockSource,
       showToast: showToast,
       automatic: automatic,
       legacyBookmark: legacyBookmark,

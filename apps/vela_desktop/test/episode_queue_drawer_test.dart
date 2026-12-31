@@ -22,6 +22,8 @@ class _QueueController implements VelaPlayerController {
   final PlaybackQueue queue;
   final Map<String, RecentWatchEntry> recentEntries;
   final played = <int>[];
+  @override
+  PlaybackState playbackState = const PlaybackState(status: PlaybackStatus.playing);
 
   @override
   final ValueNotifier<Map<String, MediaDisplayInfo>> displayInfoListenable;
@@ -58,6 +60,29 @@ PlaybackQueueEntry _entry(String path) => PlaybackQueueEntry(
 );
 
 void main() {
+  testWidgets('completed current episode ignores stale 55% drawer text', (tester) async {
+    const path = 'last.mkv';
+    final controller = _QueueController(PlaybackQueue(entries: [_entry(path)], currentIndex: 0),
+      recentEntries: {path: RecentWatchEntry(
+        locator: path, episodeKey: path, displayTitle: path,
+        lastPosition: const Duration(milliseconds: 4958),
+        duration: const Duration(seconds: 9), lastOpenedAt: DateTime.utc(2026),
+      )},
+    )..playbackState = const PlaybackState(
+      status: PlaybackStatus.completed,
+      position: Duration(milliseconds: 8958),
+      duration: Duration(seconds: 9),
+      currentUri: path,
+    );
+    addTearDown(controller.displayInfoListenable.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeQueueDrawer(
+      controller: controller, onClose: () {},
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.text('已看完'), findsOneWidget);
+    expect(find.textContaining('正在播放'), findsNothing);
+    expect(find.textContaining('55%'), findsNothing);
+  });
   testWidgets('logical rows keep catalog numbering and tap the underlying episode', (
     tester,
   ) async {

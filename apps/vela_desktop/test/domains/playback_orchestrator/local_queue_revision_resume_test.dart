@@ -112,7 +112,7 @@ void main() {
 
   void playFiveSeconds(Duration start) {
     elapsed += 5000;
-    player.streamPlaybackSession.events.publish(
+    publishLocalVideo(player,
       backend.currentState.copyWith(
         status: PlaybackStatus.playing,
         position: start + const Duration(seconds: 5),
@@ -575,7 +575,7 @@ void main() {
         expect(gated.currentState.currentUri, repeat ? ep9 : ep10);
         if (repeat) return;
         const position = Duration(seconds: 5);
-        session.events.publish(gated.currentState.copyWith(position: position, duration: duration));
+        publishLocalVideo(player, gated.currentState.copyWith(position: position, duration: duration));
         await player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
         await store.flush();
         expect(store.findByLocator(ep10)!.lastPosition, position);

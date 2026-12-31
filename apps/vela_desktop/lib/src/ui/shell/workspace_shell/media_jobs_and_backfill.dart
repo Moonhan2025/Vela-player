@@ -233,7 +233,7 @@ final class WorkspaceMediaJobs {
             gradientPlaceholder: card.gradientPlaceholder,
             originalResolutionLabel: card.originalResolutionLabel,
             enhancementStatusLabel: card.enhancementStatusLabel,
-            sourceLabel: card.sourceLabel,
+            sourceLabel: card.sourceLabel, onlineRecent: card.onlineRecent,
           ),
         );
       } else {

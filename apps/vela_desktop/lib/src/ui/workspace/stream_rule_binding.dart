@@ -531,6 +531,8 @@ class StreamRuleBindingController extends ChangeNotifier {
   bool _disposed = false;
   int _loadToken = 0;
   RuleEditorBase? _editorBase;
+  bool matchesSavedSnapshot(StreamSourceSnapshotDocument? doc) => doc != null &&
+      identical(doc.owner, _editorBase?.repository) && doc.snapshotId == _editorBase?.snapshotId;
 
   StreamRuleBindingSnapshot get snapshot => _snapshot;
   String? get errorMessage => _errorMessage;

@@ -5,7 +5,7 @@ import 'models.dart';
 import 'safety.dart';
 import 'selectors.dart';
 
-typedef DelimitedEpisode = ({String name, String url});
+typedef DelimitedEpisode = ({int slot, String name, String url});
 typedef DelimitedRoad = ({String name, List<DelimitedEpisode> episodes});
 
 // A selector addresses one field. Keep an array in that field intact, and
@@ -69,7 +69,7 @@ List<String> _roads(Object? value, String separator, int limit, {required bool n
   ];
 }
 
-DelimitedEpisode _episode(String segment, String separator) {
+DelimitedEpisode _episode(String segment, String separator, int slot) {
   if (StreamRuleSafety.containsDangerousValue(segment)) {
     throw const StreamRuleFormatException('unsafe_url');
   }
@@ -85,9 +85,9 @@ DelimitedEpisode _episode(String segment, String separator) {
         !RegExp(r'^[\w.-]+\.(mp4|m3u8)(\?|$)', caseSensitive: false).hasMatch(segment)) {
       throw const StreamRuleFormatException('missing_field');
     }
-    return (name: segment, url: segment);
+    return (slot: slot, name: segment, url: segment);
   }
-  return (name: segment.substring(0, split), url: segment.substring(split + separator.length));
+  return (slot: slot, name: segment.substring(0, split), url: segment.substring(split + separator.length));
 }
 
 Iterable<DelimitedRoad> delimitedRoads(
@@ -112,9 +112,9 @@ Iterable<DelimitedRoad> delimitedRoads(
   for (var index = 0; index < max(names.length, rows.length); index++) {
     final episodes = <DelimitedEpisode>[];
     if (index < rows.length && rows[index].isNotEmpty) {
-      for (final segment in _segments(rows[index], episode, remaining)) {
+      for (final (slot, segment) in _segments(rows[index], episode, remaining).indexed) {
         remaining--;
-        if (segment.isNotEmpty) episodes.add(_episode(segment.trim(), field));
+        if (segment.isNotEmpty) episodes.add(_episode(segment.trim(), field, slot));
       }
     }
     yield (name: index < names.length ? names[index] : '', episodes: episodes);

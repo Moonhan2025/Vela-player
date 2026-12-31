@@ -238,7 +238,7 @@ void main() {
       expect(backend.seeks, isEmpty,
           reason: 'WEB/BD without same-version evidence must not inherit');
       final unverifiedEntry = history.findByLocator(unverifiedPath)!;
-      expect(unverifiedEntry.lastPosition, Duration.zero);
+      expect(unverifiedEntry.lastPosition, const Duration(milliseconds: 80));
       expect(controller.activeSlot, 0);
       await controller.closeCurrentMedia();
       await pumpEventQueue(times: 12);
@@ -275,7 +275,7 @@ void main() {
       );
       expect(backend.seeks, isEmpty);
       final s2Entry = history.findByLocator(s2Path)!;
-      expect(s2Entry.lastPosition, Duration.zero);
+      expect(s2Entry.lastPosition, const Duration(milliseconds: 80));
       expect(s2Entry.seriesKey, 'Anime S2');
       expect(
         bindings.get(DanmakuBindingKey(
@@ -292,7 +292,7 @@ void main() {
       );
       expect(backend.seeks, isEmpty);
       final spEntry = history.findByLocator(spPath)!;
-      expect(spEntry.lastPosition, Duration.zero);
+      expect(spEntry.lastPosition, const Duration(milliseconds: 80));
       expect(spEntry.seriesKey, isNull);
       expect(spEntry.episodeNumber, isNull);
     },
@@ -349,7 +349,7 @@ void main() {
     expect(backend.seeks, isEmpty,
         reason: 'auto-resume off must not seek to the inherited position');
     final newEntry = history.findByLocator(newPath)!;
-    expect(newEntry.lastPosition, Duration.zero);
+    expect(newEntry.lastPosition, const Duration(milliseconds: 80));
     expect(newEntry.seriesKey, 'Anime S1');
     expect(newEntry.episodeNumber, 5);
     expect(controller.activeSlot, 0,
@@ -420,7 +420,7 @@ void main() {
     await pumpEventQueue(times: 12);
     expect(backend.seeks, isEmpty,
         reason: 'the filename key alone must not cross unconfirmed subjects');
-    expect(history.findByLocator(newPath)!.lastPosition, Duration.zero);
+    expect(history.findByLocator(newPath)!.lastPosition, const Duration(milliseconds: 80));
 
     backend.seeks.clear();
     expect(
@@ -447,7 +447,7 @@ void main() {
     expect(newEntry.bangumiSubjectId, 21);
     expect(newEntry.seriesKey, 'Anime S1');
     expect(newEntry.episodeNumber, 5);
-    expect(newEntry.lastPosition, Duration.zero);
+    expect(newEntry.lastPosition, const Duration(milliseconds: 80));
     expect(controller.activeSlot, 0);
     final newKey = DanmakuBindingKey(
       mediaCanonicalId: 'anime s1',
@@ -507,7 +507,7 @@ void main() {
 
     final entry = history.findByLocator(newPath)!;
     expect(entry.bangumiSubjectId, 21);
-    expect(entry.lastPosition, Duration.zero);
+    expect(entry.lastPosition, const Duration(milliseconds: 80));
     expect(history.openWrites, 1,
         reason: 'a cached subject must fold into the single post-open write');
     expect(backend.seeks, isEmpty,
@@ -633,6 +633,18 @@ Future<void> _open(
   );
   await _pumpUntil(() => backend.opened.contains(path));
   await pumpEventQueue(times: 12);
+  final initial = backend.currentState;
+  if (backend.seeks.isEmpty) expect(initial.position, Duration.zero);
+  for (final ms in [40, 80]) {
+    backend.emit(initial.copyWith(
+      position: initial.position + Duration(milliseconds: ms),
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    ));
+  }
+  await pumpEventQueue(times: 12);
+  if (controller.historyStore.findByLocator(path) == null) {
+    await controller.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+  }
 }
 
 Future<String> _videoFile(Directory root, String relative, int seed) async {
@@ -660,11 +672,7 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
 
   @override
   Future<void> upsert(RecentWatchEntry entry) {
-    final stack = StackTrace.current.toString();
-    if (stack.contains('_openMediaItem') ||
-        stack.contains('_confirmBangumiIdentity')) {
-      openWrites++;
-    }
+    openWrites++;
     return super.upsert(entry);
   }
 }

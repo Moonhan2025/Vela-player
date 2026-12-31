@@ -17,7 +17,7 @@ import 'package:vela_desktop/src/ui/workspace/history/workspace_history_page.dar
 import 'package:vela_desktop/src/ui/workspace/search/workspace_search_page.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 
-import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture;
+import '../../m2_shell_integration_w6_test.dart' show emptyShellFixture, showFixtureVideo;
 
 Future<void> _ctrlK(WidgetTester tester) async {
   await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -284,7 +284,8 @@ void main() {
     await tester.tap(play);
     await waitFor(() => player.mediaVisible);
     expect(player.currentItem!.locator, endsWith('Watching_01.mkv'));
-    // The fake backend is visible before recordOpened publishes its first bookmark.
+    await waitFor(() => player.playerBackend.currentState.isPlaying);
+    showFixtureVideo(player);
     final profile = VelaDataDir.resolve({'LOCALAPPDATA': p.dirname(player.currentItem!.locator)});
     final opens = File(profile.child('recent_opens.json'));
     final pending = File('${opens.path}.tmp');
@@ -309,7 +310,10 @@ void main() {
     expect(library.catalogRevisionListenable.value, revision);
     expect(library.activityListenable.value, activity);
     expect(ws.endpointCount, count);
-    await player.closeCurrentMedia();
+    var closed = false;
+    final closing = player.closeCurrentMedia().then((_) => closed = true);
+    await waitFor(() => closed);
+    await closing;
     await waitFor(() => details.evaluate().isNotEmpty);
     await waitFor(() => ws.endpointCount == count + 1);
     expect(pending.existsSync(), isFalse);

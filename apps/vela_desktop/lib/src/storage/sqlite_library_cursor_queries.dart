@@ -113,7 +113,7 @@ Future<Map<String, LibraryWatchRecord>> historyByIds(
       for (final p in ranges) ...['$p~', '$p~~'],
     ]);
     for (final row in rows) {
-      result[row['record_id'] as String] = decode(row);
+      result.putIfAbsent(row['record_id'] as String, () => decode(row));
     }
   }
   return result;

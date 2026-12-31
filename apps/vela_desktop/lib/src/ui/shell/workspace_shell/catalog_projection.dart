@@ -538,7 +538,7 @@ final class WorkspaceCatalogProjection {
               seriesCanonicalId: card.seriesCanonicalId, title: item.title, action: card.action,
               posterFile: item.posterFile ?? card.posterFile, thumbnailFile: card.thumbnailFile,
               remoteCoverUrl: card.remoteCoverUrl, discoverySubject: item.discoverySubject,
-              isOnlineOnly: card.isOnlineOnly, gradientPlaceholder: card.gradientPlaceholder,
+              isOnlineOnly: card.isOnlineOnly, gradientPlaceholder: card.gradientPlaceholder, onlineRecent: card.onlineRecent,
               originalResolutionLabel: card.originalResolutionLabel,
               enhancementStatusLabel: card.enhancementStatusLabel, sourceLabel: card.sourceLabel,
             )
@@ -546,9 +546,10 @@ final class WorkspaceCatalogProjection {
         if (activity != null) for (final card in next)
           if (card.action.showInContinueWatching)
             WorkspaceContinueCardModel(seriesCanonicalId: card.canonicalId,
-              title: card.title, action: card.action, posterFile: card.posterFile,
-              gradientPlaceholder: card.gradientPlaceholder,
-              originalResolutionLabel: card.originalResolutionLabel,
+              title: card.title, action: card.action, posterFile: card.posterFile, isOnlineOnly: card.isOnlineOnly,
+              discoverySubject: card.discoverySubject, remoteCoverUrl: card.remoteCoverUrl,
+              gradientPlaceholder: card.gradientPlaceholder, originalResolutionLabel: card.originalResolutionLabel,
+              onlineRecent: _continueItems.where((c) => c.seriesCanonicalId == card.canonicalId).firstOrNull?.onlineRecent,
               enhancementStatusLabel: card.enhancementStatusLabel,
               sourceLabel: _endpointsById[card.action.candidates.firstOrNull?.endpointId]?.displayName),
       ]);

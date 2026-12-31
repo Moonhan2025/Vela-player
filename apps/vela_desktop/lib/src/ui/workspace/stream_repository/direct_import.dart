@@ -349,6 +349,7 @@ mixin DirectImportActions on RepositoryBindingState {
     setState(() {
       repoBusy = true;
       repoLoadingStage = '正在校验直导播放来源…';
+      repoInstallResult = null;
       repoErrorMessage = null;
     });
     try {
@@ -561,14 +562,18 @@ mixin DirectImportActions on RepositoryBindingState {
           finishBusy(error: controller.errorMessage ?? '直导失败，已保留原配置。');
           return;
         }
-        final updated = await repoSnapshotBinding.read();
+        final updated = await repoSnapshotBinding.read().timeout(const Duration(seconds: 5), onTimeout: () => null);
         if (repoDisposed || token != repoGeneration) return;
+        if (!controller.matchesSavedSnapshot(updated)) {
+          finishBusy(error: '已提交直导，但未能确认当前配置。请重新打开核对，避免重复导入。');
+          return;
+        }
         final canContinue =
             repoContinueAfterSourceAdded &&
             widget.onContinueOriginalIntent != null;
         setState(() {
           health = {};
-          repoDocument = updated ?? repoDocument;
+          repoDocument = updated;
           repoInstallResult = StreamRepositoryResult(
             title: '直导结果',
             message: canContinue ? '已保存直导播放来源；可继续原请求，不会自动播放。' : '已保存直导播放来源。',

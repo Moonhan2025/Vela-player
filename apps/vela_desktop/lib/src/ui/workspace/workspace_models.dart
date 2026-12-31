@@ -182,7 +182,7 @@ extension SourceItemAvailabilityWorkspaceX on SourceItemAvailability {
   };
 }
 
-/// Immutable view model for a 16:9 "Continue Watching" card on the home page.
+/// Continue watching keeps the exact online row shown on the shelf.
 @immutable
 final class WorkspaceContinueCardModel {
   const WorkspaceContinueCardModel({
@@ -197,7 +197,7 @@ final class WorkspaceContinueCardModel {
     this.gradientPlaceholder,
     this.originalResolutionLabel,
     this.enhancementStatusLabel,
-    this.sourceLabel,
+    this.sourceLabel, this.onlineRecent,
   });
 
   final String seriesCanonicalId;
@@ -210,8 +210,8 @@ final class WorkspaceContinueCardModel {
   final bool isOnlineOnly;
   final CoverGradientSpec? gradientPlaceholder;
 
-  /// Original media resolution (e.g. `1080p`, `4K`), kept strictly separate
-  /// from [enhancementStatusLabel].
+  final RecentWatchEntry? onlineRecent;
+  /// Original resolution, separate from [enhancementStatusLabel].
   final String? originalResolutionLabel;
 
   /// Upscale/interpolation state badge (e.g. `超分`, `超分 4K`), kept strictly

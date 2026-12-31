@@ -120,7 +120,9 @@ void main() {
       final queue = controller.playbackQueueCoordinator;
       await queue.setLocalPlaylist(paths, paths[1]);
       final generation = controller.qaPlaybackGeneration;
-      final live = backend.currentState.copyWith(position: const Duration(milliseconds: 1600));
+      final live = backend.currentState.copyWith(position: const Duration(milliseconds: 1600),
+          tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)]);
+      backend.emitState(live.copyWith(position: const Duration(milliseconds: 1500)));
       expect(live.currentUri, previous.currentUri);
       backend.emitState(live);
       backend.states.add(previous.copyWith(status: PlaybackStatus.completed, position: previous.duration));

@@ -12,6 +12,7 @@ import '../../appearance_tokens_ext.dart';
 import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
+import '../stream_source_snapshot_binding.dart' show PreferenceIssue, StreamSourceSnapshotDocument;
 import '../work_detail_view.dart';
 import '../work_source_probe_sheet.dart';
 import 'session.dart';
@@ -467,6 +468,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           rules: playableRulesFromSnapshot(snapshot),
           autoSelectSource: snapshot.autoSelectSource,
           sourceMode: StreamSourceMode.values.byName(model.sourceMode.name),
+          startPositionMs: request.reason == WorkPlayReason.startFromBeginning ? 0 : null,
           initialLocalTarget: (episode: target.logicalEpisodeKey, source: target.source),
           onVerifiedPlayback: _recordVerifiedPlayback,
         ),
@@ -772,8 +774,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final subject = activeSubject;
     final model = workModel;
     if (subject == null || model == null) return;
-    final rawSnapshot = await readRuleSnapshotString();
-    final snapshot = cachedRuleSnapshot(rawSnapshot);
+    var base = await snapshotBinding?.read().timeout(const Duration(seconds: 2), onTimeout: () => null);
+    final rawSnapshot = snapshotBinding == null ? await readRuleSnapshotString() : null;
+    final snapshot = base?.top ?? cachedRuleSnapshot(rawSnapshot);
     final playable = playableRulesFromSnapshot(snapshot);
     if (!mounted || !onlineAllowed || attempt != playAttempt) return;
     if (enabledOnlineSourceCount != playable.length) {
@@ -799,6 +802,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final scopeChanges = Listenable.merge([
       store.memoryChanges, BangumiDiscoveryCache.changes, VelaNetworkSettingsStore.instance.bangumiChanges,
     ]);
+    final preferred = base?.aggregate.workPreferences['workPreferredRule:${model.workId}'];
     final cached = _probeContext[model.workId];
     final valid =
         cached != null &&
@@ -816,7 +820,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         probePool: pool,
         target: target,
         initialCachedResults: valid ? workProbeCache[model.workId] : null,
-        preferredRuleId: workPreferredRuleIds[model.workId],
+        preferredRuleId: preferred is String ? preferred : null,
         onResultsUpdated: (results) {
           if (!mounted || !onlineAllowed || attempt != playAttempt ||
               model.generation != workGeneration) {
@@ -826,7 +830,13 @@ abstract class StreamPlaybackState extends StreamSessionState {
           workProbeCache[model.workId] = results;
         },
         onSetPreferredRule: (ruleId, ruleName) async {
-          await _setWorkPreferredRule(model.workId, ruleId, ruleName);
+          final rule = playable.singleWhere((r) => r.document.id == ruleId);
+          bool current() => mounted && onlineAllowed && attempt == playAttempt &&
+              model.generation == workGeneration && model.networkScope == store.scope &&
+              initialRoute == VelaNetworkSettingsStore.instance.ruleNetworkRevision;
+          base = await saveWorkPreference(model.workId, ruleId, rule.document.version, current, base,
+              revision: catalogRuleRevision(rule));
+          if (current()) setState(() => notice = '已将「$ruleName」设为本作品偏好来源');
         },
         onPlayItem: (selection) {
           if (!mounted || !onlineAllowed || model.generation != workGeneration ||
@@ -851,33 +861,18 @@ abstract class StreamPlaybackState extends StreamSessionState {
     );
   }
 
-  Future<void> _setWorkPreferredRule(
-    String workId,
-    String ruleId,
-    String ruleName,
+  int get ruleRoute => VelaNetworkSettingsStore.instance.ruleNetworkRevision;
+
+  Future<StreamSourceSnapshotDocument> saveWorkPreference(
+    String workId, String ruleId, String version, bool Function() current,
+    StreamSourceSnapshotDocument? base, {String? revision}
   ) async {
-    workPreferredRuleIds[workId] = ruleId;
     final binding = snapshotBinding;
-    if (binding != null) {
-      for (var attempt = 0; attempt < 3; attempt++) {
-        final preview = await binding.preview((current) {
-          final prefs = Map<String, Object?>.from(current.workPreferences);
-          prefs['workPreferredRule:$workId'] = ruleId;
-          return current.copyWith(workPreferences: prefs);
-        });
-        if (preview == null) break;
-        try {
-          final saved = await binding.confirm(preview);
-          if (saved.outcome == StreamRuleSnapshotSaveOutcome.added) break;
-          if (saved.outcome != StreamRuleSnapshotSaveOutcome.conflict) break;
-        } catch (_) {
-          break;
-        }
-      }
-    }
-    if (mounted) {
-      setState(() => notice = '已将「$ruleName」设为本作品偏好来源');
-    }
+    if (binding == null || base == null) throw PreferenceIssue.unavailable;
+    final saved = await binding.savePreference(workId, ruleId, version, base: base, current: current, revision: revision);
+    if (!current()) throw PreferenceIssue.unknown;
+    workPreferredRuleIds[workId] = ruleId;
+    return saved;
   }
 
   Future<StreamSessionResult?> _handleDirectProbePlay({
@@ -912,7 +907,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
     var active = workModel ?? model;
     if (selection.openDetail) {
       setState(() {
-        workPreferredRuleIds[active.workId] = selection.ruleId;
         notice = '已选择「${selection.ruleName}」的「${selection.item.name}」';
       });
       return null;

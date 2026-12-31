@@ -14,12 +14,7 @@ import 'remote_credentials.dart';
 import 'remote_http_transport.dart';
 import 'remote_scan_batch_builder.dart';
 
-typedef MediaServerScanResult = ({
-  List<LibrarySeriesRecord> series,
-  List<LibraryScanBatch> batches,
-  LibraryScanCompletion completion,
-  int itemCount,
-});
+typedef MediaServerScanResult = RemoteScanResult;
 
 /// Shared base implementation for Emby and Jellyfin protocol adapters.
 ///
@@ -225,29 +220,42 @@ base class MediaServerAdapterBase
     required String scanSessionId,
     String? rootFolderId,
     int chunkSize = 100,
+    void Function()? checkActive,
   }) async {
-    final allRaw = await _fetchAllItems(
-      queryParams: {
-        'Recursive': 'true',
-        'IncludeItemTypes': 'Series,Movie,Episode',
-        if (rootFolderId != null && rootFolderId.trim().isNotEmpty)
-          'ParentId': rootFolderId.trim(),
-        'Fields': 'ProviderIds,MediaSources,OriginalTitle',
-      },
-    );
+    final scan = RemoteScanBatchBuilder(checkActive);
+    final root = rootFolderId?.trim() ?? '';
+    final params = {
+      'Recursive': 'true',
+      'IncludeItemTypes': 'Series,Movie,Episode',
+      if (root.isNotEmpty) 'ParentId': root,
+      'Fields': 'ProviderIds,MediaSources,OriginalTitle',
+    };
+    (String?, String?)? principal;
+    final allRaw = await scan.collectServerItems((offset, limit) async {
+      var switched = false;
+      try {
+        return await _requestItems(params, offset, limit, allowSession: (active) {
+          checkActive?.call();
+          final current = (active.userId, active.serverId);
+          switched = (principal ??= current) != current;
+          return !switched;
+        });
+      } on PlaybackConnectionFailure catch (error) {
+        if (offset == 0 || switched) rethrow;
+        scan.incomplete(error.report.status);
+        return null;
+      }
+    });
 
     final now = DateTime.now().toUtc();
     final seriesById = <String, LibrarySeriesRecord>{};
     final scanItems = <LibraryScanItem>[];
 
     for (final raw in allRaw) {
-      final type = (raw['Type'] as String?)?.toLowerCase();
+      final type = (raw['Type'] as String).toLowerCase();
       if (type == 'series') {
-        final rawSeriesId = raw['Id'] as String?;
-        final name = raw['Name'] as String?;
-        if (rawSeriesId == null || rawSeriesId.isEmpty || name == null) {
-          continue;
-        }
+        final rawSeriesId = raw['Id'] as String;
+        final name = raw['Name'] as String;
         final canonicalId = RemoteScanBatchBuilder.buildSeriesId(
           protocol: protocol,
           endpointId: endpoint.endpointId,
@@ -266,11 +274,10 @@ base class MediaServerAdapterBase
     }
 
     for (final raw in allRaw) {
-      final type = (raw['Type'] as String?)?.toLowerCase();
+      final type = (raw['Type'] as String).toLowerCase();
       if (type != 'episode' && type != 'movie') continue;
-      final itemId = raw['Id'] as String?;
-      final name = raw['Name'] as String?;
-      if (itemId == null || itemId.isEmpty || name == null) continue;
+      final itemId = raw['Id'] as String;
+      final name = raw['Name'] as String;
 
       final isMovie = type == 'movie';
       final rawSeriesId = isMovie ? itemId : ((raw['SeriesId'] as String?) ?? itemId);
@@ -312,6 +319,13 @@ base class MediaServerAdapterBase
         itemId: itemId,
         mediaSources: mediaSources,
       );
+      // A complete page can still omit playback capabilities. Never treat
+      // a supplied but rejected URL or an explicit refusal as an omission.
+      final missingCapabilities = raw['MediaSources'] == null ||
+          raw['MediaSources'] is List && mediaSources.every((source) =>
+              source is Map && !source.containsKey('SupportsDirectPlay') &&
+              !source.containsKey('DirectStreamUrl') && !source.containsKey('TranscodingUrl') &&
+              !source.containsKey('SupportsDirectStream'));
 
       final itemLocator = RemoteScanBatchBuilder.sanitizePublicLocator(
         DirectPlayValidator.resolveServerPath(_baseHttpUri, '/Items/$itemId'),
@@ -333,12 +347,14 @@ base class MediaServerAdapterBase
         bitrateBps: validation.bitrateBps,
         resolutionHint: validation.resolutionHint,
         fileSizeBytes: validation.fileSizeBytes,
-        directPlay: validation.isValid,
+        etag: validation.isValid ? validation.revision : null,
+        directPlay: missingCapabilities ? null : validation.isValid,
         seasonNumber: seasonNum,
         episodeNumber: epNum,
         subtitles: validation.subtitles,
       );
-      final durationMs = _ticksToMs(raw['RunTimeTicks']);
+      // A partial listing must not replace the duration of a trusted bookmark.
+      final durationMs = scan.complete && root.isEmpty ? _ticksToMs(raw['RunTimeTicks']) : null;
       final metadata = EpisodeMetadataPatch(
         seriesCanonicalId: seriesCanonicalId,
         episodeKey: episodeKey,
@@ -350,19 +366,13 @@ base class MediaServerAdapterBase
       scanItems.add((item: ref, facts: facts, metadata: metadata));
     }
 
-    return (
-      series: List<LibrarySeriesRecord>.unmodifiable(seriesById.values),
-      batches: RemoteScanBatchBuilder.buildBatches(
-        endpointId: endpoint.endpointId,
-        scanSessionId: scanSessionId,
-        items: scanItems,
-        chunkSize: chunkSize,
-      ),
-      completion: RemoteScanBatchBuilder.buildCompletion(
-        endpointId: endpoint.endpointId,
-        scanSessionId: scanSessionId,
-      ),
-      itemCount: scanItems.length,
+    return scan.build(
+      endpointId: endpoint.endpointId,
+      scanSessionId: scanSessionId,
+      series: seriesById.values,
+      items: scanItems,
+      chunkSize: chunkSize,
+      wholeEndpoint: root.isEmpty,
     );
   }
 
@@ -547,14 +557,25 @@ base class MediaServerAdapterBase
   }
 
   @override
-  Future<MediaOpenRequest> resolveSource(SourceItemRef item) async {
+  Future<MediaOpenRequest> resolveSource(
+    SourceItemRef item, {
+    SourceItemFacts? expectedFacts,
+    bool resuming = false,
+  }) async {
     if (item.endpointId != endpoint.endpointId) {
       throw ArgumentError('Source belongs to another endpoint');
     }
-    return _resolveDirectPlay(item.providerItemId);
+    if (expectedFacts != null &&
+        (expectedFacts.sourceKey != item.key || expectedFacts.directPlay == false)) {
+      throw PlaybackConnectionFailure(ConnectionReport(status: ConnectionStatus.unsupported));
+    }
+    return _resolveDirectPlay(item.providerItemId, expectedFacts, resuming);
   }
 
-  Future<MediaOpenRequest> _resolveDirectPlay(String itemId) async {
+  Future<MediaOpenRequest> _resolveDirectPlay(String itemId, [
+    SourceItemFacts? expectedFacts,
+    bool resuming = false,
+  ]) async {
     final outcome = await runSafeCredentialOperation<MediaOpenRequest>(
       store: _credentialStore,
       endpoint: endpoint,
@@ -582,19 +603,21 @@ base class MediaServerAdapterBase
           );
         }
 
+        final sources = _extractMediaSources(item);
         final validation = DirectPlayValidator.evaluateItem(
           baseHttpUri: _baseHttpUri,
           itemId: itemId,
-          mediaSources: _extractMediaSources(item),
+          mediaSources: sources,
+          expectedRevision: expectedFacts?.etag,
+          resuming: resuming,
         );
-        if (!validation.isValid || validation.streamUri == null) {
-          return (
-            report: ConnectionReport(
-              status: ConnectionStatus.unsupported,
-              serverName: _serverName,
-            ),
-            value: null,
-          );
+        final multiple = sources.length > 1 && (resuming || expectedFacts?.etag != null);
+        final size = expectedFacts?.fileSizeBytes;
+        final unsupported = ConnectionReport(status: ConnectionStatus.unsupported, serverName: _serverName);
+        if (!validation.isValid || validation.streamUri == null ||
+            size != null && size != validation.fileSizeBytes ||
+            !validation.matchesTarget(validation.streamUri!, multiple: multiple)) {
+          return (report: unsupported, value: null);
         }
 
         final headers =
@@ -604,9 +627,13 @@ base class MediaServerAdapterBase
           final decision = await SafeRedirectGuard(
             client,
             timeout: _timeout,
-          ).preflight(validation.streamUri!, headers: headers);
+          ).preflight(validation.streamUri!, headers: headers,
+              matchesVersion: (uri) => validation.matchesTarget(uri, multiple: multiple));
           if (!decision.report.ok || decision.target == null) {
             return (report: decision.report, value: null);
+          }
+          if (!validation.matchesTarget(decision.target!, multiple: multiple)) {
+            return (report: unsupported, value: null);
           }
           return (
             report: decision.report,
@@ -667,10 +694,12 @@ base class MediaServerAdapterBase
   Future<Map<String, Object?>> _requestItems(
     Map<String, String> queryParams,
     int offset,
-    int limit,
-  ) async {
+    int limit, {
+    bool Function(RemoteCredentialPayload)? allowSession,
+  }) async {
     final outcome = await _runAuthenticatedJson(
       buildPath: (userId) => '/Users/$userId/Items',
+      allowSession: allowSession,
       queryParams: {
         ...queryParams,
         'StartIndex': '$offset',
@@ -683,51 +712,6 @@ base class MediaServerAdapterBase
     return outcome.value!;
   }
 
-  Future<List<Map<String, Object?>>> _fetchAllItems({
-    required Map<String, String> queryParams,
-  }) async {
-    const pageSize = 200;
-    final collected = <String, Map<String, Object?>>{};
-    var startIndex = 0;
-    int? total;
-
-    while (true) {
-      final body = await _requestItems(queryParams, startIndex, pageSize);
-      final rawItems = body['Items'];
-      if (rawItems is! List<Object?>) {
-        throw PlaybackConnectionFailure(_protocolError);
-      }
-      final declared = body['TotalRecordCount'];
-      if (declared != null) {
-        if (declared is! int || declared < 0) {
-          throw PlaybackConnectionFailure(_protocolError);
-        }
-        // A later page cannot revoke an earlier promise of more items.
-        if (total == null || declared > total) total = declared;
-      }
-      final before = collected.length;
-      for (final item in rawItems) {
-        if (item is! Map<String, Object?>) {
-          throw PlaybackConnectionFailure(_protocolError);
-        }
-        final id = item['Id'];
-        if (id is! String || id.isEmpty) {
-          throw PlaybackConnectionFailure(_protocolError);
-        }
-        collected.putIfAbsent(id, () => item);
-      }
-      final stalled = collected.length == before;
-      if (total == null) {
-        if (stalled || rawItems.length < pageSize) break;
-      } else {
-        if (collected.length >= total) break;
-        if (stalled) throw PlaybackConnectionFailure(_protocolError);
-      }
-      startIndex += rawItems.length;
-    }
-    return collected.values.toList();
-  }
-
   ConnectionReport get _protocolError => ConnectionReport(
     status: ConnectionStatus.protocolError,
     serverName: _serverName,
@@ -737,6 +721,7 @@ base class MediaServerAdapterBase
       _runAuthenticatedJson({
     required String Function(String userId) buildPath,
     Map<String, String> queryParams = const {},
+    bool Function(RemoteCredentialPayload)? allowSession,
   }) =>
           runSafeCredentialOperation<Map<String, Object?>>(
             store: _credentialStore,
@@ -749,11 +734,18 @@ base class MediaServerAdapterBase
               }
               final (result, _) = await _getWithSession(
                 session.active!,
-                (active) => _sendJsonGet(
-                  buildPath(active.userId!),
-                  queryParams: queryParams,
-                  credential: active,
-                ),
+                (active) async {
+                  if (allowSession != null && !allowSession(active)) {
+                    return RemoteHttpResult(report: ConnectionReport(
+                      status: ConnectionStatus.forbidden, serverName: _serverName,
+                    ));
+                  }
+                  return _sendJsonGet(
+                    buildPath(active.userId!),
+                    queryParams: queryParams,
+                    credential: active,
+                  );
+                },
               );
               if (!result.report.ok || result.response == null) {
                 return (report: result.report, value: null);

@@ -142,6 +142,18 @@ void main() {
 
       await controller.openMediaItem(_item, showToast: false);
       await pumpEventQueue();
+      expect(history.findByLocator(_item.locator), isNull);
+      final backend = controller.playerBackend as _FakeBackend;
+      for (final ms in [40, 80]) {
+        backend._stateController.add(PlaybackState(
+          currentUri: _item.locator,
+          status: PlaybackStatus.playing,
+          position: Duration(milliseconds: ms),
+          duration: const Duration(minutes: 24),
+          tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+        ));
+      }
+      await pumpEventQueue();
       // Closing clears `_displayRawPaths`, but history keeps the episodeKey
       // entry — exactly the state a resumed rename starts from.
       await controller.closeCurrentMedia();

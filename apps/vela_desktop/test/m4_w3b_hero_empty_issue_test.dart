@@ -87,7 +87,7 @@ void main() {
     await tester.pumpWidget(home([]));
     await tester.pumpAndSettle();
     expect(find.text('拖入本地视频，即刻开始播放'), findsOneWidget);
-    expect(find.text('拖放视频、字幕或弹幕均可开始 · 支持本地目录 / WebDAV / Emby / Jellyfin'), findsOneWidget);
+    expect(find.text('拖入视频或本地目录开始观看，播放时可拖入字幕或弹幕'), findsOneWidget);
     expect(tester.binding.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);
   });

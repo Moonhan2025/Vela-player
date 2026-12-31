@@ -109,7 +109,8 @@ class PlaybackEventCoordinator {
 
   int _seekId = 0;
   final _seekEcho = SeekEchoWindow();
-  VoidCallback? Function(int generation)? prepareUserSeek;
+  bool? Function()? libraryOutput;
+  VoidCallback? Function(int generation, Duration target)? prepareUserSeek;
   bool get _seeking => _seekEcho.active(readSession().generation, _uptime.elapsedMilliseconds);
   Duration get seekBase => _seeking ? _seekEcho.base(playback.position) : playback.position;
 
@@ -123,7 +124,8 @@ class PlaybackEventCoordinator {
     final generation = session.generation;
     final bindAutoSkip = chapters.takeAutoSkipBinding();
     final automatic = bindAutoSkip != null;
-    final release = automatic ? null : prepareUserSeek?.call(generation);
+    final release = automatic ? null :
+        prepareUserSeek?.call(generation, target) ?? playbackQueueCoordinator.prepareLocalSeek(generation);
     _seekEcho.begin(generation, _uptime.elapsedMilliseconds, playback.position, target, release);
     final id = ++_seekId;
     bindAutoSkip?.call(() => !_disposed && id == _seekId);
@@ -253,6 +255,22 @@ class PlaybackEventCoordinator {
   }
 
   PlaybackTelemetry get telemetry => _telemetry;
+  bool hasVideoOutput(int generation, PlaybackState state) => _evidence.hasVideoOutput(generation, state);
+
+  Future<void> _confirmOutput(BackendSessionSnapshot session, Future<PlaybackTelemetry?> probe) async {
+    PlaybackTelemetry? output;
+    try {
+      output = await probe;
+    } catch (error) {
+      debugPrint('Video output probe failed: ${error.runtimeType}');
+    }
+    if (!_disposed && readSession() == session && playback.currentUri == session.uri &&
+        playback.isPlaying && _evidence.confirmVideo(session, output)) {
+      playbackQueueCoordinator.admitDirectSample(playback, video: true, interrupted: false);
+      onOpeningSample(session.generation, playback);
+    }
+  }
+
   ValueListenable<int> get logsRevisionListenable => _logsRevision;
   List<BackendLogEntry> get recentLogs => List<BackendLogEntry>.unmodifiable(_logs);
   /// Computes smooth current playback position at display refresh rate.
@@ -326,17 +344,28 @@ class PlaybackEventCoordinator {
     final online = matches && item?.kind == MediaSourceKind.communityExtension;
     final webdav = matches && item?.kind == MediaSourceKind.privateCloud &&
         item?.metadata['sourceProtocol'] == MediaSourceProtocol.webdav.name;
+    final library = matches && !online ? libraryOutput?.call() : null;
     final streamKey = stateUri == null ? null : (session.generation, stateUri);
-    if ((online || webdav) && streamKey != null && _terminalStream == streamKey) return;
+    if ((online || webdav || library != null) && streamKey != null && _terminalStream == streamKey) return;
     if (matches && state.currentUri != null) {
       _evidence.ensureAdmissionKey(session.generation, state.currentUri!);
+      if (session.open && !hasVideoOutput(session.generation, state)) {
+        final probe = _evidence.probeVideo(playerBackend, state, _uptime.elapsedMilliseconds);
+        if (probe != null) unawaited(_confirmOutput(session, probe));
+      }
       if (state.status != PlaybackStatus.completed &&
           state.status != PlaybackStatus.error &&
           state.status != PlaybackStatus.idle) {
         _evidence.observe(session, state, matches: matches, telemetry: _telemetry);
       }
     }
-    if ((online || webdav) && state.status == PlaybackStatus.error) {
+    final video = hasVideoOutput(session.generation, state);
+    if (matches && !playbackQueueCoordinator.admitDirectSample(state, video: video,
+        interrupted: state.status == PlaybackStatus.completed && _evidence.interruptedWebdavEnd(state))) {
+      if (state.status != PlaybackStatus.completed) return;
+      state = state.copyWith(status: PlaybackStatus.error, errorMessage: '未确认视频正常播放结束，已保留原进度');
+    }
+    if ((online || webdav || library != null) && state.status == PlaybackStatus.error) {
       _terminalStream = streamKey;
     }
 
@@ -344,13 +373,13 @@ class PlaybackEventCoordinator {
     // completion still requires unified natural-EOF admission first.
     PlaybackState effectiveState;
     if (state.status == PlaybackStatus.completed) {
-      if (webdav && _evidence.interruptedWebdavEnd(state)) {
+      if (library == false || (webdav || library != null) && _evidence.interruptedWebdavEnd(state)) {
         // Fail over before either the end card or watch tracker sees EOF.
         _terminalStream = streamKey;
         _completionLatched = false;
         effectiveState = state.copyWith(
           status: PlaybackStatus.error,
-          errorMessage: 'WebDAV 读取中断，未正常播放到片尾',
+          errorMessage: webdav ? 'WebDAV 读取中断，未正常播放到片尾' : '未确认视频正常播放结束，已保留原进度',
         );
       } else if (online) {
         final fresh = readSession();
@@ -393,10 +422,7 @@ class PlaybackEventCoordinator {
           state.status == PlaybackStatus.error) {
         _completionLatched = false;
       }
-      effectiveState =
-          _completionLatched && state.status != PlaybackStatus.completed
-              ? state.copyWith(status: PlaybackStatus.completed)
-              : state;
+      effectiveState = _completionLatched ? _playbackState : state;
     }
     final prev = _playbackState;
     _playbackState = effectiveState;
@@ -462,7 +488,11 @@ class PlaybackEventCoordinator {
     }
     final bucketsChanged = matches && danmakuSessionCoordinator.onPlaybackSample(
         effectiveState, generation: session.generation);
-    playbackQueueCoordinator.maybePersistProgress();
+    // Sleep/quit has already claimed its own final save above.
+    if (matches && (effectiveState.status != PlaybackStatus.completed ||
+        prev.status != PlaybackStatus.completed && !systemWatchAidsCoordinator.sleepTimerRunning)) {
+      playbackQueueCoordinator.maybePersistProgress();
+    }
 
     final structuralChanged = effectiveState.status != prev.status ||
         effectiveState.currentUri != prev.currentUri ||

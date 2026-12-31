@@ -349,7 +349,7 @@ void main() {
           expect(history.entries.single.lastPosition.inSeconds, 120);
           return;
         }
-        player.streamPlaybackSession.events.publish(backend.currentState.copyWith(position: position, duration: duration));
+        publishLocalVideo(player, backend.currentState.copyWith(position: position, duration: duration));
         await IOOverrides.runZoned(
           () => player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true),
           stat: (_) async => file,
@@ -461,7 +461,10 @@ void main() {
         final first = player.handleDroppedPaths([a]);
         final state = await live.timeout(_handoff);
         await pumpEventQueue();
-        backend.emitState(state.copyWith(status: PlaybackStatus.completed, position: state.duration));
+        final video = state.copyWith(position: const Duration(milliseconds: 40),
+            tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)]);
+        backend.emitState(video);
+        backend.emitState(video.copyWith(status: PlaybackStatus.completed, position: state.duration));
         expect(player.playbackEndState?.canAutoAdvance, isFalse);
         final ready = Completer<void>();
         player.queueListenable.addListener(() {
@@ -555,7 +558,7 @@ void main() {
         expect(history.writes, isEmpty);
         elapsed = 30000;
         const position = Duration(seconds: 30);
-        player.streamPlaybackSession.events.publish(backend.currentState.copyWith(position: position));
+        publishLocalVideo(player, backend.currentState.copyWith(position: position));
         final caller = Zone.current;
         final old = Completer<FileStat>();
         var reads = 0, sync = 0;
@@ -600,6 +603,7 @@ void main() {
         await player.openMediaItem(_item(a));
         final queue = player.playbackQueueCoordinator;
         elapsed = 4999;
+        publishLocalVideo(player, backend.currentState.copyWith(position: _before));
         await queue.persistCurrentWatchProgress(force: false);
         expect(attempts, 1);
         expect(history.writes, isEmpty);

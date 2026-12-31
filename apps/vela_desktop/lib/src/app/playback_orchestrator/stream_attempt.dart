@@ -8,6 +8,7 @@ import '../stream_discovery/session_models.dart';
 import '../stream_play/index.dart';
 import 'stream_handoff.dart';
 import 'stream_navigation.dart';
+import 'local_queue_snapshot.dart' show automaticEpisodeIssue;
 
 /// Run local admission and online resolution under the same attempt.
 final class StreamAttempt {
@@ -155,8 +156,10 @@ final class StreamAttempt {
         delivery.startLocal(attempt);
         MultiSourcePlaybackResult? opened;
         try {
-          opened = await delivery.coordinator.openLogicalEpisode(local,
+          opened = await delivery.coordinator.openLocalEpisode(local,
+            startPositionMs: intent.startPositionMs == 0 ? 0 : null,
             preferredSource: intent.initialLocalTarget?.source,
+            lockSource: intent.initialLocalTarget != null,
             automatic: intent.automatic,
             showToast: false,
             localCatalogue: PlaybackQueue(
@@ -176,6 +179,12 @@ final class StreamAttempt {
           _navigation.confirmLocal(intent, navigating: navigating);
           return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: opened.activeSource);
         }
+      }
+      if (intent.initialLocalTarget != null) {
+        delivery.finishOpening();
+        return const StreamSessionResult(
+          outcome: StreamSessionOutcome.selectionRequired, message: '所选本地版本不可用，请重新选择来源',
+        );
       }
       if (intent.sourceMode == StreamSourceMode.localOnly) {
         delivery.finishOpening();
@@ -239,10 +248,11 @@ final class StreamAttempt {
       if (current()) preloadDanmaku?.call(streamQueueEntry(chapter, intent.workId, mainCount: chapterCount, local: local).item, current);
     }));
     final skipExtras = skipNonMainFeatureOnAutoNext?.call() ?? true;
-    final following = intent.chapters
+    final candidate = intent.chapters
         .skip(intent.chapters.indexOf(chapter) + 1)
         .where((candidate) => !skipExtras || !candidate.isNonMainFeature)
         .firstOrNull;
+    final following = candidate != null && _gap(intent, chapter, candidate) == null ? candidate : null;
     final primary = navigating && manualRuleId == null
         ? rules.where((r) => r.document.id == _navigation.currentRuleId).firstOrNull : null;
     final resumeRule = primary?.document.id ?? chapter.resumePreferredRuleId;
@@ -364,6 +374,12 @@ final class StreamAttempt {
     return navigate(intent);
   }
 
+  String? _gap(StreamPlayIntent intent, StreamPlayChapter from, StreamPlayChapter to) {
+    PlaybackQueueEntry entry(StreamPlayChapter row) =>
+        streamQueueEntry(row, intent.workId, mainCount: intent.chapters.length);
+    return automaticEpisodeIssue(entry(from), entry(to));
+  }
+
   Future<bool> openLogicalEpisode(LogicalEpisodeKey episode, {required bool automatic}) async {
     // Backend output can be visible a turn before the resolver transfers
     // its winning lease. Finish that transfer before using the new queue.
@@ -380,6 +396,17 @@ final class StreamAttempt {
     if (chapter == null) return false;
     // Explicit retries and source selection can also originate outside the queue.
     if (automatic && delivery.hasPendingOpen) return true;
+    if (automatic) {
+      final from = chapterFor(context, context.selectedEpisode);
+      if (from == null) return true;
+      final issue = _gap(context, from, chapter);
+      if (issue != null) {
+        _navigation.navigationResult.value = StreamSessionResult(
+          outcome: StreamSessionOutcome.selectionRequired, message: issue,
+        );
+        return true;
+      }
+    }
     final next = nextStreamIntent(context, episode, chapter, automatic: automatic);
     await navigate(next);
     return true;

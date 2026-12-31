@@ -128,11 +128,16 @@ class LocalRevisionWaiter {
         : const {},
   );
 
-  PlaybackQueueEntry _entry(MediaItem item) => PlaybackQueueEntry(
-    item: item,
-    localPath: item.locator,
-    duration: _history.findByLocator(item.locator)?.duration,
-  );
+  PlaybackQueueEntry _entry(MediaItem item, {bool discovered = false}) {
+    final claims = discovered ? MediaTitleSanitizer.parseFilename(p.basename(item.locator)) : null;
+    return PlaybackQueueEntry(
+      item: item,
+      localPath: item.locator,
+      duration: _history.findByLocator(item.locator)?.duration,
+      seasonNumber: claims?.seasonNumber,
+      episodeNumber: claims?.isSpecialOrExtra == false ? claims?.episodeNumber : null,
+    );
+  }
 
   List<PlaybackQueueEntry> placeholders(List<String> paths) =>
       paths.map((path) => _entry(_fallback(path, null, deferred: true))).toList();
@@ -147,6 +152,7 @@ class LocalRevisionWaiter {
     String selected,
     bool Function() current, {
     bool playlist = false,
+    bool directory = false,
     bool queueTarget = false,
     LocalFileMediaSourceProvider? siblings,
     MediaItem? known,
@@ -214,7 +220,7 @@ class LocalRevisionWaiter {
       return completed[source] ?? _fallback(path, recent, deferred: !completed.containsKey(source));
     }
 
-    return paths.map((path) => _entry(resolve(path))).toList();
+    return paths.map((path) => _entry(resolve(path), discovered: siblings != null || directory)).toList();
   }
 
   // Keep evidence only for the current open, including its final snapshot.

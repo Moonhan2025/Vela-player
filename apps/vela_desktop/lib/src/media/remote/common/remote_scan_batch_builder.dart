@@ -3,6 +3,60 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:vela_core/vela_core.dart';
 
+/// A partial result may carry usable rows. Its completion never authorizes
+/// retiring an unseen source or advancing the endpoint's last full scan.
+final class RemoteScanResult {
+  const RemoteScanResult._(
+    this.series, this.batches, this.completion, this.itemCount, this.status,
+  );
+
+  final List<LibrarySeriesRecord> series;
+  final List<LibraryScanBatch> batches;
+  final LibraryScanCompletion completion;
+  final int itemCount;
+  final ConnectionStatus status;
+
+  int get videoCount => itemCount;
+
+  /// The catalog must record each seen row, even if its playback hint was
+  /// omitted. A new source stays disabled until a scan confirms Direct Play.
+  LibraryScanBatch withPriorPlayHints(
+    LibraryScanBatch batch,
+    Map<SourceItemKey, SourceItemFacts> previous,
+  ) {
+    LibraryScanItem merge(LibraryScanItem row) {
+      if (row.facts.directPlay != null) return row;
+      final facts = previous[row.item.key] ?? row.facts;
+      return (
+        item: row.item,
+        metadata: row.metadata,
+        facts: SourceItemFacts(
+          sourceKey: row.item.key,
+          availability: row.facts.availability,
+          directPlay: facts.directPlay ?? false,
+          container: facts.container,
+          videoWidth: facts.videoWidth,
+          videoHeight: facts.videoHeight,
+          bitrateBps: facts.bitrateBps,
+          resolutionHint: facts.resolutionHint,
+          fileSizeBytes: facts.fileSizeBytes,
+          modifiedAt: facts.modifiedAt,
+          etag: facts.etag,
+          seasonNumber: row.facts.seasonNumber ?? facts.seasonNumber,
+          episodeNumber: row.facts.episodeNumber ?? facts.episodeNumber,
+          subtitles: facts.subtitles,
+        ),
+      );
+    }
+
+    return LibraryScanBatch(
+      endpointId: completion.endpointId,
+      scanSessionId: completion.scanSessionId,
+      items: batch.items.map(merge),
+    );
+  }
+}
+
 /// Shared scan batch construction helpers for remote adapters.
 ///
 /// Guarantees:
@@ -10,7 +64,82 @@ import 'package:vela_core/vela_core.dart';
 /// - Always emits non-numeric [LogicalEpisodeKey]s (M2-R01).
 /// - Only writes allowlisted metadata via [EpisodeMetadataPatch] (M2-R03).
 /// - Never persists credentials, userinfo, queries, or fragments in locators (M2-R05).
-abstract final class RemoteScanBatchBuilder {
+final class RemoteScanBatchBuilder {
+  RemoteScanBatchBuilder(this.checkActive);
+
+  final void Function()? checkActive;
+  ConnectionStatus _status = ConnectionStatus.ok;
+  bool get complete => _status == ConnectionStatus.ok;
+
+  void incomplete([ConnectionStatus reason = ConnectionStatus.protocolError]) {
+    if (complete || _status == ConnectionStatus.protocolError) _status = reason;
+  }
+
+  /// The two server protocols share the same recursive Items query. A short
+  /// page with a promised total is legal. A short page on its own proves no
+  /// absence, and a later count cannot repair an earlier gap.
+  Future<Iterable<Map<String, Object?>>> collectServerItems(
+    Future<Map<String, Object?>?> Function(int offset, int limit) fetch,
+  ) async {
+    const size = 200;
+    final collected = <String, Map<String, Object?>>{};
+    int? total;
+    var offset = 0;
+    while (true) {
+      checkActive?.call();
+      final body = await fetch(offset, size);
+      checkActive?.call();
+      if (body == null) {
+        incomplete();
+        break;
+      }
+      final items = body['Items'];
+      final declared = body['TotalRecordCount'];
+      if (items is! List<Object?> ||
+          (declared != null && (declared is! int || declared < 0))) {
+        incomplete();
+        break;
+      }
+      final start = body['StartIndex'];
+      if (declared == null || (offset > 0 && declared != total) ||
+          (start != null && (start is! int || start != offset))) {
+        incomplete();
+      }
+      total ??= declared as int?;
+      final before = collected.length;
+      for (final item in items) {
+        if (item is! Map<String, Object?> ||
+            item['Id'] is! String || item['Name'] is! String ||
+            item['Type'] is! String) {
+          incomplete();
+          continue;
+        }
+        final id = item['Id'] as String;
+        final type = (item['Type'] as String).toLowerCase();
+        if (id.trim().isEmpty || (item['Name'] as String).trim().isEmpty ||
+            !const {'series', 'movie', 'episode'}.contains(type) ||
+            collected.containsKey(id)) {
+          incomplete();
+          continue;
+        }
+        collected[id] = item;
+      }
+      final overlap = offset > 0 && collected.length - before < items.length;
+      offset += items.length;
+      if (total != null && collected.length >= total) {
+        if (collected.length != total) incomplete();
+        break;
+      }
+      if (overlap || collected.length == before ||
+          (total == null && items.length < size) ||
+          (total != null && (!complete || offset >= total))) {
+        incomplete();
+        break;
+      }
+    }
+    return collected.values;
+  }
+
   static String safeHashId(String raw, {int hexLength = 16}) {
     final digest = sha256.convert(utf8.encode(raw)).toString();
     return digest.substring(0, hexLength.clamp(8, digest.length));
@@ -173,20 +302,31 @@ abstract final class RemoteScanBatchBuilder {
     return List.unmodifiable(batches);
   }
 
-  static LibraryScanCompletion buildCompletion({
+  RemoteScanResult build({
     required String endpointId,
     required String scanSessionId,
-    DateTime? finishedAt,
-    bool complete = true,
-    bool cancelled = false,
-  }) =>
+    required Iterable<LibrarySeriesRecord> series,
+    required List<LibraryScanItem> items,
+    required int chunkSize,
+    required bool wholeEndpoint,
+  }) {
+    checkActive?.call();
+    if (!wholeEndpoint) incomplete();
+    return RemoteScanResult._(
+      List.unmodifiable(series),
+      buildBatches(endpointId: endpointId, scanSessionId: scanSessionId,
+          items: items, chunkSize: chunkSize),
       LibraryScanCompletion(
         endpointId: endpointId,
         scanSessionId: scanSessionId,
-        finishedAt: (finishedAt ?? DateTime.now()).toUtc(),
+        finishedAt: DateTime.now().toUtc(),
         complete: complete,
-        cancelled: cancelled,
-      );
+        cancelled: false,
+      ),
+      items.length,
+      _status,
+    );
+  }
 
   static String _safeEpisodeSuffix(String raw) {
     final cleaned = _sanitizeKeyToken(raw);

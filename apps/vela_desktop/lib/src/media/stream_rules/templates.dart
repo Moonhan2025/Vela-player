@@ -87,22 +87,25 @@ final RegExp templatePattern = RegExp(
 String templateVariableName(Match match) =>
     match.group(1) ?? match.group(2) ?? match.group(3)!;
 
+String _templateValue(Map<String, String> variables, String name) {
+  final value = variables[name];
+  if (value != null) return value;
+  if (variables.containsKey('episodeUrl') &&
+      !variables.containsKey('episodeIndex') &&
+      const {'episodeIndex', 'episodeNumber', 'nid'}.contains(name)) {
+    throw const StreamRuleFormatException('invalid_selection');
+  }
+  throw const StreamRuleFormatException('missing_template_variable');
+}
+
 String substituteUrl(String template, Map<String, String> variables) {
   final single = templatePattern.firstMatch(template);
   if (single != null && single.start == 0 && single.end == template.length) {
-    final name = templateVariableName(single);
-    final value = variables[name];
-    if (value == null) {
-      throw const StreamRuleFormatException('missing_template_variable');
-    }
-    return value;
+    return _templateValue(variables, templateVariableName(single));
   }
   return template.replaceAllMapped(templatePattern, (match) {
     final name = templateVariableName(match);
-    final value = variables[name];
-    if (value == null) {
-      throw const StreamRuleFormatException('missing_template_variable');
-    }
+    final value = _templateValue(variables, name);
     if (match.start == 0 &&
         (name == 'baseUrl' || name == 'baseURL') &&
         template.substring(match.end).startsWith('/')) {
@@ -114,22 +117,13 @@ String substituteUrl(String template, Map<String, String> variables) {
 
 String substituteRaw(String template, Map<String, String> variables) {
   return template.replaceAllMapped(templatePattern, (match) {
-    final name = templateVariableName(match);
-    final value = variables[name];
-    if (value == null) {
-      throw const StreamRuleFormatException('missing_template_variable');
-    }
-    return value;
+    return _templateValue(variables, templateVariableName(match));
   });
 }
 
 String substituteFormString(String template, Map<String, String> variables) {
   return template.replaceAllMapped(templatePattern, (match) {
-    final name = templateVariableName(match);
-    final value = variables[name];
-    if (value == null) {
-      throw const StreamRuleFormatException('missing_template_variable');
-    }
+    final value = _templateValue(variables, templateVariableName(match));
     return Uri.encodeQueryComponent(value);
   });
 }
@@ -166,11 +160,7 @@ String encodeFormBody(Object? body) {
 
 String _substituteBodyString(String template, Map<String, String> variables) {
   return template.replaceAllMapped(templatePattern, (match) {
-    final name = templateVariableName(match);
-    final value = variables[name];
-    if (value == null) {
-      throw const StreamRuleFormatException('missing_template_variable');
-    }
+    final value = _templateValue(variables, templateVariableName(match));
     final encoded = jsonEncode(value);
     return encoded.substring(1, encoded.length - 1);
   });
@@ -268,6 +258,10 @@ mixin StreamRequestTemplates {
     final uri = chapter.url ?? Uri.tryParse(raw);
     final query = uri?.queryParameters ?? const <String, String>{};
     final id = chapter.id ?? query['id'] ?? query['vid'] ?? raw;
+    // Rules don't declare whether ordinal parameters count filtered slots.
+    // Only reject a shifted chapter if a template actually needs that ordinal.
+    final aligned = chapter.sourceSlot == null || chapter.sourceSlot == chapter.episodeIndex;
+    final nid = query['nid'] ?? chapter.extra['nid'];
     return {
       'source': source,
       'url': uri?.toString() ?? raw,
@@ -277,13 +271,13 @@ mixin StreamRequestTemplates {
       'roadNumber': '${chapter.roadNumber}',
       'roadIndex': '${chapter.roadIndex}',
       'episodeUrl': raw,
-      'episodeIndex': '${chapter.episodeIndex}',
-      'episodeNumber': '${chapter.episodeIndex + 1}',
+      if (aligned) 'episodeIndex': '${chapter.episodeIndex}',
+      if (aligned) 'episodeNumber': '${chapter.episodeIndex + 1}',
       'id': id,
       'episodeId': id,
       'vid': query['vid'] ?? chapter.extra['vid'] ?? id,
-      'nid':
-          query['nid'] ?? chapter.extra['nid'] ?? '${chapter.episodeIndex + 1}',
+      if (aligned || nid != null && nid.trim().isNotEmpty)
+        'nid': nid ?? '${chapter.episodeIndex + 1}',
     };
   }
 

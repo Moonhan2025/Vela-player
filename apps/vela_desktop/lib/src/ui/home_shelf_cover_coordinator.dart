@@ -118,7 +118,7 @@ class HomeShelfCoverCoordinator {
 
   void _scheduleCoverRetry(VelaPlayerController ctrl) {
     _retryTimer?.cancel();
-    if (!_mounted || !identical(_readController(), ctrl) || ctrl.mediaVisible ||
+    if (!_mounted || ctrl.isDisposed || !identical(_readController(), ctrl) || ctrl.mediaVisible ||
         !ctrl.canInspectRecentBangumi || ctrl.openingMediaNotifier.value.isOpening) {
       return;
     }
@@ -159,13 +159,11 @@ class HomeShelfCoverCoordinator {
   String? _lastSyncedThumbSourceKey;
 
   void _attachMetadataRevisionListener(VelaPlayerController ctrl) {
-    if (_disposed || identical(_revisionController, ctrl)) return;
+    if (_disposed || ctrl.isDisposed || identical(_revisionController, ctrl)) return;
     _detachMetadataRevisionListener();
     _revisionController = ctrl;
     _lastHandledMetadataRevision = ctrl.homeMetadataRevision;
-    ctrl.homeMetadataRevisionListenable.addListener(
-      _onHomeMetadataRevisionChanged,
-    );
+    ctrl.homeMetadataRevisionListenable.addListener(_onHomeMetadataRevisionChanged);
   }
 
   void _detachMetadataRevisionListener() {
@@ -181,7 +179,7 @@ class HomeShelfCoverCoordinator {
   void _onHomeMetadataRevisionChanged() {
     if (_disposed || !_mounted) return;
     final ctrl = _revisionController ?? _readController();
-    if (!identical(ctrl, _readController())) return;
+    if (ctrl.isDisposed || !identical(ctrl, _readController())) return;
     final currentRev = ctrl.homeMetadataRevision;
     if (currentRev == _lastHandledMetadataRevision) return;
     _lastHandledMetadataRevision = currentRev;
@@ -211,15 +209,16 @@ class HomeShelfCoverCoordinator {
     final historyReady = await startupSetup
         .then((_) => true)
         .timeout(budget, onTimeout: () => false);
-    if (!historyReady || !splashContext.mounted || splashDone()) return;
+    if (!historyReady || !_mounted || !splashContext.mounted || splashDone()) return;
     final ctrl = _readController();
+    if (ctrl.isDisposed) return;
     _attachMetadataRevisionListener(ctrl);
     final covers = await _recentThumbCache.precacheTopEntries(
       splashContext,
       ctrl.homeShelf.entries,
       timeout: budget - watch.elapsed,
     );
-    if (!_mounted || splashDone()) return;
+    if (!_mounted || ctrl.isDisposed || !identical(ctrl, _readController()) || splashDone()) return;
     _rememberRecentThumbnails(covers, publish: false);
     _publishThumbnails(covers);
   }
@@ -266,6 +265,7 @@ class HomeShelfCoverCoordinator {
 
   void persistRecentTitle({String? locator, String? episodeKey}) {
     final ctrl = _readController();
+    if (_disposed || ctrl.isDisposed) return;
     _attachMetadataRevisionListener(ctrl);
     final targetLocator =
         locator ?? (ctrl.mediaVisible ? ctrl.currentItem?.locator : null);
@@ -314,13 +314,11 @@ class HomeShelfCoverCoordinator {
   }
 
   Future<void> backfillHomeCovers() async {
+    if (!_mounted) return;
     final ctrl = _readController();
+    if (ctrl.isDisposed) return;
     _attachMetadataRevisionListener(ctrl);
-    if (!_mounted ||
-        ctrl.mediaVisible ||
-        ctrl.openingMediaNotifier.value.isOpening) {
-      return;
-    }
+    if (ctrl.mediaVisible || ctrl.openingMediaNotifier.value.isOpening) return;
     final running = _homeBackfill;
     if (running != null) {
       if (_homeInspection?.isCompleted == true) {
@@ -456,8 +454,7 @@ class HomeShelfCoverCoordinator {
 
   bool _canInspect(VelaPlayerController ctrl, Completer<void> inspection) =>
       !inspection.isCompleted && _mounted && identical(ctrl, _readController()) &&
-      !ctrl.mediaVisible &&
-      !ctrl.openingMediaNotifier.value.isOpening;
+      !ctrl.isDisposed && !ctrl.mediaVisible && !ctrl.openingMediaNotifier.value.isOpening;
 
   void _cancelInspection() {
     final inspection = _homeInspection;
@@ -677,7 +674,7 @@ class HomeShelfCoverCoordinator {
 
   void syncRecentCover({required bool wasMediaVisible}) {
     final ctrl = _readController();
-    if (_disposed) return;
+    if (_disposed || ctrl.isDisposed) return;
     _attachMetadataRevisionListener(ctrl);
     if (ctrl.homeMetadataRevision != _lastHandledMetadataRevision) {
       _onHomeMetadataRevisionChanged();
@@ -808,7 +805,7 @@ class HomeShelfCoverCoordinator {
     _coverController = ctrl;
     ctrl.drainHomeCoverJobsBeforeShutdown = _drainCoverJobs;
     final generation = _coverJobGeneration;
-    bool isCurrent() => !_disposed &&
+    bool isCurrent() => !_disposed && !ctrl.isDisposed &&
         generation == _coverJobGeneration &&
         identical(ctrl, _readController());
     final mediaDuration = _coverDuration;

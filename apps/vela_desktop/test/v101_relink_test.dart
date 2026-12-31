@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/local_library/local_library.dart';
@@ -20,7 +22,7 @@ import 'm2_multisource_playback_w4_test.dart' show MultiSourceTestBackend;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('library playback creates its own evidence for a later move', () async {
+  Future<void> confirmMove({bool duplicate = false, bool failWrite = false, bool interleave = false}) async {
     final temp = await Directory.systemTemp.createTemp('v101-library-open-');
     addTearDown(() => temp.delete(recursive: true));
     final root = Directory(p.join(temp.path, 'media'))..createSync();
@@ -67,6 +69,10 @@ void main() {
     expect((await player.openLogicalEpisode(key)).succeeded, isTrue);
     expect(player.multiSourcePlayback.activeLogicalEpisode, key);
     expect(p.equals(backend.openRequests.single.uri, old.locator!), isTrue);
+    backend.emitState(backend.currentState.copyWith(
+      tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+      position: const Duration(milliseconds: 40),
+    ));
     elapsed = 30000;
     backend.emitState(backend.currentState.copyWith(
       position: const Duration(seconds: 30),
@@ -84,11 +90,47 @@ void main() {
     final moved = File(p.join(root.path, 'Comet', 'Comet - 01.mkv'));
     moved.parent.createSync();
     source.renameSync(moved.path);
-    final scan = await library.scanEndpoint('disk');
-    expect(scan.succeeded, isTrue);
+    if (duplicate) moved.copySync(p.join(moved.parent.path, 'Copy - 01.mkv'));
+    final at = await library.lastOpened(key);
+    if (failWrite) Directory(data.child('recent_opens.json.tmp')).createSync();
+    final other = LogicalEpisodeKey(key.resolvedSeriesId, 's1e2');
+    final later = DateTime.fromMillisecondsSinceEpoch(at!.millisecondsSinceEpoch + 1);
+    Future<void>? second;
+    final scan = await IOOverrides.runZoned(() => library.scanEndpoint('disk'), createFile: (path) {
+      if (interleave && second == null && path == data.child('recent_opens.json.tmp')) {
+        // B enters after A has prepared its bytes but before the failed write returns.
+        second = library.recordOpened(other, later, positionMs: 7000);
+        return Zone.root.run(() => File(temp.path)); // A cannot write to a directory.
+      }
+      return Zone.root.run(() => File(path));
+    });
+    if (interleave) {
+      expect(second, isNotNull);
+      await second;
+    }
+    expect(scan.succeeded, !(failWrite || interleave));
+    if (failWrite || interleave) expect(scan.message, contains('未能保存'));
+    final cold = WorkspaceLibraryCoordinator(catalogRepository: db, dataDir: data);
+    addTearDown(cold.dispose);
+    final proof = await cold.resolveLegacyLocalResumeSource(key);
+    expect(await cold.lastOpened(key), at);
+    expect((await library.resolveLegacyLocalResumeSource(key))?.sourceKey, proof?.sourceKey);
+    if (interleave) {
+      expect(await library.lastOpened(other), later);
+      expect(await cold.lastOpened(other), later);
+    }
+    if (duplicate || failWrite || interleave) {
+      expect(proof?.sourceKey, old.key, reason: 'Only a confirmed durable move may replace the retained source');
+      expect(proof?.positionMs, elapsed);
+      expect((await player.openLogicalEpisode(key)).succeeded, isFalse);
+      expect(backend.openRequests, hasLength(1));
+      return;
+    }
     expect(scan.relinked, 1);
     await db.readCatalogSnapshot((v) async {
       final replacement = (await v.sourceItems()).singleWhere((s) => s.key != old.key);
+      expect(proof?.sourceKey, replacement.key);
+      expect(proof?.positionMs, elapsed);
       expect(replacement.seriesCanonicalId, old.seriesCanonicalId);
       expect(replacement.episodeKey, key.episodeKey);
       expect((await v.evidence(replacement.key)).single.origin, 'local_relink');
@@ -96,8 +138,15 @@ void main() {
     });
     expect((await player.openLogicalEpisode(key)).succeeded, isTrue);
     expect(p.equals(backend.openRequests.last.uri, moved.path), isTrue);
+    expect(backend.openRequests.last.startPosition.inMilliseconds, elapsed);
     await player.closeCurrentMedia();
-  });
+  }
+
+  test('library playback creates its own evidence for a later move', () => confirmMove());
+  test('two competing copies cannot claim the original bookmark', () => confirmMove(duplicate: true));
+  test('failed move write keeps the original bookmark in memory and on disk', () => confirmMove(failWrite: true));
+
+  test('a concurrent open never persists a failed move', () => confirmMove(interleave: true));
 
   group('scanner with existing history', _seededRelinkCases);
 }
@@ -111,6 +160,7 @@ void _seededRelinkCases() {
   late SourceItemRef old;
   var reads = 0;
   Future<void> Function()? onVerify;
+  String? Function(int)? probe;
 
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('v101-relink-');
@@ -120,11 +170,13 @@ void _seededRelinkCases() {
     );
     reads = 0;
     onVerify = null;
+    probe = null;
     scanner = LocalLibraryScanner(
       repository: db,
       verifyMovedFile: (path) async {
         reads++;
         await onVerify?.call();
+        if (probe != null) return probe!(reads);
         return LocalFileMediaSourceProvider.computePartial16MbMd5(path);
       },
     );
@@ -332,6 +384,52 @@ void _seededRelinkCases() {
       expect(reads, 0);
     },
   );
+  test('a return between probes vetoes an earlier confirmed move', () async {
+    final moved = original.renameSync(destination('Comet - 01.mkv'));
+    moved.copySync(destination('Copy - 01.mkv'));
+    var postProbeChecks = 0;
+    final result = await IOOverrides.runZoned(() => scanner.scanEndpoint(endpoint), fseGetType: (path, links) {
+      // After verification the first candidate rechecks the old path. Restore
+      // it just as the next candidate checks, after directory enumeration.
+      if (reads == 1 && p.equals(path, original.path) && ++postProbeChecks == 2) {
+        moved.copySync(original.path);
+      }
+      return Zone.root.run(() => FileSystemEntity.type(path, followLinks: links));
+    });
+    expect(original.existsSync(), isTrue);
+    expect(result.completed, isTrue);
+    expect(reads, 1);
+    expect(result.relinkedFiles, 1);
+    expect(result.moves, isEmpty);
+  });
+
+  for (final mode in ['fifth', 'unreadable', 'null', 'different']) {
+    test('only resolved competitors permit a bookmark move: $mode', () async {
+      final hash = await LocalFileMediaSourceProvider.computePartial16MbMd5(original.path);
+      const different = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      expect(hash, isNot(different));
+      // Use the actual callback order so directory traversal order is immaterial.
+      final full = mode == 'fifth';
+      probe = (index) {
+        if (full) return index < 4 ? different : hash;
+        if (index == 1) return hash;
+        if (mode == 'unreadable') throw const FileSystemException('fixture');
+        return mode == 'null' ? null : different;
+      };
+      for (var i = 0; i < (full ? 5 : 2); i++) {
+        final dir = Directory(p.join(root.path, 'Edition-$i'))..createSync();
+        original.copySync(p.join(dir.path, 'Comet - 01.mkv'));
+      }
+      original.deleteSync();
+      final result = await scanner.scanEndpoint(endpoint);
+      expect(result.completed, isTrue);
+      expect(reads, full ? 4 : 2);
+      expect(result.relinkedFiles, 1);
+      expect(result.relinkReviewFiles, full ? 4 : 1);
+      expect(result.moves, hasLength(mode == 'different' ? 1 : 0));
+    });
+  }
+
   test('missing source never triggers a full-directory content scan', () async {
     original.deleteSync();
     for (var i = 0; i < 12; i++) {

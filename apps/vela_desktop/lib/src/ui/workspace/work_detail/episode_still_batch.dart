@@ -65,10 +65,7 @@ class EpisodeStillFrames {
   bool allowLocalRead(WorkChapterViewData chapter) {
     if (chapter.kind != WorkChapterKind.main) return true;
     final url = MediaDisplayInfo.normalizeCoverUrl(chapter.stillUrl);
-    // Do not start a late replacement after a batch deadline.
-    return url == null ||
-        failures[url] == StillFailure.unavailable ||
-        failures[url] == StillFailure.decode;
+    return url == null || (failures.containsKey(url) && !hasFrame(chapter.chapterKey));
   }
 
   Widget background(String key, Widget fallback) {
@@ -95,6 +92,10 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
   final _retained = <String, ImageInfo>{};
   final _errors = <String, StillFailure>{};
   final _remaining = <String>{};
+  final _cold = <String>{};
+  Set<String> _visible = const {};
+  final _revisited = <String>{};
+  int _resolving = 0;
   final _detach = <String, VoidCallback>{};
   final _ready = <String, File>{};
   late final _fade = AnimationController(
@@ -105,6 +106,8 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
   Object? _identity;
   StreamRequestCancellation? _reader;
   Timer? _deadline;
+  Timer? _settle;
+  bool _recovering = false;
   bool _published = false;
   bool _syncing = false;
   bool _animate = false;
@@ -122,6 +125,9 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
   }
 
   void _finishReading() {
+    _settle?.cancel();
+    _settle = null;
+    _recovering = false;
     _deadline?.cancel();
     _deadline = null;
     final reader = _reader;
@@ -131,6 +137,8 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
     }
     _detach.clear();
     _ready.clear();
+    _cold.clear();
+    _resolving = 0;
     reader?.cancel();
   }
 
@@ -139,6 +147,7 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
     _identity = null;
     _fade.stop();
     _remaining.clear();
+    _revisited.clear();
     _retried.clear();
     _errors.clear();
     for (final frame in _images.values) {
@@ -207,7 +216,17 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
       _network.revision,
     );
     final urls = _targets();
-    if (_identity == identity && mapEquals(urls, _urls)) return;
+    final previous = _visible;
+    _visible = {
+      for (var i = widget.firstVisible.clamp(0, widget.chapters.length);
+          i <= widget.lastVisible && i < widget.chapters.length; i++)
+        ?urls[widget.chapters[i].chapterKey],
+    };
+    if (_identity == identity && mapEquals(urls, _urls)) {
+      _urls = urls;
+      _retryReturning(previous);
+      return;
+    }
     // An overlapping row keeps its already painted frame. A pending
     // overlap inherits the old deadline even during a long scroll gesture.
     final retained = <String, ImageInfo>{};
@@ -218,7 +237,7 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
         final old =
             _retained[entry.key] ?? (_published ? _images[entry.value] : null);
         if (old != null) retained[entry.key] = old.clone();
-        if (_remaining.contains(entry.value)) pending = _deadline;
+        if (!_recovering && _remaining.contains(entry.value)) pending = _deadline;
       }
     }
     if (pending != null) _deadline = null;
@@ -233,33 +252,97 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
       pending?.cancel();
       return;
     }
-    final reader = _reader = StreamRequestCancellation();
-    _deadline =
-        pending ??
-        Timer(const Duration(milliseconds: 2500), () {
-          for (final url in _remaining) {
-            _errors[url] = StillFailure.deadline;
-          }
-          _remaining.clear();
-          _retried.clear();
-          _publish();
-        });
+    final reader = _startReading(pending);
     _syncing = true;
     for (final url in _remaining.toList()) {
       final file = _cache.peek(url);
       if (file != null) {
         _ready[url] = file;
       } else {
-        unawaited(_read(url, reader));
+        _cold.add(url);
       }
     }
+    _requestVisible(reader);
     _drain(reader);
     _syncing = false;
+    // A synchronous decoded hit never has to wait for a cold neighbour.
+    if (!_published && _images.isNotEmpty) _retainReady();
+  }
+
+  StreamRequestCancellation _startReading(Timer? pending) {
+    _deadline = pending ?? Timer(const Duration(milliseconds: 2500), _firstPaint);
+    return _reader = StreamRequestCancellation();
+  }
+
+  // Short seasons keep an unchanged target map across scrolls. Retain the
+  // successful images and give each returning miss one more bounded read.
+  void _retryReturning(Set<String> previous) {
+    if (!_published && _revisited.isEmpty) return;
+    for (final url in _visible.difference(previous)) {
+      if (!_errors.containsKey(url) ||
+          _errors[url] == StillFailure.decode ||
+          !_cache.canRetryStill(url) ||
+          !_revisited.add(url)) {
+        continue;
+      }
+      if (_published) {
+        _retainReady();
+        _animate = _published = false;
+        _startReading(null);
+      }
+      _remaining.add(url);
+      _cold.add(url);
+    }
+    if (_cold.isNotEmpty) _requestVisible(_reader!);
+  }
+
+  void _retainReady() {
+    for (final entry in _urls.entries) {
+      final frame = _images[entry.value];
+      if (frame != null) _retained.putIfAbsent(entry.key, frame.clone);
+    }
+    for (final frame in _images.values) {
+      frame.dispose();
+    }
+    _images.clear();
+  }
+
+  // The first paint deadline bounds waiting, not the lifetime of every
+  // in-flight image. Keep one reader and one final batch for the misses.
+  void _firstPaint() {
+    _retainReady();
+    for (final url in _remaining) {
+      _errors[url] = StillFailure.deadline;
+    }
+    _recovering = true;
+    _settle = Timer(const Duration(milliseconds: 700), () {
+      _settle = null;
+      if (_remaining.isEmpty) _publish();
+    });
+    _deadline = Timer(const Duration(seconds: 8), () {
+      _remaining.clear();
+      _publish();
+    });
+    setState(() {});
+  }
+
+  // Disk checks complete out of order. Submit at most one download window
+  // so offscreen files cannot occupy all four slots on a cold start.
+  void _requestVisible(StreamRequestCancellation reader) {
+    if (_cold.isEmpty) return;
+    for (final url in _urls.values) {
+      if (_resolving >= StreamCoverCache.maxConcurrentStills) return;
+      if (!_cold.remove(url)) continue;
+      _resolving++;
+      unawaited(_read(url, reader));
+    }
   }
 
   Future<void> _read(String url, StreamRequestCancellation reader) async {
     final file = await _cache.resolve(url, cancellation: reader, still: true);
     if (!identical(reader, _reader)) return;
+    _resolving--;
+    _requestVisible(reader);
     if (file == null) {
       _errors[url] = StillFailure.unavailable;
       _done(url);
@@ -278,7 +361,7 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
       while (identical(_reader, reader) &&
           _ready.isNotEmpty &&
           _detach.length < 4) {
-        final url = _ready.keys.first;
+        final url = _urls.values.firstWhere(_ready.containsKey);
         final file = _ready.remove(url)!;
         final provider = ResizeImage(FileImage(file), width: widget.pixelWidth);
         final stream = provider.resolve(ImageConfiguration.empty);
@@ -322,7 +405,8 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
     );
     if (!identical(_reader, reader)) return;
     if (retry) {
-      await _read(url, reader);
+      _cold.add(url);
+      _requestVisible(reader);
     } else {
       _errors[url] = StillFailure.decode;
       _done(url);
@@ -331,11 +415,12 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
 
   void _done(String url) {
     _remaining.remove(url);
-    if (_remaining.isEmpty) _publish();
+    if (_remaining.isEmpty && _settle == null) _publish();
   }
 
   void _publish() {
     _finishReading();
+    _errors.removeWhere((url, _) => _images.containsKey(url));
     _published = true;
     _animate = !_syncing && !_reduced && _images.isNotEmpty;
     if (_syncing) return;
@@ -358,7 +443,7 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
         _retained,
         _published ? _images : const {},
         _animate ? _fade.view : null,
-        _published ? Map.unmodifiable(_errors) : const {},
+        _published || _recovering || _revisited.isNotEmpty ? Map.unmodifiable(_errors) : const {},
       ),
     );
   }

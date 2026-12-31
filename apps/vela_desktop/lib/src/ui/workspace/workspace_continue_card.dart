@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/playback_orchestrator/index.dart' show formatWorkTime;
 import '../vela_poster_card.dart';
 import 'stream_cover_image.dart';
 import 'workspace_models.dart';
@@ -24,13 +25,20 @@ class WorkspaceContinueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final action = model.action;
+    final gap = action.skippedGapFromEpisode;
+    final summary = gap == null ? action.label : '缺少第 $gap 集，请选集';
+    final play = gap == null ? onQuickPlay : onOpenDrawer;
+    final hint = [
+      model.title, ?summary, ?model.sourceLabel,
+      if (gap == null && action.startPositionMs > 0) '上次看到 ${formatWorkTime(action.startPositionMs)}',
+    ].join(' · ');
     final card = VelaPosterCard(
       homeShelf: true,
       workKey: model.discoverySubject == null
           ? model.seriesCanonicalId
           : StreamCoverImage.workKeyFor(model.discoverySubject!),
       title: model.title,
-      subtitle: action.label,
+      subtitle: summary, quickPlayHint: hint,
       posterFile: model.posterFile,
       remoteCoverUrl: model.remoteCoverUrl,
       gradientPlaceholder: model.gradientPlaceholder,
@@ -40,9 +48,9 @@ class WorkspaceContinueCard extends StatelessWidget {
       persistentBadgeText: model.isOnlineOnly ? '在线' : null,
       onTap: onTap,
       onSecondaryTapUp: (_) => onOpenDrawer(),
-      onQuickPlay: onQuickPlay,
+      onQuickPlay: play,
     );
-    if (onQuickPlay == null) return card;
-    return GestureDetector(onLongPress: onQuickPlay, child: card);
+    if (play == null) return card;
+    return GestureDetector(onLongPress: play, child: card);
   }
 }

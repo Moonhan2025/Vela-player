@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
+import '../../vela_micro_widgets.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../control_center/control_center_widgets.dart';
 
@@ -126,6 +127,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
             .firstOrNull ??
         usable.firstOrNull;
     _sourceId = initial?.sourceId;
+    if (!_canPrefer(initial)) _scope = WorkSourcePickScope.thisTime;
     if (initial != null) {
       final routes = initial.effectiveRoutes;
       final route =
@@ -140,10 +142,14 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
     }
   }
 
+  bool _canPrefer(WorkPlaySourceViewData? source) =>
+      source != null && !source.isLocal && !source.sourceId.startsWith('ls:');
+
   void _chooseSource(WorkPlaySourceViewData source) {
     if (!_sourceUsable(source)) return;
     setState(() {
       _sourceId = source.sourceId;
+      if (!_canPrefer(source)) _scope = WorkSourcePickScope.thisTime;
       final route = source.effectiveRoutes
           .where((item) => item.available)
           .firstOrNull;
@@ -326,7 +332,7 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                                             WorkSourcePickScope.thisTime,
                                       ),
                                     ),
-                                    tokens.choiceChip(
+                                    if (_canPrefer(_selectedSource)) tokens.choiceChip(
                                       key: const ValueKey<String>(
                                         'work-detail-scope-workPreference',
                                       ),
@@ -420,10 +426,13 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
         source.detailLabel!.trim(),
       source.availabilityLabel,
     ];
+    final VoidCallback? choose = usable ? () => _chooseSource(source) : null;
     final tile = InkWell(
       key: ValueKey<String>('work-detail-source-option-${source.sourceId}'),
       borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      onTap: usable ? () => _chooseSource(source) : null,
+      canRequestFocus: false,
+      excludeFromSemantics: true,
+      onTap: choose,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
@@ -486,6 +495,6 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
         ),
       ),
     );
-    return Semantics(button: true, enabled: usable, selected: selected, child: tile);
+    return VelaFocusableButton(onActivate: choose, selected: selected, child: tile);
   }
 }

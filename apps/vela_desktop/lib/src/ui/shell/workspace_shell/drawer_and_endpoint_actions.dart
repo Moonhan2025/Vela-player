@@ -76,29 +76,30 @@ final class WorkspaceActions {
 
   Future<void> playDrawerPrimary(WorkspaceDrawerModel model) async {
     if (isDisposed()) return;
-    final preferred = _resolvePreferredSourceRef(
-      model.seriesCanonicalId,
-      nav.drawerSelectedSourceKey,
-      episodeKey: model.primaryAction.episode?.episodeKey,
-    );
-    if (model.primaryAction.kind == SeriesPlaybackActionKind.play &&
-        model.primaryAction.episode != null) {
-      final ep = model.primaryAction.episode!;
+    final action = model.primaryAction;
+    if (action.hasUnwatchedGap) {
+      controller().pushToast('缺少第 ${action.skippedGapFromEpisode} 集，请手动选集');
+      return;
+    }
+    final preferred = _resolvePreferredSourceRef(model.seriesCanonicalId,
+        nav.drawerSelectedSourceKey, episodeKey: action.episode?.episodeKey);
+    if (action.episode != null && nav.drawerSelectedSourceKey != null && preferred == null) {
+      controller().pushToast('该版本已不可用，请重新选择');
+      return;
+    }
+    if (action.kind == SeriesPlaybackActionKind.play && action.episode != null) {
+      final ep = action.episode!;
       final res = await controller().openLogicalEpisode(
         LogicalEpisodeKey(model.seriesCanonicalId, ep.episodeKey),
-        preferredSource: preferred,
+        preferredSource: preferred, lockSource: preferred != null,
       );
       if (res.succeeded) nav.closeDrawer();
       return;
     }
-    if (model.episodes.isNotEmpty) {
-      final first = model.episodes.first;
-      final res = await controller().openLogicalEpisode(
-        LogicalEpisodeKey(model.seriesCanonicalId, first.episodeKey),
-        startPositionMs: 0,
-        preferredSource: preferred,
-      );
-      if (res.succeeded) nav.closeDrawer();
+    if (action.kind == SeriesPlaybackActionKind.openDrawer) {
+      await playDrawerFromFirst(model);
+    } else {
+      controller().pushToast('当前剧集暂不可用，请手动选集或检查来源');
     }
   }
 
@@ -112,7 +113,8 @@ final class WorkspaceActions {
     final preferred = _resolvePreferredSourceRef(
       seriesId, version ?? nav.drawerSelectedSourceKey, episodeKey: episode.episodeKey,
     );
-    if (version != null && preferred?.key != version) {
+    if ((version != null && preferred?.key != version) ||
+        (nav.drawerSelectedSourceKey != null && preferred == null)) {
       controller().pushToast('该版本已不可用，请重新选择');
       return;
     }
@@ -126,7 +128,7 @@ final class WorkspaceActions {
     final res = await controller().openLogicalEpisode(
       LogicalEpisodeKey(seriesId, episode.episodeKey),
       startPositionMs: startPositionMs,
-      preferredSource: preferred,
+      preferredSource: preferred, lockSource: preferred != null,
     );
     if (res.succeeded) nav.closeDrawer();
   }
@@ -177,14 +179,10 @@ final class WorkspaceActions {
     WorkspaceDrawerModel model,
   ) async {
     if (isDisposed()) return;
-    final candidates = cards.libraryItems
-        .where((item) => item.canonicalId != model.seriesCanonicalId)
-        .toList(growable: false);
+    final candidates = cards.libraryItems.where((item) =>
+        item.canonicalId != model.seriesCanonicalId).toList(growable: false);
     if (candidates.isEmpty) {
-      controller().pushToast(
-        '暂无可合并的目标番剧',
-        kind: VelaToastKind.info,
-      );
+      controller().pushToast('暂无可合并的目标番剧', kind: VelaToastKind.info);
       return;
     }
     final targetId = await showControlCenterDialog<String>(
@@ -197,14 +195,9 @@ final class WorkspaceActions {
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
             side: BorderSide(color: tokens.hairlineBorderColor),
           ),
-          title: Text(
-            '合并「${model.title}」到…',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: VelaTypographyTokens.display,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+          title: Text('合并「${model.title}」到…', maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: tokens.textPrimaryColor,
+                  fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700)),
           content: SizedBox(
             width: 400,
             height: 280,
@@ -213,32 +206,36 @@ final class WorkspaceActions {
               separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (ctx, idx) {
                 final item = candidates[idx];
+                final season = item.seasonCount == 1 ? item.action.episode?.seasonNumber : null;
+                final source = cards.sources(item.canonicalId).firstOrNull;
+                final details = <String>{
+                  if (season != null && season > 0) '第 $season 季',
+                  item.librarySubtitle, ?item.originalResolutionLabel,
+                  if (item.originalTitle != item.title) ?item.originalTitle,
+                  if (item.discoverySubject case final subject? when subject.id > 0) 'Bangumi #${subject.id}',
+                  if (source != null) ?cards.endpoint(source.endpointId)?.displayName,
+                  if (source?.kind == MediaSourceKind.localFile && source?.locator != null)
+                    MediaTitleSanitizer.stripDirectory(source!.locator!),
+                }.join(' · ');
                 return ListTile(
                   shape: RoundedRectangleBorder(
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
                     side: BorderSide(color: tokens.hairlineBorderColor),
                   ),
                   tileColor: tokens.insetSurfaceColor,
-                  title: Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white),
-                  ),
-                  subtitle: Text(
-                    item.librarySubtitle,
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
+                  title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: tokens.textPrimaryColor)),
+                  subtitle: Tooltip(message: details, child: Text(details, maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.caption))),
                   onTap: () => Navigator.of(dialogContext).pop(item.canonicalId),
                 );
               },
             ),
           ),
           actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
+            TextButton(style: tokens.workspaceActionStyle,
+                onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('取消')),
           ],
         );
       },
@@ -426,6 +423,7 @@ final class WorkspaceActions {
   }) {
     if (selectedKey == null || episodeKey == null) return null;
     final sources = cards.sources(seriesCanonicalId);
+    if (!sources.any((s) => s.key == selectedKey)) return null;
     final sameEndpoint = sources.where((s) => s.episodeKey == episodeKey &&
         s.endpointId == selectedKey.endpointId);
     // An endpoint is only an unambiguous preference if it has one edition.

@@ -67,11 +67,12 @@ final class StreamSourceSnapshotDocument {
     required this.snapshotId,
     required this.ruleVersion,
     required this.createdAt,
-    this.top,
+    this.top, this.owner,
     required this.aggregate,
   });
 
   final StreamRuleBindingSnapshot? top;
+  final Object? owner;
   final String snapshotId;
   final String ruleVersion;
   final DateTime createdAt;
@@ -383,6 +384,15 @@ _ProjectedJsonRule _projectItem(
 bool _hasDangerousDiagnostic(List<StreamRuleDiagnostic> diagnostics) =>
     diagnostics.any((diagnostic) => _dangerousRuleCodes.contains(diagnostic.code));
 
+enum PreferenceIssue implements Exception {
+  unavailable('偏好未保存，请检查本地存储后重试'),
+  changed('规则或偏好已变更，请重新打开选源'),
+  unknown('偏好保存结果未确认，请重新打开核对');
+
+  const PreferenceIssue(this.message);
+  final String message;
+}
+
 final class StreamSourceSnapshotBinding {
   StreamSourceSnapshotBinding({
     required this.repositoryResolver,
@@ -418,10 +428,61 @@ final class StreamSourceSnapshotBinding {
         ruleVersion: latest.ruleVersion,
         createdAt: latest.createdAt,
         aggregate: loaded.aggregate,
-        top: loaded.top,
+        top: loaded.top, owner: repo,
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<StreamSourceSnapshotDocument> savePreference(String workId, String id, String version, {
+    required bool Function() current, required StreamSourceSnapshotDocument base, String? revision,
+  }) async {
+    final key = 'workPreferredRule:$workId';
+    bool accepts(StreamSourceSnapshotDocument doc) {
+      final rule = doc.top?.enabledSources.where((r) => r.ruleId == id).singleOrNull;
+      return rule != null && rule.version == version && rule.compiled.compatible &&
+          (rule.compiled.playReady || rule.compiled.requiresWebview) &&
+          (revision == null || revision == catalogRuleRevision(rule.compiled));
+    }
+    var expired = false;
+    var submitted = false;
+    Future<StreamSourceSnapshotDocument> commit() async {
+      final repo = await _resolveRepository();
+      if (repo == null) throw PreferenceIssue.unavailable;
+      if (!identical(repo, base.owner)) throw PreferenceIssue.changed;
+      bool live() => !expired && current() && identical(repo, _repository);
+      if (!live() || !accepts(base)) throw PreferenceIssue.changed;
+      final prefs = base.aggregate.workPreferences;
+      if (prefs[key] == id) {
+        final same = await read();
+        if (same == null || same.snapshotId != base.snapshotId || !live() || !accepts(same)) throw PreferenceIssue.changed;
+        return same;
+      }
+      final preview = previewFrom(base, base.aggregate.copyWith(workPreferences: {...prefs, key: id}));
+      final saved = await _confirm(repo, preview, beforeCommit: () {
+        if (!live()) throw PreferenceIssue.changed;
+        submitted = true;
+      });
+      if (saved.outcome == StreamRuleSnapshotSaveOutcome.conflict) throw PreferenceIssue.changed;
+      final receipt = saved.snapshot;
+      if (receipt == null || !live()) throw PreferenceIssue.unknown;
+      final actual = await read();
+      if (actual == null || !live() || actual.snapshotId != receipt.snapshotId ||
+          actual.ruleVersion != receipt.ruleVersion || actual.aggregate.workPreferences[key] != id ||
+          !accepts(actual)) {
+        throw PreferenceIssue.unknown;
+      }
+      return actual;
+    }
+    try {
+      return await commit().timeout(const Duration(seconds: 15));
+    } on PreferenceIssue {
+      rethrow;
+    } catch (_) {
+      throw submitted ? PreferenceIssue.unknown : PreferenceIssue.unavailable;
+    } finally {
+      expired = true;
     }
   }
 
@@ -476,6 +537,7 @@ final class StreamSourceSnapshotBinding {
     WorkspaceRuleSnapshots repo,
     StreamSourceSnapshotPreview preview, {
     StreamRuleBindingSnapshot? expected,
+    void Function()? beforeCommit,
   }) async {
     final encoded = StreamSourceSnapshotCodec.encodeMap(preview.aggregate);
     if (expected != null && (currentRuleEditor != null ||
@@ -526,6 +588,7 @@ final class StreamSourceSnapshotBinding {
       observedAt: stamp,
       createdAt: stamp,
     );
+    beforeCommit?.call();
     return repo.compareAndSaveStreamRuleSnapshot(
       snapshot,
       expectedSnapshotId: preview.baseSnapshotId,

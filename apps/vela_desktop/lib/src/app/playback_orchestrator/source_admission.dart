@@ -167,6 +167,7 @@ final class AdmittedSource {
     required this.bookmarkMs,
     required this.autoResume,
     this.carriedBookmarkMs,
+    this.lockSource = false,
     required this.policyIdentity,
     required this.partitionIdentity,
     required this.decision,
@@ -182,6 +183,7 @@ final class AdmittedSource {
   final int bookmarkMs;
   final bool autoResume;
   final int? carriedBookmarkMs;
+  final bool lockSource;
   final StreamIdentity? policyIdentity;
   final StreamIdentity? partitionIdentity;
   final StreamAdmissionDecision? decision;
@@ -225,6 +227,7 @@ final class SourceAdmission {
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    bool lockSource = false,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
     bool showToast = true,
@@ -265,17 +268,28 @@ final class SourceAdmission {
       for (final key in previousFailures) {
         if (preferredSource != null && key != preferredSource.key) continue;
         final endpoint = initial.endpointsById[key.endpointId];
-        if (endpoint == null || !endpoint.enabled || endpoint.protocol != MediaSourceProtocol.webdav) continue;
+        if (endpoint == null || !endpoint.enabled ||
+            (!lockSource && endpoint.protocol != MediaSourceProtocol.webdav)) {
+          continue;
+        }
         retry = key;
         plan = await resolve(previousFailures.difference({key}));
         if (!current() || plan?.logicalKey != episode) return cancelledOpen;
         break;
       }
     }
-    if (plan == null ||
+    bool fromLibrary(SourceItemRef c) => c.kind == MediaSourceKind.localFile ||
+        lockSource && c.kind == MediaSourceKind.privateCloud && c.key == preferredSource?.key;
+    final manualChoice = manualRetry && preferredSource != null;
+    final resume = online == null && !manualChoice && !lockSource && !retainTrackerOnSameEpisode && startPositionMs != 0;
+    final changed = resume && plan?.resumeSourceLost == true;
+    if (changed || plan == null ||
         plan.candidates.isEmpty ||
-        (localCatalogue != null && !plan.candidates.any((c) => c.kind == MediaSourceKind.localFile))) {
-      final message = unavailableMessage(PlaybackUnavailableReason.noPlayableSource);
+        (lockSource && (preferredSource == null || !plan.candidates.any((c) => c.key == preferredSource.key))) ||
+        (localCatalogue != null && !plan.candidates.any(fromLibrary))) {
+      final message = changed ? '原播放版本已变更，请重新选择来源或从头播放' : !lockSource
+          ? unavailableMessage(PlaybackUnavailableReason.noPlayableSource)
+          : '所选版本已不可用，请重新选择来源';
       if (showToast) {
         _pushToast(message, kind: VelaToastKind.warning);
       }
@@ -332,11 +346,6 @@ final class SourceAdmission {
           )
         : 0;
     final legacyAutoResume = legacyIdentityMode ? (startPositionMs == null || action != null) : true;
-    final legacyResumeMs = legacyIdentityMode
-        ? (legacyAutoResume
-              ? prefs.resumeTargetMs(legacyBookmarkMs, legacyMark?.at ?? legacyResume?.lastWatchedAt, _nowUtc())
-              : legacyBookmarkMs)
-        : 0;
     // A rejected preflight must leave the currently playing episode tracked.
     // Drain an idle session now; finish a live one only after admission.
     var sessionPrepared = _active.trackedEpisode == null;
@@ -354,7 +363,9 @@ final class SourceAdmission {
       if (!current()) {
         return cancelledOpen;
       }
-      if (localCatalogue != null && candidate.kind != MediaSourceKind.localFile) continue;
+      if (localCatalogue != null && !fromLibrary(candidate)) continue;
+      if (lockSource && candidate.key != preferredSource?.key) continue;
+      if (resume && plan.resumeSource != null && candidate.key != plan.resumeSource) continue;
       if (failedSet.contains(candidate.key) && candidate.key != retry) continue;
 
       StreamIdentity? resolvedIdentity;
@@ -421,7 +432,8 @@ final class SourceAdmission {
       var inheritedRecommendNext = false;
       var inheritedWatchedMs = 0;
       if (legacyIdentityMode) {
-        bookmarkMs = legacyBookmarkMs;
+        final owner = legacyMark == null ? plan.resumeSource : legacySourceKey;
+        bookmarkMs = owner != null && owner != candidate.key ? 0 : legacyBookmarkMs;
         bookmarkAt = legacyMark?.at ?? legacyResume?.lastWatchedAt;
         autoResume = legacyAutoResume;
       } else if (inheritedFromActive) {
@@ -462,7 +474,7 @@ final class SourceAdmission {
           autoResume = false;
         }
         final legacySourceMatches =
-            legacyBookmark != null &&
+            startMs != 0 && legacyBookmark != null &&
             legacySourceKey != null &&
             legacySourceKey == candidate.key &&
             (partitionIdentity == null || partitionIdentity.sourceKey == legacySourceKey);
@@ -478,11 +490,10 @@ final class SourceAdmission {
           inheritedCompleted = false;
         }
       }
-      final resumeMs = legacyIdentityMode
-          ? legacyResumeMs
-          : (autoResume ? prefs.resumeTargetMs(bookmarkMs, bookmarkAt, _nowUtc()) : bookmarkMs);
+      final resumeMs = autoResume ? prefs.resumeTargetMs(bookmarkMs, bookmarkAt, _nowUtc()) : bookmarkMs;
 
       final target = AdmittedSource(
+        lockSource: lockSource,
         plan: plan,
         candidate: candidate,
         resumeMs: resumeMs,

@@ -180,6 +180,7 @@ class IdentityEvidenceSink {
         !recent.conflictsWithEpisodeIdentity(merged)) {
       unawaited(queue.historyStore.updateRecentMetadata(
         item.locator,
+        expectedThumbnailSourceKey: recent.thumbnailSourceKey,
         bangumiSubjectId: id,
         seriesKey: merged.series.seriesKey,
         episodeNumber: merged.episodeNumber,

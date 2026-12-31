@@ -79,8 +79,12 @@ void main() {
       final generation = player.qaPlaybackGeneration;
       expect(player.currentItem?.locator, item.locator);
       final position = Duration(milliseconds: at);
-      backend.emitState(backend.currentState.copyWith(
-          position: position, status: PlaybackStatus.paused));
+      final video = backend.currentState.copyWith(tracks: const [
+        TrackInfo(id: '1', type: TrackType.video, isSelected: true),
+      ]);
+      backend.emitState(video.copyWith(position: position - const Duration(milliseconds: 40)));
+      backend.emitState(video.copyWith(position: position));
+      backend.emitState(video.copyWith(position: position, status: PlaybackStatus.paused));
       expect(player.playbackState.position, position);
       final holding = Completer<void>();
       final ready = Completer<void>();

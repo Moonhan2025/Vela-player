@@ -32,6 +32,7 @@ final class StreamCoverCache {
     this.dataDir,
     this.urlRewriter = _rewriteCover,
     this.clientFactory,
+    @visibleForTesting this.cooldownClock = DateTime.now,
     @visibleForTesting this.resolveHostForTesting,
     @visibleForTesting this.addressPolicy = const StreamAddressPolicy.artwork(),
     ProxyAwareHttpClientProvider? proxyProvider,
@@ -65,10 +66,12 @@ final class StreamCoverCache {
   }
 
   static StreamCoverCache instance = StreamCoverCache();
+  static const maxConcurrentStills = 4;
 
   final VelaDataDir? dataDir;
   final Uri? Function(Uri)? urlRewriter;
   final Future<http.Client> Function()? clientFactory;
+  final DateTime Function() cooldownClock;
   final ProxyAwareHttpClientProvider? _proxyProvider;
   final int maxConcurrentDownloads;
   final int maxDiskBytes;
@@ -204,7 +207,7 @@ final class StreamCoverCache {
   }
 
   void _remember(Map<String, DateTime> table, int cap, String key, DateTime deadline) {
-    final now = DateTime.now();
+    final now = cooldownClock();
     table.removeWhere((_, until) => !until.isAfter(now));
     if (!deadline.isAfter(now)) return;
     table[key] = deadline;
@@ -212,13 +215,24 @@ final class StreamCoverCache {
   }
 
   void _shortCooldown(String url) {
-    _remember(_failedUntil, 256, url, DateTime.now().add(const Duration(seconds: 15)));
+    _remember(_failedUntil, 256, url, cooldownClock().add(const Duration(seconds: 15)));
+  }
+
+  bool _coolingDown(String url) => _failedUntil[url]?.isAfter(cooldownClock()) ?? false;
+
+  // A viewport revisit must not consume its single attempt during backoff.
+  // Origin limits are still enforced at every actual hop after rewriting.
+  bool canRetryStill(String url) {
+    if (_coolingDown(url)) return false;
+    if (_throttledUntil.isEmpty || _memory.containsKey(url)) return true;
+    final original = Uri.parse(url);
+    final target = urlRewriter == null ? original : urlRewriter!(original);
+    return target != null && !(_throttledUntil[target.origin]?.isAfter(cooldownClock()) ?? false);
   }
 
   Future<File?> _load(String url, _CoverJob job, {required bool still}) async {
     final token = job.cancellation;
-    final failedUntil = _failedUntil[url];
-    if (failedUntil != null && failedUntil.isAfter(DateTime.now())) return null;
+    if (_coolingDown(url)) return null;
     _failedUntil.remove(url);
     final cached = _memory[url];
     final file = _fileFor(url);
@@ -305,7 +319,7 @@ final class StreamCoverCache {
     required bool still,
   }) async {
     final waiters = still ? _stillWaiters : _waiters;
-    while (still ? _activeStills >= 4 : _activeDownloads >= maxConcurrentDownloads) {
+    while (still ? _activeStills >= maxConcurrentStills : _activeDownloads >= maxConcurrentDownloads) {
       final waiter = Completer<void>();
       waiters.add(waiter);
       final detach = token.addListener(() {
@@ -432,7 +446,7 @@ final class StreamCoverCache {
         final next = BangumiBudget.retryDeadline(retryAfter);
         if (until == null || next.isAfter(until)) until = next;
         _remember(_throttledUntil, 64, origin, until);
-      } else if (until == null || !until.isAfter(DateTime.now())) {
+      } else if (until == null || !until.isAfter(cooldownClock())) {
         _throttledUntil.remove(origin);
         return false;
       }

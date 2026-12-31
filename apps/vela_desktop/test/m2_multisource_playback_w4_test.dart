@@ -395,6 +395,7 @@ void main() {
           const PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: uri,
+            tracks: [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: Duration(seconds: 5),
             duration: Duration(minutes: 24),
           ),
@@ -404,6 +405,7 @@ void main() {
           const PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: uri,
+            tracks: [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: Duration(seconds: 10),
             duration: Duration(minutes: 24),
           ),
@@ -702,6 +704,7 @@ void main() {
             PlaybackState(
               status: PlaybackStatus.playing,
               currentUri: uriC,
+              tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
               position: Duration(seconds: sec),
               duration: const Duration(minutes: 24),
             ),
@@ -755,6 +758,7 @@ void main() {
           const PlaybackState(
             status: PlaybackStatus.playing,
             currentUri: uriD,
+            tracks: [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
             position: Duration(seconds: 25),
             duration: Duration(minutes: 24),
           ),
@@ -845,6 +849,7 @@ void main() {
             PlaybackState(
               status: PlaybackStatus.playing,
               currentUri: uriD,
+              tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
               position: Duration(seconds: sec),
               duration: const Duration(minutes: 24),
             ),
@@ -1079,6 +1084,10 @@ void main() {
           backend.openRequests.last.startPosition,
           const Duration(milliseconds: 315000),
         );
+        backend.emitState(backend.currentState.copyWith(
+          tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+          position: const Duration(seconds: 316),
+        ));
         await controller.closeCurrentMedia();
         final bookmark = await controller.workspaceLibrary.resolveSeriesAction('s-tv');
         expect(bookmark.startPositionMs, 320000);

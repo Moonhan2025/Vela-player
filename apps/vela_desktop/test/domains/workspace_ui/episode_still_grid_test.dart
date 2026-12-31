@@ -61,6 +61,13 @@ void main() {
         findsNothing,
       );
       expect(find.byType(EpisodeStillBatch), findsOneWidget);
+      expect(
+        find.descendant(
+          of: card(1),
+          matching: find.byIcon(Icons.image_not_supported_outlined),
+        ),
+        findsOneWidget,
+      );
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -204,6 +211,67 @@ void main() {
       ),
     );
     Future<void> close(WidgetTester t) => t.pumpWidget(const SizedBox.shrink());
+
+    testWidgets('deadline releases visible local fallback exactly once', (
+      t,
+    ) async {
+      await prepare(t, [1, 2]);
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 1200);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetPhysicalSize);
+      final reads = <String>[];
+      await t.pumpWidget(
+        MaterialApp(
+          home: WorkDetailView(
+            resolveLocalFrame: (chapter, source, current) async {
+              reads.add(current() ? chapter.chapterKey : 'stale');
+              return null;
+            },
+            onPlayChapter: plays.add,
+            model: WorkDetailViewModel(
+              workId: 'series',
+              title: 'Series',
+              seasons: [
+                WorkSeasonViewData(
+                  seasonKey: 'first',
+                  label: 'First',
+                  chapters: [
+                    for (var i = 1; i <= 2; i++)
+                      WorkChapterViewData(
+                        chapterKey: 'e$i',
+                        title: 'Episode $i',
+                        stillUrl: url(i),
+                        episodeNumber: i,
+                        sources: const [
+                          WorkPlaySourceViewData(
+                            sourceId: 'local',
+                            displayName: 'Local',
+                            isLocal: true,
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      arrive(2);
+      await tick(t, 2499);
+      expect(reads, isEmpty);
+      await tick(t, 1);
+      expect(reads, ['e1']);
+      arrive(1);
+      await tick(t);
+      await tick(t, 1000);
+      expect(raw, findsNWidgets(2));
+      expect(reads, ['e1']);
+      await t.tap(card(1));
+      expect(plays.single.chapterKey, 'e1');
+      await close(t);
+    });
 
     testWidgets(
       'stream mapping, 13 simultaneous stills, two extras, immediate tap and hot return',

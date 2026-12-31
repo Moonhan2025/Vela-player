@@ -60,6 +60,11 @@ class _Local extends LocalFileMediaSourceProvider {
 
 class _Backend extends ControlCenterFakePlayerBackend {
   final live = MultiSourceTestBackend();
+  void videoAt(Duration at) {
+    live.emitState(currentState.copyWith(
+      position: at, tracks: const [TrackInfo(id: '1', type: TrackType.video, isSelected: true)],
+    ));
+  }
   final opens = <String>[], stopped = <String?>[];
   Completer<void>? openGate, widthGate;
   int widthReads = 0;
@@ -259,6 +264,7 @@ void main() {
 
         var opening = player.openMediaItem(item);
         await streamFixtures.wait(() => session.isOpen);
+        recorder.videoAt(const Duration(milliseconds: 1));
         recorder.live.emitState(recorder.currentState.copyWith(position: sample));
         await history.flush();
         final first = await singleRow();
@@ -282,7 +288,7 @@ void main() {
         }
 
         // Publish the clock without starting another periodic save on the reopened item.
-        void publish(Duration at) => session.events.publish(recorder.currentState.copyWith(position: at));
+        void publish(Duration at) => publishLocalVideo(player, recorder.currentState.copyWith(position: at));
         publish(natural);
         expect(player.playbackState.position, natural);
         expect(session.currentIdentity, isNull);
@@ -342,7 +348,7 @@ void main() {
       final session = player.streamPlaybackSession;
       await streamFixtures.wait(() => session.isOpen);
       final unlock = await blockHistory();
-      void publish(Duration at) => session.events.publish(backend.currentState.copyWith(position: at));
+      void publish(Duration at) => publishLocalVideo(player, backend.currentState.copyWith(position: at));
       publish(sample);
       final first = player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
       expect(history.writes.single.lastPosition, sample);
@@ -385,7 +391,7 @@ void main() {
       }
 
       void publish(Duration at) =>
-          player.streamPlaybackSession.events.publish(recorder.currentState.copyWith(position: at));
+          publishLocalVideo(player, recorder.currentState.copyWith(position: at));
 
       test('switch episodes while series preferences wait keeps the committed sample', () async {
         await start(catalog: true);
@@ -757,6 +763,11 @@ void main() {
           final opening = queue.enqueueLocalPaths(paths, expandFolders: false);
           await tester.pump(five);
           await opening;
+          backend.videoAt(const Duration(milliseconds: 1));
+          backend.videoAt(const Duration(milliseconds: 41));
+          await player.seekTo(Duration.zero);
+          backend.videoAt(Duration.zero);
+          await queue.persistCurrentWatchProgress(force: true);
           await history.flush();
           expect(history.findByLocator(ep1), isNotNull);
           expect(indices, [0]);
@@ -799,7 +810,7 @@ void main() {
   }
 
   Future<void> progress() async {
-    player.streamPlaybackSession.events.publish(backend.currentState.copyWith(position: five));
+    publishLocalVideo(player, backend.currentState.copyWith(position: five));
     await player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
     await history.flush();
   }
@@ -1188,6 +1199,10 @@ void main() {
         expect(session.generation, greaterThan(first));
         expect(backend.opens, [ep1, paths[1]]);
         await next;
+        backend.videoAt(const Duration(milliseconds: 1));
+        backend.videoAt(const Duration(milliseconds: 41));
+        await player.playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+        await history.flush();
         final second = history.findByLocator(paths[1]);
         expect(second, isNotNull);
         history.release.complete();

@@ -143,8 +143,10 @@ class MultiSourcePlaybackCoordinator {
   int get watchGeneration => _active.watchGeneration;
   void markSeekDiscontinuity() => _active.markSeekDiscontinuity();
   void invalidateExternalSubtitles() => _active.invalidateExternalSubtitles();
-  VoidCallback? prepareUserSeek(int generation) => _active.prepareUserSeek(generation);
-  void onVerifiedOutput(int generation) => _active.onVerifiedOutput(generation);
+  bool get libraryOutput => _active.libraryOutput;
+  VoidCallback? prepareUserSeek(int generation, [Duration? target]) => _active.prepareUserSeek(generation, target);
+  void onVerifiedOutput(int generation, {int? samplePositionMs}) =>
+      _active.onVerifiedOutput(generation, samplePositionMs: samplePositionMs);
   Future<void> onMediaOpened(int generation) => _active.onMediaOpened(generation);
   Future<void> onPlaybackState(int generation, PlaybackState state) => _active.onPlaybackState(generation, state);
   Future<void> finishActiveSession({
@@ -161,6 +163,11 @@ class MultiSourcePlaybackCoordinator {
 
   Future<void> _failover(LogicalEpisodeKey episode, SourceItemKey key, int position) {
     _failures(episode).record(key);
+    if (_active.sourceLocked) {
+      _pushToast('所选版本播放失败，请重新选择来源', kind: VelaToastKind.warning);
+      _publishSnapshot();
+      return Future.value();
+    }
     return openLogicalEpisode(
       episode,
       startPositionMs: position,
@@ -234,25 +241,34 @@ class MultiSourcePlaybackCoordinator {
     if (_disposed || opSeq != _logicalOperationSeq) {
       return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
     }
+    final blocked = checkSeriesAction(action, showToast: showToast);
+    if (blocked != null) return blocked;
+    final ep = action.episode!;
+    final key = LogicalEpisodeKey(ep.seriesCanonicalId, ep.episodeKey);
+    return openLogicalEpisode(key, startPositionMs: action.startPositionMs, showToast: showToast, action: action);
+  });
+
+  MultiSourcePlaybackResult? checkSeriesAction(SeriesPlaybackAction action, {required bool showToast}) {
+    if (action.hasUnwatchedGap) {
+      final message = '缺少第 ${action.skippedGapFromEpisode} 集，请手动选集';
+      if (showToast) _pushToast(message, kind: VelaToastKind.warning);
+      return MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.openDrawer, action: action, message: message,
+      );
+    }
     switch (action.kind) {
       case SeriesPlaybackActionKind.openDrawer:
         return MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.openDrawer, action: action);
       case SeriesPlaybackActionKind.unavailable:
         final message = unavailableMessage(action.reason);
-        if (showToast) {
-          _pushToast(message, kind: VelaToastKind.warning);
-        }
+        if (showToast) _pushToast(message, kind: VelaToastKind.warning);
         return MultiSourcePlaybackResult(
-          outcome: MultiSourcePlaybackOutcome.unavailable,
-          action: action,
-          message: message,
+          outcome: MultiSourcePlaybackOutcome.unavailable, action: action, message: message,
         );
       case SeriesPlaybackActionKind.play:
-        final ep = action.episode!;
-        final key = LogicalEpisodeKey(ep.seriesCanonicalId, ep.episodeKey);
-        return openLogicalEpisode(key, startPositionMs: action.startPositionMs, showToast: showToast, action: action);
+        return null;
     }
-  });
+  }
 
   /// Opens one already-qualified community candidate without querying the
   /// local library catalog. The caller supplies the single-candidate plan data
@@ -317,6 +333,8 @@ class MultiSourcePlaybackCoordinator {
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    bool lockSource = false,
+    PlaybackQueue? localCatalogue,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
     bool showToast = true,
@@ -342,6 +360,8 @@ class MultiSourcePlaybackCoordinator {
       onAssigned: _generationAssigned,
       startPositionMs: resume.start,
       preferredSource: preferredSource,
+      lockSource: lockSource,
+      localCatalogue: localCatalogue,
       manualRetry: !automatic,
       showToast: showToast,
       legacyBookmark: resume.bookmark,
@@ -356,6 +376,7 @@ class MultiSourcePlaybackCoordinator {
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    bool lockSource = false,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
     bool showToast = true,
@@ -371,6 +392,7 @@ class MultiSourcePlaybackCoordinator {
       onAssigned: _generationAssigned,
       startPositionMs: startPositionMs,
       preferredSource: preferredSource,
+      lockSource: lockSource,
       localCatalogue: localCatalogue,
       // Tracker-preserving failover and local-only projections are not drawer taps.
       manualRetry: !automatic && !retainTrackerOnSameEpisode && localCatalogue == null,
@@ -397,6 +419,7 @@ class MultiSourcePlaybackCoordinator {
       episode,
       startPositionMs: _active.positionMs,
       preferredSource: nextSource,
+      lockSource: true,
       showToast: showToast,
       retainTrackerOnSameEpisode: true,
       explicitNearbyAttempt: true,

@@ -379,6 +379,7 @@ final class StreamRuleChapter {
     this.url,
     this.rawUrl,
     this.episodeIndex = 0,
+    this.sourceSlot,
     this.roadIndex = 0,
     this.roadNumber = 1,
     this.roadName,
@@ -390,6 +391,9 @@ final class StreamRuleChapter {
   final Uri? url;
   final String? rawUrl;
   final int episodeIndex;
+
+  /// Zero-based slot on this road when filtering shifted the selection index.
+  final int? sourceSlot;
   final int roadIndex;
   final int roadNumber;
   final String? roadName;

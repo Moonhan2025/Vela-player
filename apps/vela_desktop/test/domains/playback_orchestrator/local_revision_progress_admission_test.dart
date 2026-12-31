@@ -145,7 +145,7 @@ void main() {
 
   void sample(int seconds, {PlaybackStatus status = PlaybackStatus.playing}) {
     elapsed += 5000;
-    player.streamPlaybackSession.events.publish(backend.currentState.copyWith(
+    publishLocalVideo(player, backend.currentState.copyWith(
       status: status,
       position: Duration(seconds: seconds),
     ));
@@ -386,7 +386,7 @@ void main() {
       expect(store.entries, hasLength(1));
 
       elapsed += 5000;
-      controller.streamPlaybackSession.events.publish(
+      publishLocalVideo(controller,
         live.currentState.copyWith(position: const Duration(seconds: 5)),
       );
       final queue = controller.playbackQueueCoordinator;

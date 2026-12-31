@@ -295,8 +295,7 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
 
   EnhancementCoordinator get enhancementCoordinator => _enhancementCoordinator;
 
-  ValueListenable<MediaOpeningState> get openingMediaNotifier =>
-      _session.openingMediaNotifier;
+  ValueListenable<MediaOpeningState> get openingMediaNotifier => _session.openingMediaNotifier;
 
   PlaybackState get _playbackState => _events.playback;
   bool get _mediaVisible => _stage.mediaVisible;
@@ -307,6 +306,7 @@ class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
   int _toastSequence = 0;
   bool _disposed = false;
 
+  bool get isDisposed => _disposed;
   bool get initialized => _startup.initialized;
   bool get busy => _session.busy;
   bool get mediaVisible => _mediaVisible;

@@ -164,7 +164,7 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
               )),
               const SizedBox(height: 10),
               SizedBox(width: width, child: Text(
-                '拖放视频、字幕或弹幕均可开始 · 支持本地目录 / WebDAV / Emby / Jellyfin',
+                '拖入视频或本地目录开始观看，播放时可拖入字幕或弹幕',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: tokens.textSecondaryColor, fontSize: 16),
               )),
@@ -187,14 +187,14 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
                     disabledForegroundColor: tokens.textDisabledColor),
                 child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
                   alignment: WrapAlignment.center, children: [
-                    const Text('也可直接按'),
+                    const Text('默认快捷键'),
                     Container(
                       decoration: BoxDecoration(border: Border.all(color: tokens.hairlineBorderColor),
                           borderRadius: BorderRadius.circular(8)),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       child: const Text('Ctrl+K'),
                     ),
-                    const Text('快速打开命令面板'),
+                    const Text('搜索番剧、观看记录、片源或设置'),
                   ]),
               ),
               const SizedBox(height: 22),

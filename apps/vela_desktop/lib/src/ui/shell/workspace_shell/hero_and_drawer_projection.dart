@@ -187,7 +187,7 @@ final class WorkspacePresentation {
     final items = <WorkspaceHeroItem>[];
     final previews = <String>{};
     for (final s in selectHero(libraryCards, continueCards.firstOrNull?.seriesCanonicalId, cards)) {
-      final buttonLabel = s.isOnlineOnly
+      final buttonLabel = s.action.hasUnwatchedGap ? '手动选集' : s.isOnlineOnly
           ? (s.action.state == SeriesPlaybackState.watching ? '继续观看' : '查看与播放')
           : switch (s.action.state) {
               SeriesPlaybackState.watching => '继续播放',
@@ -199,7 +199,7 @@ final class WorkspacePresentation {
         WorkspaceHeroItem(
           seriesCanonicalId: s.canonicalId,
           title: s.title,
-          statusText: s.action.label ?? s.librarySubtitle,
+          statusText: s.action.hasUnwatchedGap ? '缺少第 ${s.action.skippedGapFromEpisode} 集' : s.action.label ?? s.librarySubtitle,
           primaryButtonLabel: buttonLabel,
           action: s.action,
           officialLandscapeBackdropFile: cards.landscape(s.canonicalId),
@@ -406,7 +406,8 @@ final class WorkspacePresentation {
           ),
       ];
 
-      final primaryButtonLabel = switch (primaryAction.state) {
+      final primaryButtonLabel = primaryAction.hasUnwatchedGap
+          ? '缺少第 ${primaryAction.skippedGapFromEpisode} 集，请选集' : switch (primaryAction.state) {
         SeriesPlaybackState.watching =>
           '继续播放 ${primaryAction.episode?.episodeNumber != null ? '第 ${primaryAction.episode!.episodeNumber} 集' : ''}',
         SeriesPlaybackState.upNext =>

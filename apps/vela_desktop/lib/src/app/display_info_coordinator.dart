@@ -133,13 +133,13 @@ class DisplayInfoCoordinator {
     }
   }
 
-  /// Stable display key for a raw local path: persisted episodeKey when the
-  /// history knows the file, otherwise the normalized locator.
+  /// A live rename must also work before verified playback creates history.
   String displayIdentityKeyFor(String rawPath) {
-    final recent = _historyStore.findByLocator(rawPath);
-    final key = recent?.episodeKey;
-    if (key != null && key.isNotEmpty) return key;
-    return normalizeLocator(rawPath);
+    final media = _readMedia(), path = normalizeLocator(rawPath);
+    final active = media.item?.locator;
+    final key = active != null && normalizeLocator(active) == path ? media.identity?.episodeKey : null;
+    final resolved = key ?? _historyStore.findByLocator(rawPath)?.episodeKey;
+    return resolved == null || resolved.isEmpty ? path : resolved;
   }
 
   /// Resolves the raw local path behind [identityKey] when the open-time

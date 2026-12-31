@@ -18,6 +18,8 @@ final class PlaybackEvidence {
   bool _trustedTailProgress = false;
   int? _admissionGeneration;
   String? _admissionUri;
+  bool _measuredVideo = false;
+  int _probeAttempts = 0, _nextProbeMs = 0;
 
   void reset() {
     _outputConfirmed = false;
@@ -29,6 +31,8 @@ final class PlaybackEvidence {
     _trustedTailProgress = false;
     _admissionGeneration = null;
     _admissionUri = null;
+    _measuredVideo = false;
+    _probeAttempts = _nextProbeMs = 0;
   }
 
   void seek(Duration position) {
@@ -51,15 +55,33 @@ final class PlaybackEvidence {
 
   void ensureAdmissionKey(int generation, String uri) {
     if (_admissionGeneration == generation && _admissionUri == uri) return;
+    reset();
     _admissionGeneration = generation;
     _admissionUri = uri;
-    _outputConfirmed = false;
-    _hasObservedPosition = false;
-    _lastObservedPosition = Duration.zero;
-    _knownDuration = Duration.zero;
-    _seekDiscontinuity = false;
-    _tailAnchor = null;
-    _trustedTailProgress = false;
+  }
+
+  bool hasVideoOutput(int generation, PlaybackState state) =>
+      state.tracks.any((t) => t.type == TrackType.video && t.isSelected) ||
+      generation == _admissionGeneration && state.currentUri == _admissionUri && _measuredVideo;
+
+  // Automatic selection can leave every listed track unselected. Probe only
+  // on advancing samples, with a final delayed attempt for a slow startup.
+  Future<PlaybackTelemetry?>? probeVideo(PlayerBackend backend, PlaybackState state, int nowMs) {
+    if (backend is! PlaybackTelemetryControl || !state.isPlaying || state.position <= _lastObservedPosition ||
+        _probeAttempts >= 4 || nowMs < _nextProbeMs || state.tracks.every((t) => t.type != TrackType.video)) {
+      return null;
+    }
+    _nextProbeMs = nowMs + (++_probeAttempts < 3 ? 250 : 8000);
+    return Future.sync(backend.pollTelemetry).timeout(const Duration(seconds: 1));
+  }
+
+  bool confirmVideo(BackendSessionSnapshot session, PlaybackTelemetry? output) {
+    if (session.generation != _admissionGeneration || session.uri != _admissionUri ||
+        output == null || output.outputWidth <= 0 || output.outputHeight <= 0) {
+      return false;
+    }
+    _measuredVideo = true;
+    return true;
   }
 
   Duration _tailWindow(Duration duration) {

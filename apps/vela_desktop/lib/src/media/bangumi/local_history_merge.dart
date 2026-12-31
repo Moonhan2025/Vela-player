@@ -128,14 +128,16 @@ enum HistoryDecision { reuse, allocate, ambiguous }
 String _sha(String value) => sha256.convert(utf8.encode(value)).toString();
 String _base(String basis) => 'local-r-${_sha('vela-watch-partition-v1\u0000$basis')}';
 
-typedef HistoryIds = ({String prefix, Set<String> exact});
+typedef HistoryIds = ({String prefix, String base, Set<String> exact});
 
-HistoryIds historyIds(HistoryEvidence e) {
-  final path = e.locator;
-  final rev = e.revision ?? '';
-  String original(String suffix) => _base('$path\u0000$suffix');
-  final base = original(e.revision ?? e.hash ?? e.key);
-  // Earlier writers used the provisional key, the hash or a chapter digest.
+String _historyBase(HistoryEvidence e) =>
+    _base('${e.locator}\u0000${e.revision ?? e.hash ?? e.key}');
+
+// Only these three legacy IDs can change when a manual binding changes
+// the subject of an otherwise identical progress write.
+Set<String> historyBindingIds(HistoryEvidence e, {String? base}) {
+  final path = e.locator, rev = e.revision ?? '';
+  base ??= _historyBase(e);
   final fields = [
     if (e.episode != null) 'episode:${e.episode}',
     if (e.subject != null) 'subject:${e.subject}',
@@ -143,14 +145,27 @@ HistoryIds historyIds(HistoryEvidence e) {
   ];
   if (fields.isEmpty) fields.add('key:${e.key}');
   final chapter = _base(jsonEncode([path, rev, fields]));
+  return {
+    chapter,
+    _base(jsonEncode([base, path, rev, null, e.episode, e.subject, e.series, e.key])),
+    _base(jsonEncode([chapter, e.hash ?? e.key])),
+  };
+}
+
+HistoryIds historyIds(HistoryEvidence e) {
+  final path = e.locator;
+  final rev = e.revision ?? '';
+  final base = _historyBase(e);
+  String original(String suffix) =>
+      suffix == (e.revision ?? e.hash ?? e.key) ? base : _base('$path\u0000$suffix');
   return (
+    base: base,
     prefix: 'local-p-${_sha('vela-watch-locator-v1\u0000$path')}',
     exact: {
-      base, 'local-${_sha(path)}', original(e.key), chapter,
+      base, 'local-${_sha(path)}', original(e.key),
       if (e.hash != null) original(e.hash!),
       if (e.hash != null) _base(jsonEncode([base, path, rev, e.hash])),
-      _base(jsonEncode([base, path, rev, null, e.episode, e.subject, e.series, e.key])),
-      _base(jsonEncode([chapter, e.hash ?? e.key])),
+      ...historyBindingIds(e, base: base),
     },
   );
 }
@@ -180,12 +195,13 @@ Set<String> historyDigests(LibraryWatchRecord? record) {
   return raw is String ? raw.split(',').toSet() : <String>{};
 }
 
-/// Choose the whole newer snapshot before filling missing progress evidence.
-/// An explicit binding edit may intentionally clear the subject.
+/// A background patch owns only its changed fields. A newer record on disk
+/// is always the base, even if the two writers used the same timestamp.
 Map<String, Object?> mergeLocalHistory(
   Map<String, Object?> incoming, DateTime opened, LibraryWatchRecord? old, {
   required HistoryEvidence? progress,
   required bool bindingEdit,
+  required Map<String, Object?>? observed,
 }) {
   if (old == null) return incoming;
   if (bindingEdit) {
@@ -199,6 +215,33 @@ Map<String, Object?> mergeLocalHistory(
     return latest;
   }
   if (old.lastOpenedAt.isAfter(opened)) return old.toHistoryRow();
+  if (progress == null) {
+    final latest = old.toHistoryRow();
+    if (observed == null || const [
+      'episodeKey', 'partialHash16Mb', 'localFileRevision', 'strongVersionKey',
+      'seriesKey', 'episodeNumber',
+    ].any((key) => observed[key] != latest[key])) {
+      return latest;
+    }
+
+    if (latest['thumbnailKey'] == observed['thumbnailKey'] && incoming['thumbnailKey'] != null) {
+      latest['thumbnailKey'] = incoming['thumbnailKey'];
+    }
+    const binding = ['bangumiSubjectId', 'bangumiChineseTitle', 'bangumiCoverUrl'];
+    if ([...binding, 'rejectedBangumiSubjectId', 'failureReason', 'nextRetryAt', 'retryCount']
+        .any((key) => observed[key] != latest[key])) {
+      return latest;
+    }
+    for (final key in [...binding, 'seriesKey', 'episodeNumber']) {
+      if (incoming[key] == observed[key]) continue;
+      if (incoming[key] == null) {
+        latest.remove(key);
+      } else {
+        latest[key] = incoming[key];
+      }
+    }
+    return latest;
+  }
   final saved = old.metadata;
   for (final field in ['md5', 'localFileRevision', 'seriesKey', 'episodeNumber']) {
     incoming[field] ??= saved[field];
@@ -206,26 +249,24 @@ Map<String, Object?> mergeLocalHistory(
   if (normalizedPartialHash(incoming['partialHash16Mb'] as String?) == null) {
     incoming['partialHash16Mb'] = saved['partialHash16Mb'];
   }
-  if (progress != null) {
-    incoming['thumbnailKey'] ??= saved['thumbnailKey'];
-    // A cached binding may have been cleared or corrected by a second writer.
-    if (progress.subject == null && incoming['bangumiSubjectId'] != saved['bangumiSubjectId']) {
-      for (final field in ['bangumiSubjectId', 'bangumiChineseTitle', 'bangumiCoverUrl']) {
-        incoming[field] = saved[field];
-      }
+  incoming['thumbnailKey'] ??= saved['thumbnailKey'];
+  // A cached binding may have been cleared or corrected by a second writer.
+  if (progress.subject == null && incoming['bangumiSubjectId'] != saved['bangumiSubjectId']) {
+    for (final field in ['bangumiSubjectId', 'bangumiChineseTitle', 'bangumiCoverUrl']) {
+      incoming[field] = saved[field];
     }
-    final rejected = saved['rejectedBangumiSubjectId'];
-    if (rejected != null && incoming['bangumiSubjectId'] == rejected) {
-      incoming.remove('bangumiSubjectId');
-      incoming.remove('bangumiChineseTitle');
-      incoming.remove('bangumiCoverUrl');
-    }
-    incoming['rejectedBangumiSubjectId'] ??= rejected;
-    incoming['bangumiSubjectId'] ??= saved['bangumiSubjectId'];
-    if (incoming['bangumiSubjectId'] == saved['bangumiSubjectId']) {
-      incoming['bangumiChineseTitle'] ??= saved['bangumiChineseTitle'];
-      incoming['bangumiCoverUrl'] ??= saved['bangumiCoverUrl'];
-    }
+  }
+  final rejected = saved['rejectedBangumiSubjectId'];
+  if (rejected != null && incoming['bangumiSubjectId'] == rejected) {
+    incoming.remove('bangumiSubjectId');
+    incoming.remove('bangumiChineseTitle');
+    incoming.remove('bangumiCoverUrl');
+  }
+  incoming['rejectedBangumiSubjectId'] ??= rejected;
+  incoming['bangumiSubjectId'] ??= saved['bangumiSubjectId'];
+  if (incoming['bangumiSubjectId'] == saved['bangumiSubjectId']) {
+    incoming['bangumiChineseTitle'] ??= saved['bangumiChineseTitle'];
+    incoming['bangumiCoverUrl'] ??= saved['bangumiCoverUrl'];
   }
   return incoming;
 }

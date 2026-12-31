@@ -62,6 +62,7 @@ class _Fixture extends ReleaseUpdateChecker {
 class _Recovery extends WindowsUpdateHandoff {
   _Recovery(String root) : super(dataRoot: root);
   bool prepared = false;
+  String? preparedWork;
   @override
   bool get processElevated => false;
   @override
@@ -76,6 +77,7 @@ class _Recovery extends WindowsUpdateHandoff {
   }) async {
     expect(elevated, isTrue);
     expect(expectedSha256, _sha);
+    preparedWork = work.path;
     prepared = true;
     return (installer: true, script: '', path: '', approval: null);
   }
@@ -228,6 +230,9 @@ void main() {
       addTearDown(() async {
         if (!release.isCompleted) release.complete();
         if (!finish.isCompleted) finish.complete();
+        if (recovery.preparedWork case final String work) {
+          expect(Directory(work).existsSync(), isFalse, reason: 'release recovery workspace before disposal');
+        }
         if (!disposed) controller.dispose();
         checker.close();
         await server.close(force: true);
@@ -235,10 +240,15 @@ void main() {
       });
       // LIFO: finish the controller-owned delete before removing its parent.
       addTearDown(() async {
-        if (disposed || controller.progress.value.phase != UpdatePhase.readyToApply) return;
+        if (disposed) return;
+        final state = controller.progress.value;
+        // Recovery retains the newly verified package for a separate confirmation click.
+        final retained = mode == 'recovery' && state.errorCode == 'installPermissionDenied';
+        if (state.phase != UpdatePhase.readyToApply && !retained) return;
         final updates = Directory(p.join(root.path, 'data', 'updates'));
         final work = updates.listSync().whereType<Directory>()
-            .singleWhere((d) => p.basename(d.path).startsWith('work-'));
+            .singleWhere((d) => p.basename(d.path).startsWith('work-') &&
+                (!retained || d.path == recovery.preparedWork));
         await controller.setChannel(settings.updateChannel);
         expect(controller.progress.value.phase, UpdatePhase.idle);
         expect(work.existsSync(), isFalse);

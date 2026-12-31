@@ -21,8 +21,8 @@ mixin StreamControllerActions {
   Future<void> openRecentEntry(RecentWatchEntry entry) =>
       streamPlaybackSession.playbackQueueCoordinator.openRecentEntry(entry);
 
-  Future<void> removeRecentEntry(String locator) =>
-      streamPlaybackSession.playbackQueueCoordinator.removeRecentEntry(locator);
+  Future<void> removeRecentEntry(String locator, {RecentWatchEntry? expected}) =>
+      streamPlaybackSession.playbackQueueCoordinator.removeRecentEntry(locator, expected: expected);
 
   Future<void> openMediaItem(
     MediaItem item, {
@@ -44,6 +44,7 @@ mixin StreamControllerActions {
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    bool lockSource = false,
     bool showToast = true,
     ({int positionMs, DateTime at})? legacyBookmark,
     SourceItemKey? legacySourceKey,
@@ -51,6 +52,7 @@ mixin StreamControllerActions {
     episode,
     startPositionMs: startPositionMs,
     preferredSource: preferredSource,
+    lockSource: lockSource,
     showToast: showToast,
     legacyBookmark: legacyBookmark,
     legacySourceKey: legacySourceKey,

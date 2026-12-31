@@ -55,6 +55,7 @@ final class EpisodeLaunch extends PlaybackLaunchIntent<MultiSourcePlaybackResult
     this.episode, {
     this.startPositionMs,
     this.preferredSource,
+    this.lockSource = false,
     this.showToast = true,
     this.legacyBookmark,
     this.legacySourceKey,
@@ -63,6 +64,7 @@ final class EpisodeLaunch extends PlaybackLaunchIntent<MultiSourcePlaybackResult
   final LogicalEpisodeKey episode;
   final int? startPositionMs;
   final SourceItemRef? preferredSource;
+  final bool lockSource;
   final bool showToast;
   final ({int positionMs, DateTime at})? legacyBookmark;
   final SourceItemKey? legacySourceKey;

@@ -22,8 +22,8 @@ class LocalHomeShelfCoordinator
   Future<void> open(RecentWatchEntry entry) => _openEntry(entry);
 
   @override
-  Future<void> remove(String locator) async {
-    await _historyStore.remove(locator);
+  Future<void> remove(String locator, {RecentWatchEntry? expected}) async {
+    await _historyStore.remove(locator, expected: expected);
     _onChanged();
   }
 }
