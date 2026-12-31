@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-Setup-1.2.3.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-1.2.3-portable.zip)** &nbsp;·&nbsp; [Release v1.2.3](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.2.3) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.4/Vela-Setup-1.2.4.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.4/Vela-1.2.4-portable.zip)** &nbsp;·&nbsp; [Release v1.2.4](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.2.4) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.2.3 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.2.4 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -32,6 +32,8 @@ Vela 会结合本地文件前 16 MiB 的内容哈希、已确认的 Bangumi 条�
 **弹幕永存，满屏也有秩序。**
 Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主来源稀疏时尝试从另一个来源补齐同一集。按 Ctrl+D 可手动选番或通过支持的视频链接导入。弹幕源的编号与 Bangumi 条目分别保存。
 
+**离线番表**　离线番表选编自 [bangumi-data 0.3.242](https://github.com/bangumi-data/bangumi-data/tree/719e1f51a25cfea3f440e170eeac5389ada4c5b3)，由 bangumi-data 贡献者按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。Vela 筛选了 121 部作品，保留条目编号、类型、开播时间和标题，合并重复译名，未收录图片和站点链接。
+
 **备用封面与隐私**　可在「控制中心 → 媒体库与历史 → 使用备用封面来源」关闭。默认开启。官方查询不可用时，Vela 可通过 jsDelivr 获取固定版本的 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 公开目录（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），在本机按标题查找条目。目录请求不含片名、文件名、路径、哈希或凭据。核对条目时 Bangumi 可见作品编号。取图时 Bangumi 或已匹配弹幕的图片服务 assets.anixplayer.net 可见相应图片路径。各服务可见网络连接的 IP。备用海报仅用于展示，不修改手动绑定。关闭后保留既有缓存，官方查询及独立的弹幕匹配仍按原设置运行。
 
 **原画直通，按需越级。**
@@ -50,14 +52,14 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.2.3 全面收敛 v1.2.2 独立红队留置项与并发边界：加固本地观看历史冷写入合并、SQLite 事务内主键与索引查询及并发进度保存归属，消除并发哈希升级分裂记录与跨保存竞态死锁；消除本地播放队列 5 秒超时同步磁盘回退并拆分进度跟踪职责；修复外观配置重载编辑掩码、在线片源仓库冲突反馈与暂停定位失败回滚重绘，并升级主壳 AST 失败封闭架构守卫。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.2.4 改进首页、历史、搜索和剧集换源，增加离线番表。弹幕搜索按来源陆续展示结果，应用更新和画质增强组件下载可切换线路并校验跨源续传。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.2.3.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-Setup-1.2.3.exe) | 72.76 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.2.3-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.3/Vela-1.2.3-portable.zip) | 106.16 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.2.4.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.4/Vela-Setup-1.2.4.exe) | 72.84 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.2.4-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.2.4/Vela-1.2.4-portable.zip) | 106.28 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -78,11 +80,11 @@ v1.2.3 全面收敛 v1.2.2 独立红队留置项与并发边界：加固本地�
 **SHA256**
 
 ```text
-c56ecb4f689bacb9fdf2f3247166f6cdd4f763398d0d3e437954e4ac1641f2bc  Vela-Setup-1.2.3.exe  76,296,528 bytes
-5fa8ba1b23cd17c0b68ce4ed7f8eeaf1ec56aa9b6367cd7b62353f85495fa184  Vela-1.2.3-portable.zip  111,312,996 bytes
+42328ad9a1402e316410e9771409a4a2b44918bd6f8084b2f99054bea67d8449  Vela-Setup-1.2.4.exe  76,382,943 bytes
+985975940c4b8630f15b3fb8970f2a800c11046353ea2b37bd38b19c1928618a  Vela-1.2.4-portable.zip  111,437,749 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.2.3.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.2.4.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
@@ -108,7 +110,7 @@ c56ecb4f689bacb9fdf2f3247166f6cdd4f763398d0d3e437954e4ac1641f2bc  Vela-Setup-1.2
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.2.3`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.2.4`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>
