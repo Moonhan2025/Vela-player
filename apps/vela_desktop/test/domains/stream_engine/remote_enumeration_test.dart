@@ -45,6 +45,110 @@ void main() {
     MediaSourceProtocol.emby,
     MediaSourceProtocol.jellyfin,
   ]) {
+    for (final action in ['browse', 'search', 'listChanges']) {
+      group('catalog paging ${protocol.name} $action', () {
+        final first = List.generate(50, (i) => 'first-$i');
+        final second = List.generate(50, (i) => 'second-$i');
+        final all = [...first, ...second, 'last'];
+        final since = DateTime.utc(2026, 12, 31);
+
+        void check(
+          String label,
+          List<http.Response> replies,
+          List<List<String>> expected,
+          List<int> offsets, {
+          String? initial,
+          bool numeric = false,
+        }) {
+          test(label, () async {
+            final endpoint = MediaSourceEndpoint(
+              endpointId: 'nas',
+              kind: MediaSourceKind.privateCloud,
+              displayName: 'NAS',
+              baseUri: Uri.parse('https://nas.example.invalid'),
+              protocol: protocol,
+              credentialRef: 'vault:nas',
+            );
+            final store = MemoryCredentialStore();
+            await writeEndpointCredential(
+              store,
+              'vault:nas',
+              const RemoteCredentialPayload(userId: 'viewer', accessToken: 'stub'),
+              endpoint: endpoint,
+            );
+            final calls = <Map<String, String>>[];
+            http.Client client() => MockClient((request) async {
+              calls.add(request.url.queryParameters);
+              return replies[calls.length - 1];
+            });
+            final adapter = protocol == MediaSourceProtocol.emby
+                ? EmbyMediaSourceAdapter(endpoint: endpoint, credentialStore: store, createClient: client)
+                : JellyfinMediaSourceAdapter(endpoint: endpoint, credentialStore: store, createClient: client);
+            var cursor = initial;
+            for (var i = 0; i < replies.length; i++) {
+              final pending = switch (action) {
+                'browse' => adapter.browse(folderId: 'root', cursor: cursor),
+                'search' => adapter.search('sample', cursor: cursor),
+                _ => adapter.listChanges(since: since, cursor: cursor),
+              };
+              if (i == expected.length) {
+                await expectLater(
+                  pending,
+                  throwsA(isA<PlaybackConnectionFailure>().having(
+                    (e) => e.report.status, 'status', ConnectionStatus.protocolError,
+                  )),
+                );
+                break;
+              }
+              final page = await pending;
+              expect(page.items.map((item) => item.id), expected[i]);
+              cursor = page.nextCursor;
+              final more = i + 1 < replies.length;
+              expect(page.hasMore, more, reason: 'offset=${offsets[i]}');
+              expect(cursor != null, more);
+              if (more && numeric) expect(cursor, '${offsets[i + 1]}');
+              if (more) {
+                expect(cursor, isNot(contains('first-')));
+                expect(cursor!.length, lessThan(256));
+              }
+            }
+            expect(calls.map((q) => q['StartIndex']), offsets.map((n) => '$n'));
+            expect(calls.map((q) => q['Limit']), everyElement('50'));
+            for (final q in calls) {
+              if (action == 'browse') expect(q['ParentId'], 'root');
+              if (action == 'search') expect(q['SearchTerm'], 'sample');
+              if (action == 'listChanges') expect(q['MinDateLastSaved'], since.toIso8601String());
+            }
+          });
+        }
+
+        check('unknown total keeps a full page and the thin tail', [
+          _page(first),
+          _page(['last']),
+        ], [first, ['last']], [0, 50]);
+        check('unknown total ends on an empty page', [
+          _page(first), _page(second), _page([]),
+        ], [first, second, []], [0, 50, 100]);
+        check('unknown total short first page', [_page(['only'])], [['only']], [0]);
+        check('unknown total repeated page stops', [_page(first), _page(first)], [first], [0, 50]);
+        check('unknown total repeated page after another full page stops', [
+          _page(first), _page(second), _page(first),
+        ], [first, second], [0, 50, 100]);
+        check('wrong offset stops', [_page(first), _page(second, null, 0)], [first], [0, 50]);
+        check('manual numeric cursor keeps a thin page', [
+          _page(['last'], null, 50),
+        ], [['last']], [50], initial: '50');
+        check('promised total keeps numeric offsets through thin pages', [
+          _page(['one'], 2), _page(['two'], 2),
+        ], [['one'], ['two']], [0, 1], numeric: true);
+        for (final total in [null, all.length]) {
+          check('server returns its whole table total=$total', [
+            for (var i = 0; i < 3; i++) _page(all, total, 0),
+          ], [first, second, ['last']], [0, 50, 100], numeric: true);
+        }
+      });
+    }
+
     group('rescan ${protocol.name}', () {
       final initial = [
         ('0', _page(['A', 'B'], 2)),

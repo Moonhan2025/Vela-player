@@ -57,10 +57,10 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
 
   static Future<Map<String, LibraryWatchRecord>> watchHistoryByIds(LibraryTransaction tx, Set<String> ids, {Set<String> prefixes = const {}}) =>
       historyByIds(tx, ids, tx is _Transaction ? tx._query : null, _watch, prefixes: prefixes);
-  static Future<String?> legacyWatchIdsJson(LibraryTransaction tx) =>
-      readLegacyWatchIdsJson(tx is _Transaction ? tx._query : null);
-  static Future<ManualBindings> manualBindingsByKeys(LibraryTransaction tx, Set<String> keys) =>
-      readManualBindings(tx, tx is _Transaction ? tx._query : null, keys);
+  static Future<String?> legacyWatchIdsJson(LibraryTransaction tx) => readLegacyWatchIdsJson(tx is _Transaction ? tx._query : null);
+  static Future<ManualBindings> manualBindingsByKeys(LibraryTransaction tx, Set<String> keys) => readManualBindings(tx, tx is _Transaction ? tx._query : null, keys);
+  static Future<ProgressRead> progressInputs(LibraryTransaction tx, Set<String> scopes, Set<String> ids, Set<String> prefixes) =>
+      readProgressInputs(tx, tx is _Transaction ? tx._query : null, scopes, ids, prefixes, _watch);
   late final streamQueries = StreamQueries(StreamDatabase(
     read: <T>(action) => _run<T, _View>(_View(_db), (view) => action(view._streamSession)),
     write: <T>(action) => _run<T, _Transaction>(_Transaction(_db), (tx) => action(tx._streamSession)),

@@ -1145,27 +1145,27 @@ class LocalWatchHistoryStore
     final titles = displayOverrides;
     var manual = _manualBangumiBindings;
     final scopes = progress == null ? <String>{} : scopeKeysForEntry(progress).toSet();
-    final committed = <RecentWatchEntry, _SavedWatch>{};
-    final replacements = <RecentWatchEntry, RecentWatchEntry>{};
-    final revoked = <String>{};
-    final duplicates = <String>{};
+    final committed = <RecentWatchEntry, _SavedWatch>{}, replacements = <RecentWatchEntry, RecentWatchEntry>{};
+    final revoked = <String>{}, duplicates = <String>{};
     var legacyJson = _legacyJson;
     Future<bool> write(LibraryTransaction tx) async {
       var input = progress;
       var unbound = false;
       ManualBangumiSeriesBinding? binding;
+      final prefixes = {for (final path in paths.values) path.prefix};
+      Map<String, LibraryWatchRecord> Function()? prefetched;
       if (progress != null) {
-        manual = await SqliteLibraryRepository.manualBindingsByKeys(tx, scopes);
+        (bindings: manual, history: prefetched) = await SqliteLibraryRepository.progressInputs(tx, scopes, ids, prefixes);
         binding = _bindingFor(scopes, manual);
         final subject = progress.bangumiSubjectId;
         unbound = binding == null && _wasUnbound(scopes, subject);
         input = unbound ? progress._withMetadata(replaceBangumi: true) : progress._withBinding(binding);
-        final base = paths[_normalizeLocator(progress.locator)]!.base;
-        if (subject != input.bangumiSubjectId) ids.addAll(historyBindingIds(input._evidence, base: base));
+        if (subject != input.bangumiSubjectId) {
+          prefetched = null;
+          ids.addAll(historyBindingIds(input._evidence, base: paths[_normalizeLocator(progress.locator)]!.base));
+        }
       }
-      final existing = await SqliteLibraryRepository.watchHistoryByIds(
-        tx, ids, prefixes: paths.values.map((path) => path.prefix).toSet(),
-      );
+      final existing = prefetched?.call() ?? await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: prefixes);
       final groups = <String, Map<String, RecentWatchEntry>>{};
       for (final row in existing.values) {
         final stored = RecentWatchEntry.fromJson(row.toHistoryRow());

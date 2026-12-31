@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:vela_core/vela_core.dart' show LibraryWatchRecord, ManualBangumiSeriesBinding;
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/bangumi/local_history_merge.dart' show historyBindingIds, historyEvidence;
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/storage/index.dart';
-import 'package:vela_desktop/src/storage/sqlite_library_cursor_queries.dart' show historyByIds;
+import 'package:vela_desktop/src/storage/sqlite_library_cursor_queries.dart'
+    show debugLibraryQueryObserver, historyByIds, readProgressInputs;
 import 'package:vela_desktop/src/storage/sqlite_database_isolate.dart'
     show LibrarySqliteFailure;
 
@@ -1186,4 +1188,145 @@ void main() {
       await stale.close();
     },
   );
+
+  Future<List<(String, List<Object?>)>> observeProgress(Future<void> Function() run) async {
+    final queries = <(String, List<Object?>)>[];
+    debugLibraryQueryObserver = (sql, args) => queries.add((sql, List.of(args)));
+    try {
+      await run();
+    } finally {
+      debugLibraryQueryObserver = null;
+    }
+    return queries;
+  }
+
+  test('cold existing revision reads live bindings and both history indexes in one request', () async {
+    await seedUnrelated();
+    for (final sample in [
+      version(11, hash: hashA),
+      version(20, episode: 2, subject: null),
+      version(24, episode: 2, hash: hashB),
+      version(26, episode: 2, subject: null),
+      version(27, episode: 2, subject: 99, hash: hashC),
+    ]) {
+      await coldWrite([sample]);
+    }
+    final saved = raw.select('SELECT record_id FROM watch_history WHERE opened_us=?',
+        [entry(0, t: 26).lastOpenedAt.microsecondsSinceEpoch]).single['record_id'];
+    final next = version(28, episode: 2, subject: null, hash: hashB);
+    late List<(String, List<Object?>)> queries;
+    await withCold((writer) async {
+      queries = await observeProgress(() => writer.upsert(next));
+    });
+    final reopened = sqlite3.open(data.child('library/vela.db'));
+    try {
+      final row = reopened.select('SELECT * FROM watch_history WHERE record_id=?', [saved]).single;
+      expect(jsonDecode(row['history'] as String), version(28, episode: 2, hash: hashB).toJson());
+      expect(reopened.select('SELECT count(*) FROM watch_history').single.values.single, 2004);
+    } finally {
+      reopened.close();
+    }
+    expect(queries.map((q) => q.$1.trim().split(' ').first), ['SELECT', 'INSERT']);
+    final (sql, args) = queries.first;
+    expect('?'.allMatches(sql), hasLength(args.length));
+    final plan = raw.select('EXPLAIN QUERY PLAN $sql', args).map((r) => r['detail']).join(' | ');
+    expect(plan, isNot(matches(RegExp(r'\bSCAN\b'))));
+    expect(plan, contains('SEARCH manual_bangumi_bindings USING INDEX sqlite_autoindex_manual_bangumi_bindings_1'));
+    const pk = 'USING INDEX sqlite_autoindex_watch_history_1';
+    expect(plan, contains('SEARCH watch_history $pk (record_id=?)'));
+    expect(plan, contains('SEARCH w $pk (record_id>? AND record_id<?)'));
+  });
+
+  ManualBangumiSeriesBinding liveBinding(String scope) => ManualBangumiSeriesBinding(
+    seriesScopeKey: scope,
+    bangumiSubjectId: 99,
+    bangumiChineseTitle: 'bound-99',
+    updatedAtUtcIso: DateTime.utc(2026).toIso8601String(),
+  );
+
+  test('a live binding expands the legacy key set before choosing the physical row', () async {
+    final bound = version(11, episode: 2, hash: hashB, subject: 99);
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
+    final extra = historyBindingIds(historyEvidence(bound.locator, bound.localFileRevision, bound.episodeIdentity));
+    await coldWrite([bound]);
+    raw.execute('UPDATE watch_history SET record_id=?', [extra.first]);
+    await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+    await withCold((writer) async {
+      final next = version(28, episode: 2, hash: hashB, subject: null);
+      final queries = await observeProgress(() => writer.upsert(next));
+      expect(queries, hasLength(3));
+      expect(queries.first.$1, contains('manual_bangumi_bindings'));
+      expect(queries.first.$1, contains('watch_history'));
+      expect(queries.first.$2, isNot(contains(extra.first)));
+      expect(queries[1].$2, containsAll(extra));
+      expect(queries.last.$1, startsWith('INSERT INTO watch_history'));
+      expect(writer.entries.single.bangumiSubjectId, 99);
+    });
+    final row = (await history()).single;
+    expect(row.recordId, extra.first);
+    expect(row.lastPositionMs, 28000);
+    final reopened = await openReader();
+    expect(reopened.entries.single.bangumiChineseTitle, 'bound-99');
+    expect(reopened.manualBangumiBindings[scope], liveBinding(scope));
+  });
+
+  test('an invalid live binding rolls back and the next progress write still commits', () async {
+    final old = version(11, hash: hashB);
+    await store.upsert(old);
+    final saved = store.entries.single;
+    final id = (await history()).single.recordId;
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(old);
+    raw.execute("INSERT INTO manual_bangumi_bindings(scope,payload) VALUES(?,'{')", [scope]);
+    final next = version(28, hash: hashB);
+    await expectLater(store.upsert(next), throwsA(isA<FormatException>()));
+    expect(store.entries.single, same(saved));
+    expect(position(id), 11000);
+    raw.execute('DELETE FROM manual_bangumi_bindings WHERE scope=?', [scope]);
+    await store.upsert(next);
+    expect(position(id), 28000);
+    expect((await openReader()).entries.single.toJson(), next.toJson());
+  });
+
+  test('empty or oversized progress reads keep the separate scoped lookup', () async {
+    const scope = 'folder:b';
+    await db.transaction<void>((tx) async {
+      await tx.setManualBangumiBinding(scope, liveBinding(scope));
+      for (final scopes in [<String>{}, {''}, {scope}]) {
+        final queries = await observeProgress(() async {
+          final read = await SqliteLibraryRepository.progressInputs(
+            tx, scopes, {for (var i = 0; i < 501; i++) 'key-$i'}, {'prefix'},
+          );
+          expect(read.history, isNull);
+          expect(read.bindings[scope], scopes.contains(scope) ? liveBinding(scope) : null);
+        });
+        if (scopes.contains(scope)) {
+          expect(queries.single.$1, isNot(contains('watch_history')));
+        } else {
+          expect(queries, isEmpty);
+        }
+      }
+    });
+  });
+
+  test('the combined statement decodes overlapping exact and range rows once', () async {
+    await seed(2);
+    raw.execute("UPDATE watch_history SET record_id='local-p-test~ab' WHERE record_id='id0'");
+    final records = {for (final row in await history()) row.recordId: row};
+    await db.transaction<void>((tx) async {
+      final decoded = <String>[];
+      final read = await readProgressInputs(tx, (sql, [List<Object?> args = const []]) async {
+        final matches = raw.select(sql, args);
+        expect(matches, hasLength(3));
+        return [for (final row in matches) Map<String, Object?>.of(row)];
+      }, {'folder:b'}, records.keys.toSet(), {'local-p-test'}, (row) {
+        final id = row['record_id'] as String;
+        decoded.add(id);
+        return records[id]!;
+      });
+      expect(read.bindings, isEmpty);
+      expect(decoded, isEmpty);
+      expect(read.history!(), records);
+      expect(decoded, unorderedEquals(records.keys));
+    });
+  });
 }

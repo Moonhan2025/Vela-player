@@ -27,6 +27,12 @@ typedef ManualBindings = Map<String, ManualBangumiSeriesBinding>;
 const _keyBatchSize = 500;
 String _placeholders(int count) => List.filled(count, '?').join(', ');
 
+void _decodeBinding(ManualBindings bindings, SqlRow row) {
+  bindings[row['scope'] as String] = ManualBangumiSeriesBinding.fromJson(
+    jsonDecode(row['payload'] as String) as Map<String, Object?>,
+  )!;
+}
+
 Future<ManualBindings> readManualBindings(
   LibrarySnapshot snapshot,
   LibrarySqlQuery? query, [
@@ -44,9 +50,7 @@ Future<ManualBindings> readManualBindings(
   final result = <String, ManualBangumiSeriesBinding>{};
   void decode(List<SqlRow> rows) {
     for (final row in rows) {
-      result[row['scope'] as String] = ManualBangumiSeriesBinding.fromJson(
-        jsonDecode(row['payload'] as String) as Map<String, Object?>,
-      )!;
+      _decodeBinding(result, row);
     }
   }
 
@@ -69,8 +73,53 @@ Future<String?> readLegacyWatchIdsJson(LibrarySqlQuery? query) async => query ==
     ? null
     : (await query(_legacyWatchIdsJsonSql, const [''])).single.values.single as String;
 
-const _historyRangeSql = 'SELECT w.* FROM watch_history AS w '
-    'WHERE w.record_id >= ? AND w.record_id < ?';
+const _watchRange = 'FROM watch_history AS w WHERE w.record_id >= ? AND w.record_id < ?';
+const _historyRangeSql = 'SELECT w.* $_watchRange';
+
+void _decodeWatches(Map<String, LibraryWatchRecord> result, Iterable<SqlRow> rows,
+    LibraryWatchRecord Function(SqlRow) decode) {
+  for (final row in rows) {
+    result.putIfAbsent(row['record_id'] as String, () => decode(row));
+  }
+}
+
+typedef ProgressRead = ({ManualBindings bindings, Map<String, LibraryWatchRecord> Function()? history});
+
+// The live binding may change the legacy keys. Defer decoding the history
+// until the caller knows whether this exact set of IDs is sufficient.
+Future<ProgressRead> readProgressInputs(
+  LibraryTransaction tx,
+  LibrarySqlQuery? query,
+  Set<String> scopes,
+  Set<String> ids,
+  Set<String> prefixes,
+  LibraryWatchRecord Function(SqlRow) decode,
+) async {
+  if (query == null || scopes.isEmpty || scopes.contains('') || ids.isEmpty ||
+      prefixes.length != 1 || prefixes.single.isEmpty || scopes.length + ids.length > _keyBatchSize) {
+    return (bindings: await readManualBindings(tx, query, scopes), history: null);
+  }
+  const columns = 'record_id, endpoint_id, provider_item_id, series_id, opened_us, history';
+  final prefix = prefixes.single;
+  final rows = await query(
+    'SELECT scope, payload, NULL AS record_id, NULL AS endpoint_id, NULL AS provider_item_id, '
+    'NULL AS series_id, NULL AS opened_us, NULL AS history '
+    'FROM manual_bangumi_bindings WHERE scope IN (${_placeholders(scopes.length)}) '
+    'UNION ALL SELECT NULL, NULL, $columns FROM watch_history WHERE record_id IN (${_placeholders(ids.length)}) '
+    'UNION ALL SELECT NULL, NULL, $columns $_watchRange',
+    [...scopes, ...ids, '$prefix~', '$prefix~~'],
+  );
+  final bindings = <String, ManualBangumiSeriesBinding>{};
+  for (final row in rows) {
+    if (row['scope'] != null) _decodeBinding(bindings, row);
+  }
+  Map<String, LibraryWatchRecord> history() {
+    final result = <String, LibraryWatchRecord>{};
+    _decodeWatches(result, rows.where((row) => row['scope'] == null), decode);
+    return result;
+  }
+  return (bindings: bindings, history: history);
+}
 
 Future<Map<String, LibraryWatchRecord>> historyByIds(
   LibraryTransaction tx,
@@ -112,9 +161,7 @@ Future<Map<String, LibraryWatchRecord>> historyByIds(
       ...batch,
       for (final p in ranges) ...['$p~', '$p~~'],
     ]);
-    for (final row in rows) {
-      result.putIfAbsent(row['record_id'] as String, () => decode(row));
-    }
+    _decodeWatches(result, rows, decode);
   }
   return result;
 }

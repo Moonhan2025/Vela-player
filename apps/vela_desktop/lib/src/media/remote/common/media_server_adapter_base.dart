@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -660,32 +661,40 @@ base class MediaServerAdapterBase
     required String? cursor,
     required int limit,
   }) async {
-    final offset = cursor == null ? 0 : (int.tryParse(cursor) ?? 0);
+    final token = RegExp(r'^(\d+):([a-f0-9]{16}):([a-f0-9]{16}):(\d+)$').firstMatch(cursor ?? '');
+    final offset = int.tryParse(token?[1] ?? cursor ?? '') ?? 0;
+    if (offset < 0) throw PlaybackConnectionFailure(_protocolError);
     final body = await _requestItems(queryParams, offset, limit);
     final rawItems = _extractItemsList(body);
-    final total = _nonNegativeInt(body['TotalRecordCount']) ?? rawItems.length;
+    final total = _nonNegativeInt(body['TotalRecordCount']);
 
-    // Servers that ignore StartIndex/Limit (e.g. mock_nas.mjs) return all
-    // matching items at once; slice client-side when length > limit or offset > 0
-    // with full list.
-    final List<Map<String, Object?>> pageSlice;
-    final String? nextCursor;
-    if (rawItems.length > limit || (offset > 0 && rawItems.length == total)) {
-      final start = offset.clamp(0, rawItems.length);
-      final end = (start + limit).clamp(0, rawItems.length);
-      pageSlice = rawItems.sublist(start, end);
-      nextCursor = end < rawItems.length ? '$end' : null;
+    // Only slice locally when the server supplied the whole table.
+    final whole = rawItems.length > limit || (offset > 0 && rawItems.length == total);
+    final page = whole ? rawItems.skip(offset).take(limit) : rawItems;
+    final end = offset + page.length;
+    String? nextCursor;
+    if (whole || total != null) {
+      final count = whole ? rawItems.length : total!;
+      if (page.isNotEmpty && end < count) nextCursor = '$end';
     } else {
-      pageSlice = rawItems;
-      final consumed = offset + rawItems.length;
-      nextCursor =
-          (rawItems.isNotEmpty && consumed < total) ? '$consumed' : null;
+      final start = body['StartIndex'];
+      if (start != null && start != offset) throw PlaybackConnectionFailure(_protocolError);
+      if (page.length == limit) {
+        final ids = page.map((row) => row['Id'] as String? ?? '').toList()..sort();
+        final digest = RemoteScanBatchBuilder.safeHashId(jsonEncode(ids));
+        if (digest == token?[2] || digest == token?[3]) {
+          throw PlaybackConnectionFailure(_protocolError);
+        }
+        // Remember the previous page and a checkpoint at pages 1, 3, 7, ...
+        // to stop repeating cycles without growing a list of IDs in the cursor.
+        final number = (int.tryParse(token?[4] ?? '') ?? 0) + 1;
+        final anchor = (number & (number + 1)) == 0 ? digest : token![3];
+        nextCursor = '$end:$digest:$anchor:$number';
+      }
     }
 
     return MediaCatalogPage(
-      items: List<MediaItem>.unmodifiable(
-        pageSlice.map(_mapServerItemToMediaItem),
-      ),
+      items: List<MediaItem>.unmodifiable(page.map(_mapServerItemToMediaItem)),
       nextCursor: nextCursor,
       hasMore: nextCursor != null,
     );
