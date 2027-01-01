@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../media/bangumi/index.dart' show RecentWatchEntry;
 import '../../appearance_tokens_ext.dart';
 import '../../motion/vela_smooth_wheel_scroll.dart';
 import '../../motion/vela_spring_motion.dart';
@@ -421,6 +422,16 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final t = VelaAppearanceScope.of(context);
     final details = (row.workId?.isNotEmpty ?? false) ? widget.detailsFor(row) : null;
     final play = row.disabledReason == null ? row.open : null;
+    // A direct file may reopen at zero without a completed episode bookmark.
+    final restart = !row.online && row.revision == null && row.locator != null &&
+        row.sources.isEmpty && row.positionMs != null && row.durationMs != null &&
+        RecentWatchEntry.restartsAtEnd(
+          Duration(milliseconds: row.positionMs!),
+          Duration(milliseconds: row.durationMs!),
+        );
+    final playLabel = play == null ? '无法播放'
+        : row.completed == true ? '重新观看'
+        : restart ? '从头播放' : '继续观看';
     final progress = historyProgress(row);
     final selected = _target?.key == row.rowKey ? _target?.intent : null;
     final focus = switch (selected) {
@@ -498,8 +509,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final actions = FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
       button('details', '查看详情', Icons.info_outline_rounded, details),
       const SizedBox(width: 8),
-      button('resume', play == null ? '无法播放' : row.completed == true ? '重新观看' : '继续观看',
-          Icons.play_arrow_rounded, play),
+      button('resume', playLabel, Icons.play_arrow_rounded, play),
     ]));
     final summary = control('info', open ? '收起信息' : '展开信息', () {
       _toggle(row.rowKey);

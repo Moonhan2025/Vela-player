@@ -198,6 +198,11 @@ class RecentWatchEntry {
     manualTitle: manualTitle,
   );
 
+  static bool restartsAtEnd(Duration position, Duration duration) =>
+      duration > const Duration(seconds: 30)
+          ? position >= duration - const Duration(seconds: 15)
+          : duration.inMilliseconds > 0 && position.inMilliseconds / duration.inMilliseconds >= 0.98;
+
   double get progress {
     if (duration <= Duration.zero) return 0.0;
     return (lastPosition.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
@@ -1877,19 +1882,12 @@ class LocalFileMediaSourceProvider
       fileRevision: fileRevision,
       strongVersionKey: strongVersionKey,
     );
-    var resumeAt = recent?.lastPosition ?? Duration.zero;
-    // Derive only the opening target. Short clips use the queue's 98%
-    // watched marker, never the full 15-second feature window.
-    if (recent != null &&
-        (recent.duration > const Duration(seconds: 30)
-            ? resumeAt >= recent.duration - const Duration(seconds: 15)
-            : recent.duration.inMilliseconds > 0 && recent.progress >= 0.98)) {
-      resumeAt = Duration.zero;
-    }
-
+    // Only the opening target changes. Keep the actual bookmark intact.
+    final restart = recent == null ||
+        RecentWatchEntry.restartsAtEnd(recent.lastPosition, recent.duration);
     return MediaOpenRequest(
       uri: item.locator,
-      startPosition: resumeAt,
+      startPosition: restart ? Duration.zero : recent.lastPosition,
     );
   }
 

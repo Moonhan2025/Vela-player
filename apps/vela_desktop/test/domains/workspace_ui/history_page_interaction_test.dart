@@ -20,6 +20,7 @@ WorkspaceHistoryRow _row(
   int position = 999,
   bool done = false,
   bool online = false,
+  bool direct = false,
   String? reason,
   Future<void> Function()? play,
 }) => (
@@ -29,9 +30,9 @@ WorkspaceHistoryRow _row(
   episodeKey: 'ep-$n',
   episodeNumber: n,
   online: online,
-  locator: null,
+  locator: direct ? 'file-$n.mp4' : null,
   sources: const [],
-  revision: 7,
+  revision: direct ? null : 7,
   sourceRevision: null,
   title: title ?? '作品 $n',
   detail: online ? '第 $n 集 · 100%' : '第 $n 集',
@@ -39,7 +40,7 @@ WorkspaceHistoryRow _row(
   at: at ?? DateTime(2020, 1, 1, 0, 0, -n),
   positionMs: position,
   durationMs: duration,
-  completed: done,
+  completed: direct && !done ? null : done,
   disabledReason: reason,
   open: reason == null ? play ?? () async => fail('unexpected open') : null,
 );
@@ -80,6 +81,46 @@ Finder _in(int row, String label) =>
     find.descendant(of: find.byKey(ValueKey('row-$row')), matching: find.text(label));
 
 void main() {
+  testWidgets('direct history restart preserves the actual bookmark and open action', (t) async {
+    var opened = 0;
+    await _show(t, _page(() async => [
+      _row(1, direct: true, position: 8999, duration: 9000, play: () async { opened++; }),
+      _row(2, direct: true, position: 8958, duration: 9000),
+    ]));
+    for (final i in [1, 2]) {
+      expect(_in(i, '99%'), findsOneWidget);
+      expect(_in(i, '从头播放'), findsOneWidget);
+    }
+    expect(find.text('已看完'), findsNothing);
+    await t.tap(_in(1, '从头播放'));
+    await t.pumpAndSettle();
+    expect(opened, 1);
+  });
+
+  testWidgets('direct history restart follows short and feature thresholds exactly', (t) async {
+    for (final (duration, threshold) in [(9000, 8820), (30000, 29400), (120000, 105000)]) {
+      await _show(t, _page(() async => [
+        _row(1, direct: true, duration: duration, position: threshold - 1),
+        _row(2, direct: true, duration: duration, position: threshold),
+      ], revision: duration));
+      expect(_in(1, '继续观看'), findsOneWidget);
+      expect(_in(2, '从头播放'), findsOneWidget);
+    }
+  });
+
+  testWidgets('direct history restart excludes logical, online, unknown and unavailable rows', (t) async {
+    await _show(t, _page(() async => [
+      _row(1), _row(2, direct: true, online: true), _row(3, direct: true, duration: null),
+      _row(4, direct: true, reason: '本地文件不可用'), _row(5, done: true),
+    ]));
+    for (final i in [1, 2, 3]) {
+      expect(_in(i, '继续观看'), findsOneWidget);
+    }
+    expect(_in(4, '无法播放'), findsOneWidget);
+    expect(_in(5, '重新观看'), findsOneWidget);
+    expect(find.text('从头播放'), findsNothing);
+  });
+
   testWidgets('same season uses 48x72 posters and independent text-column progress', (t) async {
     await _show(t, _page(() async => [
       _row(1, position: 160), _row(11, position: 20),
