@@ -42,7 +42,17 @@ struct StartupProbePacket {
 };
 
 std::optional<flutter::EncodableMap> ProbeInChild(
-    ULONGLONG deadline, const std::function<bool()>& current);
+    ULONGLONG deadline, const std::function<bool()>& current, bool compatibility);
+
+// Calls of a different mode must not share a pending environment result.
+struct StartupProbeMode {
+  bool compatibility = false;
+  bool Request(bool requested, bool pending) {
+    if (pending && compatibility != requested) return false;
+    compatibility = requested;
+    return true;
+  }
+};
 
 // An owner can be re-enabled while the synchronous picker is still replying.
 // Only the application's outer message pump may release that barrier.
@@ -162,6 +172,7 @@ class FlutterWindow : public Win32Window {
   RECT last_host_screen_rect_{};
   RECT last_host_client_rect_{};
   RunnerCloseState close_;
+  bool playback_stop_pending_ = false;
   void ApproveClose(HWND hwnd);
   void PostOwnerMarker(HWND hwnd);
 
@@ -207,6 +218,7 @@ class FlutterWindow : public Win32Window {
   uint64_t environment_job_ = 0;
   ProbeRequests gpu_requests_;
   ProbeRequests environment_requests_;
+  StartupProbeMode probe_mode_;
   flutter::EncodableList gpu_snapshot_;
 
   void StartProbe(bool environment, flutter::EncodableList adapters = {},

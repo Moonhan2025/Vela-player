@@ -107,6 +107,8 @@ extension _MediaOpen on PlaybackSession {
     if (!isCurrent(generation)) return false;
     _openingMediaNotifier.value = opening;
     if (!isCurrent(generation)) return false;
+    final worker = startup.worker;
+    if (worker != null && worker.unavailable() && (!await worker.wait() || !isCurrent(generation))) return false;
     await streamSessionBinding.prepareForMediaOpen();
     if (!isCurrent(generation) || !operationCurrent() || shutdown.updating || shutdown.closing) {
       _finishOpening();
@@ -114,10 +116,8 @@ extension _MediaOpen on PlaybackSession {
     }
     enhancementCoordinator.resetRangeRetry();
     danmakuSessionCoordinator.cancelLoad();
-
     if (!isCurrent(generation)) return false;
-    // Hash and sibling enumeration overlap the open, but never hold the
-    // backend queue while waiting for slow storage.
+    // Hash and enumerate off the backend queue.
     _OpeningWork? work;
     PlaybackConnectionFailure? connectionFailure;
     try {

@@ -286,6 +286,7 @@ class PlaybackSession {
     );
     _streamTelemetryListener = () {
       final telemetry = events.telemetry;
+      if (identical(telemetry, const PlaybackTelemetry())) _streamTelemetryVideo = false;
       if (_currentItem?.kind == MediaSourceKind.communityExtension && telemetry.outputWidth > 0 && telemetry.outputHeight > 0) {
         _streamTelemetryVideo = true;
       }

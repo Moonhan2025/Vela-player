@@ -373,7 +373,7 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.probeFailed:
       return const StartupCopy(
         title: '启动检测异常',
-        detail: '原生启动检测返回了无法解析的结果，播放环境状态未知。',
+        detail: '启动检测未能确认播放环境。下方未获取的设备信息不能用于判断驱动是否已安装。',
         hints: <String>[
           '点击“重新检测”再试一次',
           '如反复失败，请复制诊断摘要并在 issue 中反馈',
@@ -531,16 +531,14 @@ class StartupEnvironmentSnapshot {
 class StartupEnvironmentProbe {
   const StartupEnvironmentProbe({
     this.channel = const MethodChannel(velaStartupChannelName),
-    this.vulkanLoaderPath,
+    this.vulkanLoaderPath, this.playbackCompatibility = false,
   });
 
   final MethodChannel channel;
+  final bool playbackCompatibility;
   final String? vulkanLoaderPath;
 
-  /// Reads the lightweight (<2 ms) OS/GPU driver signature plus local DLL
-  /// metadata without triggering Vulkan loader initialization or DXGI.
-  /// Returns `null` on any transport or missing-binary failure so callers fail
-  /// closed to the blocking [probe].
+  /// Only ordinary sessions may use the cached driver signature.
   Future<({StartupEnvSignature signature, int elapsedMs})?> readSignature({
     VelaRuntimeConfig? runtimeConfig,
     String appVersion = kAppVersion,
@@ -616,7 +614,8 @@ class StartupEnvironmentProbe {
     final libmpvBytes = _libmpvBytes(libmpvPath);
     try {
       final raw = await channel
-          .invokeMethod<Map<Object?, Object?>>(velaStartupProbeMethod);
+          .invokeMethod<Map<Object?, Object?>>(velaStartupProbeMethod,
+              playbackCompatibility ? const {'playbackCompatibility': true} : null);
       if (raw == null) {
         return StartupEnvironmentSnapshot.probeUnavailable(
           '原生检测返回空结果',

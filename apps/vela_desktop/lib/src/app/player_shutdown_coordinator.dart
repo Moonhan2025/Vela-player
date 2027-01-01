@@ -83,6 +83,7 @@ class PlayerShutdownCoordinator {
 
   Future<void>? _cancelWarmup() {
     startup.cancelWarmup();
+    startup.worker?.cancel();
     final attempt = startup.warmupLifecycle;
     if (attempt == null) return null;
     final backend = playerBackend;
@@ -141,6 +142,14 @@ class PlayerShutdownCoordinator {
     }
     await coverShutdown;
     await drain;
+    final player = playerBackend;
+    if (startup.worker != null && player is LibmpvPlanBPlayerBackend) {
+      try {
+        await player.disposeKeepingSurfaceHost();
+      } catch (error) {
+        debugPrint('Playback shutdown failed: ${error.runtimeType}');
+      }
+    }
     await playerBackend.surfaceHost.closeWindow();
   }
 

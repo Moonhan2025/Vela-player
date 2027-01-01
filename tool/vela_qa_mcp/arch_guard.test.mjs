@@ -426,15 +426,23 @@ guardTest('diff base includes committed, index-only, dirty, renamed and untracke
 test('runner startup and shutdown require a complete reviewed revision', t => {
   const {root, budget, put, run} = fixture(t);
   const dir = 'apps/vela_desktop/windows/runner/';
-  const paths = ['flutter_window.cpp','flutter_window.h','main.cpp','vulkan_probe.cpp'].map(f => dir+f);
+  const prior = ['flutter_window.cpp','flutter_window.h','main.cpp','vulkan_probe.cpp','CMakeLists.txt'];
+  const native = [...prior,'playback_worker.cpp','playback_worker.h','playback_transport.cpp','playback_transport.h'];
+  const dart = ['isolated_player_backend','playback_command_router','playback_state_codec',
+    'playback_transport','playback_wire','playback_worker_entry'];
+  const paths = [...native.map(f => dir+f), ...dart.map(f => src+'playback/'+f+'.dart')];
   const git = (...args) => execFileSync('git',args,
     {cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
   const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
     '-c','commit.gpgsign=false','commit','-qm','fixture');
-  const originals = paths.map(path => execFileSync('git',
-    ['show',budget.baseline.commit+':'+path],{cwd:import.meta.dirname,windowsHide:true}));
+  const historical = ref => paths.map((path,i) => i >= prior.length ? null : execFileSync('git',
+    ['show',ref+':'+path],{cwd:import.meta.dirname,windowsHide:true}));
+  const originals = historical(budget.baseline.commit);
+  const probe = historical('9b468cd0b0a36a2a4746d736c02143fee98322f5');
   const approved = paths.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
-  const install = files => paths.forEach((path,i) => put(path,files[i]));
+  const restore = (path,content) => content === null
+    ? rmSync(join(root,path),{force:true}) : put(path,content);
+  const install = files => paths.forEach((path,i) => restore(path,files[i]));
   const check = expected => {
     const {checks,violations,summary} = run();
     assert.equal(checks.frozenPathLock,expected,JSON.stringify(violations.filter(v=>v.rule==='frozenPathLock')));
@@ -449,10 +457,17 @@ test('runner startup and shutdown require a complete reviewed revision', t => {
   const base = git('rev-parse','HEAD');
   budget.baseline = {ref:base,commit:base};
   assert.deepEqual(check('PASS').frozenChanges,[]);
+  install(probe);
+  assert.equal(check('PASS').frozenRunner.worktree,'probe');
+  put(paths[0],approved[0]);
+  check('FAIL');
+  install(probe);
+  git('add','.');
+  commit();
   install(approved);
-  assert.deepEqual(check('PASS').frozenChanges,paths);
+  assert.deepEqual(check('PASS').frozenChanges,[...paths].sort());
   for (const [i,path] of paths.entries()) {
-    put(path,originals[i]);
+    restore(path,originals[i]);
     check('FAIL');
     put(path,Buffer.concat([approved[i],Buffer.from(' ')]));
     check('FAIL');

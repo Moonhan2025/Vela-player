@@ -94,9 +94,13 @@ chain_1_rife=no
     backend.emit('ffmpeg', 'CUDA_ERROR_OUT_OF_MEMORY');
     await pumpEventQueue();
     expect(engine.activeSlot, 1);
+    expect(engine.isFilterFailed, isFalse);
+    final fallback = engine.activeSlotStream.first;
     backend.emit('ffmpeg/video', 'CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered');
+    expect(engine.isFilterFailed, isTrue);
     backend.disable();
     await pumpEventQueue();
+    expect(await fallback, 0);
     expect(engine.activeSlot, 0);
     expect(backend.properties['vf'], isEmpty);
     backend.filterWrites.clear();
@@ -474,9 +478,13 @@ chain_1_rife=no
     expect(notices, isNot(contains(AnimeJaNaiQualityEngine.restartMessage)));
     expect(coordinator.filterDiagnostics, isNot(contains('illegal_address')));
 
+    expect(engine.isFilterFailed, isFalse);
+    final fallback = engine.activeSlotStream.first;
     backend.emit('animejanai', '[aji] $fatal');
+    expect(engine.isFilterFailed, isTrue);
     backend.emit('aji', fatal);
     await pumpEventQueue();
+    expect(await fallback, 0);
     expectFallback();
     expect(coordinator.filterDiagnostics, contains('lastGpuError=illegal_address'));
     expect(notices.where((s) => s == AnimeJaNaiQualityEngine.restartMessage),

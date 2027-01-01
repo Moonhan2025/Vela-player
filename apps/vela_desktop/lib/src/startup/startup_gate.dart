@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -39,9 +41,17 @@ class StartupGate extends StatefulWidget {
     this.enableFastPass = true,
     this.disposeController = false,
     this.nowUtc,
+    this.workerLost,
+    this.admitPlayback,
+    this.retryPlayback,
+    this.abandonPlayback,
   });
 
   final VelaPlayerController controller;
+  final ValueListenable<bool>? workerLost;
+  final Future<void> Function()? abandonPlayback;
+  final void Function(bool compatibility)? admitPlayback;
+  final Future<bool> Function({required bool compatibility})? retryPlayback;
 
   /// Builds the real application once the pre-flight passes. Never invoked
   /// before [StartupGatePhase.ready].
@@ -176,6 +186,7 @@ class _StartupGateState extends State<StartupGate> {
         return;
       }
       if (snapshot.ready) {
+        widget.admitPlayback?.call(false);
         StartupTimingRecorder.instance.markGateReady(
           fastPass: false,
           nativeProbeMs: snapshot.vulkan.elapsedMs,
@@ -290,6 +301,7 @@ class _StartupGateState extends State<StartupGate> {
       return;
     }
     if (snapshot.ready) {
+      widget.admitPlayback?.call(false);
       if (cacheStore != null) {
         await _persistVerifiedCache(
           cacheStore,
@@ -347,10 +359,157 @@ class _StartupGateState extends State<StartupGate> {
     }
   }
 
+  bool _testing = false, _usedCompatibility = false, _usedNormal = false;
+  String? _reason;
+
+  Future<void> _recover(bool compatibility) async {
+    if (_testing || _probeInFlight || (compatibility ? _usedCompatibility : _usedNormal)) return;
+    setState(() {
+      _testing = true;
+      if (compatibility) {
+        _usedCompatibility = true;
+      } else {
+        _usedNormal = true;
+      }
+    });
+    final generation = ++_probeGeneration;
+    _pendingBackgroundVerification = null;
+    bool current() => mounted && generation == _probeGeneration && !widget.controller.isDisposed;
+    try {
+      final probe = compatibility
+          ? StartupEnvironmentProbe(channel: widget.probe.channel,
+              vulkanLoaderPath: widget.probe.vulkanLoaderPath, playbackCompatibility: true)
+          : widget.probe;
+      final snapshot = await probe.probe(runtimeConfig: widget.controller.runtimeConfig);
+      if (!current()) return;
+      if (!snapshot.ready) {
+        _reason = '图形环境检测未通过，未启动播放。';
+        if (_phase == StartupGatePhase.blocked) _snapshot = snapshot;
+        return;
+      }
+      if (widget.workerLost?.value == true) {
+        final restored = await widget.retryPlayback!(compatibility: compatibility);
+        if (!current()) return;
+        if (!restored) {
+          _reason = '暂时无法恢复播放，已保留上次确认的进度。';
+          return;
+        }
+      } else {
+        widget.admitPlayback!(compatibility);
+      }
+      _phase = StartupGatePhase.ready;
+      _reason = null;
+    } catch (_) {
+      if (current()) _reason = '无法重新启动播放进程。';
+    } finally {
+      if (current()) setState(() => _testing = false);
+    }
+  }
+
+  Future<void> _returnHome() async {
+    if (_testing) return;
+    setState(() => _testing = true);
+    try {
+      await widget.abandonPlayback!();
+      _usedNormal = false;
+      _reason = null;
+    } catch (error) {
+      debugPrint('Playback cleanup: ${error.runtimeType}');
+      _reason = '未能完成播放清理。';
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  Widget _choice(BuildContext context, {required bool running}) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (running) ...[
+                Icon(Icons.videocam_off_outlined, size: 38, color: theme.colorScheme.primary),
+                const SizedBox(height: 12),
+                Text('播放进程已停止', style: theme.textTheme.headlineSmall),
+                const SizedBox(height: 8),
+              ],
+              Text(_testing ? '正在重新检测播放环境…' :
+                  (_reason ?? (_usedCompatibility
+                      ? '已保留上次确认的进度。'
+                      : '兼容重试仅影响本次播放会话，Overwolf 叠加功能可能不可用。')),
+                  textAlign: TextAlign.center),
+              if (_reason != null && !_usedCompatibility && !_testing)
+                const Text('兼容重试可能让本次会话无法使用 Overwolf 叠加功能。'),
+              const SizedBox(height: 12),
+              Wrap(alignment: WrapAlignment.center, spacing: 12, runSpacing: 8,
+                children: [
+                  if (running && !_usedNormal)
+                    FilledButton(onPressed: _testing ? null : () => _recover(false),
+                        child: const Text('正常重试')),
+                  if (!_usedCompatibility)
+                    OutlinedButton(onPressed: _testing ? null : () => _recover(true),
+                        child: const Text('仅本次兼容重试')),
+                  if (running && widget.abandonPlayback != null)
+                    TextButton(onPressed: _testing ? null : _returnHome, child: const Text('返回首页')),
+                  if (running)
+                    TextButton(onPressed: () => unawaited(widget.controller.closeWindow()),
+                        child: const Text('关闭 Vela')),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ready(BuildContext context) {
+    final lost = widget.workerLost;
+    final shell = widget.readyBuilder(context);
+    if (lost == null) return shell;
+    return ValueListenableBuilder<bool>(
+      valueListenable: lost,
+      child: shell,
+      builder: (_, failed, child) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(fit: StackFit.expand, children: [
+          ExcludeFocus(excluding: failed, child: IgnorePointer(ignoring: failed, child: child)),
+          if (failed) MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: widget.theme ?? _fallbackTheme,
+            home: Builder(builder: (context) => Scaffold(
+              body: Center(child: SingleChildScrollView(
+                child: _choice(context, running: true))),
+            )),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _blocked(BuildContext context) {
+    final page = StartupErrorPage(
+      controller: widget.controller,
+      snapshot: _snapshot ?? _fallbackSnapshot,
+      onRetry: () async {
+        if (!_testing) await _runProbe();
+      },
+    );
+    if (widget.admitPlayback == null || _usedCompatibility && !_testing ||
+        _snapshot?.status != StartupStatus.probeFailed) {
+      return page;
+    }
+    return Column(children: [Expanded(child: page), _choice(context, running: false)]);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_phase == StartupGatePhase.ready) {
-      return widget.readyBuilder(context);
+      return _ready(context);
     }
     return MaterialApp(
       title: 'Vela',
@@ -358,11 +517,7 @@ class _StartupGateState extends State<StartupGate> {
       theme: widget.theme ?? _fallbackTheme,
       home: _phase == StartupGatePhase.probing
           ? const StartupProbeWaitingPage()
-          : StartupErrorPage(
-              controller: widget.controller,
-              snapshot: _snapshot ?? _fallbackSnapshot,
-              onRetry: _runProbe,
-            ),
+          : Builder(builder: _blocked),
     );
   }
 

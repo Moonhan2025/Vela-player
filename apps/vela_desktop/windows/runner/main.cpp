@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include "flutter_window.h"
+#include "playback_worker.h"
 #include "utils.h"
 #include "vulkan_probe.h"
 
@@ -474,12 +475,8 @@ int RunProbe(std::string_view arg) {
 // The Vulkan loader runs third-party initialization code which can terminate
 // its process. Inherit just one anonymous mapping, never the startup mutex.
 std::optional<flutter::EncodableMap> ProbeInChild(
-    ULONGLONG deadline, const std::function<bool()>& current) {
-  std::wstring exe(32768, L'\0');
-  const auto len = GetModuleFileNameW(nullptr, exe.data(),
-                                      static_cast<DWORD>(exe.size()));
-  if (!len || len >= exe.size()) return {};
-  exe.resize(len);
+    ULONGLONG deadline, const std::function<bool()>& current,
+    bool compatibility) {
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
   Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
                                    0, sizeof(StartupProbePacket), nullptr),
@@ -488,41 +485,16 @@ std::optional<flutter::EncodableMap> ProbeInChild(
   auto packet = MapPacket(mapping.get());
   if (!packet) return {};
   new (packet.get()) StartupProbePacket;
-  Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
-                                       &limits, sizeof(limits))) return {};
-
-  STARTUPINFOEXW start{};
-  start.StartupInfo.cb = sizeof(start);
-  SIZE_T size = 0;
-  InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
-  std::vector<uint8_t> storage(size);
-  start.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-  if (!size || !InitializeProcThreadAttributeList(start.lpAttributeList, 2, 0,
-                                                  &size)) return {};
-  std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype(&DeleteProcThreadAttributeList)>
-      attributes(start.lpAttributeList, DeleteProcThreadAttributeList);
-  HANDLE shared = mapping.get(), group = job.get();
-  if (!UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                 &shared, sizeof(shared), nullptr, nullptr) ||
-      !UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                                 &group, sizeof(group), nullptr, nullptr)) return {};
-
-  auto cmd = L"\"" + exe + L"\" --vela-startup-probe=" +
-             std::to_wstring(reinterpret_cast<uintptr_t>(shared));
-  PROCESS_INFORMATION child{};
-  if (!current() || GetTickCount64() >= deadline) return {};
-  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                      EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-                      nullptr, nullptr, &start.StartupInfo, &child)) {
+  vela::playback::Child child;
+  if (!child.Prepare() ||
+      !child.Start(mapping.get(), false, compatibility,
+                   [&] { return current() && GetTickCount64() < deadline; })) {
     PlanBLog(L"startup-env: create probe failed err=%lu", GetLastError());
     return {};
   }
   mapping.reset();  // The mapped view survives. Stop further inheritance now.
-  Handle process(child.hProcess, CloseHandle);
-  CloseHandle(child.hThread);
+  child.thread.reset();
+  const auto& process = child.process;
   for (;;) {
     const auto now = GetTickCount64();
     if (!current() || now >= deadline) return {};
@@ -533,7 +505,7 @@ std::optional<flutter::EncodableMap> ProbeInChild(
     if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code) ||
         !packet->Complete(code)) {
       PlanBLog(L"startup-env: probe pid=%lu failed exit=0x%08lx",
-               child.dwProcessId, code);
+               child.pid, code);
       return {};
     }
     if (!current() || GetTickCount64() >= deadline) return {};
@@ -552,6 +524,13 @@ extern "C" __declspec(dllexport) void VelaActivatePrimaryFromLaunch() {
 int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
                       _In_ wchar_t*, _In_ int) {
   auto command_line_arguments = GetCommandLineArguments();
+  for (const auto& arg : command_line_arguments) {
+    if (arg.rfind("--vela-playback-worker", 0) == 0) {
+      return command_line_arguments.size() == 1
+                 ? vela::playback::RunPlaybackWorker(arg)
+                 : 2;
+    }
+  }
   if (!command_line_arguments.empty() &&
       command_line_arguments.front().compare(0, kProbeArg.size(), kProbeArg) == 0) {
     return command_line_arguments.size() == 1 ? RunProbe(command_line_arguments.front()) : 2;

@@ -141,19 +141,47 @@ const downloads = new Map([
 
 // Startup probe isolation and modal shutdown are one atomic revision.
 const runner = new Map([
-  ['flutter_window.cpp', [
+  ['windows/runner/flutter_window.cpp', [
     '1f56771e014121cbd94c96db0aae0ba9771e0b658eae3b912216296d90ecdb32',
-    'f4a96e599c83d63236862bb5b7fb1209188d221ebcd5d055a8b325b96df7a429']],
-  ['flutter_window.h', [
+    'f4a96e599c83d63236862bb5b7fb1209188d221ebcd5d055a8b325b96df7a429',
+    '9cc59bcb5729877c91bb81bf735ed5a2027168198b587ffe3e422afab1152c03']],
+  ['windows/runner/flutter_window.h', [
     '71d60e57baeeca3eb102fe8b65088b9347683fa13cbe845d9e62b21878220a3f',
-    '957d6a44750b83ccee014a3be8f05ae7cb968f331d545e10a2f3cd1187cfdb41']],
-  ['main.cpp', [
+    '957d6a44750b83ccee014a3be8f05ae7cb968f331d545e10a2f3cd1187cfdb41',
+    '0a34f83b26a54f2607699637369cbdc769ac666c4c363f4954c974fbf13df080']],
+  ['windows/runner/main.cpp', [
     '2dd55275aeb2505d92ea20db28db7bb58932afd31265b9ad6fa07da7f0122073',
-    'bc9dff9576959fda65572da77fee760ffe10f9b466cf01453ef1ebfd1f3c92d3']],
-  ['vulkan_probe.cpp', [
+    'bc9dff9576959fda65572da77fee760ffe10f9b466cf01453ef1ebfd1f3c92d3',
+    '6b6049799ad4dd803e52142a94f4677f5d652bbf6f7dcbb60c6f4936447c72bb']],
+  ['windows/runner/vulkan_probe.cpp', [
     '44c67cda5bb5614e0027a6b589a7d86a754ddfd13383819faefb59bafca23561',
+    '6e25768a27071b4002dd09c352034896fde26afc3d7b74236acf5d95a5380672',
     '6e25768a27071b4002dd09c352034896fde26afc3d7b74236acf5d95a5380672']],
-].map(([name, pair]) => ['apps/vela_desktop/windows/runner/'+name, pair]));
+  ['windows/runner/CMakeLists.txt', [
+    'cd1ae8e1e84bae4793521d041ff093c88107bfd2fd3c4c50b105cf78092653c1',
+    'cd1ae8e1e84bae4793521d041ff093c88107bfd2fd3c4c50b105cf78092653c1',
+    'a438eb4e708ff8769ab8ac2669ced6ad7623edd94d10e5b55c5606f37014d181']],
+  ['windows/runner/playback_worker.cpp', [null, null,
+    '7602dfd23ef5894651c9d1a178f05abfd963521816f7b03ad68593c9fb419d91']],
+  ['windows/runner/playback_worker.h', [null, null,
+    '790e0e900f13c2ec1088a2adbea6a4410a97d5a28d0788359b52240666365a38']],
+  ['windows/runner/playback_transport.cpp', [null, null,
+    '8c49f62ce0f51bc1bfc98a5a0a02cb94261aab88d38992af48b09008712b5a2b']],
+  ['windows/runner/playback_transport.h', [null, null,
+    '2efa8a3f130558e8ad027fa40eebe2e637b8eb045804b16b50d2cd5ad4f8a347']],
+  ['lib/src/playback/isolated_player_backend.dart', [null, null,
+    'cc20243edb0645d7c8268cef75a86c14da6a51607d43abda739aed08a4bb6e8f']],
+  ['lib/src/playback/playback_command_router.dart', [null, null,
+    'ac2290e911a97bfab03e3dc2c242c2a2c9e99551a788f89fa4fbcd8adac600de']],
+  ['lib/src/playback/playback_state_codec.dart', [null, null,
+    '9046fa4d5fa857a8fe9c465c9afe55fdbd94474036396318e38698ffbdd090fb']],
+  ['lib/src/playback/playback_transport.dart', [null, null,
+    '804a1f268e0b6ceeab73d52a2b29d1205510ad976c68a32c906be3b880bec806']],
+  ['lib/src/playback/playback_wire.dart', [null, null,
+    '46e6d5cb4f5e869763b5481785d63996b7350c2f40e20de61201c8dd8180a46a']],
+  ['lib/src/playback/playback_worker_entry.dart', [null, null,
+    'a53c2a63b100b72d641f557a1c312eedad69857a2b41cabe2e420bd9c8ddfa33']],
+].map(([file, hashes]) => ['apps/vela_desktop/'+file, hashes]));
 
 function exactPath(root, path) {
   const components = path.split('/');
@@ -201,22 +229,25 @@ function checkRevision(root, hash, git, bytes, reject, name, revision, present, 
     work.set(path,digest(readFileSync(full)));
   }
   const layers = {baseline:snapshot(hash), head:snapshot('HEAD'), index:snapshot(), worktree:work};
-  let reviewed = false;
+  const labels = revision === runner ? ['original', 'probe', 'reviewed'] : ['original', 'reviewed'];
+  let floor = 0;
   for (const [layer, state] of Object.entries(layers)) {
-    const diff = column => paths.filter(path => (state.get(path) ?? null) !== revision.get(path)[column]);
-    const original = diff(0), candidate = diff(1);
-    if (!original.length && !reviewed) result[layer] = 'original';
-    else if (!candidate.length && layer !== 'baseline') {
-      result[layer] = 'reviewed';
-      reviewed = true;
-    } else {
+    // Require one complete byte-identical revision per layer. Never allow
+    // a staged partial migration or a working tree older than its index.
+    const diffs = labels.map((_, column) =>
+      paths.filter(path => (state.get(path) ?? null) !== revision.get(path)[column]));
+    const end = layer === 'baseline' ? 1 : labels.length;
+    const index = diffs.findIndex((diff,i) => i >= floor && i < end && !diff.length);
+    if (index < 0) {
       result[layer] = 'invalid';
-      const mismatches = layer === 'baseline' || (!reviewed && original.length <= candidate.length)
-        ? original : candidate;
-      for (const path of mismatches) reject(path,'Incomplete or unapproved '+name+' set in '+layer);
+      const [closest] = diffs.slice(floor,end).sort((a,b) => a.length-b.length);
+      for (const path of closest) reject(path,'Incomplete or unapproved '+name+' set in '+layer);
+    } else {
+      floor = index;
+      result[layer] = labels[index];
     }
   }
-  return result.worktree === 'reviewed';
+  return result.worktree === 'reviewed' || result.worktree === 'probe';
 }
 
 function frozenLock(root, budget, ref, reason, summary, fail, files) {

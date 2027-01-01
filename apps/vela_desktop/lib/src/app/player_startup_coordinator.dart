@@ -294,7 +294,37 @@ class PlayerStartupCoordinator {
     }
   }
 
+  /// The desktop composition root binds only the isolated backend. All
+  /// transport state and command ownership remain with that backend.
+  static final workers = Expando<({
+    bool Function() unavailable,
+    Future<bool> Function() wait,
+    void Function() cancel,
+    void Function(Duration, bool) confirm,
+    void Function(bool) ended,
+    void Function(Future<void> Function(bool)) bind,
+  })>();
+  // Bind once per graph; a sleep replacement owns a different player.
+  late final worker = workers[playerBackend];
+  int? _revealGeneration;
+  Future<void> _workerSurface(bool restore) async {
+    if (_disposed) return;
+    final generation = events.readSession().generation;
+    if (restore) {
+      if (_revealGeneration == generation) await stage.reveal(generation);
+      return;
+    }
+    if (stage.mediaVisible) _revealGeneration = generation;
+    events.resetCompletion(resetOutput: true);
+    stage.cancelReassert();
+    stage.hide();
+    notifyListeners();
+    await stage.syncHome(generation);
+  }
   void _subscribeForStartup() {
+    worker?.bind(_workerSurface);
+    events.confirmWorker = worker?.confirm;
+    events.workerEnded = worker?.ended;
     _watchWindow();
     danmaku.attach();
     stage.attach();
@@ -377,6 +407,10 @@ class PlayerStartupCoordinator {
     } catch (error) {
       // Optional quality setup can fail after libmpv is ready to play at S0.
       _initialized = backendReady && !_stopping;
+      if (!_stopping && (worker?.unavailable() ?? false)) {
+        _backendWarmup = null;
+        return;
+      }
       _reportInitializationError(error);
     }
   }

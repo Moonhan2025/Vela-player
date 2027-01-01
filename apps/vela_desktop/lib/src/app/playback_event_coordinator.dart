@@ -1,8 +1,6 @@
 import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
-
 import '../config/index.dart';
 import 'danmaku_session/index.dart' show DanmakuSessionCoordinator;
 import '../playback/libmpv_plan_b_player_backend.dart';
@@ -10,7 +8,6 @@ import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
-
 import 'chapter_coordinator.dart';
 import 'playback_stage_coordinator.dart';
 import 'track_presentation_coordinator.dart';
@@ -26,10 +23,11 @@ typedef BackendSessionSnapshot = ({
   String? uri,
   bool open,
 });
-
 enum _ReplayPhase { awaitingStart, started }
 
 class PlaybackEventCoordinator {
+  void Function(Duration, bool)? confirmWorker;
+  void Function(bool)? workerEnded;
   PlaybackEventCoordinator({
     required this.playerBackend,
     required this.runtimeConfig,
@@ -158,7 +156,8 @@ class PlaybackEventCoordinator {
     if (held != null) _onPlaybackState(playback.copyWith(position: held), confirmed: true);
   }
 
-  void resetCompletion() {
+  void resetCompletion({bool resetOutput = false}) {
+    if (resetOutput) _telemetryNotifier.value = _telemetry = const PlaybackTelemetry();
     _seekEcho.clear();
     _replayPhase = null;
     _completionLatched = false;
@@ -166,7 +165,6 @@ class PlaybackEventCoordinator {
     _terminalStream = null;
     _lastRejectionNoticeKey = null;
   }
-
   bool beginReplay() {
     if (_replayPhase == _ReplayPhase.awaitingStart) return false;
     final completed = _playbackState.status == PlaybackStatus.completed;
@@ -174,6 +172,7 @@ class PlaybackEventCoordinator {
     if (!completed) return false;
     // Exact seek can echo the previous completed state at both EOF and zero.
     // Do not feed either sample to the new tracker or online EOF admission.
+    workerEnded?.call(false);
     _replayPhase = _ReplayPhase.awaitingStart;
     _playbackState = _playbackState.copyWith(
       position: Duration.zero,
@@ -365,6 +364,10 @@ class PlaybackEventCoordinator {
       if (state.status != PlaybackStatus.completed) return;
       state = state.copyWith(status: PlaybackStatus.error, errorMessage: '未确认视频正常播放结束，已保留原进度');
     }
+    if (matches && video && state.position > Duration.zero &&
+        state.duration > state.position && (state.isPlaying || state.status == PlaybackStatus.paused)) {
+      confirmWorker?.call(state.position, state.isPlaying);
+    }
     if ((online || webdav || library != null) && state.status == PlaybackStatus.error) {
       _terminalStream = streamKey;
     }
@@ -424,6 +427,7 @@ class PlaybackEventCoordinator {
       }
       effectiveState = _completionLatched ? _playbackState : state;
     }
+    if (matches && _completionLatched) workerEnded?.call(true);
     final prev = _playbackState;
     _playbackState = effectiveState;
     if (prev.status != effectiveState.status ||

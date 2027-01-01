@@ -75,5 +75,17 @@ int main() {
   ++packet.size;
   CHECK(!packet.Complete(0));
   puts("native probe boundary passed");
+  StartupProbeMode mode;
+  CHECK(mode.Request(false, false));
+  CHECK(!mode.Request(true, true));
+  CHECK(!mode.compatibility);
+  CHECK(mode.Request(true, false));
+  CHECK(mode.compatibility);
+  CHECK(mode.Request(true, true));
+  CHECK(!mode.Request(false, true));
+  CHECK(mode.compatibility);
+  CHECK(mode.Request(false, false));
+  CHECK(!mode.compatibility);
+  puts("native probe mode separation passed");
   return 0;
 }

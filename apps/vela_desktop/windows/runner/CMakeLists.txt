@@ -5,6 +5,8 @@ add_executable(${BINARY_NAME} WIN32
   "drop_target.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "playback_transport.cpp"
+  "playback_worker.cpp"
   "utils.cpp"
   "video_host_window.cpp"
   "vulkan_probe.cpp"

@@ -20,6 +20,7 @@
 
 #include "drop_target.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "playback_worker.h"
 #include "utils.h"
 #include "vulkan_probe.h"
 #include "window_bounds_guard.h"
@@ -27,6 +28,7 @@
 namespace {
 constexpr ULONGLONG kProbeBudgetMs = 5000;
 constexpr UINT_PTR kProbeRecoveryTimerId = 0xB19;
+constexpr UINT_PTR kPlaybackStopTimerId = 0xB1A;
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
 constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
 constexpr UINT kOwnerReenabled = WM_APP + 0x11B;
@@ -244,6 +246,7 @@ void FlutterWindow::StartProbe(bool environment,
   try {
     probe_worker_ = std::thread(
         [weak, alive = dispatch_->alive_, id, generation, environment, gpu_ms,
+         compatibility = probe_mode_.compatibility,
          deadline = probe_deadline_, adapters = std::move(adapters)]() mutable {
       if (!alive->load(std::memory_order_acquire)) return;
       ProbeReply reply{generation};
@@ -254,7 +257,7 @@ void FlutterWindow::StartProbe(bool environment,
             if (!state) return false;
             std::lock_guard<std::mutex> lock(state->mutex);
             return state->alive_->load() && state->generation == generation;
-          });
+          }, compatibility);
           if (map) {
             PlanBLog(L"startup-env: thread=worker isolated dxgi_ms=%d gpu=%zu",
                      gpu_ms, adapters.size());
@@ -602,6 +605,7 @@ bool FlutterWindow::OnCreate() {
   if (!video_host_.Create(initial_width, initial_height)) {
     return false;
   }
+  vela::playback::RegisterHost(GetHandle(), video_host_.GetHandle());
 
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project_);
@@ -789,6 +793,15 @@ void FlutterWindow::SetupSurfaceChannel() {
           if (!full && !gpu_snapshot_.empty()) {
             result->Success(flutter::EncodableValue(gpu_snapshot_));
             return;
+          }
+          if (full) {
+            const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+            const bool compatibility =
+                args && ReadBoolArg(*args, "playbackCompatibility", false);
+            if (!probe_mode_.Request(compatibility, !environment_requests_.empty())) {
+              result->Error("PROBE_BUSY", "Different environment probe in progress");
+              return;
+            }
           }
           (full ? environment_requests_ : gpu_requests_)
               .push_back(std::move(result));
@@ -1446,6 +1459,9 @@ void FlutterWindow::AfterDispatch() {
 
 void FlutterWindow::OnDestroy() {
   close_ = {};
+  if (playback_stop_pending_ && GetHandle()) KillTimer(GetHandle(), kPlaybackStopTimerId);
+  playback_stop_pending_ = false;
+  vela::playback::StopForWindowClose();
   ResetProbes(true);
   if (repaint_timer_active_) {
     if (HWND hwnd = GetHandle()) {
@@ -1473,10 +1489,31 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == vela::playback::kWorkerHandshake) {
+    return dispatch_ && hwnd == GetHandle() && !close_.allowed &&
+           vela::playback::ConfirmWorker(wparam, lparam) ? 1 : 0;
+  }
+  if (message == WM_TIMER && wparam == kPlaybackStopTimerId) {
+    if (playback_stop_pending_ && vela::playback::StopForWindowClose() != 0) {
+      KillTimer(hwnd, kPlaybackStopTimerId);
+      playback_stop_pending_ = false;
+      SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    return 0;
+  }
   if (message == WM_CLOSE &&
       (!dispatch_ || !hwnd || hwnd != GetHandle() ||
        !close_.Accept(IsWindowEnabled(hwnd) != FALSE))) {
     return 0;
+  }
+  // Normal Dart close has already released the engine. On fallback paths
+  // pump UI messages while the private job drains, then re-enter the same
+  // modal close policy before destroying either window.
+  if (message == WM_CLOSE && close_.allowed &&
+      vela::playback::StopForWindowClose() == 0) {
+    if (playback_stop_pending_) return 0;
+    playback_stop_pending_ = SetTimer(hwnd, kPlaybackStopTimerId, 20, nullptr) != 0;
+    if (playback_stop_pending_) return 0;
   }
   if (message == kOwnerReenabled) {
     close_.Observe(wparam);

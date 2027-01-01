@@ -6,6 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import 'src/app/app_settings_store.dart';
+import 'src/app/desktop_player_factory.dart';
+import 'src/app/player_startup_coordinator.dart';
+import 'src/media/remote/auth/playback_auth_session.dart' show PlaybackConnectionFailure;
+import 'src/media/remote/subtitles/secure_external_subtitle_loader.dart' show SecureExternalSubtitleLoader;
 import 'src/app/appearance_store.dart';
 import 'src/app/playback_orchestrator/sleep_recovery.dart';
 import 'src/app/shortcut_coordinator.dart';
@@ -14,6 +18,9 @@ import 'src/config/vela_data_dir.dart';
 import 'src/config/vela_runtime_config.dart';
 import 'src/danmaku/danmu_api_sidecar_client.dart';
 import 'src/media/bangumi/index.dart';
+import 'src/playback/isolated_player_backend.dart';
+import 'src/playback/playback_transport.dart';
+import 'src/playback/playback_worker_entry.dart';
 import 'src/quality/network_settings.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
@@ -29,6 +36,16 @@ import 'src/ui/vela_shell_page.dart';
 import 'src/ui/workspace/offline_metadata_notice.dart';
 import 'src/ui/workspace/work_detail/models.dart';
 import 'src/ui/workspace/workspace_models.dart';
+
+@pragma('vm:entry-point')
+Future<void> velaPlaybackWorker() async {
+  final config = VelaRuntimeConfig.load();
+  await runPlaybackWorker(
+    connectionReport: (error) => error is PlaybackConnectionFailure ? error.report : null,
+    libmpvPath: config.resolveLibmpvPath(),
+    mpvLogFile: config.mpvLogFile,
+  );
+}
 
 void main(List<String> args) {
   StartupTimingRecorder.instance.startMain();
@@ -51,6 +68,34 @@ void main(List<String> args) {
   final appearance = AppearanceStore();
   final shortcuts = ShortcutCoordinator();
   final cacheStore = StartupEnvCacheStore();
+  DesktopPlayerFactory.createPlayer = (host, log, quality) {
+    final worker = PlaybackTransport(
+      requireProbe: true,
+      connectionFailure: PlaybackConnectionFailure.new,
+    );
+    final backend = IsolatedPlayerBackend(surfaceHost: host, rpc: worker, mpvLogFile: log);
+    backend.readQualityConfig = quality;
+    backend.createSubtitleLoader = () {
+      // Loader cleanup is process-local. Keep the window's temporary
+      // subtitle mounts outside the backend's default sweep directory.
+      final temp = VelaDataDir.current().child('temp');
+      final scope = VelaDataDir.resolve({'LOCALAPPDATA': temp});
+      if (FileSystemEntity.isLinkSync(temp) || FileSystemEntity.isLinkSync(scope.rootPath)) {
+        throw StateError('字幕临时目录不可用');
+      }
+      final loader = SecureExternalSubtitleLoader(dataDir: scope);
+      return (load: loader.load, cancel: loader.cancel, dispose: loader.dispose);
+    };
+    PlayerStartupCoordinator.workers[backend] = (
+      unavailable: () => worker.unavailable,
+      wait: worker.selectAfterLoss,
+      cancel: worker.cancelRecovery,
+      confirm: worker.confirm,
+      ended: worker.ended,
+      bind: worker.bindSurface,
+    );
+    return backend;
+  };
   final owner = VelaPlayerController.createSleepRecovery(
     runtimeConfig,
     settingsStore: settings,
@@ -157,8 +202,19 @@ class _VelaDesktopRootState extends State<VelaDesktopRoot> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.owner.value;
+    final backend = controller.playerBackend;
+    final rpc = backend is IsolatedPlayerBackend ? backend.transport : null;
+    final worker = rpc is PlaybackTransport ? rpc : null;
     return StartupGate(
       key: ValueKey(controller),
+      workerLost: worker?.lost,
+      admitPlayback: worker?.admit,
+      retryPlayback: worker?.retry,
+      abandonPlayback: worker == null ? null : () async {
+        final close = controller.closeCurrentMedia();
+        worker.abandon();
+        await close;
+      },
       controller: controller,
       cacheStore: widget.cacheStore,
       probe: widget.probe,

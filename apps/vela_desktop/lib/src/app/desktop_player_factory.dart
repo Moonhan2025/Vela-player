@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show ChangeNotifier;
+import 'package:flutter/foundation.dart' show ChangeNotifier, kReleaseMode;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/index.dart';
@@ -20,6 +20,13 @@ import 'system_watch_aids_coordinator.dart';
 
 /// Assembles one shared production dependency graph per desktop player.
 abstract final class DesktopPlayerFactory {
+  // The Windows entry point supplies the process boundary before creating
+  // the first graph. Replacements after sleep use the same binding.
+  static LibmpvPlanBPlayerBackend Function(
+    NativeVideoSurfaceHost host,
+    String logFile,
+    QualityRuntimeConfig? Function() quality,
+  )? createPlayer;
   /// The root owns this handle. Each replacement gets a new desktop graph.
   static SleepRecovery<T> createSleepRecovery<T extends ChangeNotifier>({
     required T Function() create,
@@ -57,11 +64,13 @@ abstract final class DesktopPlayerFactory {
     required Future<void> Function() onBeforeUninstall,
   }) {
     final surfaceHost = Win32PlanBSurfaceHost();
-    final backend = LibmpvPlanBPlayerBackend(
-      surfaceHost: surfaceHost,
-      mpvLogFile: config.mpvLogFile,
-    );
-    final quality = AnimeJaNaiQualityEngine(backend: backend);
+    late final AnimeJaNaiQualityEngine quality;
+    final make = createPlayer;
+    if (kReleaseMode && make == null) throw StateError('缺少独立播放入口');
+    final backend = make == null
+        ? LibmpvPlanBPlayerBackend(surfaceHost: surfaceHost, mpvLogFile: config.mpvLogFile)
+        : make(surfaceHost, config.mpvLogFile, () => quality.runtimeConfig);
+    quality = AnimeJaNaiQualityEngine(backend: backend);
     final managedStore = ManagedRuntimeStore();
     final enhancement = VelaEnhancementService(
       qualityEngine: quality,
