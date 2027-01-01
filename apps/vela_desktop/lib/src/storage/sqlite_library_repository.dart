@@ -1047,14 +1047,14 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
   }
 
   @override
-  Future<void> putWatch(LibraryWatchRecord watch) => _put('watch_history', {
-    'record_id': watch.recordId,
-    'endpoint_id': watch.sourceKey?.endpointId,
-    'provider_item_id': watch.sourceKey?.providerItemId,
-    'series_id': watch.seriesCanonicalId,
-    'opened_us': watch.lastOpenedAt.microsecondsSinceEpoch,
-    'history': jsonEncode(watch.toHistoryRow()),
-  });
+  Future<void> putWatch(LibraryWatchRecord watch) => _query(
+    'INSERT INTO watch_history (record_id,endpoint_id,provider_item_id,series_id,opened_us,history) '
+    'VALUES (?,?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET '
+    'endpoint_id=excluded.endpoint_id,provider_item_id=excluded.provider_item_id,'
+    'series_id=excluded.series_id,opened_us=excluded.opened_us,history=excluded.history',
+    [watch.recordId, watch.sourceKey?.endpointId, watch.sourceKey?.providerItemId,
+      watch.seriesCanonicalId, watch.lastOpenedAt.microsecondsSinceEpoch, jsonEncode(watch.toHistoryRow())],
+  ).then<void>((_) {});
 
   @override
   Future<void> removeWatch(String recordId) => _delete('watch_history', {'record_id': recordId});

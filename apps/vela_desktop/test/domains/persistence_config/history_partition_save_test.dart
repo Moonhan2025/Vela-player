@@ -1200,6 +1200,61 @@ void main() {
     return queries;
   }
 
+  LibraryWatchRecord watch(String id, int t, {bool remote = false}) => LibraryWatchRecord(
+    recordId: id, lastOpenedAt: DateTime.utc(2026).add(Duration(seconds: t)),
+    lastPositionMs: t, durationMs: 100, displayTitle: 'Entry $id',
+    sourceKey: remote ? (endpointId: 'source', providerItemId: 'episode') : null,
+    seriesCanonicalId: remote ? 'series' : null,
+  );
+
+  test('watch upsert preserves the primary index on a progress update', () async {
+    final initial = watch('a', 20, remote: true);
+    await db.transaction((tx) => tx.putWatch(initial));
+    final next = watch('a', 24);
+    final observed = await observeProgress(() => db.transaction((tx) => tx.putWatch(next)));
+    final (sql, args) = observed.single;
+    final root = raw.select("SELECT rootpage FROM sqlite_schema "
+        "WHERE name='sqlite_autoindex_watch_history_1'").single['rootpage'];
+    final plan = raw.select('EXPLAIN $sql', args);
+    final cursor = plan.singleWhere((r) => r['opcode'] == 'OpenWrite' && r['p2'] == root)['p1'];
+    final primary = plan.where((r) => r['p1'] == cursor).map((r) => r['opcode']);
+    expect(primary, isNot(contains('IdxDelete')));
+    expect(primary.where((op) => op == 'IdxInsert'), hasLength(1));
+    final row = raw.select('SELECT * FROM watch_history').single;
+    expect(row['record_id'], 'a');
+    expect([row['endpoint_id'], row['provider_item_id'], row['series_id']], [null, null, null]);
+    expect(row['opened_us'], next.lastOpenedAt.microsecondsSinceEpoch);
+    expect(jsonDecode(row['history'] as String), next.toHistoryRow());
+  });
+
+  test('watch upsert exposes a void future even for an expired writer', () async {
+    late Future<void> Function() expired;
+    await db.transaction<void>((tx) async {
+      expired = () => tx.putWatch(watch('a', 20));
+    });
+    var handled = false;
+    await expired().catchError((Object e) {
+      expect(e, isA<StateError>());
+      handled = true;
+    });
+    expect(handled, isTrue);
+  });
+
+  test('watch upsert rejects a non-identity conflict and rolls back prior writes', () async {
+    await db.transaction((tx) => tx.putWatch(watch('a', 20)));
+    raw.execute('CREATE UNIQUE INDEX collision ON watch_history(opened_us)');
+    await expectLater(db.transaction((tx) async {
+      await tx.putWatch(watch('b', 21));
+      await tx.putWatch(watch('c', 20));
+    }), throwsA(isA<LibrarySqliteFailure>().having(
+        (e) => e.extendedResultCode, 'SQLITE_CONSTRAINT_UNIQUE', 2067)));
+    final retained = (await history()).single;
+    expect(retained.recordId, 'a');
+    expect(retained.lastPositionMs, 20);
+    await db.transaction((tx) => tx.putWatch(watch('b', 21)));
+    expect((await history()).map((r) => r.recordId), unorderedEquals(['a', 'b']));
+  });
+
   for (final legacy in [false, true]) {
     test('cold allocation checks the global legacy range within the same read legacy=$legacy', () async {
       await seedUnrelated();
