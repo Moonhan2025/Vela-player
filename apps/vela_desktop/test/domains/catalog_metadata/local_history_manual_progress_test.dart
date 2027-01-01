@@ -380,6 +380,7 @@ void main() {
           final delta = historyBindingIds(evidence, base: base);
           expect(delta, historyBindingIds(evidence));
           expect(delta, hasLength(3));
+          expect(delta, everyElement(startsWith('local-r-')));
           expect(before.union(delta), before.union(exact(next)));
           if (from != to) expect(delta, exact(next).difference(before));
         }

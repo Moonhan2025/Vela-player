@@ -197,8 +197,9 @@ const runner = new Map([
     'a53c2a63b100b72d641f557a1c312eedad69857a2b41cabe2e420bd9c8ddfa33']],
   ['lib/src/playback/libmpv_plan_b_player_backend.dart',
     [originalBackend, originalBackend, originalBackend],
-    'cd9f5d1a6b00f10eb0b0949095cd28748ccb9895a000ce46f07ddd54eb6a2acf'],
-].map(([file, hashes, retained = hashes[2]]) => ['apps/vela_desktop/'+file, [...hashes, retained]]));
+    'cd9f5d1a6b00f10eb0b0949095cd28748ccb9895a000ce46f07ddd54eb6a2acf',
+    '3e835d2c90d72d48ee4beaae1ed1b7e0c2a4dd86b1b18d825abdef398a5ada50'],
+].map(([file, hashes, retained = hashes[2], confirmed = retained]) => ['apps/vela_desktop/'+file, [...hashes, retained, confirmed]]));
 
 function exactPath(root, path) {
   const components = path.split('/');
@@ -246,7 +247,7 @@ function checkRevision(root, hash, git, bytes, reject, name, revision, present, 
     work.set(path,digest(readFileSync(full)));
   }
   const layers = {baseline:snapshot(hash), head:snapshot('HEAD'), index:snapshot(), worktree:work};
-  const labels = revision === runner ? ['original', 'probe', 'reviewed', 'retained'] : ['original', 'reviewed'];
+  const labels = revision === runner ? ['original', 'probe', 'reviewed', 'retained', 'confirmed'] : ['original', 'reviewed'];
   let floor = 0;
   for (const [layer, state] of Object.entries(layers)) {
     // Require one complete byte-identical revision per layer. Never allow
@@ -265,7 +266,7 @@ function checkRevision(root, hash, git, bytes, reject, name, revision, present, 
     }
   }
   return result.worktree === 'reviewed' || result.worktree === 'probe' ||
-    (revision === runner && result.worktree === 'retained');
+    (revision === runner && ['retained','confirmed'].includes(result.worktree));
 }
 
 function frozenLock(root, budget, ref, reason, summary, fail, files) {

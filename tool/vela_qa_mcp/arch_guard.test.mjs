@@ -512,10 +512,13 @@ test('runner backend and worker require the same retained revision', t => {
   const {root, dir, backend, all, probe, approved, put, git, commit, install, check} = runnerFixture(t);
   const worker = dir+'playback_worker.cpp';
   const changes = [backend, src+'playback/playback_transport.dart', worker];
-  const retained = all.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
+  const retained = all.map(path => execFileSync('git',['show','3052ce8899adf9f4a2b3a6ec4af7f073c2485916:'+path],
+    {cwd:import.meta.dirname,windowsHide:true}));
+  const confirmed = all.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
   const stage = () => git('add','--',...changes);
   const invalid = layer => assert.equal(check('FAIL').frozenRunner[layer], 'invalid');
   assert.deepEqual(all.filter((_,i) => !approved[i].equals(retained[i])).sort(), changes);
+  assert.deepEqual(all.filter((_,i) => !confirmed[i].equals(retained[i])),[backend]);
   put(backend,retained[all.indexOf(backend)]);
   invalid('worktree');
   install(probe);
@@ -563,6 +566,16 @@ test('runner backend and worker require the same retained revision', t => {
   commit();
   assert.deepEqual(check('PASS').frozenRunner,
     {baseline:'original',head:'retained',index:'retained',worktree:'retained'});
+  install(confirmed);
+  assert.equal(check('PASS').frozenRunner.worktree,'confirmed');
+  put(backend,Buffer.concat([confirmed[all.indexOf(backend)],Buffer.from(' ')]));
+  invalid('worktree');
+  install(confirmed);
+  stage();
+  assert.equal(check('PASS').frozenRunner.index,'confirmed');
+  install(retained);
+  invalid('worktree');
+  stage();
   install(approved);
   stage();
   install(retained);

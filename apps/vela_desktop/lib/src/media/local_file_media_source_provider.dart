@@ -1166,9 +1166,10 @@ class LocalWatchHistoryStore
         binding = _bindingFor(scopes, manual);
         unbound = binding == null && _wasUnbound(scopes, progress.bangumiSubjectId);
         input = unbound ? progress._withMetadata(replaceBangumi: true) : progress._withBinding(binding);
-        final changed = progress.bangumiSubjectId != input.bangumiSubjectId;
-        if (changed) ids.addAll(historyBindingIds(input._evidence, base: paths[_normalizeLocator(progress.locator)]!.base));
-        prefetched = changed ? await read.expanded?.call(ids, prefixes) : read.history?.call();
+        // A rebind adds only local-r- keys. Only this transaction's first read can rule them all out.
+        final expand = !legacyAbsent && progress.bangumiSubjectId != input.bangumiSubjectId;
+        if (expand) ids.addAll(historyBindingIds(input._evidence, base: paths[_normalizeLocator(progress.locator)]!.base));
+        prefetched = expand ? await read.expanded?.call(ids, prefixes) : read.history?.call();
       }
       final existing = prefetched ?? await SqliteLibraryRepository.watchHistoryByIds(tx, ids, prefixes: prefixes);
       final groups = <String, Map<String, RecentWatchEntry>>{};

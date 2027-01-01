@@ -206,6 +206,45 @@ void main() {
           if (fail) throw StateError('property unavailable');
         });
 
+    Future<Future<void> Function(String)> watch() async {
+      late Future<void> Function(String) configured;
+      await backend.bindTargetPeak(PlayerBackendConfig.windowsPlanB(), (name, callback) async {
+        if (name == 'vo-configured') configured = callback;
+      });
+      return configured;
+    }
+
+    test('late VO configuration retains the first video once without reopening', () async {
+      final configured = await watch();
+      props['vo-configured'] = 'no';
+      await retain();
+      expect(writes, isEmpty);
+      props['vo-configured'] = 'yes';
+      await Future.wait([configured('yes'), configured('yes')]);
+      await pumpEventQueue();
+      expect(writes, ['force-window=yes']);
+    });
+
+    test('a queued VO notification cannot outlive cancellation or EOF', () async {
+      final configured = await watch();
+      props['vo-configured'] = 'no';
+      await retain();
+      props['vo-configured'] = 'yes';
+      final notification = configured('yes');
+      backend.cancelPendingOpen();
+      await notification;
+      await configured('yes');
+      await pumpEventQueue();
+      expect(writes, isEmpty);
+      props['vo-configured'] = 'no';
+      await retain();
+      props['vo-configured'] = 'yes';
+      props['eof-reached'] = 'yes';
+      await configured('yes');
+      await pumpEventQueue();
+      expect(writes, isEmpty);
+    });
+
     test('no idle, audio-only, ended or invalid output can create a window', () async {
       await retain(video: false);
       for (final change in {

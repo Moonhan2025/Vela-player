@@ -78,6 +78,7 @@ class LibmpvPlanBPlayerBackend
   bool _observed = false;
   PlaybackState _state = const PlaybackState();
   Map<String, String> _appliedSubtitleGuardOptions = const <String, String>{};
+  Future<void> Function()? _pendingRetention;
   bool _retentionAttempted = false;
   double _volumeMax = 200.0;
   bool _explicitlyMuted = false;
@@ -168,15 +169,9 @@ class LibmpvPlanBPlayerBackend
     if (_initializationStopped) return;
     await _native.setProperty('audio-exclusive', config.audioExclusive ? 'yes' : 'no');
     if (_initializationStopped) return;
-    await _native.setProperty(
-      'audio-buffer',
-      config.audioBufferSeconds.toStringAsFixed(2),
-    );
+    await _native.setProperty('audio-buffer', config.audioBufferSeconds.toStringAsFixed(2));
     if (_initializationStopped) return;
-    await _native.setProperty(
-      'blend-subtitles',
-      config.blendSubtitles ? 'yes' : 'no',
-    );
+    await _native.setProperty('blend-subtitles', config.blendSubtitles ? 'yes' : 'no');
     if (_initializationStopped) return;
     await _native.setProperty('cache-on-disk', 'no');
     if (_initializationStopped) return;
@@ -434,8 +429,8 @@ class LibmpvPlanBPlayerBackend
   }
 
   VoidCallback? _cancelOpening;
-
   void cancelPendingOpen() {
+    _pendingRetention = null;
     // Invalidate even a request still preparing its track properties.
     if (!_trackMediaReady) {
       ++_trackMediaGeneration;
@@ -451,9 +446,7 @@ class LibmpvPlanBPlayerBackend
     if (client == nullptr) throw StateError('mpv client unavailable');
     final result = Completer<String?>();
     int? entry;
-    var loaded = false;
-    var video = false;
-    var videoReady = false;
+    var loaded = false, video = false, videoReady = false;
     void finish([String? failure]) {
       if (!result.isCompleted) result.complete(failure);
     }
@@ -518,8 +511,7 @@ class LibmpvPlanBPlayerBackend
     final generation = ++_trackMediaGeneration;
     _trackMediaReady = false;
     _eofCompleted = false;
-    if (request.headers.isNotEmpty) {
-      // Hold a stable request through the asynchronous redirect checks.
+    if (request.headers.isNotEmpty) { // Snapshot headers before asynchronous redirects.
       request = MediaOpenRequest(uri: request.uri,
           headers: Map.unmodifiable(request.headers), autoPlay: request.autoPlay,
           startPosition: request.startPosition, externalSubtitles: request.externalSubtitles);
@@ -542,6 +534,7 @@ class LibmpvPlanBPlayerBackend
         if (current()) throw StateError('Media open failed');
       } finally {
         if (!opened) {
+          _pendingRetention = null;
           _trackMediaReady = false;
           try {
             await player.stop();
@@ -638,7 +631,13 @@ class LibmpvPlanBPlayerBackend
     for (final name in ['vo-configured', 'current-vo']) {
       if (_initializationStopped) return;
       try {
-        await observe(name, (_) => refreshTargetPeak());
+        await observe(name, (value) {
+          final check = _pendingRetention;
+          if (check != null && (value == 'yes' || value == 'gpu-next')) {
+            unawaited(_auth.ordered(check));
+          }
+          return refreshTargetPeak();
+        });
       } catch (_) {
         // Older players may not expose both notifications.
       }
@@ -689,44 +688,44 @@ class LibmpvPlanBPlayerBackend
     final next = _mapDisplayHdrState(hdr);
     if (_disposed || next == _displayHdrState) return;
     _displayHdrState = next;
-    if (!_displayHdrStateController.isClosed) {
-      _displayHdrStateController.add(next);
-    }
+    if (!_displayHdrStateController.isClosed) _displayHdrStateController.add(next);
   }
 
   // Retain an existing video output across files. Never prime an empty wid.
   @visibleForTesting
   static Future<void> retainVideoOutput(LibmpvPlanBPlayerBackend backend, bool video,
-      bool Function() current, Future<String> Function(String) read,
+      bool Function() active, Future<String> Function(String) read,
       Future<void> Function(String, String) set) async {
-    if (!video || backend._retentionAttempted || !current()) return;
-    if (await read('current-vo') != 'gpu-next' || !current() ||
-        (int.tryParse(await read('video-out-params/w')) ?? 0) <= 0 || !current() ||
-        (int.tryParse(await read('video-out-params/h')) ?? 0) <= 0 || !current() ||
-        await read('vo-configured') != 'yes' || !current() ||
-        await read('eof-reached') != 'no' || !current()) {
-      return;
-    }
-    backend._retentionAttempted = true;
-    try {
-      await set('force-window', 'yes');
-      if (current() && await read('force-window') != 'yes' && current()) {
-        debugPrint('Video output retention was not confirmed.');
+    if (!video || backend._retentionAttempted || !active()) return;
+    Future<void> check() async {
+      bool current() => backend._pendingRetention == check && active() && !backend._eofCompleted;
+      if (!current() || await read('current-vo') != 'gpu-next' || !current() ||
+          (int.tryParse(await read('video-out-params/w')) ?? 0) <= 0 || !current() ||
+          (int.tryParse(await read('video-out-params/h')) ?? 0) <= 0 || !current() ||
+          await read('vo-configured') != 'yes' || !current() ||
+          await read('eof-reached') != 'no' || !current()) {
+        return;
       }
-    } catch (_) {
-      debugPrint('Could not retain the video output between files.');
+      backend._pendingRetention = null;
+      backend._retentionAttempted = true;
+      try {
+        await set('force-window', 'yes');
+        if (active() && await read('force-window') != 'yes' && active()) {
+          debugPrint('Video output retention was not confirmed.');
+        }
+      } catch (_) {
+        debugPrint('Could not retain the video output between files.');
+      }
     }
+    backend._pendingRetention = check;
+    await check();
   }
 
   static String _normalizePath(String input) => input.trim().replaceAll('\\', '/');
 
-  @override Future<void> play() async {
-    await _ensureReady().play();
-  }
+  @override Future<void> play() async => _ensureReady().play();
 
-  @override Future<void> pause() async {
-    await _ensureReady().pause();
-  }
+  @override Future<void> pause() async => _ensureReady().pause();
 
   @override Future<void> togglePlayPause() async {
     if (!_state.hasMedia) return;
@@ -1072,6 +1071,7 @@ class LibmpvPlanBPlayerBackend
       }
       return;
     }
+    _pendingRetention = null;
     _eofCompleted = true;
     _emitState(current.copyWith(
         status: PlaybackStatus.completed, position: position, duration: duration,

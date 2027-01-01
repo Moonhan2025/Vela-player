@@ -1421,6 +1421,53 @@ void main() {
     });
   });
 
+  void Function() addUnrelatedLegacy() {
+    const marker = 'local-r-unrelated';
+    final other = entry(77);
+    final payload = jsonEncode(other.toJson());
+    raw.execute('INSERT INTO watch_history(record_id, opened_us, history) VALUES(?,?,?)',
+        [marker, other.lastOpenedAt.microsecondsSinceEpoch, payload]);
+    return () {
+      final row = raw.select('SELECT opened_us, history FROM watch_history WHERE record_id=?', [marker]).single;
+      expect(row.values, [other.lastOpenedAt.microsecondsSinceEpoch, payload]);
+      raw.execute('DELETE FROM watch_history WHERE record_id=?', [marker]);
+    };
+  }
+
+  test('cold rebind skips only proven absent legacy keys in the live snapshot', () async {
+    final bound = version(10, subject: 99);
+    final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
+    await coldWrite([bound]);
+    final id = (await history()).single.recordId;
+    final extra = historyBindingIds(historyEvidence(bound.locator, bound.localFileRevision, bound.episodeIdentity));
+    expect(id, startsWith('local-p-'));
+    expect(raw.select("SELECT 1 FROM watch_history WHERE record_id GLOB 'local-r-*'"), isEmpty);
+    await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+    for (final t in [24, 26]) {
+      final next = version(t);
+      final keys = historyIds(historyEvidence(next.locator, next.localFileRevision, next.episodeIdentity));
+      await withCold((writer) async {
+        final queries = await observeProgress(() => writer.upsert(next));
+        expect(queries.map((q) => q.$1.trim().split(' ').first), ['SELECT', 'INSERT']);
+        final (sql, args) = queries.first;
+        expect(args.where(extra.contains), isEmpty);
+        expect(args, containsAll(['${keys.prefix}~', '${keys.prefix}~~', ...keys.exact]));
+        final plan = raw.select('EXPLAIN QUERY PLAN $sql', args).map((r) => r['detail']).join(' | ');
+        expect(plan, isNot(matches(RegExp(r'\bSCAN\b'))));
+        expect(plan, contains('SEARCH watch_history USING INDEX sqlite_autoindex_watch_history_1 (record_id=?)'));
+        expect(plan, contains('SEARCH manual_bangumi_bindings USING INDEX sqlite_autoindex_manual_bangumi_bindings_1'));
+        expect(plan, contains('SEARCH w USING INDEX sqlite_autoindex_watch_history_1 (record_id>? AND record_id<?)'));
+        expect(plan, contains('SEARCH watch_history USING COVERING INDEX sqlite_autoindex_watch_history_1'));
+        expect(raw.select(sql, args).where((r) => r['record_id'] == id), hasLength(1));
+        expect(writer.entries.single.bangumiSubjectId, 99);
+      });
+      expect((await history()).single.recordId, id);
+      final reopened = (await openReader()).entries.single;
+      expect(reopened.lastPosition.inSeconds, t);
+      expect(reopened.bangumiSubjectId, 99);
+    }
+  });
+
   test('cold rebind reads the physical range once while retaining all legacy keys', () async {
     final bound = version(10, subject: 99);
     final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
@@ -1429,6 +1476,7 @@ void main() {
     final id = (await history()).single.recordId;
     await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
     for (final t in [24, 26]) {
+      final verifyLegacy = addUnrelatedLegacy();
       final next = version(t);
       final keys = historyIds(historyEvidence(next.locator, next.localFileRevision, next.episodeIdentity));
       await withCold((writer) async {
@@ -1449,6 +1497,7 @@ void main() {
         expect(second, isNot(contains('record_id >= ?')));
         expect(writer.entries.single.bangumiSubjectId, 99);
       });
+      verifyLegacy();
       expect((await history()).single.recordId, id);
       expect((await openReader()).entries.single.lastPosition.inSeconds, t);
     }
@@ -1508,7 +1557,7 @@ void main() {
     });
   });
 
-  for (final failure in ['initial read', 'second read', 'range JSON', 'exact JSON']) {
+  for (final failure in ['initial read', 'second read', 'range JSON', 'single range JSON', 'exact JSON']) {
     test('rebind rolls back on $failure failure and the next write recovers', () async {
       final bound = version(11, hash: hashB, subject: 99);
       final scope = LocalWatchHistoryStore.primaryScopeKeyForEntry(bound);
@@ -1520,8 +1569,13 @@ void main() {
       final id = (await history()).single.recordId;
       final saved = raw.select('SELECT history FROM watch_history').single['history'];
       await db.transaction((tx) => tx.setManualBangumiBinding(scope, liveBinding(scope)));
+      final verifyLegacy = failure == 'second read' || failure == 'range JSON' ? addUnrelatedLegacy() : null;
       final corrupt = failure.endsWith('JSON');
-      if (corrupt) raw.execute("UPDATE watch_history SET history='{'");
+      if (corrupt) raw.execute("UPDATE watch_history SET history='{' WHERE record_id=?", [id]);
+      List<List<Object?>> snapshot() => raw.select('SELECT * FROM watch_history ORDER BY record_id')
+          .map((row) => row.values.toList()).toList();
+      final before = snapshot();
+      expect(before, hasLength(verifyLegacy == null ? 1 : 2));
       var reads = 0;
       debugLibraryQueryObserver = (sql, args) {
         if (!sql.startsWith('SELECT')) return;
@@ -1533,12 +1587,14 @@ void main() {
       } finally {
         debugLibraryQueryObserver = null;
       }
-      expect(reads, failure == 'initial read' ? 1 : 2);
+      expect(reads, failure == 'initial read' || failure == 'single range JSON' ? 1 : 2);
       expect(store.entries, isEmpty);
       expect(store.manualBangumiBindings, isEmpty);
-      expect(raw.select('SELECT history FROM watch_history').single['history'], corrupt ? '{' : saved);
-      if (corrupt) raw.execute('UPDATE watch_history SET history=?', [saved]);
+      expect(snapshot(), before);
+      expect(raw.select('SELECT history FROM watch_history WHERE record_id=?', [id]).single['history'], corrupt ? '{' : saved);
+      if (corrupt) raw.execute('UPDATE watch_history SET history=? WHERE record_id=?', [saved, id]);
       await store.upsert(version(26, hash: hashB));
+      verifyLegacy?.call();
       expect((await history()).single.recordId, id);
       expect(position(id), 26000);
       expect((await openReader()).entries.single.bangumiSubjectId, 99);
