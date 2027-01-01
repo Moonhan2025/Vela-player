@@ -1,6 +1,7 @@
 #include <winsock2.h>
 
 #include <flutter/dart_project.h>
+#include <flutter/standard_message_codec.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 #include <ole2.h>
@@ -9,6 +10,7 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -17,6 +19,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "vulkan_probe.h"
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -432,7 +435,115 @@ BOOL CALLBACK ActivateLaunchWindow(HWND window, LPARAM parameter) {
   return FALSE;
 }
 
+constexpr std::string_view kProbeArg = "--vela-startup-probe=";
+using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+using PacketView = std::unique_ptr<StartupProbePacket, decltype(&UnmapViewOfFile)>;
+
+PacketView MapPacket(HANDLE mapping) {
+  return PacketView(static_cast<StartupProbePacket*>(
+      MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(StartupProbePacket))),
+      UnmapViewOfFile);
+}
+
+int RunProbe(std::string_view arg) {
+  uintptr_t raw = 0;
+  const auto end = arg.data() + arg.size();
+  const auto parsed = std::from_chars(arg.data() + kProbeArg.size(), end, raw);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !raw) return 2;
+  HANDLE mapping = reinterpret_cast<HANDLE>(raw);
+  DWORD flags = 0;
+  if (!GetHandleInformation(mapping, &flags) || !(flags & HANDLE_FLAG_INHERIT) ||
+      !SetHandleInformation(mapping, HANDLE_FLAG_INHERIT, 0)) return 3;
+  auto packet = MapPacket(mapping);
+  if (!packet || packet->marker != StartupProbePacket::kPending ||
+      packet->size) return 4;
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  auto map = vela::BuildStartupEnvironmentMap({}, 0, L"isolated");
+  if (map.empty()) return 5;
+  auto data = flutter::StandardMessageCodec::GetInstance().EncodeMessage(
+      flutter::EncodableValue(std::move(map)));
+  if (!data || data->empty() || data->size() > sizeof(packet->payload)) return 6;
+  std::memcpy(packet->payload, data->data(), data->size());
+  packet->size = static_cast<DWORD>(data->size());
+  packet->marker = StartupProbePacket::kReady;
+  return 0;
+}
+
 }  // namespace
+
+// The Vulkan loader runs third-party initialization code which can terminate
+// its process. Inherit just one anonymous mapping, never the startup mutex.
+std::optional<flutter::EncodableMap> ProbeInChild(
+    ULONGLONG deadline, const std::function<bool()>& current) {
+  std::wstring exe(32768, L'\0');
+  const auto len = GetModuleFileNameW(nullptr, exe.data(),
+                                      static_cast<DWORD>(exe.size()));
+  if (!len || len >= exe.size()) return {};
+  exe.resize(len);
+  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+  Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
+                                   0, sizeof(StartupProbePacket), nullptr),
+                 CloseHandle);
+  if (!mapping) return {};
+  auto packet = MapPacket(mapping.get());
+  if (!packet) return {};
+  new (packet.get()) StartupProbePacket;
+  Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
+                                       &limits, sizeof(limits))) return {};
+
+  STARTUPINFOEXW start{};
+  start.StartupInfo.cb = sizeof(start);
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+  std::vector<uint8_t> storage(size);
+  start.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!size || !InitializeProcThreadAttributeList(start.lpAttributeList, 2, 0,
+                                                  &size)) return {};
+  std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype(&DeleteProcThreadAttributeList)>
+      attributes(start.lpAttributeList, DeleteProcThreadAttributeList);
+  HANDLE shared = mapping.get(), group = job.get();
+  if (!UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                 &shared, sizeof(shared), nullptr, nullptr) ||
+      !UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                 &group, sizeof(group), nullptr, nullptr)) return {};
+
+  auto cmd = L"\"" + exe + L"\" --vela-startup-probe=" +
+             std::to_wstring(reinterpret_cast<uintptr_t>(shared));
+  PROCESS_INFORMATION child{};
+  if (!current() || GetTickCount64() >= deadline) return {};
+  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                      EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                      nullptr, nullptr, &start.StartupInfo, &child)) {
+    PlanBLog(L"startup-env: create probe failed err=%lu", GetLastError());
+    return {};
+  }
+  mapping.reset();  // The mapped view survives. Stop further inheritance now.
+  Handle process(child.hProcess, CloseHandle);
+  CloseHandle(child.hThread);
+  for (;;) {
+    const auto now = GetTickCount64();
+    if (!current() || now >= deadline) return {};
+    const auto wait = WaitForSingleObject(process.get(),
+        static_cast<DWORD>(std::min<ULONGLONG>(50, deadline - now)));
+    if (wait == WAIT_TIMEOUT) continue;
+    DWORD code = STILL_ACTIVE;
+    if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code) ||
+        !packet->Complete(code)) {
+      PlanBLog(L"startup-env: probe pid=%lu failed exit=0x%08lx",
+               child.dwProcessId, code);
+      return {};
+    }
+    if (!current() || GetTickCount64() >= deadline) return {};
+    auto value = flutter::StandardMessageCodec::GetInstance().DecodeMessage(
+        packet->payload, packet->size);
+    auto map = std::get_if<flutter::EncodableMap>(value.get());
+    if (!map || map->empty()) return {};
+    return std::move(*map);
+  }
+}
 
 extern "C" __declspec(dllexport) void VelaActivatePrimaryFromLaunch() {
   ::EnumWindows(ActivateLaunchWindow, ::GetCurrentProcessId());
@@ -440,8 +551,12 @@ extern "C" __declspec(dllexport) void VelaActivatePrimaryFromLaunch() {
 
 int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
                       _In_ wchar_t*, _In_ int) {
-  const auto data_dir = ResolveVelaDataDir();
   auto command_line_arguments = GetCommandLineArguments();
+  if (!command_line_arguments.empty() &&
+      command_line_arguments.front().compare(0, kProbeArg.size(), kProbeArg) == 0) {
+    return command_line_arguments.size() == 1 ? RunProbe(command_line_arguments.front()) : 2;
+  }
+  const auto data_dir = ResolveVelaDataDir();
   StartupInstanceGuard instance_guard;
   if (instance_guard.ShouldExit(data_dir, command_line_arguments)) return EXIT_SUCCESS;
 
@@ -497,16 +612,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
   window.SetQuitOnClose(true);
 
   ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
+  BOOL result;
+  while ((result = ::GetMessage(&msg, nullptr, 0, 0)) > 0) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
+    window.AfterDispatch();
   }
 
+  if (result < 0) PlanBLog(L"GetMessage failed err=%lu", GetLastError());
   window.Destroy();
   if (SUCCEEDED(ole_result)) ::OleUninitialize();
   // The danmu_api sidecar is spawned as a child of this process; Windows does
   // not reap children when the parent exits. Terminate it on normal shutdown so
   // it cannot keep port 9321 or lock files during an uninstall/update.
   TerminateChildProcesses();
-  return EXIT_SUCCESS;
+  return result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

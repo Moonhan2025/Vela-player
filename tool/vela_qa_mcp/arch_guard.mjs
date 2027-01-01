@@ -139,8 +139,36 @@ const downloads = new Map([
     '89d5ce530b8e8c3dee48b4d51d684c0febda04edfc125c8982dfdac94587d1db']],
 ].map(([name, pair]) => [sourceRoot+'quality/'+name, pair]));
 
-function checkDownloads(root, hash, git, bytes, files, reject, summary) {
-  const paths = [...downloads.keys()], blobs = new Map();
+// Startup probe isolation and modal shutdown are one atomic revision.
+const runner = new Map([
+  ['flutter_window.cpp', [
+    '1f56771e014121cbd94c96db0aae0ba9771e0b658eae3b912216296d90ecdb32',
+    'f4a96e599c83d63236862bb5b7fb1209188d221ebcd5d055a8b325b96df7a429']],
+  ['flutter_window.h', [
+    '71d60e57baeeca3eb102fe8b65088b9347683fa13cbe845d9e62b21878220a3f',
+    '957d6a44750b83ccee014a3be8f05ae7cb968f331d545e10a2f3cd1187cfdb41']],
+  ['main.cpp', [
+    '2dd55275aeb2505d92ea20db28db7bb58932afd31265b9ad6fa07da7f0122073',
+    'bc9dff9576959fda65572da77fee760ffe10f9b466cf01453ef1ebfd1f3c92d3']],
+  ['vulkan_probe.cpp', [
+    '44c67cda5bb5614e0027a6b589a7d86a754ddfd13383819faefb59bafca23561',
+    '6e25768a27071b4002dd09c352034896fde26afc3d7b74236acf5d95a5380672']],
+].map(([name, pair]) => ['apps/vela_desktop/windows/runner/'+name, pair]));
+
+function exactPath(root, path) {
+  const components = path.split('/');
+  const file = components.pop();
+  let parent = root;
+  for (const part of components) {
+    if (!readdirSync(parent).includes(part)) return false;
+    parent = join(parent,part);
+    if (!lstatSync(parent).isDirectory()) return false;
+  }
+  return readdirSync(parent).includes(file);
+}
+
+function checkRevision(root, hash, git, bytes, reject, name, revision, present, result) {
+  const paths = [...revision.keys()], blobs = new Map();
   const digest = data => createHash('sha256').update(data).digest('hex');
   function snapshot(ref) {
     const state = new Map();
@@ -150,8 +178,8 @@ function checkDownloads(root, hash, git, bytes, files, reject, summary) {
       const [metadata,path] = record.split('\t');
       const match = ref ? /^100644 blob ([a-f0-9]+)$/.exec(metadata)
         : /^H 100644 ([a-f0-9]+) 0$/.exec(metadata);
-      if (!downloads.has(path) || !match || state.has(path)) {
-        reject(path,'Unexpected download path, mode or Git stage');
+      if (!revision.has(path) || !match || state.has(path)) {
+        reject(path,'Unexpected '+name+' path, mode or Git stage');
         continue;
       }
       const id = match[1];
@@ -166,17 +194,16 @@ function checkDownloads(root, hash, git, bytes, files, reject, summary) {
     const stat = lstatSync(full,{throwIfNoEntry:false});
     if (!stat) continue;
     // Exact spelling and regular parent directories must also survive the source walk.
-    if (!stat.isFile() || (stat.mode & 0o111) || !files.has(path.slice(sourceRoot.length))) {
-      reject(path,'Unexpected download path or file mode');
+    if (!stat.isFile() || (stat.mode & 0o111) || !present(path)) {
+      reject(path,'Unexpected '+name+' path or file mode');
       continue;
     }
     work.set(path,digest(readFileSync(full)));
   }
   const layers = {baseline:snapshot(hash), head:snapshot('HEAD'), index:snapshot(), worktree:work};
-  const result = summary.frozenDownloads = {};
   let reviewed = false;
   for (const [layer, state] of Object.entries(layers)) {
-    const diff = column => paths.filter(path => (state.get(path) ?? null) !== downloads.get(path)[column]);
+    const diff = column => paths.filter(path => (state.get(path) ?? null) !== revision.get(path)[column]);
     const original = diff(0), candidate = diff(1);
     if (!original.length && !reviewed) result[layer] = 'original';
     else if (!candidate.length && layer !== 'baseline') {
@@ -186,7 +213,7 @@ function checkDownloads(root, hash, git, bytes, files, reject, summary) {
       result[layer] = 'invalid';
       const mismatches = layer === 'baseline' || (!reviewed && original.length <= candidate.length)
         ? original : candidate;
-      for (const path of mismatches) reject(path,'Incomplete or unapproved download set in '+layer);
+      for (const path of mismatches) reject(path,'Incomplete or unapproved '+name+' set in '+layer);
     }
   }
   return result.worktree === 'reviewed';
@@ -230,11 +257,15 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
     for (const file of git('ls-files','--others','--exclude-standard','-z','--',...paths).split('\0'))
       if (file) changed.add(file);
     const inspected = root === defaultRoot || tracked.some(file => downloads.has(file));
-    const reviewedDownloads = inspected && checkDownloads(root,hash,git,bytes,files,reject,summary);
+    const reviewedDownloads = inspected && checkRevision(root,hash,git,bytes,reject,
+      'download',downloads,path=>files.has(path.slice(sourceRoot.length)),summary.frozenDownloads={});
+    const reviewedRunner = (root === defaultRoot || tracked.some(file => runner.has(file))) &&
+      checkRevision(root,hash,git,bytes,reject,'runner',runner,path=>exactPath(root,path),summary.frozenRunner={});
     summary.frozenChanges = [...changed].sort();
     if (reason?.trim()) summary.frozenOverride = reason.trim();
     else for (const file of changed) {
       if (reviewedDownloads && downloads.has(file)) continue;
+      if (reviewedRunner && runner.has(file)) continue;
       reject(file, 'Changed frozen path');
     }
 

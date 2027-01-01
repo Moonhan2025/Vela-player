@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -29,6 +30,66 @@ struct StoredWindowBounds {
 std::vector<RECT> GetMonitorWorkAreas();
 std::optional<RECT> NormalizeWindowBoundsForMonitor(const RECT& rect);
 
+// A clean exit alone is insufficient (shutdown can stop a child with code 0).
+struct StartupProbePacket {
+  static constexpr DWORD kPending = 0x56505230, kReady = 0x56505231;
+  DWORD marker = kPending;
+  DWORD size = 0;
+  uint8_t payload[65536];
+  bool Complete(DWORD exit_code) const {
+    return exit_code == 0 && marker == kReady && size && size <= sizeof(payload);
+  }
+};
+
+std::optional<flutter::EncodableMap> ProbeInChild(
+    ULONGLONG deadline, const std::function<bool()>& current);
+
+// An owner can be re-enabled while the synchronous picker is still replying.
+// Only the application's outer message pump may release that barrier.
+struct RunnerCloseState {
+  enum class Modal { clear, blocked, pending };
+  Modal modal = Modal::clear;
+  bool requested = false;
+  bool allowed = false;
+
+  WPARAM sequence = 0;
+  WPARAM waiting = 0;
+  bool repost = false;
+  WPARAM Reenable() {
+    waiting = ++sequence;
+    return waiting;
+  }
+  void Observe(WPARAM marker) {
+    if (waiting == marker) waiting = 0;
+  }
+  void Disable() {
+    waiting = 0;
+    repost = false;
+    if (modal == Modal::clear) modal = Modal::blocked;
+  }
+  bool Accept(bool enabled) {
+    if (enabled && modal == Modal::clear) return true;
+    modal = allowed ? Modal::pending : Modal::blocked;
+    return false;
+  }
+  bool RequestOnce() {
+    if (requested) return false;
+    requested = true;
+    return true;
+  }
+  bool Approve(bool enabled) {
+    if (allowed) return false;
+    allowed = true;
+    return Accept(enabled);
+  }
+  bool AfterDispatch(bool enabled) {
+    if (!enabled || waiting) return false;
+    const bool replay = modal == Modal::pending;
+    modal = Modal::clear;
+    return replay;
+  }
+};
+
 // Hosts the transparent Flutter overlay window and coordinates the backing
 // Plan B Win32 video host window underneath it.
 class FlutterWindow : public Win32Window {
@@ -37,6 +98,7 @@ class FlutterWindow : public Win32Window {
       const flutter::DartProject& project,
       std::optional<StoredWindowBounds> initial_bounds = std::nullopt);
   virtual ~FlutterWindow();
+  void AfterDispatch();
 
  protected:
   bool OnCreate() override;
@@ -99,8 +161,9 @@ class FlutterWindow : public Win32Window {
   bool video_host_visible_ = false;
   RECT last_host_screen_rect_{};
   RECT last_host_client_rect_{};
-  bool window_close_requested_ = false;
-  bool window_close_allowed_ = false;
+  RunnerCloseState close_;
+  void ApproveClose(HWND hwnd);
+  void PostOwnerMarker(HWND hwnd);
 
   bool is_fullscreen_ = false;
   bool is_pip_ = false;

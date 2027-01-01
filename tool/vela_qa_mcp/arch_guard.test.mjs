@@ -423,6 +423,66 @@ guardTest('diff base includes committed, index-only, dirty, renamed and untracke
   rejects(run({diffBase:'no-such-ref',allowFrozenReason:'TICKET-123'}),'frozenPathLock','Cannot resolve');
   rejects(run({diffBase:'HEAD'}),'frozenPathLock','Unexpected baseline');
 });
+test('runner startup and shutdown require a complete reviewed revision', t => {
+  const {root, budget, put, run} = fixture(t);
+  const dir = 'apps/vela_desktop/windows/runner/';
+  const paths = ['flutter_window.cpp','flutter_window.h','main.cpp','vulkan_probe.cpp'].map(f => dir+f);
+  const git = (...args) => execFileSync('git',args,
+    {cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
+    '-c','commit.gpgsign=false','commit','-qm','fixture');
+  const originals = paths.map(path => execFileSync('git',
+    ['show',budget.baseline.commit+':'+path],{cwd:import.meta.dirname,windowsHide:true}));
+  const approved = paths.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
+  const install = files => paths.forEach((path,i) => put(path,files[i]));
+  const check = expected => {
+    const {checks,violations,summary} = run();
+    assert.equal(checks.frozenPathLock,expected,JSON.stringify(violations.filter(v=>v.rule==='frozenPathLock')));
+    assert.equal(summary.frozenOverride,undefined);
+    return summary;
+  };
+  git('init','-q');
+  put('.gitattributes','* text=auto eol=lf\n');
+  install(originals);
+  git('add','.');
+  commit();
+  const base = git('rev-parse','HEAD');
+  budget.baseline = {ref:base,commit:base};
+  assert.deepEqual(check('PASS').frozenChanges,[]);
+  install(approved);
+  assert.deepEqual(check('PASS').frozenChanges,paths);
+  for (const [i,path] of paths.entries()) {
+    put(path,originals[i]);
+    check('FAIL');
+    put(path,Buffer.concat([approved[i],Buffer.from(' ')]));
+    check('FAIL');
+    put(path,approved[i].toString().replaceAll('\n','\r\n'));
+    check('FAIL');
+    rmSync(join(root,path));
+    check('FAIL');
+    put(path,approved[i]);
+  }
+  const extra = dir+'other.cpp';
+  put(extra);
+  check('FAIL');
+  rmSync(join(root,extra));
+  git('add','--',paths[0]);
+  check('FAIL');
+  git('add','--',...paths);
+  check('PASS');
+  git('update-index','--skip-worktree',paths[1]);
+  check('FAIL');
+  git('update-index','--no-skip-worktree',paths[1]);
+  commit();
+  assert.deepEqual(check('PASS').frozenRunner,
+    {baseline:'original',head:'reviewed',index:'reviewed',worktree:'reviewed'});
+  install(originals);
+  check('FAIL');
+  git('add','--',...paths);
+  install(approved);
+  check('FAIL');
+});
+
 // Exercise the frozen rule in an isolated repository. Use the actual source bytes
 // so a new product revision cannot silently replace a recorded SHA-256.
 test('C3 frozen downloads require a complete, byte-exact revision per layer', async t => {

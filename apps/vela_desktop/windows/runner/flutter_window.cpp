@@ -29,6 +29,7 @@ constexpr ULONGLONG kProbeBudgetMs = 5000;
 constexpr UINT_PTR kProbeRecoveryTimerId = 0xB19;
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
 constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
+constexpr UINT kOwnerReenabled = WM_APP + 0x11B;
 constexpr UINT kFileDragLeaveMessage = WM_APP + 0x119;
 constexpr UINT kStartupEnvProbeCompleteMessage = WM_APP + 0x11A;
 
@@ -243,13 +244,26 @@ void FlutterWindow::StartProbe(bool environment,
   try {
     probe_worker_ = std::thread(
         [weak, alive = dispatch_->alive_, id, generation, environment, gpu_ms,
-         adapters = std::move(adapters)]() {
+         deadline = probe_deadline_, adapters = std::move(adapters)]() mutable {
       if (!alive->load(std::memory_order_acquire)) return;
       ProbeReply reply{generation};
       try {
         if (environment) {
-          reply.value = flutter::EncodableValue(
-              vela::BuildStartupEnvironmentMap(adapters, gpu_ms, L"worker"));
+          auto map = ProbeInChild(deadline, [&]() {
+            const auto state = weak.lock();
+            if (!state) return false;
+            std::lock_guard<std::mutex> lock(state->mutex);
+            return state->alive_->load() && state->generation == generation;
+          });
+          if (map) {
+            PlanBLog(L"startup-env: thread=worker isolated dxgi_ms=%d gpu=%zu",
+                     gpu_ms, adapters.size());
+            (*map)[flutter::EncodableValue("gpuAdapters")] =
+                flutter::EncodableValue(std::move(adapters));
+            reply.value = flutter::EncodableValue(std::move(*map));
+          } else {
+            reply.failed = true;
+          }
         } else {
           const auto start = ::GetTickCount64();
           reply.value = flutter::EncodableValue(BuildGpuDiagnostics());
@@ -557,6 +571,7 @@ bool FlutterWindow::OnCreate() {
   dispatch_ = std::make_shared<ProbeDispatchState>();
   dispatch_->alive_ = std::make_shared<std::atomic<bool>>(true);
   dispatch_->target = GetHandle();
+  close_ = {};
   in_size_move_ = false;
   has_emitted_state_ = false;
 
@@ -884,10 +899,7 @@ void FlutterWindow::SetupSurfaceChannel() {
           return;
         }
         if (call.method_name() == "close") {
-          if (HWND hwnd = GetHandle()) {
-            window_close_allowed_ = true;
-            PostMessage(hwnd, WM_CLOSE, 0, 0);
-          }
+          ApproveClose(GetHandle());
           result->Success();
           return;
         }
@@ -1407,7 +1419,33 @@ bool FlutterWindow::ToggleFullscreen() {
   return is_fullscreen_;
 }
 
+void FlutterWindow::ApproveClose(HWND hwnd) {
+  if (!dispatch_ || !hwnd || hwnd != GetHandle()) return;
+  if (close_.Approve(IsWindowEnabled(hwnd) != FALSE) &&
+      !PostMessageW(hwnd, WM_CLOSE, 0, 0)) {
+    PlanBLog(L"close: post failed err=%lu", GetLastError());
+    close_.modal = RunnerCloseState::Modal::pending;
+  }
+}
+
+void FlutterWindow::PostOwnerMarker(HWND hwnd) {
+  close_.repost = !PostMessageW(hwnd, kOwnerReenabled, close_.waiting, 0);
+}
+
+void FlutterWindow::AfterDispatch() {
+  HWND hwnd = GetHandle();
+  if (close_.modal == RunnerCloseState::Modal::clear) return;
+  // A full queue will naturally give us another dispatch. Do not release
+  // the barrier early or spin while waiting for a free slot.
+  if (dispatch_ && hwnd && close_.repost) PostOwnerMarker(hwnd);
+  if (dispatch_ && hwnd && close_.AfterDispatch(IsWindowEnabled(hwnd) != FALSE)) {
+    // Outside every nested modal pump. Consume once, keeping Dart's approval.
+    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+  }
+}
+
 void FlutterWindow::OnDestroy() {
+  close_ = {};
   ResetProbes(true);
   if (repaint_timer_active_) {
     if (HWND hwnd = GetHandle()) {
@@ -1435,6 +1473,24 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE &&
+      (!dispatch_ || !hwnd || hwnd != GetHandle() ||
+       !close_.Accept(IsWindowEnabled(hwnd) != FALSE))) {
+    return 0;
+  }
+  if (message == kOwnerReenabled) {
+    close_.Observe(wparam);
+    return 0;
+  }
+  if (message == WM_ENABLE && dispatch_ && hwnd == GetHandle()) {
+    if (!wparam) {
+      close_.Disable();
+    } else if (close_.modal != RunnerCloseState::Modal::clear) {
+      // Drain closes posted while disabled, even if they missed the nested loop.
+      close_.Reenable();
+      PostOwnerMarker(hwnd);
+    }
+  }
   if (message == WM_DISPLAYCHANGE && dispatch_) ResetProbes(false);
   if (surface_channel_ && (message == WM_WINDOWPOSCHANGED ||
                            message == WM_DISPLAYCHANGE)) {
@@ -1496,14 +1552,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       break;
     case WM_CLOSE:
-      if (surface_channel_ && !window_close_allowed_) {
-        if (!window_close_requested_) {
-          window_close_requested_ = true;
+      if (surface_channel_ && !close_.allowed) {
+        if (close_.RequestOnce()) {
           // The startup error page may have no Dart surface host.
-          const auto close_without_settings = [this, hwnd]() {
-            if (hwnd != GetHandle()) return;
-            window_close_allowed_ = true;
-            PostMessage(hwnd, WM_CLOSE, 0, 0);
+          const auto close_without_settings = [this, hwnd, life = dispatch_->alive_]() {
+            if (life->load()) ApproveClose(hwnd);
           };
           surface_channel_->InvokeMethod(
               "onWindowCloseRequested", nullptr,

@@ -33,7 +33,6 @@ struct VkPhysicalDevice_T;
 using VkPhysicalDevice = VkPhysicalDevice_T*;
 
 constexpr VkResult kVkSuccess = 0;
-constexpr VkResult kVkIncomplete = 5;
 constexpr uint32_t kVkStructureTypeApplicationInfo = 0;
 constexpr uint32_t kVkStructureTypeInstanceCreateInfo = 1;
 // VK_MAKE_API_VERSION(0, 1, 0, 0): the probe asks for the lowest stable
@@ -438,8 +437,6 @@ VulkanProbeResult ProbeVulkan() {
   HMODULE loader = ::LoadLibraryW(L"vulkan-1.dll");
   if (loader == nullptr) {
     probe.error = L"vulkan-1.dll not found on the search path";
-    PlanBLog(L"vulkan-probe: loader missing err=%lu registryIcdEntries=%zu",
-             static_cast<unsigned long>(::GetLastError()), probe.icds.size());
     probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
     return probe;
   }
@@ -454,8 +451,6 @@ VulkanProbeResult ProbeVulkan() {
   if (get_proc == nullptr) {
     probe.error = L"vulkan-1.dll is missing the vkGetInstanceProcAddr export";
     ::FreeLibrary(loader);
-    PlanBLog(L"vulkan-probe: missing vkGetInstanceProcAddr loader=\"%s\"",
-             probe.loader_path.c_str());
     probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
     return probe;
   }
@@ -474,8 +469,6 @@ VulkanProbeResult ProbeVulkan() {
       get_proc(nullptr, "vkCreateInstance"));
   if (create_instance == nullptr) {
     probe.error = L"vulkan-1.dll is missing the vkCreateInstance export";
-    PlanBLog(L"vulkan-probe: missing vkCreateInstance loader=\"%s\"",
-             probe.loader_path.c_str());
     ::FreeLibrary(loader);
     probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
     return probe;
@@ -503,8 +496,6 @@ VulkanProbeResult ProbeVulkan() {
 
   if (create_result != kVkSuccess || instance == nullptr) {
     probe.error = L"vkCreateInstance failed";
-    PlanBLog(L"vulkan-probe: vkCreateInstance=%s (%d) registryIcdEntries=%zu",
-             probe.vk_result_name.c_str(), create_result, probe.icds.size());
     ::FreeLibrary(loader);
     probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
     return probe;
@@ -525,7 +516,7 @@ VulkanProbeResult ProbeVulkan() {
       std::vector<VkPhysicalDevice> devices(device_count, nullptr);
       count_result =
           enumerate_physical_devices(instance, &device_count, devices.data());
-      if (count_result == kVkSuccess || count_result == kVkIncomplete) {
+      if (count_result == kVkSuccess) {
         probe.device_enumeration_ok = true;
       }
     } else if (count_result == kVkSuccess) {
@@ -545,13 +536,6 @@ VulkanProbeResult ProbeVulkan() {
     probe.error = L"vkDestroyInstance export unavailable";
   }
 
-  PlanBLog(L"vulkan-probe: loader=\"%s\" api=\"%s\" registryIcdEntries=%zu created=%d "
-           L"runtimeDevices=%d elapsed=%dms error=\"%s\"",
-           probe.loader_path.c_str(), probe.loader_api_version.c_str(),
-           probe.icds.size(), probe.instance_created ? 1 : 0,
-           probe.physical_device_count,
-           static_cast<int>(::GetTickCount64() - started_at),
-           probe.error.c_str());
 
   ::FreeLibrary(loader);
   probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
@@ -562,20 +546,14 @@ flutter::EncodableMap BuildStartupEnvironmentMap(
     const flutter::EncodableList& gpu_adapters,
     int dxgi_ms,
     const wchar_t* thread_label) {
-  const ULONGLONG env_started_at = ::GetTickCount64();
   const OsDiagnostics os = ProbeOs();
   const VulkanProbeResult probe = ProbeVulkan();
+  // Never publish a count from a failed second enumeration as a usable GPU.
+  if ((probe.instance_created &&
+       (!probe.device_enumeration_ok || !probe.error.empty())) ||
+      (!probe.instance_created && probe.vk_result_valid &&
+       probe.vk_result == kVkSuccess)) return {};
   const std::wstring gpu_fingerprint = BuildGpuDriverFingerprint();
-  const int total_ms =
-      dxgi_ms + static_cast<int>(::GetTickCount64() - env_started_at);
-  const wchar_t* label = thread_label != nullptr ? thread_label : L"worker";
-  PlanBLog(L"startup-env: thread=%s dxgi_ms=%d vulkan_ms=%d total_ms=%d "
-           L"os=%u.%u build=%u ubr=%u gpu=%zu vulkan_loader=%d "
-           L"registryIcdEntries=%zu runtimeDevices=%d",
-           label, dxgi_ms, probe.elapsed_ms, total_ms,
-           os.major, os.minor, os.build, os.ubr, gpu_adapters.size(),
-           probe.loader_found ? 1 : 0, probe.icds.size(),
-           probe.physical_device_count);
   return flutter::EncodableMap{
       {flutter::EncodableValue("os"),
        flutter::EncodableValue(BuildOsMap(os))},

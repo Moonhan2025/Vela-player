@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -360,11 +361,13 @@ final class _Fixture {
   }
 
   Future<void> close() async {
+    await coordinator.finishActiveSession();
     coordinator.dispose();
     await library.dispose();
     await backend.dispose();
     await repo.close();
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    expect(tempDir.existsSync(), isFalse);
   }
 }
 
@@ -1175,6 +1178,10 @@ void main() {
       expect(own.admission?.useOwnBreakpoint, isTrue);
       expect(own.admission?.inheritProgress, isFalse);
       expect(fixture.opens.last.startPositionMs, 12000);
+      await fixture.coordinator.finishActiveSession();
+      final file = File(fixture.dataDir.child('recent_opens.json'));
+      final payload = jsonDecode(await file.readAsString())['payload'] as Map;
+      expect(payload.values.single['positionMs'], 12000);
     },
   );
 
