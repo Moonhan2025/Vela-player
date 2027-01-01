@@ -343,6 +343,68 @@ profile_name=Empty but occupied
     expect(spec.speedPolicy, CustomSlotSpeedPolicy.allowSpeed);
   });
 
+  test('blocked storage keeps session selection and global overrides usable', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-session-');
+    addTearDown(() => root.delete(recursive: true));
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final path = p.join(root.path, 'settings.json');
+    final store = VelaEnhancementStore(filePath: path);
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: store,
+      persistToDisk: false,
+    );
+    final controller = await _initializePlayer(backend, engine, service);
+    await controller.saveCustomSlot(_pure);
+    final original = await File(path).readAsBytes();
+    await Directory('$path.tmp').create();
+    await controller.selectCustomSlot(_pure.id);
+    expect(controller.activeCustomSlotIdNotifier.value, _pure.id);
+    await controller.updateGlobalEngineOverrides(const GlobalEngineOverrides(logging: false));
+    expect(store.preferences.globalEngineOverrides.logging, isFalse);
+    expect(await File(path).readAsBytes(), original);
+  });
+
+  test('failed fifth slot stays out of memory and quota until saved', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-fail-');
+    addTearDown(() => root.delete(recursive: true));
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final path = p.join(root.path, 'settings.json');
+    final store = VelaEnhancementStore(filePath: path);
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: store,
+      persistToDisk: false,
+    );
+    final controller = await _initializePlayer(backend, engine, service);
+    const ids = ['one', 'two', 'three', 'four'];
+    for (final id in ids) {
+      await controller.saveCustomSlot(CustomEnhancementSlot(id: id, name: id));
+    }
+    final original = await File(path).readAsBytes();
+    final blocked = await Directory('$path.tmp').create();
+    const five = CustomEnhancementSlot(id: 'five', name: 'Five');
+    await expectLater(controller.saveCustomSlot(five), throwsStateError);
+    expect(store.preferences.customSlots.map((s) => s.id), ids);
+    expect(service.preferences.customSlots.map((s) => s.id), ids);
+    expect(controller.customSlotsNotifier.value.map((s) => s.id), ids);
+    expect(await File(path).readAsBytes(), original);
+    final failed = VelaEnhancementStore(filePath: path);
+    await failed.load();
+    expect(failed.preferences.customSlots.map((s) => s.id), ids);
+
+    await blocked.delete();
+    await controller.saveCustomSlot(five);
+    await expectLater(controller.saveCustomSlot(
+      const CustomEnhancementSlot(id: 'six', name: 'Six'),
+    ), throwsStateError);
+    final saved = VelaEnhancementStore(filePath: path);
+    await saved.load();
+    expect(saved.preferences.customSlots.map((s) => s.id), [...ids, 'five']);
+  });
+
   test('workshop mutations keep order, quota and the selected slot in schema 3', () async {
     final root = await Directory.systemTemp.createTemp('vela-workshop-crud-');
     addTearDown(() => root.delete(recursive: true));
@@ -415,7 +477,7 @@ backend_auto_fallback=yes
     await fixture('rife/rife_v4.26.onnx', 'fixture');
     final backend = _WorkshopBackend();
     final engine = AnimeJaNaiQualityEngine(backend: backend);
-    final store = VelaEnhancementStore(filePath: p.join(root.path, 'settings.json'));
+    final store = _PausedEditStore(p.join(root.path, 'settings.json'));
     await store.save(EnhancementPreferences.defaults.copyWith(
       byorRoot: runtime.parent.path,
       runtimeSource: EnhancementRuntimeSource.byor,
@@ -485,7 +547,36 @@ backend_auto_fallback=yes
     expect(backend.properties['glsl-shaders'], '');
     await controller.selectCustomSlot('ai');
     expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+
+    // An older edit may commit, but must not unlock a newer filter failure.
+    expect(engine.activeSlot, isNot(0));
+    store.pause = true;
+    final edit = service.saveCustomSlot(_pure);
+    await store.entered.future;
+    await service.handleCustomFilterFailure();
+    expect(engine.activeSlot, 0);
+    store.resume.complete();
+    await edit;
+    expect(service.preferences.customSlots.map((s) => s.id), ['ai', 'pure']);
+    await service.refreshPreflight();
+    expect(engine.activeSlot, 0);
   });
+}
+
+class _PausedEditStore extends VelaEnhancementStore {
+  _PausedEditStore(String path) : super(filePath: path);
+  bool pause = false;
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<void> saveWorkshop(EnhancementPreferences preferences) async {
+    if (pause) {
+      entered.complete();
+      await resume.future;
+    }
+    await super.saveWorkshop(preferences);
+  }
 }
 
 Future<(VelaPlayerController, _WorkshopBackend)> _pureController({

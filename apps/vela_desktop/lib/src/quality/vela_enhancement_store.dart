@@ -51,10 +51,11 @@ class VelaEnhancementStore {
 
   EnhancementPreferences _preferences = EnhancementPreferences.defaults;
   Future<void>? _loadFuture;
-  Future<void>? _pendingWrite;
+  Future<String?>? _pendingWrite;
+  int _optimisticRevision = 0;
   bool _loaded = false;
 
-  /// True once [save] updated the in-memory snapshot. A load that started
+  /// True once a local write updated the in-memory snapshot. A load that started
   /// earlier (cold start racing the first user action) must not overwrite the
   /// newer value with the stale on-disk document.
   bool _hasLocalWrite = false;
@@ -128,10 +129,27 @@ class VelaEnhancementStore {
 
   /// Persists [preferences] (memory update first, then the serialized write).
   Future<void> save(EnhancementPreferences preferences) async {
+    _optimisticRevision++;
+    _publish(preferences);
+    if (persistToDisk) await _persist(preferences);
+  }
+
+  /// Manual edits must be confirmed before exposing the new slots or quota.
+  /// An intervening optimistic save owns memory even if its disk write fails.
+  Future<void> saveWorkshop(EnhancementPreferences preferences) async {
+    if (!persistToDisk) {
+      _publish(preferences);
+      return;
+    }
+    final failure = await _persist(preferences, revision: _optimisticRevision);
+    if (failure != null) {
+      throw StateError('画质方案未保存，请重试 ($failure slots=${preferences.customSlots.length})');
+    }
+  }
+
+  void _publish(EnhancementPreferences preferences) {
     _hasLocalWrite = true;
     _preferences = preferences;
-    if (!persistToDisk) return;
-    await _persist();
   }
 
   /// Awaits any queued write (test / shutdown helper).
@@ -142,32 +160,61 @@ class VelaEnhancementStore {
     }
   }
 
-  Future<void> _persist() async {
+  Future<String?> _persist(EnhancementPreferences snapshot, {int? revision}) {
     final previous = _pendingWrite;
-    final next = (previous ?? Future<void>.value()).then((_) => _writeOnce());
+    final next = (previous ?? Future<String?>.value()).then(
+      (_) => _writeOnce(snapshot, revision),
+    );
     _pendingWrite = next;
-    await next.whenComplete(() {
+    return next.whenComplete(() {
       if (identical(_pendingWrite, next)) _pendingWrite = null;
     });
   }
 
-  Future<void> _writeOnce() async {
+  // The queue returns a path-free failure to this write's owner only.
+  Future<String?> _writeOnce(EnhancementPreferences snapshot, int? revision) async {
+    var stage = 'barrier';
     try {
       final barrier = writeBarrier;
       if (barrier != null) {
         await barrier;
       }
+      stage = 'directory';
       final file = File(filePath);
       await file.parent.create(recursive: true);
+      stage = 'encode';
       final payload = const JsonEncoder.withIndent('  ').convert(
-        _preferences.toJson(),
+        snapshot.toJson(),
       );
       final temp = File('$filePath.tmp');
+      stage = 'temporary';
       await temp.writeAsString(payload);
-      await temp.rename(filePath);
+      stage = 'replace';
+      if (revision == null) {
+        await temp.rename(filePath);
+      } else {
+        // Commit the same-directory rename and snapshot in one event turn.
+        if (revision != _optimisticRevision) return 'superseded';
+        try {
+          temp.renameSync(filePath);
+        } on FileSystemException catch (error) {
+          // Match VersionedFileStore's Windows sharing policy. A synchronous
+          // commit keeps the revision check and replacement inseparable.
+          if (!Platform.isWindows ||
+              !const {5, 32, 33}.contains(error.osError?.errorCode)) {
+            rethrow;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 35));
+          if (revision != _optimisticRevision) return 'superseded';
+          temp.renameSync(filePath);
+        }
+        _publish(snapshot);
+      }
+      return null;
+    } on FileSystemException catch (error) {
+      return '$stage os=${error.osError?.errorCode}';
     } catch (_) {
-      // Non-fatal persistence failure: preferences stay valid in memory for
-      // this session and the next save retries.
+      return stage;
     }
   }
 }

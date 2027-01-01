@@ -78,7 +78,7 @@ class LibmpvPlanBPlayerBackend
   bool _observed = false;
   PlaybackState _state = const PlaybackState();
   Map<String, String> _appliedSubtitleGuardOptions = const <String, String>{};
-  String _vo = 'gpu-next';
+  bool _retentionAttempted = false;
   double _volumeMax = 200.0;
   bool _explicitlyMuted = false;
   bool _initialized = false;
@@ -128,7 +128,6 @@ class LibmpvPlanBPlayerBackend
   }
 
   Future<void> _initialize(PlayerBackendConfig config) async {
-    _vo = config.vo;
     initializeMediaKit(config.libmpvPath);
     final wid = await surfaceHost.acquireNativeHandle();
     if (_initializationStopped) return;
@@ -167,10 +166,7 @@ class LibmpvPlanBPlayerBackend
     if (_initializationStopped) return;
     await _native.setProperty('ao', config.audioOutput);
     if (_initializationStopped) return;
-    await _native.setProperty(
-      'audio-exclusive',
-      config.audioExclusive ? 'yes' : 'no',
-    );
+    await _native.setProperty('audio-exclusive', config.audioExclusive ? 'yes' : 'no');
     if (_initializationStopped) return;
     await _native.setProperty(
       'audio-buffer',
@@ -208,24 +204,14 @@ class LibmpvPlanBPlayerBackend
     await _native.setProperty('sub-auto', 'fuzzy');
     if (_initializationStopped) return;
     // Windows path lists need `;`; `:` would split `D:` drive letters.
-    await _native.setProperty(
-      'sub-file-paths',
-      subFilePaths(isWindows: Platform.isWindows),
-    );
+    await _native.setProperty('sub-file-paths', subFilePaths(isWindows: Platform.isWindows));
     if (_initializationStopped) return;
     if (mpvLogFile.trim().isNotEmpty) {
       final mirror = _SanitizedLogMirror(_normalizePath(mpvLogFile));
       final started = await mirror.start();
-      if (_initializationStopped) {
-        await mirror.close();
-        return;
-      }
+      if (_initializationStopped) { await mirror.close(); return; }
       if (started) _logMirror = mirror;
     }
-    // The first VO created at media load drops libass subtitle compositions on
-    // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
-    // once so playback starts on a healthy video output.
-    await _hardenInitialVideoOutput();
     if (_initializationStopped) return;
     await bindTargetPeak(config, (property, listener) => _native.observeProperty(property, listener));
     if (_initializationStopped) return;
@@ -459,7 +445,7 @@ class LibmpvPlanBPlayerBackend
   }
 
   // Subscribe before stop/load, without draining media_kit's own event queue.
-  Future<void> _load(mk.Player player, mk.Media media, bool play) async {
+  Future<bool> _load(mk.Player player, mk.Media media, bool play) async {
     final api = _native.mpv;
     final client = api.mpv_create_client(_native.ctx, nullptr);
     if (client == nullptr) throw StateError('mpv client unavailable');
@@ -467,6 +453,7 @@ class LibmpvPlanBPlayerBackend
     int? entry;
     var loaded = false;
     var video = false;
+    var videoReady = false;
     void finish([String? failure]) {
       if (!result.isCompleted) result.complete(failure);
     }
@@ -485,7 +472,7 @@ class LibmpvPlanBPlayerBackend
           case mpv.mpv_event_id.MPV_EVENT_FILE_LOADED:
             if (entry == null) continue;
             loaded = true;
-            if (video) finish();
+            if (video) { videoReady = true; finish(); }
           case mpv.mpv_event_id.MPV_EVENT_END_FILE:
             final end = event.data.cast<mpv.mpv_event_end_file>().ref;
             if (entry != end.playlist_entry_id) continue;
@@ -501,7 +488,7 @@ class LibmpvPlanBPlayerBackend
     final wake = NativeCallable<Void Function(Pointer<Void>)>.listener(drain);
     final params = player.stream.videoParams.listen((value) {
       video = (value.w ?? 0) > 0;
-      if (loaded && video) finish();
+      if (loaded && video && !result.isCompleted) { videoReady = true; finish(); }
     });
     final timer = Timer(const Duration(seconds: 10), () {
       // A loaded audio-only file has no video parameters.
@@ -512,6 +499,7 @@ class LibmpvPlanBPlayerBackend
       await player.open(media, play: play);
       final failure = await result.future;
       if (failure != null) throw StateError(failure);
+      return videoReady && entry != null;
     } finally {
       finish();
       timer.cancel();
@@ -577,13 +565,16 @@ class LibmpvPlanBPlayerBackend
     await _native.setProperty('aid', 'auto');
     await _native.setProperty('sid', 'auto');
     if (_disposed || generation != _trackMediaGeneration) return;
+    var video = false;
     await _auth.load(
       native: _native, request: request, uri: uri, current: current,
-      open: (media) => _load(player, media, request.autoPlay),
+      open: (media) async { video = await _load(player, media, request.autoPlay); },
     );
     if (_disposed || generation != _trackMediaGeneration) return;
     await refreshTargetPeak();
-    if (_disposed || generation != _trackMediaGeneration) return;
+    await retainVideoOutput(this, video, current, _readProp,
+        (k, v) => _native.setProperty(k, v, waitForInitialization: false));
+    if (!current()) return;
     _trackMediaReady = true;
     _emitState(_state.copyWith(position: player.state.position));
     await _refreshTracks();
@@ -703,19 +694,27 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
-  Future<void> _hardenInitialVideoOutput() async {
+  // Retain an existing video output across files. Never prime an empty wid.
+  @visibleForTesting
+  static Future<void> retainVideoOutput(LibmpvPlanBPlayerBackend backend, bool video,
+      bool Function() current, Future<String> Function(String) read,
+      Future<void> Function(String, String) set) async {
+    if (!video || backend._retentionAttempted || !current()) return;
+    if (await read('current-vo') != 'gpu-next' || !current() ||
+        (int.tryParse(await read('video-out-params/w')) ?? 0) <= 0 || !current() ||
+        (int.tryParse(await read('video-out-params/h')) ?? 0) <= 0 || !current() ||
+        await read('vo-configured') != 'yes' || !current() ||
+        await read('eof-reached') != 'no' || !current()) {
+      return;
+    }
+    backend._retentionAttempted = true;
     try {
-      await _native.setProperty('force-window', 'yes');
-      if (_initializationStopped) return;
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      if (_initializationStopped) return;
-      await _native.setProperty('vo', 'null');
-      if (_initializationStopped) return;
-      await Future<void>.delayed(const Duration(milliseconds: 130));
-      if (_initializationStopped) return;
-      await _native.setProperty('vo', _vo);
+      await set('force-window', 'yes');
+      if (current() && await read('force-window') != 'yes' && current()) {
+        debugPrint('Video output retention was not confirmed.');
+      }
     } catch (_) {
-      // Non-fatal: idle VO pre-creation is best-effort.
+      debugPrint('Could not retain the video output between files.');
     }
   }
 

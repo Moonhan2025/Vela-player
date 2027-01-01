@@ -67,6 +67,20 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
       controller.pushToast('无法打开系统设置，可在 Windows 设置中搜索「默认应用」');
     }
   }
+  Future<void> _setAllowOverwolfOverlay(bool value) async {
+    final owner = controller;
+    final store = owner.settingsStore;
+    final saving = store.setAllowOverwolfOverlay(value,
+        canWrite: () => !owner.isDisposed && (owner.library?.allowsProfileWrites ?? true));
+    final revision = store.overlayRevision;
+    try {
+      await saving;
+    } catch (_) {
+      if (mounted && identical(controller, owner) && revision == store.overlayRevision) {
+        owner.pushToast('未能保存 Overwolf 叠加层设置，请重试');
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +90,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
         controller.playbackPreferencesNotifier,
         controller.hwdecPolicyNotifier,
         controller.runtimePreferencesListenable,
+        controller.settingsStore.allowOverwolfOverlay,
       ]),
       builder: (context, _) {
         final slot = controller.activeSlotSpec;
@@ -140,9 +155,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '自动连播下一集',
                     value: controller.autoNextEnabled,
-                    switchKey: const ValueKey<String>(
-                      'playback-auto-next-switch',
-                    ),
+                    switchKey: const ValueKey<String>('playback-auto-next-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) =>
@@ -152,9 +165,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     ControlCenterSwitchRow(
                       label: '自动连播跳过非正片',
                       value: prefs.skipNonMainFeatureOnAutoNext,
-                      switchKey: const ValueKey(
-                        'playback-skip-non-main-feature-switch',
-                      ),
+                      switchKey: const ValueKey('playback-skip-non-main-feature-switch'),
                       card: false,
                       contentPadding: switchPadding,
                       onChanged: (value) => save(
@@ -166,9 +177,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '自动跳过片头 / 片尾',
                     value: prefs.autoSkipOpEd,
-                    switchKey: const ValueKey(
-                      'playback-auto-skip-op-ed-switch',
-                    ),
+                    switchKey: const ValueKey('playback-auto-skip-op-ed-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) =>
@@ -183,9 +192,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '窗口最小化时自动暂停',
                     value: prefs.pauseOnMinimize,
-                    switchKey: const ValueKey(
-                      'playback-pause-on-minimize-switch',
-                    ),
+                    switchKey: const ValueKey('playback-pause-on-minimize-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) =>
@@ -194,9 +201,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '音频设备断开时自动暂停',
                     value: prefs.pauseOnAudioDeviceDisconnect,
-                    switchKey: const ValueKey(
-                      'playback-pause-on-audio-disconnect-switch',
-                    ),
+                    switchKey: const ValueKey('playback-pause-on-audio-disconnect-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => save(
@@ -208,9 +213,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '锁屏或系统休眠时自动暂停',
                     value: prefs.pauseOnSystemLock,
-                    switchKey: const ValueKey(
-                      'playback-pause-on-system-lock-switch',
-                    ),
+                    switchKey: const ValueKey('playback-pause-on-system-lock-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => save(
@@ -227,9 +230,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     label: '进度条缩略图预览',
                     description: '悬停或拖动进度条时显示预览画面',
                     value: prefs.seekThumbnailPreviewEnabled,
-                    switchKey: const ValueKey(
-                      'playback-thumbnail-preview-switch',
-                    ),
+                    switchKey: const ValueKey('playback-thumbnail-preview-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => save(
@@ -321,9 +322,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     label: '允许增强时倍速',
                     description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x',
                     value: controller.allowSpeedWithEnhancement,
-                    switchKey: const ValueKey<String>(
-                      'playback-allow-speed-switch',
-                    ),
+                    switchKey: const ValueKey<String>('playback-allow-speed-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => unawaited(
@@ -384,9 +383,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '截图包含字幕',
                     value: prefs.screenshotIncludeSubtitles,
-                    switchKey: const ValueKey(
-                      'playback-screenshot-subtitles-switch',
-                    ),
+                    switchKey: const ValueKey('playback-screenshot-subtitles-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => unawaited(
@@ -396,9 +393,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterSwitchRow(
                     label: '截图同时复制到系统剪贴板',
                     value: prefs.screenshotCopyToClipboard,
-                    switchKey: const ValueKey(
-                      'playback-screenshot-copy-to-clipboard-switch',
-                    ),
+                    switchKey: const ValueKey('playback-screenshot-copy-to-clipboard-switch'),
                     card: false,
                     contentPadding: switchPadding,
                     onChanged: (value) => save(
@@ -406,6 +401,16 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                         screenshotCopyToClipboard: value,
                       ),
                     ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '允许 Overwolf 游戏叠加层',
+                    description: '部分环境下，Overwolf 叠加层可能导致播放器启动异常。建议保持关闭，仅影响 Vela。'
+                        '下次启动 Vela 时生效。',
+                    value: controller.settingsStore.allowOverwolfOverlay.value,
+                    switchKey: const ValueKey('playback-allow-overwolf-overlay-switch'),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: _setAllowOverwolfOverlay,
                   ),
                 ],
               ),

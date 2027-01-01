@@ -1,4 +1,29 @@
+#include <atomic>
+
+namespace vela::playback {
+// A read may observe death before Dart asks us to close. A launch failure
+// also sets Connection::closing, but is not a parent close request.
+struct WorkerExitEvidence {
+  std::atomic<bool> requested{false};
+  std::atomic<bool> signal_first{false};
+
+  void Signal() {
+    if (!requested.load()) signal_first.store(true);
+  }
+
+  template <typename Read>
+  bool ReadBeforeRelease(bool resumed, bool owned, bool signaled, Read read) {
+    if (!owned || !signaled) return false;
+    Signal();
+    return resumed && signal_first.load() && read();
+  }
+};
+}  // namespace vela::playback
+
+// The transport test exercises the same ordering without linking Flutter.
+#ifndef VELA_WORKER_EXIT_POLICY_ONLY
 #include "playback_worker.h"
+#include "utils.h"
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_engine.h>
@@ -68,13 +93,16 @@ struct Connection {
   std::atomic<DWORD> launched{0};
   std::atomic<bool> closing{false};
   std::atomic<bool> finished{false};
+  mutable WorkerExitEvidence evidence;
   ULONGLONG close_deadline = 0;
 
   bool Connected() const {
     if (closing.load() || finished.load()) return false;
     // A starting worker can accept messages even before its engine is live.
     if (!launched.load() && !parent) return true;
-    return WaitForSingleObject(parent ? parent.get() : child.process.get(), 0) == WAIT_TIMEOUT;
+    const DWORD wait = WaitForSingleObject(parent ? parent.get() : child.process.get(), 0);
+    if (!parent && wait == WAIT_OBJECT_0) evidence.Signal();
+    return wait == WAIT_TIMEOUT;
   }
 
   bool Reaped() const {
@@ -125,15 +153,40 @@ struct Connection {
       ready = false;
     }
     if (!ready) closing.store(true);
+    DWORD pid = 0, code = 0;
+    bool known = false;
+    const wchar_t* before = L"unknown";
+    bool requested = evidence.requested.load();
     if (child.process) {
       while (ready && !closing.load() &&
              WaitForSingleObject(child.process.get(), 10) == WAIT_TIMEOUT) {}
+      const bool owned = child.pid && GetProcessId(child.process.get()) == child.pid;
+      if (owned) pid = child.pid;
+      const DWORD wait = owned ? WaitForSingleObject(child.process.get(), 0) : WAIT_FAILED;
+      if (wait == WAIT_OBJECT_0) before = L"signaled";
+      if (wait == WAIT_TIMEOUT) before = L"live";
+      known = evidence.ReadBeforeRelease(ready, owned, wait == WAIT_OBJECT_0, [&] {
+        return GetExitCodeProcess(child.process.get(), &code) &&
+               code != static_cast<DWORD>(STILL_ACTIVE);
+      });
+      requested = evidence.requested.load();
       // The job is private and non-inheritable. Kill-on-close applies even if
       // cancellation raced CreateProcess or the engine never serviced a command.
       child.job.reset();
       WaitForSingleObject(child.process.get(), static_cast<DWORD>(kStopBudgetMs));
     } else {
       child.job.reset();
+    }
+    // Only report the snapshot above. Job cleanup can itself signal the child.
+    // Finish logging before normal shutdown can release static log storage.
+    try {
+      wchar_t identity[16] = L"unknown", raw[16] = L"unknown";
+      if (pid) swprintf_s(identity, L"%lu", pid);
+      if (known) swprintf_s(raw, L"0x%08lx", code);
+      PlanBLog(L"worker pid=%ls before_job=%ls close_requested=%d exit=%ls",
+               identity, before, static_cast<int>(requested), raw);
+    } catch (...) {
+      // A logging allocation failure must not terminate the detached thread.
     }
     finished.store(true);
   }
@@ -183,6 +236,7 @@ struct Manager {
 
   int Close() {
     if (!link) return 1;
+    if (!link->parent) link->evidence.requested.store(true);
     link->closing.store(true);
     if (!link->close_deadline) {
       link->close_deadline = GetTickCount64() + kStopBudgetMs;
@@ -359,3 +413,4 @@ extern "C" int32_t __cdecl VelaWorkerClose() {
   std::lock_guard<std::mutex> lock(manager.mutex);
   return manager.Close();
 }
+#endif  // VELA_WORKER_EXIT_POLICY_ONLY

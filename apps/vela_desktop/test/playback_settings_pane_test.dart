@@ -13,6 +13,20 @@ class _SettingsStore extends AppSettingsStore {
   _SettingsStore({required super.stateFilePath});
 
   final writes = <Future<void>>[];
+  bool failOverlayWrite = false;
+  bool Function()? overlayCanWrite;
+
+  @override
+  Future<void> setAllowOverwolfOverlay(
+    bool value, {
+    bool Function()? canWrite,
+  }) {
+    overlayCanWrite = canWrite;
+    if (failOverlayWrite) return Future<void>.error(const FileSystemException());
+    final write = super.setAllowOverwolfOverlay(value, canWrite: canWrite);
+    writes.add(write);
+    return write;
+  }
 
   @override
   Future<void> setPlaybackPreferences(PlaybackPreferences value) {
@@ -99,6 +113,66 @@ void main() {
       });
       expect(controller.playbackPreferencesNotifier.value, expected);
       await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('Overwolf setting on a narrow video page reflects only saved values',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(380, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('vela-overlay-pane');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/settings.json';
+    final store = _SettingsStore(stateFilePath: path);
+    final controller = createControlCenterTestController(settingsStore: store);
+    addTearDown(controller.dispose);
+    await tester.runAsync(store.load);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PlaybackSettingsPane(
+      controller: controller,
+      page: PlaybackPage.video,
+      detectInstallMode: () async => null,
+    ))));
+
+    final row = find.byKey(const ValueKey('playback-allow-overwolf-overlay-switch'));
+    final toggle = find.descendant(of: row, matching: find.byType(Switch));
+    final label = find.text('允许 Overwolf 游戏叠加层');
+    final description = find.text(
+      '部分环境下，Overwolf 叠加层可能导致播放器启动异常。建议保持关闭，仅影响 Vela。下次启动 Vela 时生效。',
+    );
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    expect(label, findsOneWidget);
+    expect(description, findsOneWidget);
+    expect(tester.getRect(description).right, lessThanOrEqualTo(tester.getRect(toggle).left));
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+
+    for (final enabled in [true, false]) {
+      final before = tester.widget<Switch>(toggle);
+      await tester.runAsync(() async {
+        before.onChanged!(enabled);
+        expect(store.overlayCanWrite?.call(), isTrue);
+        expect(store.allowOverwolfOverlay.value, !enabled);
+        await store.writes.last;
+        final reloaded = AppSettingsStore(stateFilePath: path);
+        try {
+          await reloaded.load();
+          expect(reloaded.allowOverwolfOverlay.value, enabled);
+        } finally {
+          reloaded.dispose();
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, enabled);
+      if (enabled) {
+        store.failOverlayWrite = true;
+        await tester.tap(label);
+        await tester.pumpAndSettle();
+        expect(controller.activeToast?.title, '未能保存 Overwolf 叠加层设置，请重试');
+        expect(store.allowOverwolfOverlay.value, isTrue);
+        expect(tester.widget<Switch>(toggle).value, isTrue);
+        store.failOverlayWrite = false;
+      }
     }
   });
 }

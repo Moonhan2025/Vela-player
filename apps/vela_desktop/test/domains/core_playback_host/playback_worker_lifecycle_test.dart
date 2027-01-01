@@ -26,7 +26,7 @@ class _Port implements WorkerPort {
   final sent = <List<Object?>>[];
   final buffer = Queue<Uint8List>();
   final codec = const StandardMessageCodec();
-  int seq = 0, reaps = 0;
+  int seq = 0, reaps = 0, closeResult = 1;
   bool dead = false, full = false;
   String? fail, breakOn, hang;
   @override
@@ -89,7 +89,7 @@ class _Port implements WorkerPort {
   @override
   int close() {
     reaps++;
-    return 1;
+    return closeResult;
   }
 }
 
@@ -99,7 +99,8 @@ void main() {
   const item = ['episode10', null, 130000000, true];
   setUp(() async {
     port = _Port();
-    rpc = PlaybackTransport(port: port);
+    // Preserve the previous inherited-mode cases with an explicit opt-in.
+    rpc = PlaybackTransport(port: port, requireProbe: true)..admit(false);
     await rpc.start(700);
   });
   tearDown(() => rpc.close());
@@ -110,6 +111,47 @@ void main() {
     }
     expect(rpc.lost.value, isTrue);
   }
+
+  test('safe by default and recovery never re-enables an overlay', () async {
+    await rpc.close();
+    port = _Port();
+    rpc = PlaybackTransport(port: port);
+    await rpc.start(700);
+    await rpc.call('initialize');
+    expect(port.modes, [true]);
+    port.dead = true;
+    await loss();
+    expect(await rpc.retry(compatibility: false), isFalse);
+    expect(port.modes, [true]);
+    expect(await rpc.retry(compatibility: true), isTrue);
+    expect(port.modes, [true, true]);
+  });
+
+  test('explicit recovery locks future starts to the safe environment', () async {
+    await rpc.call('initialize');
+    port.dead = true;
+    await loss();
+    expect(await rpc.retry(compatibility: true), isTrue);
+    port.dead = true;
+    await loss();
+    expect(await rpc.retry(compatibility: false), isFalse);
+    expect(port.modes, [false, true]);
+    expect(await rpc.retry(compatibility: true), isTrue);
+    expect(port.modes, [false, true, true]);
+  });
+
+  test('an incomplete reap cannot undo explicit isolation', () async {
+    await rpc.call('initialize');
+    port.closeResult = -1;
+    port.dead = true;
+    await loss();
+    expect(await rpc.retry(compatibility: true), isFalse);
+    port.closeResult = 1;
+    expect(await rpc.retry(compatibility: false), isFalse);
+    expect(port.modes, [false]);
+    expect(await rpc.retry(compatibility: true), isTrue);
+    expect(port.modes, [false, true]);
+  });
 
   test('init rejection stays pending until a single explicit retry', () async {
     port.fail = 'initialize';

@@ -423,26 +423,30 @@ guardTest('diff base includes committed, index-only, dirty, renamed and untracke
   rejects(run({diffBase:'no-such-ref',allowFrozenReason:'TICKET-123'}),'frozenPathLock','Cannot resolve');
   rejects(run({diffBase:'HEAD'}),'frozenPathLock','Unexpected baseline');
 });
-test('runner startup and shutdown require a complete reviewed revision', t => {
+function runnerFixture(t) {
   const {root, budget, put, run} = fixture(t);
   const dir = 'apps/vela_desktop/windows/runner/';
+  const backend = src+'playback/libmpv_plan_b_player_backend.dart';
   const prior = ['flutter_window.cpp','flutter_window.h','main.cpp','vulkan_probe.cpp','CMakeLists.txt'];
   const native = [...prior,'playback_worker.cpp','playback_worker.h','playback_transport.cpp','playback_transport.h'];
   const dart = ['isolated_player_backend','playback_command_router','playback_state_codec',
     'playback_transport','playback_wire','playback_worker_entry'];
   const paths = [...native.map(f => dir+f), ...dart.map(f => src+'playback/'+f+'.dart')];
+  const all = [...paths, backend];
   const git = (...args) => execFileSync('git',args,
     {cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
   const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
     '-c','commit.gpgsign=false','commit','-qm','fixture');
-  const historical = ref => paths.map((path,i) => i >= prior.length ? null : execFileSync('git',
-    ['show',ref+':'+path],{cwd:import.meta.dirname,windowsHide:true}));
+  const blob = (ref,path) => execFileSync('git',['show',ref+':'+path],
+    {cwd:import.meta.dirname,windowsHide:true});
+  const historical = ref => all.map((path,i) =>
+    i < prior.length || path === backend ? blob(ref,path) : null);
   const originals = historical(budget.baseline.commit);
   const probe = historical('9b468cd0b0a36a2a4746d736c02143fee98322f5');
-  const approved = paths.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
+  const approved = all.map(path => blob('c8b9a80c40ae6d5606e2813babb1cc4aab4ac2cb',path));
   const restore = (path,content) => content === null
     ? rmSync(join(root,path),{force:true}) : put(path,content);
-  const install = files => paths.forEach((path,i) => restore(path,files[i]));
+  const install = files => all.forEach((path,i) => restore(path,files[i]));
   const check = expected => {
     const {checks,violations,summary} = run();
     assert.equal(checks.frozenPathLock,expected,JSON.stringify(violations.filter(v=>v.rule==='frozenPathLock')));
@@ -456,6 +460,12 @@ test('runner startup and shutdown require a complete reviewed revision', t => {
   commit();
   const base = git('rev-parse','HEAD');
   budget.baseline = {ref:base,commit:base};
+  return {root, dir, backend, paths, all, originals, probe, approved,
+    put, git, commit, restore, install, check};
+}
+test('runner startup and shutdown require a complete reviewed revision', t => {
+  const {root, dir, paths, originals, probe, approved, put, git, commit,
+    restore, install, check} = runnerFixture(t);
   assert.deepEqual(check('PASS').frozenChanges,[]);
   install(probe);
   assert.equal(check('PASS').frozenRunner.worktree,'probe');
@@ -496,6 +506,164 @@ test('runner startup and shutdown require a complete reviewed revision', t => {
   git('add','--',...paths);
   install(approved);
   check('FAIL');
+});
+
+test('runner backend and worker require the same retained revision', t => {
+  const {root, dir, backend, all, probe, approved, put, git, commit, install, check} = runnerFixture(t);
+  const worker = dir+'playback_worker.cpp';
+  const changes = [backend, src+'playback/playback_transport.dart', worker];
+  const retained = all.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
+  const stage = () => git('add','--',...changes);
+  const invalid = layer => assert.equal(check('FAIL').frozenRunner[layer], 'invalid');
+  assert.deepEqual(all.filter((_,i) => !approved[i].equals(retained[i])).sort(), changes);
+  put(backend,retained[all.indexOf(backend)]);
+  invalid('worktree');
+  install(probe);
+  rmSync(join(root,backend));
+  invalid('worktree');
+  install(approved);
+  git('add','--',...all);
+  commit();
+  assert.equal(check('PASS').frozenRunner.head,'reviewed');
+  install(retained);
+  const forward = check('PASS');
+  assert.deepEqual(forward.frozenChanges,[...all].sort());
+  assert.deepEqual(forward.frozenRunner,
+    {baseline:'original',head:'reviewed',index:'reviewed',worktree:'retained'});
+  for (const path of changes) {
+    const i = all.indexOf(path);
+    put(path,approved[i]);
+    invalid('worktree');
+    stage();
+    put(path,retained[i]);
+    invalid('index');
+    put(path,Buffer.concat([retained[i],Buffer.from(' ')]));
+    invalid('worktree');
+    stage();
+    put(path,retained[i]);
+    invalid('index');
+    stage();
+    put(path,retained[i].toString().replaceAll('\n','\r\n'));
+    invalid('worktree');
+    rmSync(join(root,path));
+    invalid('worktree');
+    put(path,retained[i]);
+    const id = git('rev-parse',':'+path);
+    git('update-index','--cacheinfo','100755,'+id+','+path);
+    invalid('index');
+    git('update-index','--cacheinfo','100644,'+id+','+path);
+    git('update-index','--skip-worktree',path);
+    invalid('index');
+    git('update-index','--no-skip-worktree',path);
+  }
+  assert.equal(check('PASS').frozenRunner.index,'retained');
+  install(approved);
+  invalid('worktree');
+  install(retained);
+  commit();
+  assert.deepEqual(check('PASS').frozenRunner,
+    {baseline:'original',head:'retained',index:'retained',worktree:'retained'});
+  install(approved);
+  stage();
+  install(retained);
+  invalid('index');
+  git('add','--',backend);
+  commit();
+  stage();
+  invalid('head');
+});
+
+test('saving a quality slot requires the exact store and service revision together', t => {
+  const {root, budget, put, run} = fixture(t);
+  const paths = ['enhancement_service', 'vela_enhancement_store'].map(name => src+'quality/'+name+'.dart');
+  const original = paths.map(path => execFileSync('git',['show',budget.baseline.commit+':'+path],
+    {cwd:import.meta.dirname,windowsHide:true}));
+  const reviewed = paths.map(path => readFileSync(join(import.meta.dirname,'../..',path)));
+  const git = (...args) => execFileSync('git',args,
+    {cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  const commit = () => git('-c','user.name=Fixture','-c','user.email=fixture@users.noreply.github.com',
+    '-c','commit.gpgsign=false','commit','-qm','fixture');
+  const install = pair => paths.forEach((path,i) => put(path,pair[i]));
+  const stage = () => git('add','--',...paths);
+  function check(expected, invalidLayer) {
+    const {checks,violations,summary} = run();
+    const failures = violations.filter(v => v.rule === 'frozenPathLock');
+    assert.equal(checks.frozenPathLock,expected,JSON.stringify(failures));
+    assert.equal(summary.frozenOverride,undefined);
+    if (invalidLayer) assert.equal(summary.frozenSlotSave[invalidLayer],'invalid',JSON.stringify(failures));
+    return summary;
+  }
+  git('init','-q');
+  put('.gitattributes','*.dart text eol=lf\n');
+  install(original);
+  git('add','.');
+  commit();
+  const base = git('rev-parse','HEAD');
+  budget.baseline = {ref:base,commit:base};
+  assert.deepEqual(check('PASS').frozenSlotSave,
+    {baseline:'original',head:'original',index:'original',worktree:'original'});
+  install(reviewed);
+  assert.deepEqual(check('PASS').frozenChanges,paths);
+  for (const [i,path] of paths.entries()) {
+    put(path,original[i]);
+    check('FAIL','worktree');
+    put(path,Buffer.concat([reviewed[i],Buffer.from(' ')]));
+    check('FAIL','worktree');
+    put(path,reviewed[i].toString().replaceAll('\n','\r\n'));
+    check('FAIL','worktree');
+    rmSync(join(root,path));
+    check('FAIL','worktree');
+    put(path,reviewed[i]);
+  }
+  install([reviewed[1],reviewed[0]]);
+  check('FAIL','worktree');
+  install(reviewed);
+  const extra = src+'quality/other.dart';
+  put(extra,reviewed[0]);
+  check('FAIL');
+  rmSync(join(root,extra));
+
+  git('add','--',paths[0]);
+  check('FAIL','index');
+  put(paths[1],'// staged drift\n');
+  stage();
+  install(reviewed);
+  check('FAIL','index');
+  stage();
+  assert.deepEqual(check('PASS').frozenSlotSave,
+    {baseline:'original',head:'original',index:'reviewed',worktree:'reviewed'});
+  for (const path of paths) {
+    const blob = git('rev-parse',':'+path);
+    for (const mode of ['100755','120000']) {
+      git('update-index','--cacheinfo',mode+','+blob+','+path);
+      check('FAIL','index');
+    }
+    git('update-index','--force-remove','--',path);
+    check('FAIL','index');
+    git('add','--',path);
+  }
+  git('update-index','--skip-worktree',paths[1]);
+  check('FAIL','index');
+  git('update-index','--no-skip-worktree',paths[1]);
+  install(original);
+  check('FAIL','worktree');
+  install(reviewed);
+  commit();
+  assert.deepEqual(check('PASS').frozenSlotSave,
+    {baseline:'original',head:'reviewed',index:'reviewed',worktree:'reviewed'});
+  install(original);
+  stage();
+  check('FAIL','index');
+  install(reviewed);
+  check('FAIL','index');
+  stage();
+  check('PASS');
+  put(paths[0],original[0]);
+  stage();
+  commit();
+  install(reviewed);
+  stage();
+  check('FAIL','head');
 });
 
 // Exercise the frozen rule in an isolated repository. Use the actual source bytes

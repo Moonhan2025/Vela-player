@@ -38,8 +38,8 @@ Future<void> _open(WidgetTester tester) async {
 }
 
 void main() {
-  test('section queries preserve all 248 structured targets and their exact lookups', () {
-    const counts = [13, 7, 14, 10, 21, 15, 3, 55, 48, 5, 18, 26, 13];
+  test('section queries preserve all 249 structured targets and their exact lookups', () {
+    const counts = [13, 7, 14, 11, 21, 15, 3, 55, 48, 5, 18, 26, 13];
     final ids = <SettingsMatch>{};
     for (final section in ControlCenterSection.values) {
       final targets = searchControlCenter(section.label)
@@ -50,7 +50,15 @@ void main() {
         expect(searchControlCenter(target.target), contains(target));
       }
     }
-    expect(ids, hasLength(248));
+    expect(ids, hasLength(249));
+    const overlay = (
+      section: ControlCenterSection.video,
+      target: '允许 Overwolf 游戏叠加层',
+      fallback: '解码与显示',
+    );
+    expect(ids, contains(overlay));
+    expect(searchControlCenter('overwolf'), [overlay]);
+    expect(searchControlCenter('游戏叠加层'), [overlay]);
     for (final action in ShortcutAction.values) {
       expect(ids, contains((section: ControlCenterSection.shortcuts,
           target: action.displayLabel, fallback: '快捷键绑定')));

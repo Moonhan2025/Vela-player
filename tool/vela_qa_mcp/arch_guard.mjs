@@ -139,7 +139,19 @@ const downloads = new Map([
     '89d5ce530b8e8c3dee48b4d51d684c0febda04edfc125c8982dfdac94587d1db']],
 ].map(([name, pair]) => [sourceRoot+'quality/'+name, pair]));
 
-// Startup probe isolation and modal shutdown are one atomic revision.
+// A successful workshop save requires both sides of the persistence contract.
+const slotSave = new Map([
+  ['vela_enhancement_store.dart', [
+    '65416a11e44952cfe0eabc0682731b8df2a6f2fbe756309142e55d3939832515',
+    'ff60f927bf6cdac41d8c4c5fd64222cda108824aa1c6d5295d1a1ee56d68e261']],
+  ['enhancement_service.dart', [
+    '7147fd11a0d883f0c793647506b18738797c70a4ddb9c2af4624f8998d0e2210',
+    '523d3feee1a6bb0aa62c8d755a93caa5cef64f2c61c5ea8aa43b93dadb962b1f']],
+].map(([name, pair]) => [sourceRoot+'quality/'+name, pair]));
+
+// Startup, modal shutdown and playback must match one complete revision.
+// The fourth column inherits the reviewed bytes for every row except the worker, backend and transport.
+const originalBackend = '4bf80a111fc16c0c5905dcc66fabd0c6021326e5459bd59005cab1638830c40f';
 const runner = new Map([
   ['windows/runner/flutter_window.cpp', [
     '1f56771e014121cbd94c96db0aae0ba9771e0b658eae3b912216296d90ecdb32',
@@ -162,7 +174,8 @@ const runner = new Map([
     'cd1ae8e1e84bae4793521d041ff093c88107bfd2fd3c4c50b105cf78092653c1',
     'a438eb4e708ff8769ab8ac2669ced6ad7623edd94d10e5b55c5606f37014d181']],
   ['windows/runner/playback_worker.cpp', [null, null,
-    '7602dfd23ef5894651c9d1a178f05abfd963521816f7b03ad68593c9fb419d91']],
+    '7602dfd23ef5894651c9d1a178f05abfd963521816f7b03ad68593c9fb419d91'],
+    '0a8623bbfddb29b6d0df89e47e9d19c4b8d3d873722e3ef243f1d1d604439d2e'],
   ['windows/runner/playback_worker.h', [null, null,
     '790e0e900f13c2ec1088a2adbea6a4410a97d5a28d0788359b52240666365a38']],
   ['windows/runner/playback_transport.cpp', [null, null,
@@ -176,12 +189,16 @@ const runner = new Map([
   ['lib/src/playback/playback_state_codec.dart', [null, null,
     '9046fa4d5fa857a8fe9c465c9afe55fdbd94474036396318e38698ffbdd090fb']],
   ['lib/src/playback/playback_transport.dart', [null, null,
-    '804a1f268e0b6ceeab73d52a2b29d1205510ad976c68a32c906be3b880bec806']],
+    '804a1f268e0b6ceeab73d52a2b29d1205510ad976c68a32c906be3b880bec806'],
+    '1c5832164c9b4895c469b0814183684ce981f401d80ac16038deb0e7e77a5be7'],
   ['lib/src/playback/playback_wire.dart', [null, null,
     '46e6d5cb4f5e869763b5481785d63996b7350c2f40e20de61201c8dd8180a46a']],
   ['lib/src/playback/playback_worker_entry.dart', [null, null,
     'a53c2a63b100b72d641f557a1c312eedad69857a2b41cabe2e420bd9c8ddfa33']],
-].map(([file, hashes]) => ['apps/vela_desktop/'+file, hashes]));
+  ['lib/src/playback/libmpv_plan_b_player_backend.dart',
+    [originalBackend, originalBackend, originalBackend],
+    'cd9f5d1a6b00f10eb0b0949095cd28748ccb9895a000ce46f07ddd54eb6a2acf'],
+].map(([file, hashes, retained = hashes[2]]) => ['apps/vela_desktop/'+file, [...hashes, retained]]));
 
 function exactPath(root, path) {
   const components = path.split('/');
@@ -229,7 +246,7 @@ function checkRevision(root, hash, git, bytes, reject, name, revision, present, 
     work.set(path,digest(readFileSync(full)));
   }
   const layers = {baseline:snapshot(hash), head:snapshot('HEAD'), index:snapshot(), worktree:work};
-  const labels = revision === runner ? ['original', 'probe', 'reviewed'] : ['original', 'reviewed'];
+  const labels = revision === runner ? ['original', 'probe', 'reviewed', 'retained'] : ['original', 'reviewed'];
   let floor = 0;
   for (const [layer, state] of Object.entries(layers)) {
     // Require one complete byte-identical revision per layer. Never allow
@@ -247,7 +264,8 @@ function checkRevision(root, hash, git, bytes, reject, name, revision, present, 
       result[layer] = labels[index];
     }
   }
-  return result.worktree === 'reviewed' || result.worktree === 'probe';
+  return result.worktree === 'reviewed' || result.worktree === 'probe' ||
+    (revision === runner && result.worktree === 'retained');
 }
 
 function frozenLock(root, budget, ref, reason, summary, fail, files) {
@@ -290,12 +308,16 @@ function frozenLock(root, budget, ref, reason, summary, fail, files) {
     const inspected = root === defaultRoot || tracked.some(file => downloads.has(file));
     const reviewedDownloads = inspected && checkRevision(root,hash,git,bytes,reject,
       'download',downloads,path=>files.has(path.slice(sourceRoot.length)),summary.frozenDownloads={});
+    const reviewedSlotSave = (root === defaultRoot || tracked.some(file => slotSave.has(file))) &&
+      checkRevision(root,hash,git,bytes,reject,'slot save',slotSave,
+        path=>files.has(path.slice(sourceRoot.length)) && exactPath(root,path),summary.frozenSlotSave={});
     const reviewedRunner = (root === defaultRoot || tracked.some(file => runner.has(file))) &&
       checkRevision(root,hash,git,bytes,reject,'runner',runner,path=>exactPath(root,path),summary.frozenRunner={});
     summary.frozenChanges = [...changed].sort();
     if (reason?.trim()) summary.frozenOverride = reason.trim();
     else for (const file of changed) {
       if (reviewedDownloads && downloads.has(file)) continue;
+      if (reviewedSlotSave && slotSave.has(file)) continue;
       if (reviewedRunner && runner.has(file)) continue;
       reject(file, 'Changed frozen path');
     }

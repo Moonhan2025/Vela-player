@@ -122,6 +122,17 @@ class _StartupGateState extends State<StartupGate> {
 
   DateTime _currentNowUtc() => (widget.nowUtc ?? DateTime.now)().toUtc();
 
+  // Only the process preference, never the switch pending a restart, controls
+  // the two helpers. Keep injected probes for non-worker hosts unchanged.
+  StartupEnvironmentProbe get _sessionProbe {
+    final probe = widget.probe;
+    if (widget.admitPlayback == null) return probe;
+    return StartupEnvironmentProbe(
+      channel: probe.channel, vulkanLoaderPath: probe.vulkanLoaderPath,
+      playbackCompatibility: widget.controller.settingsStore.isolateOverwolf,
+    );
+  }
+
   Future<void> _runProbe() async {
     if (_probeInFlight) {
       return;
@@ -136,6 +147,10 @@ class _StartupGateState extends State<StartupGate> {
       });
     }
     try {
+      if (widget.admitPlayback != null) {
+        await widget.controller.settingsStore.prepareOverwolfPolicy();
+        if (!mounted || generation != _probeGeneration) return;
+      }
       final cacheStore = widget.cacheStore;
       if (widget.enableFastPass && cacheStore != null) {
         try {
@@ -179,14 +194,15 @@ class _StartupGateState extends State<StartupGate> {
         }
       }
 
-      final snapshot = await widget.probe.probe(
+      final probe = _sessionProbe;
+      final snapshot = await probe.probe(
         runtimeConfig: widget.controller.runtimeConfig,
       );
       if (!mounted || generation != _probeGeneration) {
         return;
       }
       if (snapshot.ready) {
-        widget.admitPlayback?.call(false);
+        widget.admitPlayback?.call(probe.playbackCompatibility);
         StartupTimingRecorder.instance.markGateReady(
           fastPass: false,
           nativeProbeMs: snapshot.vulkan.elapsedMs,
@@ -286,9 +302,10 @@ class _StartupGateState extends State<StartupGate> {
     int generation, {
     required StartupEnvSignature optimisticSignature,
   }) async {
+    final probe = _sessionProbe;
     late final StartupEnvironmentSnapshot snapshot;
     try {
-      snapshot = await widget.probe.probe(
+      snapshot = await probe.probe(
         runtimeConfig: widget.controller.runtimeConfig,
       );
     } catch (error) {
@@ -301,7 +318,7 @@ class _StartupGateState extends State<StartupGate> {
       return;
     }
     if (snapshot.ready) {
-      widget.admitPlayback?.call(false);
+      widget.admitPlayback?.call(probe.playbackCompatibility);
       if (cacheStore != null) {
         await _persistVerifiedCache(
           cacheStore,
@@ -359,27 +376,42 @@ class _StartupGateState extends State<StartupGate> {
     }
   }
 
-  bool _testing = false, _usedCompatibility = false, _usedNormal = false;
+  bool _testing = false, _usedNormal = false;
   String? _reason;
+  bool get _canRestore => !widget.controller.settingsStore.isolateOverwolf;
 
-  Future<void> _recover(bool compatibility) async {
-    if (_testing || _probeInFlight || (compatibility ? _usedCompatibility : _usedNormal)) return;
+  // The settings writer is behind first-frame import recovery. The running
+  // session becomes safe synchronously, even when persistence isn't available.
+  Future<void> _restoreDefault() async {
+    final owner = widget.controller;
+    bool active() => mounted && identical(widget.controller, owner) && !owner.isDisposed;
+    final store = owner.settingsStore;
+    final saving = store.restoreOverwolfIsolation(
+      canWrite: () => active() && (owner.library?.allowsProfileWrites ?? true),
+    );
+    final revision = store.overlayRevision;
+    try {
+      await saving;
+    } catch (_) {
+      if (active() && revision == store.overlayRevision) {
+        owner.pushToast('本次已关闭 Overwolf 叠加层，无法保存，请在设置中重试');
+      }
+    }
+  }
+
+  Future<void> _recover(bool restoreDefault) async {
+    if (_testing || _probeInFlight || (restoreDefault ? !_canRestore : _usedNormal)) return;
     setState(() {
       _testing = true;
-      if (compatibility) {
-        _usedCompatibility = true;
-      } else {
-        _usedNormal = true;
-      }
+      if (!restoreDefault) _usedNormal = true;
     });
+    if (restoreDefault) unawaited(_restoreDefault());
     final generation = ++_probeGeneration;
     _pendingBackgroundVerification = null;
     bool current() => mounted && generation == _probeGeneration && !widget.controller.isDisposed;
     try {
-      final probe = compatibility
-          ? StartupEnvironmentProbe(channel: widget.probe.channel,
-              vulkanLoaderPath: widget.probe.vulkanLoaderPath, playbackCompatibility: true)
-          : widget.probe;
+      final probe = _sessionProbe;
+      final compatibility = probe.playbackCompatibility;
       final snapshot = await probe.probe(runtimeConfig: widget.controller.runtimeConfig);
       if (!current()) return;
       if (!snapshot.ready) {
@@ -397,6 +429,7 @@ class _StartupGateState extends State<StartupGate> {
       } else {
         widget.admitPlayback!(compatibility);
       }
+      _usedNormal = false;
       _phase = StartupGatePhase.ready;
       _reason = null;
     } catch (_) {
@@ -438,21 +471,21 @@ class _StartupGateState extends State<StartupGate> {
                 const SizedBox(height: 8),
               ],
               Text(_testing ? '正在重新检测播放环境…' :
-                  (_reason ?? (_usedCompatibility
-                      ? '已保留上次确认的进度。'
-                      : '兼容重试仅影响本次播放会话，Overwolf 叠加功能可能不可用。')),
+                  (_reason ?? (_canRestore
+                      ? '可以关闭 Vela 的 Overwolf 叠加层后重试，启动成功后保存设置。'
+                      : '已保留上次确认的进度。')),
                   textAlign: TextAlign.center),
-              if (_reason != null && !_usedCompatibility && !_testing)
-                const Text('兼容重试可能让本次会话无法使用 Overwolf 叠加功能。'),
+              if (_reason != null && _canRestore && !_testing)
+                const Text('恢复默认将关闭 Vela 的 Overwolf 叠加层。'),
               const SizedBox(height: 12),
               Wrap(alignment: WrapAlignment.center, spacing: 12, runSpacing: 8,
                 children: [
                   if (running && !_usedNormal)
                     FilledButton(onPressed: _testing ? null : () => _recover(false),
                         child: const Text('正常重试')),
-                  if (!_usedCompatibility)
+                  if (_canRestore)
                     OutlinedButton(onPressed: _testing ? null : () => _recover(true),
-                        child: const Text('仅本次兼容重试')),
+                        child: const Text('恢复默认并重试')),
                   if (running && widget.abandonPlayback != null)
                     TextButton(onPressed: _testing ? null : _returnHome, child: const Text('返回首页')),
                   if (running)
@@ -499,8 +532,7 @@ class _StartupGateState extends State<StartupGate> {
         if (!_testing) await _runProbe();
       },
     );
-    if (widget.admitPlayback == null || _usedCompatibility && !_testing ||
-        _snapshot?.status != StartupStatus.probeFailed) {
+    if (widget.admitPlayback == null || !_canRestore && !_testing) {
       return page;
     }
     return Column(children: [Expanded(child: page), _choice(context, running: false)]);

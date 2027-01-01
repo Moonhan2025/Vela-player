@@ -624,7 +624,7 @@ class VelaEnhancementService {
       slots[index] = normalized;
     }
     await _updateWorkshop(
-      _preferences.copyWith(customSlots: slots),
+      _preferences.copyWith(customSlots: slots), slotEdit: true,
       writeOverlay: normalized.requiresAiRuntime ||
           (index >= 0 && _preferences.customSlots[index].requiresAiRuntime),
     );
@@ -663,14 +663,14 @@ class VelaEnhancementService {
     if (oldIndex == insertionIndex) return;
     final moved = slots.removeAt(oldIndex);
     slots.insert(insertionIndex, moved);
-    await _updateWorkshop(_preferences.copyWith(customSlots: slots), writeOverlay: true);
+    await _updateWorkshop(_preferences.copyWith(customSlots: slots), slotEdit: true, writeOverlay: true);
   }
 
   Future<void> deleteCustomSlot(String id) async {
     await _ensureLoaded();
     final next = _preferences.withoutCustomSlot(id);
     if (next.customSlots.length == _preferences.customSlots.length) return;
-    await _updateWorkshop(next, writeOverlay: true);
+    await _updateWorkshop(next, slotEdit: true, writeOverlay: true);
   }
 
   Future<void> selectCustomSlot(
@@ -705,16 +705,18 @@ class VelaEnhancementService {
     );
   }
 
-  Future<void> _updateWorkshop(
-    EnhancementPreferences preferences, {
-    bool writeOverlay = false,
-  }) async {
+  Future<void> _updateWorkshop(EnhancementPreferences preferences,
+      {bool slotEdit = false, bool writeOverlay = false}) async {
     final generation = ++_opGeneration;
     final resetSelection = _preferences.activeCustomSlotId != null &&
         preferences.activeCustomSlotId == null;
+    if (slotEdit) {
+      await _store.saveWorkshop(preferences);
+      if (!identical(_store.preferences, preferences)) return;
+    }
     _preferences = preferences;
-    _noChainsLatch = false;
-    await _store.save(preferences);
+    if (!_isStale(generation)) _noChainsLatch = false;
+    if (!slotEdit) await _store.save(preferences);
     if (_isStale(generation)) return;
     if (resetSelection) {
       await _serializeRuntime(() async {
@@ -723,10 +725,8 @@ class VelaEnhancementService {
       if (_isStale(generation)) return;
     }
     await _refreshStatus(
-      generation: generation,
-      passiveRefresh: true,
-      writeOverlay: writeOverlay,
-      workshopChange: true,
+      generation: generation, passiveRefresh: true,
+      writeOverlay: writeOverlay, workshopChange: true,
     );
   }
 

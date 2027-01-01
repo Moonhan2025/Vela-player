@@ -1,6 +1,10 @@
 // Build with playback_transport.cpp, /std:c++17, /EHsc, /W4 and /WX.
 #include "../../windows/runner/playback_transport.h"
+#define VELA_WORKER_EXIT_POLICY_ONLY
+#include "../../windows/runner/playback_worker.cpp"
+#undef VELA_WORKER_EXIT_POLICY_ONLY
 
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <iterator>
@@ -12,6 +16,36 @@ using namespace vela::playback;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d\n", __LINE__); return 1; } } while (false)
 
 int main() {
+  // The supervisor must never look up a code after closing its job.
+  {
+    int reads = 0;
+    const auto read_code = [&] { ++reads; return true; };
+    WorkerExitEvidence cancelled;
+    cancelled.requested.store(true);
+    CHECK(!cancelled.ReadBeforeRelease(true, true, false, read_code));
+    // Even a signal between the request and release cannot prove exit order.
+    CHECK(!cancelled.ReadBeforeRelease(true, true, true, read_code));
+    CHECK(!cancelled.signal_first.load());
+    WorkerExitEvidence failed_launch, unknown_child, live;
+    CHECK(!failed_launch.ReadBeforeRelease(false, true, true, read_code));
+    CHECK(!failed_launch.requested.load());
+    CHECK(!unknown_child.ReadBeforeRelease(true, false, true, read_code));
+    CHECK(!live.ReadBeforeRelease(true, true, false, read_code));
+    CHECK(reads == 0);
+
+    WorkerExitEvidence first_read, first_wait, unavailable;
+    first_read.Signal();
+    first_read.requested.store(true);
+    CHECK(first_read.ReadBeforeRelease(true, true, true, read_code));
+    CHECK(first_wait.ReadBeforeRelease(true, true, true, read_code));
+    CHECK(!unavailable.ReadBeforeRelease(true, true, true, [] { return false; }));
+    CHECK(reads == 2);
+    // An earlier observation cannot replace a valid final pre-release check.
+    CHECK(!first_read.ReadBeforeRelease(true, true, false, read_code));
+    CHECK(!first_read.ReadBeforeRelease(true, false, true, read_code));
+    CHECK(reads == 2);
+  }
+
   CHECK(!WorkerHandle("--vela-playback-worker="));
   CHECK(!WorkerHandle("--vela-startup-probe=42"));
   CHECK(!WorkerHandle("--vela-playback-worker=-1"));
@@ -32,6 +66,19 @@ int main() {
   CHECK(CompatibilityBlock(ordinary) == target);
   CHECK(CompatibilityBlock(existing) == target);
   CHECK(CompatibilityBlock(target.data()) == target);
+  const wchar_t overlay[] =
+      L"=C:=fixture\0DISABLE_VULKAN_OW_OVERLAY_LAYER_OTHER=0\0"
+      L"OBS_VULKAN_CAPTURE=keep\0RTSS_OVERLAY=keep\0STEAM_OVERLAY=keep\0"
+      L"VK_INSTANCE_LAYERS=other\0VK_LOADER_LAYERS_DISABLE=user\0";
+  const wchar_t isolated[] =
+      L"=C:=fixture\0DISABLE_VULKAN_OW_OVERLAY_LAYER=1\0"
+      L"DISABLE_VULKAN_OW_OVERLAY_LAYER_OTHER=0\0OBS_VULKAN_CAPTURE=keep\0"
+      L"RTSS_OVERLAY=keep\0STEAM_OVERLAY=keep\0VK_INSTANCE_LAYERS=other\0"
+      L"VK_LOADER_LAYERS_DISABLE=user\0";
+  const std::vector<wchar_t> preserved(std::begin(overlay), std::end(overlay));
+  CHECK(CompatibilityBlock(overlay) ==
+        std::vector<wchar_t>(std::begin(isolated), std::end(isolated)));
+  CHECK(std::equal(preserved.begin(), preserved.end(), overlay));
 
   auto commands = std::make_unique<Page>();
   auto events = std::make_unique<Page>();

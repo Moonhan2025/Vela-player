@@ -51,6 +51,62 @@ class AppSettingsStore {
   Future<void>? _loadFuture;
   Future<void>? _lastWrite;
   bool _disposed = false;
+  final _allowOverlay = ValueNotifier(false);
+  Future<void>? _overlayPreparation;
+  bool? _overlayIsolation;
+  int _overlayRevision = 0;
+
+  ValueListenable<bool> get allowOverwolfOverlay => _allowOverlay;
+  int get overlayRevision => _overlayRevision;
+  bool get isolateOverwolf => _overlayIsolation ?? true;
+
+  static bool _allowsOverlay(EnvelopeDecodeResult? doc) {
+    if (doc == null || doc.status == EnvelopeDecodeStatus.futureVersion) {
+      return false;
+    }
+    final data = doc.payload;
+    if (data == null || data['allowOverwolfOverlay'] != true) return false;
+    final version = data['version'];
+    if (doc.status == EnvelopeDecodeStatus.ok && !data.containsKey('version')) {
+      return true;
+    }
+    return version is int && version == 1;
+  }
+
+  // Startup recovery waits for the first frame. Never await load() here.
+  Future<void> prepareOverwolfPolicy() =>
+      _overlayPreparation ??= _prepareOverwolfPolicy();
+
+  Future<void> _prepareOverwolfPolicy() async {
+    final allow = persistToDisk
+        ? _allowsOverlay(await _fileStore.peek())
+        : _allowOverlay.value;
+    _overlayIsolation ??=
+        _disposed || !allow || (persistToDisk && _overlayRevision != 0);
+  }
+
+  Future<void> setAllowOverwolfOverlay(
+    bool value, {
+    bool Function()? canWrite,
+  }) {
+    final revision = ++_overlayRevision;
+    return _persist(
+      overlay: value,
+      reportFailure: true,
+      checkWrite: () {
+        if (_disposed ||
+            revision != _overlayRevision ||
+            canWrite?.call() == false) {
+          throw StateError('Overlay setting is no longer writable');
+        }
+      },
+    );
+  }
+
+  Future<void> restoreOverwolfIsolation({bool Function()? canWrite}) {
+    _overlayIsolation = true;
+    return setAllowOverwolfOverlay(false, canWrite: canWrite);
+  }
 
   UpdateChannel get updateChannel => _updateChannel;
   WindowRectBounds? get windowBounds => _windowBounds;
@@ -162,7 +218,11 @@ class AppSettingsStore {
       // Corrupted proxy config falls back to direct connections.
     }
     try {
-      final document = await _fileStore.readChecked();
+      var allow = false;
+      final document = await _fileStore.readChecked(
+        onDecoded: (doc) => allow = _allowsOverlay(doc),
+      );
+      if (!_disposed) _allowOverlay.value = allow;
       // Rolling back a first import deletes the file. An unreadable file,
       // unlike a confirmed absence, retains the last usable preferences.
       final decoded = document.missing
@@ -309,6 +369,7 @@ class AppSettingsStore {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _allowOverlay.dispose();
     _runtimePreferencesNotifier.dispose();
   }
 
@@ -321,29 +382,34 @@ class AppSettingsStore {
   // Playback and update settings share one atomic file and one writer.
   Future<void> _persist({
     bool reportFailure = false,
+    bool? overlay,
+    void Function()? checkWrite,
     UpdateChannel? updateChannel,
     WindowRectBounds? windowBounds,
     DownloadSourcePreferences? downloadSource,
   }) async {
-    void publishSource() {
+    void publish() {
+      if (overlay != null && !_disposed) _allowOverlay.value = overlay;
       if (downloadSource == null) return;
       _runtimePreferences = _runtimePreferences.copyWith(downloadSource: downloadSource);
       _publishRuntimePreferences();
     }
 
     if (!persistToDisk) {
-      publishSource();
+      checkWrite?.call();
+      publish();
       if (updateChannel != null) _updateChannel = updateChannel;
       if (windowBounds != null) _windowBounds = windowBounds;
       return;
     }
     await load();
+    checkWrite?.call();
     Future<void> writeSettings() async {
       if (windowBounds != null && windowBounds == _windowBounds) return;
       final channel = updateChannel ?? _updateChannel;
       final bounds = windowBounds ?? _windowBounds;
-      await _writeSettings(channel, bounds, downloadSource);
-      publishSource();
+      await _writeSettings(channel, bounds, downloadSource, overlay, checkWrite);
+      publish();
       _updateChannel = channel;
       _windowBounds = bounds;
     }
@@ -360,9 +426,12 @@ class AppSettingsStore {
     UpdateChannel channel,
     WindowRectBounds? bounds,
     DownloadSourcePreferences? downloadSource,
+    bool? overlay,
+    void Function()? checkWrite,
   ) async {
     await _fileStore.write(<String, Object?>{
       'version': 1,
+      'allowOverwolfOverlay': overlay ?? _allowOverlay.value,
       'runtime': _runtimePreferences.copyWith(downloadSource: downloadSource).toJson(),
       'playback': <String, Object?>{
         ..._playbackPreferences.toJson(),
@@ -374,6 +443,6 @@ class AppSettingsStore {
       ],
       'updates': <String, Object?>{'channel': channel.name},
       if (bounds != null) 'windowBounds': bounds.toJson(),
-    });
+    }, checkWrite: checkWrite);
   }
 }

@@ -38,7 +38,7 @@ final class _Request {
 final class PlaybackTransport implements PlaybackRpc {
   PlaybackTransport({WorkerPort? port, bool requireProbe = false, this.connectionFailure})
       : _port = port ?? NativeWorkerPort() {
-    if (!requireProbe) admit(false);
+    if (!requireProbe) admit(true);
   }
 
   final _admission = Completer<void>();
@@ -469,11 +469,13 @@ final class PlaybackTransport implements PlaybackRpc {
     return false;
   }
 
+  // A retry may tighten the process policy, never lift it until next launch.
   Future<bool> retry({required bool compatibility}) async {
     if (!lost.value || _recovering || _closing || _config == null ||
-        (_compatible && compatibility)) {
+        (_compatible && !compatibility)) {
       return false;
     }
+    _compatible = compatibility;
     _recovering = true;
     try {
       if (!await (_release ??= _reap())) {
@@ -483,7 +485,6 @@ final class PlaybackTransport implements PlaybackRpc {
       if (_closing) return false;
       await _hidden;
       if (_closing) return false;
-      _compatible = compatibility;
       if (!_spawn()) return false;
       final channel = _wire!;
       final initialized = await _send('initialize', _config!);

@@ -178,6 +178,92 @@ void main() {
     expect((backend.players, backend.platform.listeners), (0, 0));
   });
 
+  group('Plan B active video output', () {
+    late _PlanB backend;
+    late Map<String, String> props;
+    final writes = <String>[];
+    var current = true;
+    setUp(() {
+      current = true;
+      writes.clear();
+      backend = _PlanB(_DelayedHost());
+      props = {
+        'vo-configured': 'yes', 'current-vo': 'gpu-next',
+        'video-out-params/w': '640', 'video-out-params/h': '360',
+        'eof-reached': 'no',
+      };
+    });
+
+    Future<void> retain({bool video = true, String? cancelAt, bool fail = false,
+        bool endOnConfig = false}) =>
+        LibmpvPlanBPlayerBackend.retainVideoOutput(backend, video, () => current, (key) async {
+          if (key == cancelAt) current = false;
+          if (key == 'vo-configured' && endOnConfig) props['eof-reached'] = 'yes';
+          return key == 'force-window' ? 'yes' : props[key] ?? '';
+        }, (key, value) async {
+          writes.add('$key=$value');
+          if (cancelAt == 'write') current = false;
+          if (fail) throw StateError('property unavailable');
+        });
+
+    test('no idle, audio-only, ended or invalid output can create a window', () async {
+      await retain(video: false);
+      for (final change in {
+        'vo-configured': 'no', 'current-vo': 'null',
+        'video-out-params/w': '0', 'video-out-params/h': '',
+        'eof-reached': 'yes',
+      }.entries) {
+        final saved = props[change.key]!;
+        props[change.key] = change.value;
+        await retain();
+        props[change.key] = saved;
+      }
+      expect(writes, isEmpty);
+      await retain();
+      await retain();
+      expect(writes, ['force-window=yes']);
+    });
+
+    test('end during the VO check leaves retention for the next live video', () async {
+      await retain(endOnConfig: true);
+      expect(writes, isEmpty);
+      props['eof-reached'] = 'no';
+      await retain();
+      expect(writes, ['force-window=yes']);
+    });
+
+    test('stale generation before or during each read sends no pin', () async {
+      current = false;
+      await retain();
+      for (final key in props.keys) {
+        current = true;
+        await retain(cancelAt: key);
+        expect(current, isFalse, reason: key);
+      }
+      expect(writes, isEmpty);
+      current = true;
+      await retain();
+      expect(writes, ['force-window=yes']);
+    });
+
+    test('replacement during property write does not repeat on next file', () async {
+      await retain(cancelAt: 'write');
+      expect(current, isFalse);
+      current = true;
+      await retain();
+      expect(writes, ['force-window=yes']);
+    });
+
+    test('failed retention remains optional and belongs to one backend', () async {
+      await retain(fail: true);
+      await retain();
+      expect(writes, ['force-window=yes']);
+      backend = _PlanB(_DelayedHost());
+      await retain();
+      expect(writes, ['force-window=yes', 'force-window=yes']);
+    });
+  });
+
   test('RT2-12 dispose during creation releases the unregistered player', () async {
     final host = _DelayedHost()..reply.complete(4222);
     final backend = _PlanB(host);

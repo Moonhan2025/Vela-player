@@ -7,6 +7,43 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
 
+// Delegate real bytes to a sibling File. Only fail the requested rename.
+class _LockedTemp implements File {
+  _LockedTemp(this.file, this.code, this.failures);
+  final File file;
+  final int code, failures;
+  final blocked = Completer<void>();
+  bool failOrdinary = false;
+  int renames = 0, writes = 0;
+
+  @override
+  Future<File> writeAsString(String contents, {
+    FileMode mode = FileMode.write, Encoding encoding = utf8, bool flush = false,
+  }) async {
+    writes++;
+    await file.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    return this;
+  }
+
+  @override
+  File renameSync(String newPath) {
+    if (++renames <= failures) {
+      if (!blocked.isCompleted) blocked.complete();
+      throw FileSystemException('busy', newPath, OSError('fixture', code));
+    }
+    return file.renameSync(newPath);
+  }
+
+  @override
+  Future<File> rename(String newPath) async {
+    if (failOrdinary) throw FileSystemException('subsequent failure', newPath);
+    return file.rename(newPath);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Directory tempDir;
 
@@ -95,6 +132,139 @@ void main() {
       await reloaded.load();
       expect(reloaded.preferences.byorRoot, 'D:/byor/23');
       expect(File('${storePath()}.tmp').existsSync(), isFalse);
+    });
+
+    test('superseded edit never replaces disk when its successor fails', () async {
+      final path = storePath();
+      final seed = VelaEnhancementStore(filePath: path);
+      await seed.save(prefs(byorRoot: 'original'));
+      final original = await File(path).readAsBytes();
+      final barrier = Completer<void>();
+      final store = VelaEnhancementStore(filePath: path, writeBarrier: barrier.future);
+      await store.load();
+      final edit = store.saveWorkshop(prefs(byorRoot: 'obsolete'));
+      final rejected = expectLater(edit, throwsStateError);
+      final newer = prefs(byorRoot: 'session');
+      final saved = IOOverrides.runZoned(
+        () => store.save(newer),
+        createFile: (_) => throw const FileSystemException('blocked'),
+      );
+      barrier.complete();
+      await Future.wait([rejected, saved, store.flush()]);
+      expect(store.preferences, same(newer));
+      expect(await File(path).readAsBytes(), original);
+      await store.saveWorkshop(newer);
+      expect(await File(path).readAsBytes(), isNot(original));
+    });
+
+    test('workshop waits for disk and an older write cannot reclaim memory', () async {
+      final barrier = Completer<void>();
+      final store = VelaEnhancementStore(
+        filePath: storePath(),
+        writeBarrier: barrier.future,
+      );
+      await store.load();
+      final before = store.preferences;
+      final manual = store.saveWorkshop(prefs(byorRoot: 'first'));
+      await Future<void>.delayed(Duration.zero);
+      expect(store.preferences, same(before));
+      final newer = prefs(byorRoot: 'later');
+      final saved = store.save(newer);
+      expect(store.preferences, same(newer));
+      final rejected = expectLater(manual, throwsStateError);
+      barrier.complete();
+      await Future.wait([rejected, saved, store.flush()]);
+      expect(store.preferences, same(newer));
+      final reopened = VelaEnhancementStore(filePath: storePath());
+      await reopened.load();
+      expect(reopened.preferences.byorRoot, 'later');
+    });
+
+    test('failed writes keep their own result and leave the tail usable', () async {
+      final store = VelaEnhancementStore(filePath: storePath());
+      final blocked = await Directory('${storePath()}.tmp').create();
+      final local = prefs(byorRoot: 'session');
+      final ordinary = store.save(local);
+      final manual = store.saveWorkshop(prefs(byorRoot: 'manual'));
+      await Future.wait([ordinary, expectLater(manual, throwsStateError)]);
+      await store.flush();
+      expect(store.preferences, same(local));
+      expect(await File(storePath()).exists(), isFalse);
+      await blocked.delete();
+      final next = prefs(byorRoot: 'recovered');
+      await store.saveWorkshop(next);
+      expect(store.preferences, same(next));
+      final reopened = VelaEnhancementStore(filePath: storePath());
+      await reopened.load();
+      expect(reopened.preferences.byorRoot, 'recovered');
+    });
+
+    test('workshop saves each queued snapshot and supports memory-only stores', () async {
+      final store = VelaEnhancementStore(filePath: storePath());
+      final first = prefs(byorRoot: 'first');
+      final last = prefs(byorRoot: 'last');
+      final a = store.saveWorkshop(first);
+      final b = store.saveWorkshop(last);
+      await a;
+      expect(store.preferences, same(first));
+      final json = jsonDecode(File(storePath()).readAsStringSync());
+      expect(EnhancementPreferences.fromJson(json)?.byorRoot, 'first');
+      await b;
+      expect(store.preferences, same(last));
+      final memory = VelaEnhancementStore(filePath: storePath(), persistToDisk: false);
+      await memory.saveWorkshop(first);
+      expect(memory.preferences, same(first));
+      final reopened = VelaEnhancementStore(filePath: storePath());
+      await reopened.load();
+      expect(reopened.preferences.byorRoot, 'last');
+    });
+
+    for (final (code, failures) in [(32, 1), (5, 2), (33, 1), (112, 1)]) {
+      test('workshop atomic replacement with OS $code failing $failures times', () async {
+        final store = VelaEnhancementStore(filePath: storePath());
+        final original = prefs(byorRoot: 'original');
+        final edit = prefs(byorRoot: 'edited');
+        await store.saveWorkshop(original);
+        final file = File('${storePath()}.tmp');
+        final temp = _LockedTemp(file, code, failures);
+        final retry = Platform.isWindows && code != 112;
+        final success = retry && failures == 1;
+        await IOOverrides.runZoned(() async {
+          final saving = store.saveWorkshop(edit);
+          if (success) {
+            await saving;
+          } else {
+            await expectLater(saving, throwsA(isA<StateError>().having(
+              (e) => e.message, 'redacted cause', contains('replace os=$code'),
+            )));
+          }
+        }, createFile: (path) => path == file.path ? temp : Zone.root.run(() => File(path)));
+        expect(temp.writes, 1);
+        expect(temp.renames, retry ? 2 : 1);
+        expect(store.preferences, same(success ? edit : original));
+        final disk = VelaEnhancementStore(filePath: storePath());
+        await disk.load();
+        expect(disk.preferences.byorRoot, success ? 'edited' : 'original');
+      });
+    }
+
+    test('a newer selection cancels a pending workshop replacement', () async {
+      final store = VelaEnhancementStore(filePath: storePath());
+      final file = File('${storePath()}.tmp');
+      final temp = _LockedTemp(file, 32, 1);
+      await store.saveWorkshop(prefs(byorRoot: 'original'));
+      await IOOverrides.runZoned(() async {
+        final rejected = expectLater(store.saveWorkshop(prefs(byorRoot: 'old')), throwsStateError);
+        await temp.blocked.future;
+        temp.failOrdinary = true;
+        final current = store.save(prefs(byorRoot: 'current'));
+        await Future.wait([rejected, current]);
+      }, createFile: (path) => path == file.path ? temp : Zone.root.run(() => File(path)));
+      expect(temp.renames, 1);
+      expect(store.preferences.byorRoot, 'current');
+      final disk = VelaEnhancementStore(filePath: storePath());
+      await disk.load();
+      expect(disk.preferences.byorRoot, 'original');
     });
 
     test('a live .tmp is never swept while a write is in flight', () async {

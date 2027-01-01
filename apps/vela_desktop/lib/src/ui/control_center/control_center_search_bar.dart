@@ -55,7 +55,10 @@ const _groups = <ControlCenterSection, Map<String, List<String>>>{
     '工作台': ['导航布局', '首页布局', '默认启动页', '极简模式隐藏顶栏'],
   },
   ControlCenterSection.video: {
-    '解码与显示': ['允许增强时倍速', '硬件解码', '默认视频画面比例', '截图包含字幕', '截图同时复制到系统剪贴板'],
+    '解码与显示': [
+      '允许增强时倍速', '硬件解码', '默认视频画面比例', '截图包含字幕', '截图同时复制到系统剪贴板',
+      '允许 Overwolf 游戏叠加层',
+    ],
     '当前活动槽位': ['画质方案', '超分 / 补帧', '倍速锁'],
   },
   ControlCenterSection.enhancement: {

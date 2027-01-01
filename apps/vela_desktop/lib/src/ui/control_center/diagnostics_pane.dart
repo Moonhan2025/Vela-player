@@ -136,7 +136,9 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   Future<StartupEnvironmentSnapshot> _loadSnapshot() {
     final loader = widget.snapshotLoader;
     if (loader != null) return loader();
-    return const StartupEnvironmentProbe().probe(
+    return StartupEnvironmentProbe(
+      playbackCompatibility: widget.controller.settingsStore.isolateOverwolf,
+    ).probe(
       runtimeConfig: widget.controller.runtimeConfig,
     );
   }

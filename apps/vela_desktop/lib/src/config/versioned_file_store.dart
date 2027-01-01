@@ -61,20 +61,36 @@ final class VersionedFileStore {
   Future<Map<String, Object?>?> read({bool sweepTemp = true}) async =>
       (await readChecked(sweepTemp: sweepTemp)).payload;
 
+  Future<EnvelopeDecodeResult> _decode() async => decodeVersionedJsonEnvelope(
+    utf8.decode(await _file.readAsBytes()),
+    currentSchemaVersion: schemaVersion,
+  );
+
+  /// Read only the primary file. Do not sweep, archive or change write guards.
+  Future<EnvelopeDecodeResult?> peek() => _serial(() async {
+    try {
+      return await _decode();
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  });
+
   /// An archived document still exists. Only a cold start may treat its
   /// backup as permission to edit defaults, never as a verified rollback.
   Future<({Map<String, Object?>? payload, bool missing, bool archived})>
-  readChecked({bool sweepTemp = true}) => _serial(() async {
+  readChecked({
+    bool sweepTemp = true,
+    void Function(EnvelopeDecodeResult)? onDecoded,
+  }) => _serial(() async {
     if (sweepTemp) await _deleteTemp(_temp);
     await _deleteTemp(_backupTemp);
     _writeBlock = null;
     try {
-      final raw = await _file.readAsBytes();
-      final decoded = decodeVersionedJsonEnvelope(
-        utf8.decode(raw),
-        currentSchemaVersion: schemaVersion,
-      );
+      final decoded = await _decode();
       if (decoded.isUsable) {
+        onDecoded?.call(decoded);
         return (payload: decoded.payload, missing: false, archived: false);
       }
     } on PathNotFoundException {
@@ -93,7 +109,11 @@ final class VersionedFileStore {
     return (payload: null, missing: false, archived: archived);
   });
 
-  Future<void> write(Map<String, Object?> payload) => _serial(() async {
+  Future<void> write(
+    Map<String, Object?> payload, {
+    void Function()? checkWrite,
+  }) => _serial(() async {
+    checkWrite?.call();
     // A sharing lock may have lifted, but the writer still lacks a snapshot.
     if (_writeBlock == _WriteBlock.unreadable) {
       throw FileSystemException('Could not read config before write', _file.path);
@@ -115,15 +135,20 @@ final class VersionedFileStore {
       final temp = await _temp.writeAsString(contents, flush: true);
       // File.rename replaces an existing file, including on Windows. Keep the
       // destination in place if the replacement fails (e.g. a sharing lock).
-      await replaceFlushed(temp, _file.path);
-    } on FileSystemException {
+      await replaceFlushed(temp, _file.path, checkWrite: checkWrite);
+    } catch (_) {
       await _deleteTemp(_temp);
       rethrow;
     }
   });
 
   /// The caller owns the temporary file, path queue and failure cleanup.
-  static Future<void> replaceFlushed(File temp, String destination) async {
+  static Future<void> replaceFlushed(
+    File temp,
+    String destination, {
+    void Function()? checkWrite,
+  }) async {
+    checkWrite?.call();
     try {
       await temp.rename(destination);
     } on FileSystemException catch (error) {
@@ -131,6 +156,7 @@ final class VersionedFileStore {
       // outside _serial could overwrite a newer successful writer.
       if (!Platform.isWindows || !const {5, 32, 33}.contains(error.osError?.errorCode)) rethrow;
       await Future<void>.delayed(const Duration(milliseconds: 35));
+      checkWrite?.call();
       await temp.rename(destination);
     }
   }

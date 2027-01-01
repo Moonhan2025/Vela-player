@@ -237,7 +237,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     try {
       final snapshot =
           await (widget.snapshotLoader?.call() ??
-              const StartupEnvironmentProbe().probe(
+              StartupEnvironmentProbe(
+                playbackCompatibility: widget.controller.settingsStore.isolateOverwolf,
+              ).probe(
                 runtimeConfig: widget.controller.runtimeConfig,
               ));
       final summary = await IssueFeedbackHelper.buildRedactedIssueSummary(snapshot);
