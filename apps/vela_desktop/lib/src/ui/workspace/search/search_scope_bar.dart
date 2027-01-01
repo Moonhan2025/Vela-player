@@ -1,0 +1,134 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../../appearance_tokens_ext.dart';
+import '../../vela_micro_widgets.dart';
+import '../stream_discovery/discovery_controls.dart';
+import '../stream_discovery/requests.dart' show SectionState;
+import 'search_catalog.dart';
+import 'search_result_projection.dart';
+
+class SearchIconAction extends StatelessWidget {
+  const SearchIconAction(this.label, this.icon, {super.key, this.hint, this.color, required this.onPressed});
+
+  final String label;
+  final IconData icon;
+  final String? hint;
+  final Color? color;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => VelaTooltip(
+    message: hint ?? label,
+    child: IconButton(icon: Icon(icon, semanticLabel: label), color: color, onPressed: onPressed),
+  );
+}
+
+class SearchScopeBar extends StatelessWidget {
+  const SearchScopeBar({
+    super.key,
+    required this.group,
+    required this.scope,
+    required this.counts,
+    required this.onGroup,
+    required this.onScope,
+    required this.section,
+    required this.onFilters,
+    required this.onSources,
+    required this.onMore,
+    required this.onRetry,
+    required this.onCancel,
+    required this.enabled,
+  });
+
+  final SearchGroup group;
+  final SeriesScope scope;
+  final Map<SearchGroup, int> counts;
+  final ValueChanged<SearchGroup> onGroup;
+  final ValueChanged<SeriesScope> onScope;
+  final SectionState section;
+  final VoidCallback? onFilters, onSources;
+  final VoidCallback onMore, onRetry, onCancel;
+  final bool enabled;
+
+  Widget _choice(BuildContext context, String label, bool selected, VoidCallback action, [int? count]) {
+    final t = VelaAppearanceScope.of(context);
+    final select = enabled ? action : null;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: VelaFocusableButton(
+        selected: selected, onActivate: select,
+        child: Material(
+          color: selected ? t.accentSelectedBgColor : t.controlFillColor,
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          child: InkWell(
+            canRequestFocus: false, excludeFromSemantics: true, onTap: select,
+            hoverColor: t.accentHoverBgColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Row(children: [
+                Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
+                    color: selected ? t.accentTextColor : t.textPrimaryColor)),
+                if (count != null) ...[
+                  const SizedBox(width: 5),
+                  Text('$count', style: TextStyle(fontSize: 11, color: t.textSecondaryColor)),
+                ],
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = VelaAppearanceScope.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (final item in SearchGroup.values)
+            if (item != SearchGroup.online)
+              _choice(context, item.label, group == item, () => onGroup(item), counts[item] ?? 0),
+        ]),
+      ),
+      if (group == SearchGroup.series) ...[
+        const SizedBox(height: 6),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final item in SeriesScope.values)
+              _choice(context, item.label, scope == item, () => onScope(item)),
+            if (scope == SeriesScope.catalog) ...[
+              if (onFilters != null)
+                TextButton.icon(
+                  onPressed: enabled ? onFilters : null,
+                  icon: const Icon(Icons.tune_rounded, size: 16),
+                  label: Text(section.filters == null ? '筛选与排序' : '已筛选 · 修改'),
+                ),
+              if (section.nextPage > 0)
+                Text('第 ${section.nextPage} 页', style: TextStyle(color: t.textMutedColor)),
+              const SizedBox(width: 8),
+              if (section.busy) ...[
+                if (section.nextPage > 0) const SizedBox(width: 88),
+                DiscoveryAction(icon: Icons.stop_circle_outlined, label: '取消', onPressed: onCancel),
+              ] else if (section.notice != null)
+                DiscoveryAction(icon: Icons.replay_rounded, label: '重试', onPressed: enabled ? onRetry : null)
+              else if (section.hasMore)
+                SizedBox(height: 40, child: TextButton(
+                  onPressed: enabled ? onMore : null, child: const Text('加载更多'),
+                )),
+            ],
+            if (scope == SeriesScope.sources)
+              TextButton(
+                onPressed: enabled ? onSources : null,
+                child: const Text('直搜播放来源和本地番剧库'),
+              ),
+          ]),
+        ),
+      ],
+    ]);
+  }
+}

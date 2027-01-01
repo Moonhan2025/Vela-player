@@ -1,0 +1,24 @@
+name: 功能建议
+description: 说明使用场景与希望改进的体验
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 你想完成什么？目前在哪一步遇到了困难？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 说明预期交互和判断功能可用的标准。
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 第三方依赖与合规
+      description: 是否涉及外部服务、代码、模型或数据？请提供公开来源、许可及授权限制。没有或不确定也请说明。
+    validations:
+      required: true

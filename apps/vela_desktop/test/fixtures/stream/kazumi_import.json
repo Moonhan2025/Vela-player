@@ -1,0 +1,167 @@
+[
+  {
+    "name": "S1",
+    "version": "1",
+    "api": "10",
+    "type": "anime",
+    "baseURL": "https://vela-fixture.invalid/k1/",
+    "muliSources": true,
+    "useWebview": false,
+    "useNativePlayer": true,
+    "searchURL": "https://vela-fixture.invalid/k1/find?q=@keyword",
+    "searchList": "//article",
+    "searchName": "//a",
+    "searchResult": "//a",
+    "chapterRoads": "//section",
+    "chapterResult": "//a",
+    "userAgent": ""
+  },
+  {
+    "name": "S2",
+    "version": "1",
+    "api": "10",
+    "type": "anime",
+    "baseURL": "https://vela-fixture.invalid/k2/",
+    "muliSources": true,
+    "useWebview": false,
+    "useNativePlayer": true,
+    "searchURL": "https://vela-fixture.invalid/k2/find?q=@keyword",
+    "searchList": "//article",
+    "searchName": "//a",
+    "searchResult": "//a",
+    "chapterRoads": "//section",
+    "chapterResult": "//a",
+    "userAgent": "",
+    "searchMode": "xpath",
+    "chapterMode": "xpath"
+  },
+  {
+    "name": "S3",
+    "version": "1",
+    "api": "10",
+    "type": "anime",
+    "baseURL": "https://vela-fixture.invalid/k3/",
+    "muliSources": true,
+    "useWebview": false,
+    "useNativePlayer": true,
+    "searchURL": "https://vela-fixture.invalid/k3/find?q=@keyword",
+    "searchList": "//article",
+    "searchName": "//a",
+    "searchResult": "//a",
+    "chapterRoads": "//section",
+    "chapterResult": "//a",
+    "userAgent": "",
+    "searchMode": "api",
+    "chapterMode": "xpath",
+    "searchApiConfig": {
+      "request": {
+        "method": "GET",
+        "url": "https://vela-fixture.invalid/k3/find",
+        "query": {
+          "q": "@keyword"
+        }
+      },
+      "listPath": "$.list[*]",
+      "namePath": "$.name",
+      "sourcePath": "$.id",
+      "sourceTemplate": "https://vela-fixture.invalid/k3/detail/@source"
+    }
+  },
+  {
+    "name": "S4",
+    "version": "1",
+    "api": "10",
+    "type": "anime",
+    "baseURL": "https://vela-fixture.invalid/k4/",
+    "muliSources": true,
+    "useWebview": false,
+    "useNativePlayer": true,
+    "searchURL": "https://vela-fixture.invalid/k4/find?q=@keyword",
+    "searchList": "//article",
+    "searchName": "//a",
+    "searchResult": "//a",
+    "chapterRoads": "//section",
+    "chapterResult": "//a",
+    "userAgent": "",
+    "searchMode": "api",
+    "chapterMode": "api",
+    "searchApiConfig": {
+      "request": {
+        "method": "GET",
+        "url": "https://vela-fixture.invalid/k4/find",
+        "query": {
+          "q": "@keyword"
+        }
+      },
+      "listPath": "$.list[*]",
+      "namePath": "$.name",
+      "sourcePath": "$.id",
+      "sourceTemplate": ""
+    },
+    "chapterApiConfig": {
+      "request": {
+        "method": "GET",
+        "url": "https://vela-fixture.invalid/k4/detail/@source"
+      },
+      "episodePage": {
+        "url": "https://vela-fixture.invalid/k4/play/@source/@roadNumber/@episodeUrl",
+        "query": {}
+      },
+      "format": "delimited",
+      "roadNamesPath": "$.data.vod_play_from",
+      "roadEpisodesPath": "$.data.vod_play_url",
+      "roadSeparator": "$$$",
+      "episodeSeparator": "#",
+      "fieldSeparator": "$"
+    }
+  },
+  {
+    "name": "S5",
+    "version": "1",
+    "api": "10",
+    "type": "anime",
+    "baseURL": "https://vela-fixture.invalid/k5/",
+    "muliSources": true,
+    "useWebview": false,
+    "useNativePlayer": true,
+    "searchURL": "https://vela-fixture.invalid/k5/find?q=@keyword",
+    "searchList": "//article",
+    "searchName": "//a",
+    "searchResult": "//a",
+    "chapterRoads": "//section",
+    "chapterResult": "//a",
+    "userAgent": "",
+    "searchMode": "api",
+    "chapterMode": "api",
+    "searchApiConfig": {
+      "request": {
+        "method": "POST",
+        "url": "https://vela-fixture.invalid/k5/find",
+        "bodyType": "json",
+        "body": {
+          "keyword": "@keyword"
+        }
+      },
+      "listPath": "$.list[*]",
+      "namePath": "$.name",
+      "sourcePath": "$.id",
+      "sourceTemplate": ""
+    },
+    "chapterApiConfig": {
+      "request": {
+        "method": "GET",
+        "url": "https://vela-fixture.invalid/k5/detail/@source"
+      },
+      "episodePage": {
+        "url": "https://vela-fixture.invalid/k5/play/@source/@roadNumber/@episodeUrl",
+        "query": {}
+      },
+      "format": "nested",
+      "roadsPath": "$.roads[*]",
+      "roadNamePath": "$.name",
+      "episodesPath": "$.eps[*]",
+      "episodeNamePath": "$.num",
+      "episodeUrlPath": "$.key"
+    }
+  }
+]

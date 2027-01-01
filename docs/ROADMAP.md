@@ -2,11 +2,11 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-08）**：
-> - **最新已发布正式版本**：Stage 1 **v0.10.6 已发布**（tag `v0.10.6`，版本线 `0.10.6+23`，双包 `1,514/1,514` 门禁与真机 A–D 验收全通过，README 已同步至 `main`）。
-> - **上一正式版**：Stage 1 **v0.10.5**（tag `v0.10.5`，版本线 `0.10.5+22`，双包 `1,472/1,472` 门禁与真机 A–D 验收全通过）。
-> - **更早正式版**：Stage 1 **v0.10.4**（tag `v0.10.4`，`0.10.4+21`）、**v0.10.3**（tag `v0.10.3`，`0.10.3+20`）、**v0.10.2**（tag `v0.10.2`，`0.10.2+19`）、**v0.10.1**（tag `v0.10.1`，`0.10.1+18`）、**v0.10.0**（tag `v0.10.0`，`0.10.0+17`）、M5.6 **v0.9.6**（tag `v0.9.6`，`0.9.6+16`）。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
+> **当前状态（2026-12-31）**
+> - **v1.2.4（1.2.4+41）** 改进首页、历史、搜索与剧集换源，增加离线番表，弹幕结果按来源逐步显示，应用与增强组件下载可切换线路。
+> - **上一正式版 v1.2.3（1.2.3+40）** 全面收敛 v1.2.2 红队留置项与并发稳定性：加固本地观看历史冷写入合并与 SQLite 事务内归属保护、消除本地队列超时同步磁盘回退与并发保存竞态、修复外观配置重载编辑掩码/片源仓库冲突反馈/暂停定位失败回滚重绘，并升级主壳 AST 失败封闭架构守卫。
+> - **v1.2.2（1.2.2+39）** 推出独立观看历史与搜索页面、单列在线片源重排与界面精修，加固并发选片/拖入目录/画质切换的播放所有权保护与异步队列，修复暂停定位弹幕同步、双字幕避让、短集续播边界与配置恢复韧性。此前版本见[更新日志](../CHANGELOG.md)。
+> - **分发范围**。不内置片源或规则仓库地址。TensorRT Runtime 与 RIFE 的再分发许可仍待确认，安装包和便携包均不包含这两项组件。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（已完成收官，最新交付 v0.10.6）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（已完成收官，最新交付 v0.10.8）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -72,7 +72,7 @@
   - 完整软硬件预检：RTX 40（sm89）为官方验证基线；RTX 20/30（sm75–sm86）放行试跑；非 NVIDIA 显卡拦截并保持原画直通；同时检查驱动、`aji*.dll` / `nvinfer_11.dll` / 模型 / `animejanai.conf` 齐备度与 BYOR 校验态。
   - BYOR（Bring Your Own Runtime）目录导入与只读校验；`vela_enhancement.json` 落 VelaDataDir 隔离存储，不写安装目录、不覆写 `%LOCALAPPDATA%\Vela\vela_runtime.json`。
   - native-first 参数固定 `backend=TensorRT` / `native=on` / `backend_auto_fallback=no`；缺件、损坏或预检失败 100% fail-open 至 S0 并给出结构化缺件清单。
-- **S0–S3 与直通可观测性**：S0 原画直通 / S1 超分 + RIFE 4.26 / S2 AnimeJaNai V3.1 Balanced / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
+- **S0–S3 与直通可观测性**：S0 原画直通 / S1 双擎（AnimeJaNai HD V3.1 Performance + RIFE 4.26） / S2 纯超分（AnimeJaNai HD V3.1 Balanced） / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
 - **倍速策略**：增强默认锁 1.0x，`allowSpeedWithEnhancement` 放开规则沿用。
 
 **M5b 交付（v0.9.0 已发布 / tag `v0.9.0`）**
@@ -178,6 +178,18 @@
 - **高密黑曜石暗码织物 & 影院熄灯幕布**：`HomeMatrixBackground` 升级为 62 字符连续等宽暗码流 + 整行 `TextPainter` & `saveLayer` 多频有机软云 `BlendMode.dstIn` 静态 `ui.Picture` 烘焙（保持空态 `0.0 Hz`、OLED 纯黑隐藏与 3 槽波纹）；删除旧版 `HomeCoverTransitionOverlay` 并落地全入口统一 `CinemaCurtainTransition`（160ms 主页后退熄灯 → 等待真实首帧 / >450ms 克制加载态 → 140ms 揭幕 → 140ms 不透明底衬回主页，减弱动画 0ms 直切）。
 - **海报卡右键菜单（系列级 Bangumi 修正）、字幕快捷调节与黑话清零**：`VelaPosterCard` 表面零新增常驻按钮，新增右键菜单（修正 Bangumi 匹配 / `explorer.exe /select` 打开目录 / 移出最近观看）与 `BangumiRebindDialog` + `ManualBangumiSeriesBinding` 系列级持久化、封面刷新与旧自动弹幕绑定失效；独立「字幕」弹窗底部新增快捷延迟（`-0.5s/-0.1s/归零/+0.1s/+0.5s`）与缩放（`-/还原/+`）；`PlaybackEndOverlay` 接入 `VelaAppearanceScope` 视觉收口；全 UI 面向用户工程黑话最后一轮清零。
 - **门禁与合规**：双包 **1,514/1,514**（`vela_core` 466/466、`vela_desktop` 1,048/1,048，0 issues / 0 skip）；真机 A–D 验收全通过。零新增运行时依赖与第三方二进制，**`windows/runner/` 零改动**；TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`，零 Rehost。
+
+**v0.10.7 交付（已发布 / tag `v0.10.7` · `0.10.7+24`）**
+
+- **拖动实时预览与下载源切换**：进度条来回拖动、暂停悬停与点击停留均实时更新缩略图预览；控制中心「下载源」统一覆盖 Vela 更新、AnimeJaNai 超分与 RIFE 补帧，支持「自动镜像（自定义镜像 → 内置镜像 → 官方回退）」与「官方直连」，所有组件强制在本机按官方摘要校验 SHA-256。
+- **宽色域 SDR / HDR 输出分类修复**：Windows 原生侧改用 `IDXGIOutput6` 按窗口 `HMONITOR` 精准识别输出色域，修正 10-bit 宽色域 SDR 被误判为 HDR 的问题（克隆/异常拓扑 Fail-Open 为 `auto`），并保留 `vela_runtime.json` 的手动 `mpvTargetPeak` 运行时覆盖入口。
+- **开屏让路与失败恢复闭环**：启动动画未播完时收到资源管理器打开请求立即转入播放，启动与开片加载统一星芒动效；遇到损坏文件或失效链接在确认失败后退出加载、提示片名并退回主页，自动收起上一集结束卡片、保留原进度与播放列表且不污染最近观看。
+- **门禁与合规**：双包常规门禁 **1,562/1,562**（`vela_core` 471、`vela_desktop` 1,091）+ 原生集成 **22/22**（合计 **1,584** PASS，0 issues / 0 skip）；`windows/runner/` 仅增只读 DXGI 查询（`ComPtr` 托管，未改动 DWM 透明合成与 Z-order 基线）；零新增第三方二进制与零 Rehost，TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`。
+
+**v0.10.8 交付（已发布 / tag `v0.10.8` · `0.10.8+25` · SDR 亮度热修复）**
+
+- **SDR 亮度回归修复**：修复 `v0.10.7` 在 8-bit / 10-bit 宽色域 SDR 上强制 `target-peak=250` 导致部分显示器与 Windows ACM 下白点压暗的问题（彩条实测平均亮度 `128.9 → 84.5`，约 **-34.5%**）；SDR 默认策略改回 `target-peak=auto`，完整保留正确的 DXGI SDR/HDR 分类、诊断摘要与手动 `mpvTargetPeak` 覆盖（HDR 维持 `auto`）。
+- **门禁与合规**：核心 `471` + 桌面 `1,091` 自动化门禁与 SDR 亮度热修复验收通过，README 同步至 `main`；延续零 Rehost、零新增第三方二进制、ADR-001 Plan B 基线与 TensorRT Runtime / RIFE `unresolved` 许可披露。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 

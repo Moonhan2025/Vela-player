@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vela 使用文档
+    url: https://github.com/Moonhan2025/Vela-player#readme
+    about: 查看安装方法、功能说明和常见问题。
+  - name: 已有问题与讨论
+    url: https://github.com/Moonhan2025/Vela-player/issues
+    about: 提交前先搜索已有讨论，补充复现信息。

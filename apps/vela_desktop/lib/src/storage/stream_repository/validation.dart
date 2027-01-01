@@ -1,0 +1,324 @@
+import 'dart:convert';
+
+import '../../app/stream_play/index.dart' show StreamRuleSafety;
+
+final class StreamStorageRejected implements Exception {
+  const StreamStorageRejected(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => 'StreamStorageRejected($code)';
+}
+
+String streamToken(String value, String field) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty ||
+      trimmed.length > 256 ||
+      RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+    throw ArgumentError('Invalid $field');
+  }
+  return trimmed;
+}
+
+String streamChapterKey(String value) {
+  final trimmed = value.trim();
+  if (trimmed.length > 256 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+    throw ArgumentError('Invalid chapter_key');
+  }
+  return trimmed;
+}
+
+String streamOptionalText(String value, {required String field}) {
+  final trimmed = value.trim();
+  if (trimmed.length > 4096 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+    throw ArgumentError('Invalid $field');
+  }
+  if (trimmed.isNotEmpty) {
+    _streamRejectUnsafeString(trimmed, template: false);
+  }
+  return trimmed;
+}
+
+String streamValidatedLabel(String value) {
+  final cleaned = value.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '').trim();
+  if (cleaned.length > 512) {
+    throw const StreamStorageRejected('invalid_field', '文本字段过长');
+  }
+  if (cleaned.isNotEmpty) {
+    _streamRejectUnsafeString(cleaned, template: false);
+  }
+  return cleaned;
+}
+
+Map<String, Object?> streamJsonMap(Object? decoded) {
+  if (decoded is! Map) {
+    throw StateError('Invalid stored JSON object');
+  }
+  final result = <String, Object?>{};
+  for (final entry in decoded.entries) {
+    final key = entry.key;
+    if (key is! String) throw StateError('Invalid stored JSON key');
+    result[key] = entry.value;
+  }
+  return result;
+}
+
+Map<String, Object?> streamValidatedTemplate(Map<String, Object?> rules) =>
+    _streamNormalizeJsonMap(rules, template: true);
+
+Map<String, Object?> streamValidatedPayload(Map<String, Object?> value) =>
+    _streamNormalizeJsonMap(value, template: false);
+
+Map<String, Object?> _streamNormalizeJsonMap(
+  Map<String, Object?> raw, {
+  required bool template,
+}) {
+  if (template) {
+    final code = StreamRuleSafety.snapshotRejectionCode(raw);
+    if (code != null) throw StreamStorageRejected(code, '规则内容未通过安全检查');
+  }
+  var nodes = 0;
+  Object? clone(Object? value, int depth, {bool antiCrawlerConfig = false, bool headerMap = false}) {
+    if (depth > 32) {
+      throw const StreamStorageRejected('payload_too_deep', '存储内容嵌套过深');
+    }
+    nodes += 1;
+    if (nodes > 10000) {
+      throw const StreamStorageRejected('payload_too_large', '存储内容节点过多');
+    }
+    if (value == null || value is bool) return value;
+    if (value is num) {
+      if (!value.isFinite) {
+        throw const StreamStorageRejected('invalid_payload', '存储内容包含非法数值');
+      }
+      return value;
+    }
+    if (value is String) {
+      if (value.length > 65536) {
+        throw const StreamStorageRejected('invalid_payload', '存储内容字段过长');
+      }
+      _streamRejectUnsafeString(value, template: template);
+      return value;
+    }
+    if (value is List) {
+      return List<Object?>.unmodifiable(<Object?>[
+        for (final item in value) clone(item, depth + 1),
+      ]);
+    }
+    if (value is Map) {
+      final result = <String, Object?>{};
+      for (final entry in value.entries) {
+        final key = entry.key;
+        if (key is! String) {
+          throw const StreamStorageRejected('invalid_payload', '存储内容字段名必须为字符串');
+        }
+        if (key.length > 128) {
+          throw const StreamStorageRejected('invalid_payload', '存储内容字段名过长');
+        }
+        final joinedKey = _streamKeyTokens(key).join();
+        final allowAntiCrawler =
+            antiCrawlerConfig &&
+            _streamAntiCrawlerDeclarativeKeys.contains(joinedKey);
+        if (StreamRuleSafety.isScriptKey(key) ||
+            joinedKey == 'captchascript' &&
+                !(antiCrawlerConfig && key == 'captchaScript' && entry.value == '')) {
+          throw const StreamStorageRejected('dangerous_field', '存储内容包含危险字段，已拒绝保存');
+        }
+        _streamRejectUnsafeKey(
+          key,
+          template: template,
+          // Snapshot validation already classified these HTTP names.
+          skipBusinessKeyCheck: allowAntiCrawler || headerMap,
+        );
+        result[key] = clone(
+          entry.value,
+          depth + 1,
+          antiCrawlerConfig: key == 'antiCrawlerConfig' && (template || depth == 0),
+          headerMap: template && StreamRuleSafety.isDeclarativeHeaderMap(key),
+        );
+      }
+      if (!template && StreamRuleSafety.isStructuredCookie(result)) {
+        throw const StreamStorageRejected('secret_field', '存储内容包含敏感字段，已拒绝保存');
+      }
+      return Map<String, Object?>.unmodifiable(result);
+    }
+    throw const StreamStorageRejected('invalid_payload', '存储内容包含不支持的数据类型');
+  }
+
+  final cloned = clone(raw, 1) as Map<String, Object?>;
+  if (utf8.encode(streamCanonicalJson(cloned)).length > 256 * 1024) {
+    throw const StreamStorageRejected('payload_too_large', '存储内容过大');
+  }
+  return cloned;
+}
+
+String streamCanonicalJson(Object? value) {
+  Object? normalize(Object? current) {
+    if (current is Map) {
+      final keys = current.keys.map((key) => key.toString()).toList()..sort();
+      return <String, Object?>{
+        for (final key in keys) key: normalize(current[key]),
+      };
+    }
+    if (current is List) {
+      return current.map(normalize).toList(growable: false);
+    }
+    return current;
+  }
+
+  return jsonEncode(normalize(value));
+}
+
+const Set<String> _streamHeaderKeys = <String>{
+  'headers',
+  'header',
+  'requestheaders',
+  'requestheader',
+  'httpheaders',
+  'httpheader',
+  'xheaders',
+};
+
+const Set<String> _streamSensitiveTokens = <String>{
+  'authorization',
+  'cookie',
+  'cookies',
+  'password',
+  'passwd',
+  'secret',
+  'secrets',
+  'token',
+  'tokens',
+  'apikey',
+  'apikeys',
+  'credential',
+  'credentials',
+  'auth',
+  'bearer',
+  'session',
+  'sessionid',
+  'signature',
+  'jwt',
+  'passcode',
+  'csrftoken',
+};
+
+const Set<String> _streamSensitivePairs = <String>{
+  'apikey',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'clientsecret',
+  'privatekey',
+  'secretkey',
+  'sessionid',
+  'authtoken',
+};
+
+const Set<String> _streamDangerousKeyTokens = <String>{
+  'script',
+  'scripts',
+  'javascript',
+  'eval',
+  'exec',
+  'execute',
+  'command',
+  'commands',
+  'cmd',
+  'shell',
+  'powershell',
+  'bash',
+  'plugin',
+  'plugins',
+  'webview',
+  'function',
+  'functions',
+  'sourcecode',
+  'inject',
+  'injection',
+  'hook',
+  'hooks',
+};
+
+List<String> _streamKeyTokens(String key) {
+  final spaced = key.replaceAllMapped(
+    RegExp(r'([a-z0-9])([A-Z])'),
+    (match) => '${match[1]}_${match[2]}',
+  );
+  return spaced
+      .toLowerCase()
+      .split(RegExp(r'[^a-z0-9]+'))
+      .where((token) => token.isNotEmpty)
+      .toList(growable: false);
+}
+
+const Set<String> _streamAntiCrawlerDeclarativeKeys = <String>{
+  'enabled',
+  'captchatype',
+  'captchaimage',
+  'captchainput',
+  'captchabutton',
+  'captchadetecttype',
+  'captchadetectvalue',
+  'captchascript',
+};
+
+void _streamRejectUnsafeKey(
+  String key, {
+  required bool template,
+  bool skipBusinessKeyCheck = false,
+}) {
+  final tokens = _streamKeyTokens(key);
+  final joined = tokens.join();
+  if (StreamRuleSafety.isCookieName(key)) {
+    throw const StreamStorageRejected('secret_field', '不保存会话凭据');
+  }
+  if (!template && _streamHeaderKeys.contains(joined)) {
+    throw const StreamStorageRejected('header_not_allowed', '请求头不在允许保存的范围内或格式无效。');
+  }
+  // Only the path-aware pass above can authorize these declarative fields.
+  final classified = template && const {'auth', 'tokenPath', 'signatureField'}.contains(key);
+  if (!classified && _streamIsSensitiveKey(tokens)) {
+    throw StreamStorageRejected(
+      'secret_field',
+      template ? '规则包含敏感参数，已拒绝保存' : '存储内容包含敏感字段，已拒绝保存',
+    );
+  }
+  if (!skipBusinessKeyCheck && _streamIsDangerousKey(tokens, joined)) {
+    throw const StreamStorageRejected('dangerous_field', '存储内容包含危险字段，已拒绝保存');
+  }
+}
+
+bool _streamIsSensitiveKey(List<String> tokens) {
+  if (tokens.isEmpty) return false;
+  for (final token in tokens) {
+    if (_streamSensitiveTokens.contains(token)) return true;
+  }
+  for (var i = 0; i + 1 < tokens.length; i++) {
+    if (_streamSensitivePairs.contains('${tokens[i]}${tokens[i + 1]}')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _streamIsDangerousKey(List<String> tokens, String joined) {
+  if (joined == 'usewebview') return false;
+  if (joined == 'code' || joined == 'expression') return true;
+  return tokens.any(_streamDangerousKeyTokens.contains);
+}
+
+void _streamRejectUnsafeString(String value, {required bool template}) {
+  // Templates already passed rejectionCode with their field context.
+  if (!template && StreamRuleSafety.containsSecretValue(value)) {
+    if (StreamRuleSafety.hasSensitiveQuery(value)) {
+      throw const StreamStorageRejected('sensitive_url', '不保存临时地址或敏感参数');
+    }
+    throw const StreamStorageRejected('secret_field', '存储内容包含凭据，已拒绝保存');
+  }
+  if (StreamRuleSafety.containsDangerousValue(value)) {
+    throw const StreamStorageRejected('dangerous_value', '存储内容包含危险内容，已拒绝保存');
+  }
+}

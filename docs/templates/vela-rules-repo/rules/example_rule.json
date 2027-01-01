@@ -1,0 +1,25 @@
+{
+  "name": "example_rule",
+  "version": "1",
+  "author": "示例维护者",
+  "baseURL": "https://media.example.invalid/",
+  "useNativePlayer": true,
+  "antiCrawlerEnabled": false,
+  "useWebview": false,
+  "searchMode": "xpath",
+  "searchURL": "/find?q=@keyword",
+  "searchList": "//article",
+  "searchName": "//a",
+  "searchResult": "//a",
+  "chapterMode": "xpath",
+  "chapterRoads": "//section",
+  "chapterResult": "//a",
+  "_notes": {
+    "identity": "name 与文件名、索引名保持一致。修改内容时同步递增两处 version，并填写真实 author。",
+    "base": "baseURL 为已获授权的站点首页，相对地址从这里解析。",
+    "permissions": "useNativePlayer 请求本机播放。antiCrawlerEnabled 和 useWebview 保持关闭。",
+    "search": "searchMode 选择网页搜索，searchURL 中的 @keyword 由播放器填入。",
+    "results": "searchList 定位结果卡片。searchName 读取卡片链接文字，searchResult 读取详情链接。",
+    "episodes": "chapterMode 选择网页分集。chapterRoads 定位每条线路，chapterResult 查找线路下的分集链接。"
+  }
+}

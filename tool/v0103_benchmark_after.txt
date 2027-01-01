@@ -1,0 +1,72 @@
+# Vela v0.10.3 After Baseline (Raw Benchmark & SLOC Output)
+Base Commit: 2c9c45c (feat/stage1-v0103 -> t3/v0103-w2c-perf-algo)
+Captured At: 2026-12-06T21:19:51+08:00
+SDK: Dart SDK version: 3.14.0 (stable) / Flutter 3.50.1 (windows_x64)
+
+## 1. SLOC After
+Command:
+  dart run tool/v0103_count_sloc.dart
+
+Output:
+=== Vela v0.10.3 SLOC Report ===
+Scope                          | Files | RawLines |   SLOC
+-------------------------------+-------+----------+-------
+packages/vela_core/lib         |    48 |    14054 |  12054
+apps/vela_desktop/lib          |   105 |    49958 |  44432
+packages/vela_core/test        |    39 |     9039 |   8204
+apps/vela_desktop/test         |    92 |    43634 |  38176
+-------------------------------+-------+----------+-------
+TOTAL lib (core + desktop)     |   153 |    64012 |  56486
+
+Key & Shell Files:
+  apps/vela_desktop/lib/src/app/app_settings_store.dart                    raw=  260 sloc=  218
+  apps/vela_desktop/lib/src/app/vela_player_controller.dart                raw= 2926 sloc= 2537
+  apps/vela_desktop/lib/src/danmaku/danmaku_layout_engine.dart             raw=  430 sloc=  390
+  apps/vela_desktop/lib/src/media/cover_tint_sampler.dart                  raw=  142 sloc=  131
+  apps/vela_desktop/lib/src/media/recent_thumb_cache.dart                  raw=  520 sloc=  470
+  apps/vela_desktop/lib/src/ui/control_center/control_center_widgets.dart  raw=  934 sloc=  857
+  apps/vela_desktop/lib/src/ui/shell/shell_command_palette_helper.dart     raw=  139 sloc=  122
+  apps/vela_desktop/lib/src/ui/shell/shell_shortcut_dispatcher.dart        raw=  438 sloc=  395
+  apps/vela_desktop/lib/src/ui/shell/shell_stage_badges.dart               raw=  204 sloc=  180
+  apps/vela_desktop/lib/src/ui/vela_shell_page.dart                        raw= 1200 sloc= 1074
+  packages/vela_core/lib/src/appearance/visual_tokens.dart                 raw=  213 sloc=  188
+  packages/vela_core/lib/src/config/app_runtime_preferences.dart           raw=   69 sloc=   53
+  packages/vela_core/lib/src/danmaku/danmaku_deduplicator.dart             raw=  718 sloc=  635
+  packages/vela_core/lib/src/input/command_palette_matcher.dart            raw=  283 sloc=  258
+  packages/vela_core/lib/src/media/bangumi_title_matcher.dart              raw=  979 sloc=  862
+  packages/vela_core/lib/src/update/update_progress.dart                   raw=  223 sloc=  193
+
+## 2. Core Microbenchmarks (`vela_core`)
+Command:
+  dart --packages=packages/vela_core/.dart_tool/package_config.json run tool/v0103_bench_core.dart
+
+Output:
+=== Vela v0.10.3 Core Benchmarks ===
+BangumiTitleMatcher.scoreCandidate: ops=180000 total=818.35 ms avg=4.546 us/op (sink=18564.6)
+CommandPaletteMatcher.filter (52 entries): ops=32000 total=286.49 ms avg=8.953 us/op (sink=640700)
+DanmakuDeduplicator.deduplicate (3000 comments, standard): ops=25 total=56.57 ms avg=2262.7 us/op
+DanmakuDeduplicator.deduplicate (3000 comments, aggressive): ops=25 total=46.32 ms avg=1852.7 us/op (sink=33930)
+
+## 3. Desktop Microbenchmarks (`vela_desktop`)
+Command (from apps/vela_desktop):
+  flutter test ../../tool/v0103_bench_desktop.dart
+
+Output:
+=== Vela v0.10.3 Desktop Benchmarks ===
+DanmakuLayoutEngine (160Hz, 9600 frames, 4000 comments): total=4.08 ms avg=0.425 us/frame (activeSum=395487)
+CoverTintSampler.extractMutedAmbientTintFromRgba (24x24): ops=10000 total=14.22 ms avg=1.422 us/op (sink=43691136929400)
+CoverTintSampler.sample (cacheHit x400): total=27.57 ms avg=68.935 us/op | missing+reject (x200): total=12.44 ms avg=62.195 us/op
+
+## 4. Before -> After Comparison (Same Dataset & Methodology)
+Baseline source: tool/v0103_benchmark_before.txt (Wave 1 @ 2f74231)
+
+| Benchmark | Before | After | Delta | Speedup | Equivalence Check |
+|---|---:|---:|---:|---:|---|
+| BangumiTitleMatcher.scoreCandidate (180k ops) | 33.469 us/op (6024.42 ms) | 4.546 us/op (818.35 ms) | -86.42% | 7.36x | sink=18564.6 == 18564.6 |
+| CommandPaletteMatcher.filter (52 entries, 32k ops) | 31.152 us/op (996.88 ms) | 8.953 us/op (286.49 ms) | -71.26% | 3.48x | sink=640700 == 640700 |
+| DanmakuDeduplicator.deduplicate (3k, standard, 25 ops) | 6964.6 us/op (174.11 ms) | 2262.7 us/op (56.57 ms) | -67.51% | 3.08x | 426 core tests pass |
+| DanmakuDeduplicator.deduplicate (3k, aggressive, 25 ops) | 5784.2 us/op (144.60 ms) | 1852.7 us/op (46.32 ms) | -67.97% | 3.12x | sink=33930 == 33930 |
+| DanmakuLayoutEngine (160Hz, 9600 frames, 4k comments) | 1.239 us/frame (11.89 ms) | 0.425 us/frame (4.08 ms) | -65.69% | 2.92x | activeSum=395487 == 395487 |
+| CoverTintSampler.extractMutedAmbientTintFromRgba (24x24, 10k) | 2.200 us/op (22.00 ms) | 1.422 us/op (14.22 ms) | -35.36% | 1.55x | sink=43691136929400 == 43691136929400 |
+| CoverTintSampler.sample (cacheHit x400) | 91.097 us/op (36.44 ms) | 68.935 us/op (27.57 ms) | -24.34% | 1.32x | cache hit + mtime tests pass |
+| CoverTintSampler.sample (missing+reject x200) | 85.300 us/op (17.06 ms) | 62.195 us/op (12.44 ms) | -27.08% | 1.37x | fail-open tests pass |

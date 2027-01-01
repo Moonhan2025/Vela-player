@@ -1,0 +1,27 @@
+name: Vela rule checks
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test SDK
+        run: node --test tool/vela_rule_sdk/test/*.test.mjs
+      - name: Lint every rule
+        run: node tool/vela_rule_sdk/cli.mjs lint rules --v117 --format md >> "$GITHUB_STEP_SUMMARY"
+      - name: Check referenced files
+        run: node tool/vela_rule_sdk/cli.mjs lint index.json --v117
+      - name: Verify deterministic index
+        run: node tool/vela_rule_sdk/cli.mjs index rules --verify index.json

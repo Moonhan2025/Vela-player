@@ -1,0 +1,9 @@
+{
+  "kind": "replay",
+  "steps": [
+    { "frame": 0, "field": "route", "equals": "home" },
+    { "frame": 1, "field": "mediaVisible", "equals": true },
+    { "frame": 2, "field": "playback.status", "equals": "playing" },
+    { "frame": 2, "field": "sourcePlayback.eligible", "equals": true }
+  ]
+}

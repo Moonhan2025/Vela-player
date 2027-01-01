@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "payload": {
+    "recent": [
+      {
+        "locator": "media/orbit-01.mkv",
+        "episodeKey": "orbit-01",
+        "displayTitle": "Orbit 01",
+        "lastPositionMs": 30000,
+        "durationMs": 120000,
+        "lastOpenedAt": "2026-12-10T12:00:00.000Z",
+        "lastSlot": 1,
+        "seriesKey": "orbit",
+        "episodeNumber": 1,
+        "partialHash16Mb": "0123456789abcdef0123456789abcdef"
+      },
+      {
+        "episodeKey": "orbit-02",
+        "displayTitle": "Orbit 02",
+        "lastPositionMs": 45000,
+        "durationMs": 120000,
+        "lastOpenedAt": "2026-12-10T12:00:00.000Z",
+        "lastSlot": 2,
+        "seriesKey": "orbit",
+        "episodeNumber": 2
+      }
+    ],
+    "displayOverrides": {
+      "orbit-01": "Orbit Pilot"
+    },
+    "manualBangumiBindings": {
+      "orbit": {
+        "seriesScopeKey": "orbit",
+        "bangumiSubjectId": 121,
+        "bangumiChineseTitle": "星轨",
+        "bangumiOriginalTitle": "Orbit",
+        "updatedAtUtcIso": "2026-12-10T12:00:00.000Z"
+      }
+    }
+  }
+}

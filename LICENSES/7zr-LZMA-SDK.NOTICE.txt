@@ -1,0 +1,41 @@
+Vela portable runtime - tools/7zr.exe (7-Zip standalone console extractor)
+=========================================================================
+
+The Windows portable installer bundles tools/7zr.exe as the Scheme 1A
+extractor used by the managed enhancement runtime to unpack official 7-Zip
+archives (.7z) downloaded from upstream release pages. The binary is copied
+into the payload after the SHA-256 / byte-size lock in
+packaging/package_windows.ps1 verifies it.
+
+Component
+---------
+
+- File in package: tools/7zr.exe
+- Banner string  : 7-Zip (r) 26.06 (x64) : Igor Pavlov : Public domain : 2026-11-06
+- Upstream        : https://www.7-zip.org/sdk.html
+- Archive         : https://www.7-zip.org/a/lzma2606.7z -> bin/x64/7zr.exe
+- Size            : 931328 bytes
+- SHA-256         : fe66e92b57b88a80585d50e194572b33edde4a4af8a0d33e83801f9fa37e8a4e
+
+License: Public Domain
+----------------------
+
+The LZMA SDK and its standalone console extractor 7zr.exe are released by Igor
+Pavlov into the public domain. The authoritative statement is DOC/lzma-sdk.txt
+inside the official LZMA SDK archive:
+
+  LZMA SDK is written and placed in the public domain by Igor Pavlov.
+  Some code in LZMA SDK is based on public domain code from another developers:
+    1) PPMd var.H (2001): Dmitry Shkarin
+    2) SHA-256: Wei Dai (Crypto++ library)
+
+Sources
+-------
+
+  https://www.7-zip.org/sdk.html
+  https://www.7-zip.org/a/lzma2606.7z
+
+No local-only modifications are required to rebuild or re-obtain this binary:
+unpack the archive above and take bin/x64/7zr.exe verbatim. A file whose
+SHA-256 or size differs from the values recorded here is rejected by the
+packaging pipeline instead of being bundled.

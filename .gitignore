@@ -30,8 +30,20 @@ logs/
 node_modules/
 packages/ui-bili-uosc/scripts/uosc/bin/
 
+# Local build outputs, archived experiment islands & agent worktrees
+packages/vela_core/build/
+experiments/
+.qoder/
+
+# Packaging artifacts (installer, portable zip, staging payload, checksums)
+dist/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db
 *.swp
 *.tmp
+
+# Root-level machine artifacts
+/NVIDIA Corporation/
+/vela_state.json

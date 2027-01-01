@@ -1,0 +1,6 @@
+{
+  "danmakuRenderer": {
+    "mode": "mpv"
+  },
+  "mpvTargetPeak": 250
+}

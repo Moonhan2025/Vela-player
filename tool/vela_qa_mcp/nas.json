@@ -1,0 +1,9 @@
+{
+  "kind": "nas",
+  "steps": [
+    { "fault": "none", "expect": 207 },
+    { "fault": "auth_401", "expect": 401 },
+    { "fault": "http_500", "expect": 500 },
+    { "fault": "none", "expect": 207 }
+  ]
+}
