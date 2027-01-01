@@ -194,6 +194,45 @@ void main() {
   Future<MultiSourcePlaybackResult> play({SourceItemRef? preferred, int? start}) => controller
       .openLogicalEpisode(_episode, preferredSource: preferred, startPositionMs: start, showToast: false);
 
+  test('WebDAV open failure after preflight gives a safe retry action', () async {
+    await seed([_a]);
+    backend.failOpenByUri[_a.locator!] = StateError('internal diagnostic');
+    final failure = await controller.openLogicalEpisode(_episode, showToast: true);
+    expect(failure.outcome, MultiSourcePlaybackOutcome.failed);
+    expect(failure.connectionStatus, ConnectionStatus.unknown);
+    expect(failure.message, '请检查 WebDAV 文件是否可读，确认连接后重试');
+    expect(controller.activeToast?.subtitle, failure.message);
+    expect(gets, [_a.locator]);
+    expect(backend.openRequests, hasLength(1));
+    backend.failOpenByUri.clear();
+    final retry = await play();
+    expect(retry.outcome, MultiSourcePlaybackOutcome.playing);
+    expect(retry.activeSource?.key, _a.key);
+    expect(backend.openRequests.map((request) => request.uri), [_a.locator, _a.locator]);
+    expect(gets, [_a.locator, _a.locator]);
+  });
+
+  test('WebDAV preflight refusal keeps its specific reason', () async {
+    await seed([_a]);
+    offline.add(_a.locator);
+    final failure = await controller.openLogicalEpisode(_episode, showToast: true);
+    expect(failure.connectionStatus, ConnectionStatus.protocolError);
+    expect(failure.message, ConnectionStatus.protocolError.safeMessage);
+    expect(controller.activeToast?.subtitle, failure.message);
+    expect(backend.openRequests, isEmpty);
+  });
+
+  test('WebDAV fallback cannot replace an earlier specific error with a generic retry hint', () async {
+    await seed([_a, _b]);
+    offline.add(_a.locator);
+    backend.failOpenByUri[_b.locator!] = StateError('internal diagnostic');
+    final failure = await play(preferred: _a);
+    expect(gets, [_a.locator, _b.locator]);
+    expect(backend.openRequests.single.uri, _b.locator);
+    expect(failure.connectionStatus, ConnectionStatus.protocolError);
+    expect(failure.message, ConnectionStatus.protocolError.safeMessage);
+  });
+
   Future<void> transientFailure() async {
     await seed([_a]);
     offline.add(_a.locator);

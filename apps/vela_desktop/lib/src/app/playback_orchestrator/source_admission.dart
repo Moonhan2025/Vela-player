@@ -360,6 +360,7 @@ final class SourceAdmission {
 
     ConnectionReport? lastFailure;
     var reselectVersion = false;
+    var webdavOpenFailed = false;
     for (final candidate in plan.candidates) {
       if (!current()) {
         return cancelledOpen;
@@ -563,6 +564,7 @@ final class SourceAdmission {
       failedSet.record(candidate.key);
       // Only the last failed preflight can explain the final refusal.
       final protocol = plan.endpointsById[candidate.endpointId]?.protocol;
+      webdavOpenFailed = outcome.attempted && protocol == MediaSourceProtocol.webdav;
       reselectVersion = !outcome.attempted &&
           outcome.failure?.status == ConnectionStatus.unsupported &&
           resume && target.bookmarkMs > 0 && candidate.kind == MediaSourceKind.privateCloud &&
@@ -597,6 +599,8 @@ final class SourceAdmission {
     if (!closing.current()) return cancelledOpen;
     final safeMsg = reselectVersion
         ? '原版本无法续播，请重选片源'
+        : webdavOpenFailed && lastFailure?.status == ConnectionStatus.unknown
+        ? '请检查 WebDAV 文件是否可读，确认连接后重试'
         : lastFailure?.safeMessage ?? unavailableMessage(PlaybackUnavailableReason.noPlayableSource);
     if (showToast) {
       _pushToast('无法播放', subtitle: safeMsg, kind: VelaToastKind.error);
