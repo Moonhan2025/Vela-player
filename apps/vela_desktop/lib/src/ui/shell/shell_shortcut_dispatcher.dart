@@ -13,7 +13,9 @@ import 'package:vela_core/vela_core.dart'
 
 import '../../config/index.dart' show ShortcutCoordinator;
 import '../../app/playback_orchestrator/index.dart';
+import '../custom_title_bar.dart';
 import '../media_stats_overlay.dart';
+import '../playback_osd_overlay.dart';
 
 /// Dispatches shell keyboard shortcuts, S-01 Escape ladder, hold-to-boost /
 /// hold-to-compare interactions, stage mouse wheel, and double-tap gestures.
@@ -164,7 +166,14 @@ final class ShellShortcutDispatcher {
   ) =>
       event.logicalKey == logical || event.physicalKey == physical;
 
-  KeyEventResult _handleEscape(bool textInputFocused) {
+  bool _playerControlFocused(FocusNode shell) {
+    if (!shell.hasFocus || shell.hasPrimaryFocus || isSearchDialogOpen()) return false;
+    final target = FocusManager.instance.primaryFocus?.context;
+    return target?.findAncestorWidgetOfExactType<PlaybackOsdOverlay>() != null ||
+        target?.findAncestorWidgetOfExactType<CustomTitleBar>() != null;
+  }
+
+  KeyEventResult _handleEscape(FocusNode shell, bool textInputFocused) {
     // S-01 Esc ladder gains a new top rung: an open command palette always
     // closes first and must never cascade into the centre / stats / fullscreen
     // rungs below it.
@@ -198,6 +207,8 @@ final class ShellShortcutDispatcher {
       onCloseEpisodeQueue();
     } else if (statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       statsOverlayMode.value = MediaStatsOverlayMode.hidden;
+    } else if (ctrl.mediaVisible && _playerControlFocused(shell)) {
+      shell.requestFocus();
     } else if (ctrl.windowState.isFullscreen) {
       unawaited(ctrl.toggleFullscreen());
     } else {
@@ -248,7 +259,7 @@ final class ShellShortcutDispatcher {
       LogicalKeyboardKey.escape,
       PhysicalKeyboardKey.escape,
     )) {
-      return _handleEscape(textInputFocused);
+      return _handleEscape(node, textInputFocused);
     }
     // While the palette is open every other key belongs to its search field
     // and list — except a genuine Ctrl+K toggle-off. No playback shortcut may

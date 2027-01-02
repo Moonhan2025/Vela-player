@@ -458,8 +458,8 @@ class _HeroDropCard extends StatelessWidget {
                 ),
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: accent,
-                    foregroundColor: tokens.onAccentColor,
+                    backgroundColor: tokens.actionAccentColor,
+                    foregroundColor: tokens.onActionAccentColor,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),

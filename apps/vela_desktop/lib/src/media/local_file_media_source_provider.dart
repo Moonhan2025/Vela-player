@@ -745,9 +745,9 @@ class LocalWatchHistoryStore
 
   String chapterScopeFor(MediaEpisodeIdentity identity) {
     final subject = _positiveIdentityId(identity.series.bangumiId);
-    final series = normalizedHistorySeriesKey(identity.series.seriesKey);
     final number = _positiveIdentityId(identity.episodeNumber);
     if (subject != null && number != null) return 'bgm:$subject:ep:$number';
+    final series = normalizedHistorySeriesKey(identity.series.seriesKey);
     if (series != null && number != null) return 'series:$series:ep:$number';
     if (subject != null) return 'bgm:$subject';
     if (series != null) return 'series:$series';
@@ -1153,15 +1153,15 @@ class LocalWatchHistoryStore
     final committed = <RecentWatchEntry, _SavedWatch>{}, replacements = <RecentWatchEntry, RecentWatchEntry>{};
     final revoked = <String>{}, duplicates = <String>{};
     var legacyJson = _legacyJson;
-    Future<bool> write(LibraryTransaction tx) async {
+    final prefixes = {for (final path in paths.values) path.prefix};
+    Future<bool> write() => SqliteLibraryRepository.saveHistory(
+        repo, progress == null ? null : scopes, ids, prefixes, (tx, read) async {
       var input = progress;
       var unbound = false, legacyAbsent = false;
       ManualBangumiSeriesBinding? binding;
-      final prefixes = {for (final path in paths.values) path.prefix};
       Map<String, LibraryWatchRecord>? prefetched;
       if (progress != null) {
-        final read = await SqliteLibraryRepository.progressInputs(tx, scopes, ids, prefixes);
-        manual = read.bindings;
+        manual = read!.bindings;
         legacyAbsent = read.legacyAbsent;
         binding = _bindingFor(scopes, manual);
         unbound = binding == null && _wasUnbound(scopes, progress.bangumiSubjectId);
@@ -1292,9 +1292,9 @@ class LocalWatchHistoryStore
         final effective = RecentWatchEntry._fromJson(row, owner)!;
         if (isProgress && stored != null && !sameHistoryPartition(stored._evidence, effective._evidence)) return false;
         final side = _side(effective);
-        final sameSide = stored != null && _keepsConfirmation(stored, effective);
         final current = historyDigests(old);
-        if (!sameSide) {
+        final sameSide = current.isNotEmpty && stored != null && _keepsConfirmation(stored, effective);
+        if (current.isNotEmpty && !sameSide) {
           revoke(current);
           current.clear();
         }
@@ -1302,12 +1302,13 @@ class LocalWatchHistoryStore
         // revoke, and a cold writer cannot claim an unseen confirmation.
         final source = prior != null && _keepsConfirmation(prior, effective) ? _saved[prior] : null;
         final before = source?.digests ?? const <String>{};
-        final local = source != null || _side(incoming) == side
+        final hasLocal = _confirmationsBySide.isNotEmpty || peers.isNotEmpty;
+        final local = hasLocal && (source != null || _side(incoming) == side)
             ? _confirmationDigestsForEntry(source?.side ?? side, peers)
             : const <String>{};
-        current.removeAll(before.difference(local));
-        current.addAll(local.difference(before));
-        if (sameSide) cleared.addAll(historyDigests(old).difference(current));
+        if (before.isNotEmpty) current.removeAll(before.difference(local));
+        if (local.isNotEmpty) current.addAll(local.difference(before));
+        if (sameSide && before.isNotEmpty) cleared.addAll(historyDigests(old).difference(current));
         final merged = historyRecord(id, old, row, current);
         writes[id] = merged;
         existing[id] = merged;
@@ -1316,7 +1317,6 @@ class LocalWatchHistoryStore
         replacements[entry] = effective;
         committed[effective] = (id: id, side: side, digests: local.toSet());
       }
-
       for (final id in deletes) {
         await tx.removeWatch(id);
       }
@@ -1338,7 +1338,7 @@ class LocalWatchHistoryStore
         if (manual[key] != _savedManual[key]) await tx.setManualBangumiBinding(key, manual[key]);
       }
       return true;
-    }
+    });
 
     if (progress != null && repo is SqliteLibraryRepository) {
       // Defer metadata inheritance until a reader actually needs the preview.
@@ -1346,7 +1346,7 @@ class LocalWatchHistoryStore
       _pendingEntries = () => view;
     }
     try {
-      if (!await repo.transaction(write)) return false;
+      if (!await write()) return false;
       _legacyJson = legacyJson;
       if (duplicates.isNotEmpty) {
         _entries.removeWhere((entry) {

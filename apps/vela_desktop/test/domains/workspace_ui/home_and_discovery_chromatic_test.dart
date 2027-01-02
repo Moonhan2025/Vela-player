@@ -405,6 +405,32 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('legacy home local open uses the primary action pair $theme', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('vela-open-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final controller = emptyShellFixture(dir).controller;
+      addTearDown(controller.dispose);
+      final prefs = AppearancePreferences(surfaceTheme: theme, reduceMotion: true);
+      final tokens = VelaVisualTokens.fromPreferences(prefs);
+      await tester.pumpWidget(_host(EmptyStageHome(
+        controller: controller, appearancePreferences: prefs,
+      ), prefs));
+      final trigger = find.ancestor(of: find.text('打开本地视频'),
+          matching: find.byWidgetPredicate((w) => w is FilledButton));
+      expect(trigger.hitTestable(), findsOneWidget);
+      final button = tester.widget<FilledButton>(trigger);
+      expect(button.onPressed != null, !controller.busy);
+      for (final state in <Set<WidgetState>>[
+        {}, {WidgetState.hovered}, {WidgetState.pressed}, {WidgetState.focused},
+      ]) {
+        expect(button.style!.backgroundColor!.resolve(state), tokens.actionAccentColor);
+        expect(button.style!.foregroundColor!.resolve(state), tokens.onActionAccentColor);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('empty home follows live brightness and disables the grid on OLED', (tester) async {
     final dir = Directory.systemTemp.createTempSync('vela-empty-');
     addTearDown(() => dir.deleteSync(recursive: true));

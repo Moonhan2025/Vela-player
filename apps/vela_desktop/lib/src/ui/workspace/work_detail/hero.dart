@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
+import '../../vela_micro_widgets.dart' show VelaOverflowText;
 import '../../chromatic_mist_background.dart';
 import '../../motion/vela_matched_poster_flight.dart';
 import '../../vela_shell_page.dart' show VelaShellPage;
@@ -492,43 +493,34 @@ abstract class WorkHeroState extends WorkControlsState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Tooltip(
-            message: title,
-            child: Text(
-              title,
-              maxLines: showActions ? 1 : 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: tokens.textPrimaryColor,
-                fontSize: 26,
-                fontWeight: FontWeight.w800,
-                height: 1.24,
-                letterSpacing: -0.3,
-              ),
+          VelaOverflowText(
+            title,
+            maxLines: showActions ? 1 : 2,
+            style: TextStyle(
+              color: tokens.textPrimaryColor,
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              height: 1.24,
+              letterSpacing: -0.3,
             ),
           ),
           if (!showActions && originalTitle != null && originalTitle != title) ...[
             const SizedBox(height: 4),
-            Tooltip(
-              message: originalTitle,
-              child: Text(originalTitle, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: tokens.textSecondaryColor)),
+            VelaOverflowText(
+              originalTitle,
+              style: TextStyle(fontSize: 13, color: tokens.textSecondaryColor),
             ),
           ],
           // Keep the same single metadata line while the catalogue resolves.
           if (showActions || metadata.isNotEmpty) ...[
             const SizedBox(height: 4),
-            Tooltip(
-              message: metadata,
-              child: Text(
-                metadata,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.textSecondaryColor,
-                  fontSize: VelaTypographyTokens.label,
-                  height: 1.35,
-                ),
+            VelaOverflowText(
+              metadata,
+              maxLines: 1,
+              style: TextStyle(
+                color: tokens.textSecondaryColor,
+                fontSize: VelaTypographyTokens.label,
+                height: 1.35,
               ),
             ),
           ],

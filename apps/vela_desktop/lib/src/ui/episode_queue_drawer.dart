@@ -11,6 +11,7 @@ import '../app/playback_orchestrator/index.dart';
 import '../media/bangumi/index.dart';
 import 'appearance_tokens_ext.dart';
 import 'episode_groups.dart';
+import 'vela_poster_card.dart' show watchProgressLabel;
 import 'workspace/workspace_models.dart';
 import 'vela_micro_widgets.dart';
 
@@ -104,34 +105,22 @@ class EpisodeQueueDrawer extends StatelessWidget {
                                       '${e.episodeDisplayTitle ?? e.item.displayTitle} ${p.basename(e.localPath ?? '')}',
                                       season: e.seasonNumber, special: e.isNonMainFeature)],
                                   builder: (rows) => ListView.builder(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 10,
-                                  ),
+                                  padding: const EdgeInsets.all(10),
                                   itemCount: rows.length,
                                   itemBuilder: (context, rowIndex) {
                                     final index = rows[rowIndex];
                                     final entry = queue.entries[index];
                                     return _EpisodeQueueTile(
-                                      key: ValueKey<String>(
-                                        'queue-entry-$index',
-                                      ),
+                                      key: ValueKey<String>('queue-entry-$index'),
                                       controller: controller,
                                       index: index,
                                       entry: entry,
                                       isCurrent: index == queue.currentIndex,
-                                      recent: controller.recentEntryForLocator(
-                                        entry.item.locator,
-                                      ),
+                                      recent: controller.recentEntryForLocator(entry.item.locator),
                                       onTap: () {
-                                        if (index == queue.currentIndex) {
-                                          onClose();
-                                          return;
-                                        }
+                                        final change = index != queue.currentIndex;
                                         onClose();
-                                        unawaited(
-                                          controller.playLocalQueueIndex(index),
-                                        );
+                                        if (change) unawaited(controller.playLocalQueueIndex(index));
                                       },
                                     );
                                   },
@@ -306,16 +295,31 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
   @override
   Widget build(BuildContext context) {
     final recent = widget.recent;
-    final completed = widget.isCurrent && widget.controller.playbackState.status == PlaybackStatus.completed;
-    final progress = completed ? 1.0 : recent?.progress ?? 0.0;
-    final percent = (progress * 100).round();
-    final fallbackTitle = _fallbackTitle;
     final current = widget.isCurrent;
+    final state = current ? widget.controller.playbackState : null;
+    final completed = state?.status == PlaybackStatus.completed;
+    final item = widget.entry.item;
+    final active = state != null && state.hasMedia && state.currentUri == item.locator &&
+        (state.status == PlaybackStatus.playing || state.status == PlaybackStatus.paused)
+        ? widget.controller.currentItem
+        : null;
+    final logical = widget.entry.logicalEpisodeKey;
+    final episode = active?.episodeIdentity;
+    final live = active != null && state != null &&
+        active.locator == item.locator && active.providerId == item.providerId && active.id == item.id &&
+        active.metadata['localFileRevision'] == item.metadata['localFileRevision'] &&
+        (logical == null || (episode?.episodeKey == logical.episodeKey &&
+            episode?.series.canonicalId == logical.resolvedSeriesId)) &&
+        state.duration > Duration.zero && state.position >= Duration.zero && state.position <= state.duration;
+    final progress = completed ? 1.0 : live
+        ? state.position.inMicroseconds / state.duration.inMicroseconds : recent?.progress ?? 0.0;
+    final percent = (progress * 100).round();
     final tokens = VelaAppearanceScope.of(context);
 
     final badge = tokens.statusColors(tokens.accentColor);
     final status = current && !completed
-        ? (percent > 0 && progress < 0.98 ? '正在播放 · 已看 $percent%' : '正在播放')
+        ? ((live ? progress >= .01 : percent > 0) && progress < .98
+            ? '正在播放 · 已看 ${live ? watchProgressLabel(progress) : '$percent%'}' : '正在播放')
         : progress >= 0.98
         ? '已看完'
         : percent > 0
@@ -348,9 +352,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
           child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
             valueListenable: widget.controller.displayInfoListenable,
             builder: (context, infos, _) {
-              final identityKey = widget.controller.displayIdentityKeyFor(
-                _rawPath,
-              );
+              final identityKey = widget.controller.displayIdentityKeyFor(_rawPath);
               final info = infos[identityKey];
               final resolved = info != null &&
                   info.source != DisplayTitleSource.filenameFallback &&
@@ -362,7 +364,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                   (!library || info.source == DisplayTitleSource.manualOverride);
               final episodeTitle = useDisplayInfo
                   ? info.primaryTitle.trim()
-                  : library ? (title.isNotEmpty ? title : entry.item.displayTitle) : fallbackTitle;
+                  : library ? (title.isNotEmpty ? title : entry.item.displayTitle) : _fallbackTitle;
               final rawFileName =
                   (!library && info != null && info.originalFileName.trim().isNotEmpty)
                   ? info.originalFileName.trim()
@@ -437,9 +439,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                               value: progress,
                               minHeight: 2,
                               backgroundColor: tokens.hairlineBorderColor,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                tokens.focusRingColor,
-                              ),
+                              valueColor: AlwaysStoppedAnimation<Color>(tokens.focusRingColor),
                             ),
                           ),
                         ],

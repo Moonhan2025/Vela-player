@@ -333,8 +333,8 @@ mixin RepositoryInstallStage on RepositoryViewState {
                       'repository-result-add-and-continue',
                     ),
                     style: FilledButton.styleFrom(
-                      backgroundColor: tokens.accentColor,
-                      foregroundColor: tokens.onAccentColor,
+                      backgroundColor: tokens.actionAccentColor,
+                      foregroundColor: tokens.onActionAccentColor,
                       shape: const RoundedRectangleBorder(
                         borderRadius: VelaVisualTokensFlutterX.controlRadius,
                       ),

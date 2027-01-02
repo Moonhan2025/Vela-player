@@ -7,7 +7,10 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import 'sqlite_library_cursor_queries.dart' show ProgressBatch, SqlRow;
 import 'vela_sqlite_schema.dart';
+
+export 'sqlite_library_cursor_queries.dart' show SqlRow;
 
 /// Preserve both codes for recovery without leaking SQL parameters.
 final class LibrarySqliteFailure implements Exception {
@@ -24,8 +27,15 @@ final class LibrarySqliteFailure implements Exception {
   String toString() => 'LibrarySqliteFailure($resultCode, $extendedResultCode, $operation)';
 }
 
-typedef SqlRow = Map<String, Object?>;
 typedef _Request = (String, List<Object?>);
+typedef _ProgressRequest = ({_Request progress});
+
+// Only a failed SELECT leaves rollback to the repository. A failed BEGIN
+// follows the ordinary error path and never enters the transaction body.
+final class _ProgressReadFailure implements Exception {
+  const _ProgressReadFailure(this.cause);
+  final Object cause;
+}
 
 final class _WorkerHandshake {
   const _WorkerHandshake(this.commands, this.status);
@@ -99,11 +109,25 @@ final class SqliteDatabaseIsolate {
     }
   }
 
-  Future<List<SqlRow>> query(String sql, [List<Object?> args = const []]) {
+  Future<List<SqlRow>> query(String sql, [List<Object?> args = const []]) =>
+      _send((sql, args));
+
+  // Deliver the SELECT outcome inside the caller's rollback guard, after
+  // its observer. Only the SQL and bound values travel to the worker.
+  Future<List<SqlRow> Function()> beginProgress(ProgressBatch batch) async {
+    try {
+      final rows = await _send((batch.sql, batch.args), beginProgress: true);
+      return () => rows;
+    } on _ProgressReadFailure catch (error, trace) {
+      return () => Error.throwWithStackTrace(error.cause, trace);
+    }
+  }
+
+  Future<List<SqlRow>> _send(_Request request, {bool beginProgress = false}) {
     if (_exited.isCompleted) return Future.error(StateError('Worker closed'));
     final reply = Completer<List<SqlRow>>();
     _pending.add(reply);
-    _commands.send((sql, args));
+    _commands.send(beginProgress ? (progress: request) : request);
     return reply.future;
   }
 
@@ -137,8 +161,9 @@ final class SqliteDatabaseIsolate {
 void _serve((SendPort, String, LibrarySchemaFaultPlan?) init) {
   final (reply, path, faults) = init;
   final requests = ReceivePort();
-  void fail(Object error, StackTrace trace) {
-    reply.send((error is SqliteException ? LibrarySqliteFailure(error) : error, trace));
+  void fail(Object error, StackTrace trace, {bool progressRead = false}) {
+    final cause = error is SqliteException ? LibrarySqliteFailure(error) : error;
+    reply.send((progressRead ? _ProgressReadFailure(cause) : cause, trace));
   }
 
   late final Database db;
@@ -179,10 +204,27 @@ void _serve((SendPort, String, LibrarySchemaFaultPlan?) init) {
     fail(error, trace);
     return;
   }
+  void select(String sql, List<Object?> args) {
+    // Some SQLite failures automatically abort a transaction. Never
+    // let a queued statement then run as an implicit autocommit.
+    if (db.autocommit) throw StateError('No active transaction');
+    final rows = db.select(sql, args);
+    reply.send([for (final row in rows) Map<String, Object?>.of(row)]);
+  }
+
   reply.send(_WorkerHandshake(requests.sendPort, status));
-  requests.cast<_Request>().listen((request) {
-    final (sql, args) = request;
+  requests.listen((Object? request) {
+    final (sql, args) = request is _ProgressRequest ? request.progress : request as _Request;
     try {
+      if (request is _ProgressRequest) {
+        db.execute('BEGIN IMMEDIATE');
+        try {
+          select(sql, args);
+        } catch (error, trace) {
+          fail(error, trace, progressRead: true);
+        }
+        return;
+      }
       switch (sql) {
         case 'close':
           requests.close();
@@ -213,11 +255,7 @@ void _serve((SendPort, String, LibrarySchemaFaultPlan?) init) {
           ]);
           return;
         default:
-          // Some SQLite failures automatically abort a transaction. Never
-          // let a queued statement then run as an implicit autocommit.
-          if (db.autocommit) throw StateError('No active transaction');
-          final rows = db.select(sql, args);
-          reply.send([for (final row in rows) Map<String, Object?>.of(row)]);
+          select(sql, args);
           return;
       }
       reply.send(const <SqlRow>[]);

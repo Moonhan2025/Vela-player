@@ -626,6 +626,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     discoveryBuilt |= _active && pane == StreamPane.discovery;
+    final model = workModel;
     final warning = Color(VelaAccentPalette.amberGold.primaryArgb);
     final insets = EdgeInsets.only(left: widget.leftSafeInset, top: widget.topSafeInset);
     return Material(
@@ -705,10 +706,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                 constraints: const BoxConstraints(maxWidth: 420),
                 child: Container(
                   key: const ValueKey<String>('stream-workspace-notice'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                   decoration: BoxDecoration(
                     color: tokens.statusBg(warning),
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -727,20 +725,22 @@ class _StreamWorkspaceState extends StreamNavigationState {
                 ),
               ),
             ),
-          if (seriesGuideOpen &&
-              seriesGuideRepository != null &&
-              seriesGuideWorkId != null)
+          if (seriesGuideOpen && seriesGuideRepository != null && seriesGuideWorkId != null)
             Positioned.fill(
               left: widget.leftSafeInset,
-              child: SeriesGuideProductionView(
+              child: Builder(builder: (entry) => SeriesGuideProductionView.forWork(
                 key: const ValueKey<String>('stream-workspace-series-guide'),
-                scope: SeriesGuideScope(SeriesGuideScopeKind.work, seriesGuideWorkId!),
+                workId: seriesGuideWorkId!,
+                currentWork: () => entry.mounted && _active && seriesGuideOpen &&
+                    pane == StreamPane.work && identical(model, workModel) &&
+                    model != null && model.generation == workGeneration &&
+                    model.networkScope == store.scope ? model : null,
                 repository: seriesGuideRepository!,
                 bangumiStore: store,
                 onOpenChapter: handleGuideOpenChapter,
                 onOpenWork: handleGuideOpenWork,
                 onClose: closeSeriesGuide,
-              ),
+              )),
             ),
         ],
       )),

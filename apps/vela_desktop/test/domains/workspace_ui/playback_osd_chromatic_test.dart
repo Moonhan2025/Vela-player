@@ -272,19 +272,24 @@ void main() {
         '屏蔽相似',
         '复制',
       ]);
+      var exits = 0;
       await mount(
         PlaybackEndOverlay(
           currentTitle: 'One',
           onReplay: () {},
           onOpenQueue: () {},
-          onHome: () {},
+          onHome: () => exits++,
         ),
       );
       _checkPanel(tester, _key('playback-end-overlay'), darkTokens, [
         '本集播放结束',
         'One',
-        '回主页',
+        '退出播放',
       ]);
+      expect(find.text('回主页'), findsNothing);
+      expect(_in(_key('end-home'), find.byIcon(Icons.arrow_back_rounded)), findsOneWidget);
+      await tester.tap(_key('end-home'));
+      expect(exits, 1);
       await mount(
         MediaStatsOverlay(
           controller: player,
@@ -369,6 +374,8 @@ void main() {
 
       // Top playback title bar always locks to darkroom gradient & white chrome.
       final title = find.byType(CustomTitleBar);
+      expect(_in(title, find.byTooltip('退出播放')), findsOneWidget);
+      expect(find.byTooltip('返回主页'), findsNothing);
       for (final icon in [
         Icons.picture_in_picture_alt_rounded,
         Icons.photo_camera_outlined,

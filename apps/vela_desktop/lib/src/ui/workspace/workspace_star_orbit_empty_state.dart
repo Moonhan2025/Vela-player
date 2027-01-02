@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
+import '../search_shortcut_binding.dart';
 import '../vela_brand_mark.dart';
 
 class WorkspaceStarOrbitEmptyState extends StatefulWidget {
@@ -94,6 +95,7 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    const searchLabel = '搜索番剧、观看记录、片源或设置';
     final accent = tokens.accentColor;
     return LayoutBuilder(builder: (context, bounds) {
       final width = math.min(940.0, math.max(0.0, bounds.maxWidth - 40));
@@ -185,17 +187,20 @@ class _OrbitState extends State<WorkspaceStarOrbitEmptyState> {
                 onPressed: widget.onOpenCommandPalette,
                 style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor,
                     disabledForegroundColor: tokens.textDisabledColor),
-                child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.center, children: [
-                    const Text('默认快捷键'),
-                    Container(
-                      decoration: BoxDecoration(border: Border.all(color: tokens.hairlineBorderColor),
-                          borderRadius: BorderRadius.circular(8)),
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      child: const Text('Ctrl+K'),
+                child: Semantics(
+                  label: searchLabel,
+                  child: SearchShortcutHint(
+                    binding: SearchShortcutScope.of(context),
+                    enabled: widget.onOpenCommandPalette != null,
+                    reservedWidth: 0,
+                    builder: (context, badge) => Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.center,
+                      children: [?badge, const Text(searchLabel)],
                     ),
-                    const Text('搜索番剧、观看记录、片源或设置'),
-                  ]),
+                  ),
+                ),
               ),
               const SizedBox(height: 22),
             ]),

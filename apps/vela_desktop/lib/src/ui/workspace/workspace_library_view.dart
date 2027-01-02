@@ -4,15 +4,17 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
-import '../motion/vela_smooth_wheel_scroll.dart';
 import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';
 import '../vela_micro_widgets.dart' show VelaFocusableButton;
 import 'workspace_models.dart';
+import 'library_projection_delta.dart';
+import 'library_viewport_anchor.dart';
 import 'workspace_sources/source_status.dart' show ProtocolTag;
 import 'stream_cover_image.dart';
 
@@ -153,6 +155,7 @@ class WorkspaceLibraryView extends StatefulWidget {
     required this.viewMode, required this.onViewModeChanged,
     required this.onPlaySeries, required this.onOpenDrawer,
     this.onRetryUnavailable, this.onImportTap, this.onPackageReview,
+    this.catalogBinding,
   });
 
   final List<WorkspaceSeriesCardModel> items;
@@ -168,6 +171,7 @@ class WorkspaceLibraryView extends StatefulWidget {
   final ValueChanged<WorkspaceSeriesCardModel>? onRetryUnavailable;
   final VoidCallback? onImportTap;
   final ValueChanged<WorkspaceSeriesCardModel>? onPackageReview;
+  final LibrarySnapshotReader? catalogBinding;
 
   @override
   State<WorkspaceLibraryView> createState() => _WorkspaceLibraryViewState();
@@ -222,10 +226,67 @@ final class WorkspaceLibraryIndex {
   }
 }
 
+// A secondary gesture opens local details on up. Keep the editor as the
+// drawer's opener only for the exact down that hit a current local card.
+class _DrawerPress extends Action<EditableTextTapOutsideIntent> {
+  _DrawerPress() {
+    editor.addListener(() {
+      if (!editor.hasPrimaryFocus) _pointer = null;
+      if (editor.hasPrimaryFocus) returning = false;
+    });
+  }
+  final editor = FocusNode();
+  bool returning = false;
+  PointerEvent? _hit;
+  int? _pointer;
+
+  @override
+  Object? invoke(EditableTextTapOutsideIntent intent) {
+    final event = intent.pointerDownEvent;
+    if (!identical(_hit, event.original ?? event)) return callingAction?.invoke(intent);
+    _hit = null;
+    _pointer = event.pointer;
+    return null;
+  }
+
+  void opened() {
+    returning = _pointer != null && editor.hasPrimaryFocus;
+    _pointer = null;
+  }
+
+  // Up reaches the listener before the recognizer. Cancelled, dragged or
+  // retired cards never call opened(), so finish the outside tap instead.
+  void _end(PointerEvent event) {
+    if (_pointer != event.pointer) return;
+    scheduleMicrotask(() {
+      if (_pointer != event.pointer) return;
+      _pointer = null;
+      if (editor.hasPrimaryFocus) editor.unfocus();
+    });
+  }
+
+  Widget listen(Widget child, bool Function() valid) => Listener(
+    onPointerDown: (event) {
+      if (!editor.hasPrimaryFocus || event.kind != PointerDeviceKind.mouse) return;
+      if (event.buttons != kSecondaryMouseButton || !valid()) return;
+      _hit = event.original ?? event;
+      scheduleMicrotask(() => _hit = null);
+    },
+    onPointerCancel: _end, onPointerUp: _end, child: child,
+  );
+}
+
 class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
-  final _scroll = ScrollController();
+  final _drawerPress = _DrawerPress();
+  final _viewport = LibraryViewport();
   late final TextEditingController _search;
-  final _index = WorkspaceLibraryIndex();
+  final _projection = LibraryProjectionDelta(WorkspaceLibraryIndex().project);
+  (Object, Object, int)? _binding;
+  bool _current(WorkspaceSeriesCardModel item) {
+    if (!mounted) return false;
+    final live = widget.catalogBinding?.call();
+    return _binding == live?.$1 && _projection.stillPublished(item, live?.$2 ?? widget.items);
+  }
 
   @override
   void initState() {
@@ -237,7 +298,9 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
 
   @override
   void dispose() {
-    _scroll.dispose();
+    _drawerPress.editor.dispose();
+    _viewport.dispose();
+    _projection.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -251,29 +314,22 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
 
   List<WorkspaceSourceFilter> get _visibleFilters => widget.hasNetworkSources
       ? WorkspaceSourceFilter.values
-      : const <WorkspaceSourceFilter>[
-          WorkspaceSourceFilter.all,
-          WorkspaceSourceFilter.local,
-        ];
+      : const [WorkspaceSourceFilter.all, WorkspaceSourceFilter.local];
 
-  Future<void> _triggerPackageReview(
-    BuildContext context,
-    List<WorkspaceSeriesCardModel> items,
-    ValueChanged<WorkspaceSeriesCardModel> onPackageReview,
-    VelaVisualTokens tokens,
-  ) async {
+  Future<void> _triggerPackageReview(BuildContext context, List<WorkspaceSeriesCardModel> items,
+      ValueChanged<WorkspaceSeriesCardModel> onPackageReview, VelaVisualTokens tokens) async {
+    if (!identical(items, _projection.rows)) return;
     if (items.length == 1) {
-      onPackageReview(items.first);
+      if (_current(items.first)) onPackageReview(items.first);
       return;
     }
+    final layout = _projection.layout;
     final picked = await showDialog<WorkspaceSeriesCardModel>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: tokens.surfaceColor,
-        title: Text(
-          '选择要整理资源包的番剧',
-          style: TextStyle(color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.title),
-        ),
+        title: Text('选择要整理资源包的番剧',
+            style: TextStyle(color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.title)),
         content: SizedBox(
           width: 360,
           child: ListView.builder(
@@ -282,9 +338,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
             itemBuilder: (_, index) {
               final item = items[index];
               return ListTile(
-                key: ValueKey<String>(
-                  'workspace-library-package-pick-${item.canonicalId}',
-                ),
+                key: ValueKey('workspace-library-package-pick-${item.canonicalId}'),
                 title: Text(item.title, style: TextStyle(color: tokens.textPrimaryColor)),
                 onTap: () => Navigator.of(dialogContext).pop(item),
               );
@@ -292,20 +346,102 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
           ),
         ),
         actions: <Widget>[
-          TextButton(
-            style: tokens.workspaceActionStyle,
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
-          ),
+          TextButton(style: tokens.workspaceActionStyle,
+              onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('取消')),
         ],
       ),
     );
-    if (picked != null) onPackageReview(picked);
+    if (picked == null || !_current(picked)) return;
+    final slot = _projection.positionOf(picked.canonicalId);
+    if (slot != null && _projection.isCurrent(layout, slot, picked)) widget.onPackageReview?.call(picked);
   }
 
-  int _columnsForWidth(double width) => switch (width) {
-    >= 1560 => 6, >= 960 => 5, >= 680 => 4, _ => 3,
-  };
+  Widget _buildCard(BuildContext context, int index, WorkspaceSeriesCardModel item, bool Function() current) {
+    final tokens = VelaAppearanceScope.of(context);
+    const posterRatio = 2 / 3;
+    bool valid() => current() && _current(item);
+    final list = widget.viewMode == WorkspaceLibraryViewMode.list;
+    final subject = item.discoverySubject;
+    final workKey = subject == null ? item.canonicalId : StreamCoverImage.workKeyFor(subject);
+    final thumbnail = GlobalKey();
+    void capture() {
+      final source = thumbnail.currentContext;
+      if (source == null || !source.mounted) return;
+      final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(source));
+      final file = item.posterFile, fallback = item.fallbackThumbnailFile;
+      StreamCoverImage.captureSource(
+        source,
+        workKey: workKey,
+        url: item.remoteCoverUrl,
+        cacheWidth: cacheWidth,
+        borderRadius: list ? VelaVisualTokensFlutterX.badgeRadius : VelaVisualTokensFlutterX.cardRadius,
+        imageProvider: file == null ? null : canonicalPosterFileProvider(FileImage(file), cacheWidth),
+        fallback: fallback == null ? null : canonicalPosterFileProvider(FileImage(fallback), cacheWidth),
+      );
+    }
+
+    void openDrawer(WorkspaceSeriesCardModel item, {bool captured = false}) {
+      if (!valid()) return;
+      _drawerPress.opened();
+      _viewport.remember(_projection, index, context);
+      if (!captured) capture();
+      widget.onOpenDrawer(item);
+    }
+    void tap() {
+      if (!valid()) return;
+      _viewport.remember(_projection, index, context);
+      handleWorkspaceSeriesTap(
+        context,
+        item: item,
+        onPlaySeries: (item) {
+          if (list) capture();
+          widget.onPlaySeries(item);
+        },
+        onOpenDrawer: list ? openDrawer : (item) { if (valid()) widget.onOpenDrawer(item); },
+        onRetryUnavailable: widget.onRetryUnavailable == null ? null : (item) {
+          if (valid()) widget.onRetryUnavailable?.call(item);
+        },
+      );
+    }
+    final card = list
+        ? _LibraryListRow(
+            key: ValueKey('workspace-library-row-${item.canonicalId}'),
+            thumbnail: thumbnail,
+            item: item,
+            onTap: tap,
+            onOpenDrawer: () => openDrawer(item),
+          )
+        : Stack(fit: StackFit.expand, clipBehavior: Clip.none, children: [
+          // The shadow follows just the artwork. Its box excludes the caption
+          // from the flight without depending on the shared card's internals.
+          Positioned(top: 0, left: 0, right: 0, child: AspectRatio(
+            key: thumbnail,
+            aspectRatio: posterRatio,
+            child: DecoratedBox(decoration: BoxDecoration(
+              borderRadius: VelaVisualTokensFlutterX.cardRadius,
+              boxShadow: tokens.cardDropShadows,
+            )),
+          )),
+          VelaPosterCard(
+            key: ValueKey('workspace-library-poster-${item.canonicalId}'),
+            workKey: workKey,
+            posterAspectRatio: posterRatio,
+            title: item.title,
+            subtitle: item.librarySubtitle,
+            posterFile: item.posterFile,
+            remoteCoverUrl: item.remoteCoverUrl,
+            persistentBadgeText: item.isOnlineOnly ? '在线' : null,
+            fallbackThumbnailFile: item.fallbackThumbnailFile,
+            gradientPlaceholder: item.gradientPlaceholder,
+            onTap: tap,
+            onMorePressed: () => openDrawer(item),
+            onSecondaryTapUp: (_) => openDrawer(item, captured: true),
+          ),
+        ]);
+    final target = subject == null ? _drawerPress.listen(card, valid) : card;
+    if (index >= VelaFirstScreenStagger.maxAnimatedIndex) return target;
+    return VelaFirstScreenStagger(index: index, itemKey: item.canonicalId, child: target);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -318,85 +454,18 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
     final effectiveFilter = visibleFilters.contains(widget.activeFilter)
         ? widget.activeFilter
         : WorkspaceSourceFilter.all;
-    final filteredItems = _index.project(widget.items, widget.sort, effectiveFilter.protocol, _filter, _search.text);
+    final binding = widget.catalogBinding?.call().$1;
+    final same = binding != null && _binding == binding;
+    if (_binding != binding) _projection.rebind(WorkspaceLibraryIndex().project);
+    _binding = binding;
+    final filteredItems = _projection.projectSnapshot(widget.items, widget.sort,
+        effectiveFilter.protocol, _filter, _search.text, sameCatalog: same && catalog != null);
+    if (filteredItems.isEmpty || !same) _viewport.reset();
 
-    const posterRatio = 2 / 3;
     Widget buildItem(BuildContext context, int index) {
-      final item = filteredItems[index];
-      catalog?.markVisible([item.canonicalId]);
-      final list = viewMode == WorkspaceLibraryViewMode.list;
-      final subject = item.discoverySubject;
-      final workKey = subject == null ? item.canonicalId : StreamCoverImage.workKeyFor(subject);
-      final thumbnail = GlobalKey();
-      void capture() {
-        final source = thumbnail.currentContext;
-        if (source == null || !source.mounted) return;
-        final cacheWidth = canonicalPosterCacheWidth(MediaQuery.devicePixelRatioOf(source));
-        final file = item.posterFile, fallback = item.fallbackThumbnailFile;
-        StreamCoverImage.captureSource(
-          source,
-          workKey: workKey,
-          url: item.remoteCoverUrl,
-          cacheWidth: cacheWidth,
-          borderRadius: list ? VelaVisualTokensFlutterX.badgeRadius : VelaVisualTokensFlutterX.cardRadius,
-          imageProvider: file == null ? null : canonicalPosterFileProvider(FileImage(file), cacheWidth),
-          fallback: fallback == null ? null : canonicalPosterFileProvider(FileImage(fallback), cacheWidth),
-        );
-      }
-
-      void openDrawer(WorkspaceSeriesCardModel item) {
-        if (!mounted) return;
-        capture();
-        widget.onOpenDrawer(item);
-      }
-      void tap() => handleWorkspaceSeriesTap(
-        context,
-        item: item,
-        onPlaySeries: (item) {
-          if (list) capture();
-          widget.onPlaySeries(item);
-        },
-        onOpenDrawer: list ? openDrawer : widget.onOpenDrawer,
-        onRetryUnavailable: widget.onRetryUnavailable,
-      );
-      final card = list
-          ? _LibraryListRow(
-              key: ValueKey('workspace-library-row-${item.canonicalId}'),
-              thumbnail: thumbnail,
-              item: item,
-              onTap: tap,
-              onOpenDrawer: () => openDrawer(item),
-            )
-          : Stack(fit: StackFit.expand, clipBehavior: Clip.none, children: [
-            // The shadow follows just the artwork. Its box excludes the caption
-            // from the flight without depending on the shared card's internals.
-            Positioned(top: 0, left: 0, right: 0, child: AspectRatio(
-              key: thumbnail,
-              aspectRatio: posterRatio,
-              child: DecoratedBox(decoration: BoxDecoration(
-                borderRadius: VelaVisualTokensFlutterX.cardRadius,
-                boxShadow: tokens.cardDropShadows,
-              )),
-            )),
-            VelaPosterCard(
-              key: ValueKey('workspace-library-poster-${item.canonicalId}'),
-              workKey: workKey,
-              posterAspectRatio: posterRatio,
-              title: item.title,
-              subtitle: item.librarySubtitle,
-              posterFile: item.posterFile,
-              remoteCoverUrl: item.remoteCoverUrl,
-              persistentBadgeText: item.isOnlineOnly ? '在线' : null,
-              fallbackThumbnailFile: item.fallbackThumbnailFile,
-              gradientPlaceholder: item.gradientPlaceholder,
-              progress: null,
-              onTap: tap,
-              onMorePressed: () => openDrawer(item),
-              onSecondaryTapUp: (_) => widget.onOpenDrawer(item),
-            ),
-          ]);
-      if (index >= VelaFirstScreenStagger.maxAnimatedIndex) return card;
-      return VelaFirstScreenStagger(index: index, itemKey: item.canonicalId, child: card);
+      _catalog?.markVisible([_projection.rows[index].canonicalId]);
+      return LibraryViewportCell(projection: _projection, slot: index, renderKey: (tokens, viewMode),
+          builder: (context, item, current) => _buildCard(context, index, item, current));
     }
 
     return ColoredBox(
@@ -418,24 +487,15 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                     children: <Widget>[
                       Icon(Icons.video_library_outlined, size: 20, color: tokens.accentColor),
                       const SizedBox(width: 8),
-                      Text(
-                        '番剧库',
-                        style: TextStyle(
-                          color: tokens.textPrimaryColor,
-                          fontSize: VelaTypographyTokens.display,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                      Text('番剧库', style: TextStyle(color: tokens.textPrimaryColor,
+                          fontSize: VelaTypographyTokens.display, fontWeight: FontWeight.w700)),
                       const SizedBox(width: 10),
                       Text(
                         filteredItems.length == widget.items.length
                             ? '${widget.items.length} 部'
                             : '${filteredItems.length} / ${widget.items.length}',
-                        style: TextStyle(
-                          color: tokens.textMutedColor,
-                          fontSize: VelaTypographyTokens.title,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        style: TextStyle(color: tokens.textMutedColor,
+                            fontSize: VelaTypographyTokens.title, fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
@@ -443,27 +503,31 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                     height: 36,
                     width: math.min(constraints.maxWidth, constraints.maxWidth >= 1150 ? 450 : 350),
                     child: Row(children: [
-                      Expanded(child: TextField(
-                        controller: _search,
-                        textAlignVertical: TextAlignVertical.center,
-                        onChanged: (query) {
-                          PageStorage.maybeOf(context)?.writeState(context, query,
-                              identifier: 'workspace-library-search');
-                          setState(() {});
-                        },
-                        style: TextStyle(color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.body),
-                        decoration: InputDecoration(
-                          hintText: '搜索番剧、原名或别名',
-                          hintStyle: TextStyle(color: tokens.textMutedColor),
-                          isDense: true, filled: true, fillColor: tokens.insetSurfaceColor,
-                          contentPadding: EdgeInsets.zero,
-                          prefixIcon: Icon(Icons.search, size: 18, color: tokens.textSecondaryColor),
-                          border: const OutlineInputBorder(
-                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                            borderSide: BorderSide.none,
+                      Expanded(child: Actions(
+                        actions: {EditableTextTapOutsideIntent: _drawerPress},
+                        child: ListenableBuilder(listenable: _drawerPress.editor, builder: (_, _) => TextField(
+                          focusNode: _drawerPress.editor,
+                          selectAllOnFocus: _drawerPress.returning ? false : null,
+                          controller: _search,
+                          textAlignVertical: TextAlignVertical.center,
+                          onChanged: (query) {
+                            PageStorage.maybeOf(context)?.writeState(context, query,
+                                identifier: 'workspace-library-search');
+                            setState(() {});
+                          },
+                          style: TextStyle(color: tokens.textPrimaryColor, fontSize: VelaTypographyTokens.body),
+                          decoration: InputDecoration(
+                            hintText: '搜索番剧、原名或别名',
+                            hintStyle: TextStyle(color: tokens.textMutedColor),
+                            isDense: true, filled: true, fillColor: tokens.insetSurfaceColor,
+                            contentPadding: EdgeInsets.zero,
+                            prefixIcon: Icon(Icons.search, size: 18, color: tokens.textSecondaryColor),
+                            border: const OutlineInputBorder(
+                              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                              borderSide: BorderSide.none,
+                            ),
                           ),
-                        ),
-                      )),
+                      )))),
                       const SizedBox(width: 12),
                       SizedBox(width: 132, child: WorkspaceOptionMenu<WorkspaceLibraryFilter>(
                         label: '筛选番剧', value: _filter,
@@ -472,7 +536,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                             if (f == _filter || f == WorkspaceLibraryFilter.all ||
                                 f == WorkspaceLibraryFilter.hideSpecialOnly ||
                                 f == WorkspaceLibraryFilter.unmatchedOnly ||
-                                f == WorkspaceLibraryFilter.noCoverOnly || widget.items.any(f.accepts))
+                                f == WorkspaceLibraryFilter.noCoverOnly || _projection.offers(f))
                               ControlCenterOption(f, f.label),
                         ],
                         onChanged: (filter) {
@@ -546,10 +610,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                         ),
                       ],
                       const SizedBox(width: 8),
-                      _ViewModeToggle(
-                        viewMode: viewMode,
-                        onChanged: widget.onViewModeChanged,
-                      ),
+                      _ViewModeToggle(viewMode: viewMode, onChanged: widget.onViewModeChanged),
                     ],
                   ),
                 ],
@@ -578,19 +639,10 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Icon(
-                          Icons.movie_filter_outlined,
-                          size: 36,
-                          color: tokens.iconMutedColor,
-                        ),
+                        Icon(Icons.movie_filter_outlined, size: 36, color: tokens.iconMutedColor),
                         const SizedBox(height: 10),
-                        Text(
-                          '当前筛选下暂无番剧',
-                          style: TextStyle(
-                            color: tokens.textSecondaryColor,
-                            fontSize: VelaTypographyTokens.body,
-                          ),
-                        ),
+                        Text('当前筛选下暂无番剧',
+                            style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.body)),
                         if (onImportTap != null) ...<Widget>[
                           const SizedBox(height: 12),
                           OutlinedButton(
@@ -602,40 +654,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       ],
                     ),
                   )
-                : VelaSmoothWheelScroll(
-                  controller: _scroll,
-                  child: viewMode == WorkspaceLibraryViewMode.grid
-                    ? LayoutBuilder(
-                        builder: (context, constraints) {
-                          final cols = _columnsForWidth(constraints.maxWidth);
-                          final width = (constraints.maxWidth - 56 - 14 * (cols - 1)) / cols;
-                          final text = MediaQuery.textScalerOf(context);
-                          final footer = 24 + (text.scale(13) + text.scale(11.5)) * 1.5;
-                          return GridView.builder(
-                            controller: _scroll,
-                            key: const PageStorageKey("library-grid"),
-                            padding: const EdgeInsets.fromLTRB(28, 4, 28, 32),
-                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: cols,
-                              crossAxisSpacing: 14,
-                              mainAxisSpacing: 16,
-                              // The footer doesn't shrink in proportion to the poster.
-                              mainAxisExtent: width / posterRatio + footer,
-                            ),
-                            itemCount: filteredItems.length,
-                            itemBuilder: buildItem,
-                          );
-                        },
-                      )
-                    : ListView.separated(
-                        controller: _scroll,
-                        key: const PageStorageKey("library-list"),
-                        padding: const EdgeInsets.fromLTRB(28, 4, 28, 32),
-                        itemCount: filteredItems.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: buildItem,
-                      ),
-                ),
+                : _viewport.wall(viewMode, _projection, buildItem),
           ),
         ],
       ),
@@ -670,20 +689,23 @@ class WorkspaceOptionMenu<T> extends StatelessWidget {
         VelaAnchoredSpringPopover(
           alignment: Alignment.topLeft,
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final item in items)
-                MenuItemButton(
-                  style: MenuItemButton.styleFrom(
-                    foregroundColor: item.value == value ? tokens.focusRingColor : tokens.textPrimaryColor,
-                    minimumSize: const Size(126, 36),
+          child: Focus(autofocus: selected?.enabled != true, skipTraversal: true,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final item in items)
+                  MenuItemButton(
+                    autofocus: item.enabled && value != null && item.value == value,
+                    style: MenuItemButton.styleFrom(
+                      foregroundColor: item.value == value ? tokens.focusRingColor : tokens.textPrimaryColor,
+                      minimumSize: const Size(126, 36),
+                    ),
+                    onPressed: item.enabled ? () => onChanged(item.value) : null,
+                    child: Text(item.label),
                   ),
-                  onPressed: item.enabled ? () => onChanged(item.value) : null,
-                  child: Text(item.label),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -823,18 +845,9 @@ class _LibraryListRow extends StatelessWidget {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textPrimaryColor,
-                              fontSize: VelaTypographyTokens.title,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                        Flexible(child: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: tokens.textPrimaryColor,
+                                fontSize: VelaTypographyTokens.title, fontWeight: FontWeight.w600))),
                         if (item.isOnlineOnly) ...<Widget>[
                           const SizedBox(width: 6),
                           const ProtocolTag(label: '在线'),
@@ -842,15 +855,8 @@ class _LibraryListRow extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      item.librarySubtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textSecondaryColor,
-                        fontSize: VelaTypographyTokens.label,
-                      ),
-                    ),
+                    Text(item.librarySubtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label)),
                   ],
                 ),
               ),
@@ -860,11 +866,8 @@ class _LibraryListRow extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 6),
                   child: ProtocolTag(label: proto.shortLabel),
                 ),
-              IconButton(
-                tooltip: '打开详情',
-                icon: Icon(Icons.more_horiz_rounded, color: tokens.textSecondaryColor, size: 18),
-                onPressed: onOpenDrawer,
-              ),
+              IconButton(tooltip: '打开详情', onPressed: onOpenDrawer,
+                  icon: Icon(Icons.more_horiz_rounded, color: tokens.textSecondaryColor, size: 18)),
             ],
           ),
         ),

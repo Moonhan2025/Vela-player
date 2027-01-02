@@ -559,7 +559,6 @@ ShortcutConfig _buildDefaultShortcutConfig() => const ShortcutConfig(
   bindings: <ShortcutAction, ShortcutBinding>{
     ShortcutAction.togglePlayPause: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x0007002C),
-      secondary: ShortcutChord(usbHidUsage: 0x0007000E),
     ),
     ShortcutAction.seekBackward: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070050),

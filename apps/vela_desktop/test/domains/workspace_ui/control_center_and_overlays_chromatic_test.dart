@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
@@ -82,6 +84,74 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('a stationary mouse keeps the OLED choice legible across a light theme change', (t) async {
+    await t.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await _open(t, section: ControlCenterSection.appearance, rootTheme: velaDesktopTheme());
+    await _tap(t, '浅色');
+    final label = find.text('纯黑');
+    await t.ensureVisible(label);
+    await t.pumpAndSettle();
+    final point = t.getCenter(label);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(point);
+    await t.pumpAndSettle();
+    expect(VelaAppearanceScope.of(t.element(label)).isLight, isTrue);
+
+    // Sample the actual glyphs and padding after ink compositing, not the TextStyle.
+    Future<double> contrast(String phase) async {
+      final box = t.renderObject<RenderBox>(label);
+      RenderObject ancestor = box.parent!;
+      while (!ancestor.isRepaintBoundary) {
+        ancestor = ancestor.parent!;
+      }
+      final layer = ancestor.debugLayer! as OffsetLayer;
+      final origin = box.localToGlobal(Offset.zero, ancestor: ancestor);
+      final rect = (origin & box.size).inflate(3);
+      final result = await t.runAsync(() async {
+        final image = await layer.toImage(rect);
+        try {
+          final data = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+          int rgb(int x, int y) =>
+              0xff000000 | (data.getUint32((y * image.width + x) * 4) >> 8);
+          final bg = rgb(1, image.height ~/ 2);
+          var ratio = 1.0;
+          for (var y = 3; y < image.height - 3; y++) {
+            for (var x = 3; x < image.width - 3; x++) {
+              final value = wcagContrastRatio(rgb(x, y), bg);
+              if (value > ratio) ratio = value;
+            }
+          }
+          debugPrint('OLED $phase bg=${bg.toRadixString(16)} ratio=$ratio');
+          return ratio;
+        } finally {
+          image.dispose();
+        }
+      });
+      return result!;
+    }
+
+    await mouse.down(point);
+    await t.pump(const Duration(milliseconds: 100));
+    await mouse.up();
+    await t.pump();
+    final initial = await contrast('first');
+    await t.pumpAndSettle();
+    expect(t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '纯黑')).selected, isTrue);
+    final selected = await contrast('selected');
+    await t.pump(const Duration(seconds: 8));
+    final stationary = await contrast('stationary');
+    await mouse.moveTo(Offset.zero);
+    await t.pumpAndSettle();
+    final away = await contrast('away');
+    await mouse.moveTo(point);
+    await t.pumpAndSettle();
+    final reentered = await contrast('reentered');
+    expect([initial, selected, stationary, away, reentered], everyElement(greaterThanOrEqualTo(4.5)));
+  });
+
   testWidgets('light control center renders readable chips, switches and reset icons', (
     tester,
   ) async {

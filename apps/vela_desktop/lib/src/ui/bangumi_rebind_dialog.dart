@@ -169,6 +169,10 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
+      final composing = _keywordCtrl.value.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        return KeyEventResult.skipRemainingHandlers;
+      }
       _close();
       return KeyEventResult.handled;
     }
@@ -210,7 +214,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
                 children: <Widget>[
                   _buildHeader(accent, manualBinding),
                   const SizedBox(height: 12),
-                  _buildSearchBar(tokens, accent),
+                  _buildSearchBar(tokens),
                   const SizedBox(height: 12),
                   if (_errorText != null) _buildErrorBanner(_errorText!),
                   Flexible(
@@ -278,7 +282,7 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
     );
   }
 
-  Widget _buildSearchBar(VelaVisualTokens tokens, Color accent) {
+  Widget _buildSearchBar(VelaVisualTokens tokens) {
     return Row(
       children: <Widget>[
         Expanded(
@@ -317,8 +321,8 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
         const SizedBox(width: 8),
         FilledButton.icon(
           style: FilledButton.styleFrom(
-            backgroundColor: accent,
-            foregroundColor: tokens.onAccentColor,
+            backgroundColor: tokens.actionAccentColor,
+            foregroundColor: tokens.onActionAccentColor,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             shape: const RoundedRectangleBorder(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,

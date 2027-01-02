@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
@@ -21,6 +22,47 @@ class SearchIconAction extends StatelessWidget {
   Widget build(BuildContext context) => VelaTooltip(
     message: hint ?? label,
     child: IconButton(icon: Icon(icon, semanticLabel: label), color: color, onPressed: onPressed),
+  );
+}
+
+class SearchReturnButton extends StatefulWidget {
+  const SearchReturnButton({super.key, required this.color, required this.onPressed});
+
+  final Color color;
+  final VoidCallback? onPressed;
+
+  @override
+  State<SearchReturnButton> createState() => _SearchReturnButtonState();
+}
+
+class _SearchReturnButtonState extends State<SearchReturnButton> {
+  // RawTooltip consumes Escape before it reaches the search focus scope.
+  // Listen only while this specific return hint can own the pointer.
+  KeyEventResult _escape(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent || event.synthesized ||
+        event.logicalKey != LogicalKeyboardKey.escape || widget.onPressed == null ||
+        ModalRoute.isCurrentOf(context) != true ||
+        !FocusScope.of(context, createDependency: false).hasFocus) {
+      return KeyEventResult.ignored;
+    }
+    widget.onPressed!();
+    return KeyEventResult.handled;
+  }
+
+  void _leave() => FocusManager.instance.removeEarlyKeyEventHandler(_escape);
+
+  @override
+  void dispose() {
+    _leave();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => FocusManager.instance.addEarlyKeyEventHandler(_escape),
+    onExit: (_) => _leave(),
+    child: SearchIconAction('返回', Icons.arrow_back_rounded, hint: '返回 · Esc',
+        color: widget.color, onPressed: widget.onPressed),
   );
 }
 

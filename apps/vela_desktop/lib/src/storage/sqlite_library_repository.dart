@@ -61,6 +61,19 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   static Future<ManualBindings> manualBindingsByKeys(LibraryTransaction tx, Set<String> keys) => readManualBindings(tx, tx is _Transaction ? tx._query : null, keys);
   static Future<ProgressRead> progressInputs(LibraryTransaction tx, Set<String> scopes, Set<String> ids, Set<String> prefixes) =>
       readProgressInputs(tx, tx is _Transaction ? tx._query : null, scopes, ids, prefixes, _watch);
+  static Future<bool> saveHistory(LibraryRepository repo, Set<String>? scopes, Set<String> ids,
+      Set<String> prefixes, Future<bool> Function(LibraryTransaction, ProgressRead?) write) {
+    if (scopes == null) return repo.transaction((tx) => write(tx, null));
+    final batch = repo is SqliteLibraryRepository ? progressBatch(scopes, ids, prefixes) : null;
+    if (repo is! SqliteLibraryRepository || batch == null) {
+      return repo.transaction((tx) async => write(tx, await progressInputs(tx, scopes, ids, prefixes)));
+    }
+    late final List<SqlRow> Function() rows;
+    return repo._run<bool, _Transaction>(_Transaction(repo._db), (tx) {
+      assert(() { debugLibraryQueryObserver?.call(batch.sql, batch.args); return true; }());
+      return write(tx, decodeProgressBatch(tx, tx._query, batch, rows(), _watch));
+    }, begin: () async { rows = await repo._db.beginProgress(batch); });
+  }
   late final streamQueries = StreamQueries(StreamDatabase(
     read: <T>(action) => _run<T, _View>(_View(_db), (view) => action(view._streamSession)),
     write: <T>(action) => _run<T, _Transaction>(_Transaction(_db), (tx) => action(tx._streamSession)),
@@ -183,9 +196,9 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
     return result;
   }
 
-  Future<T> _run<T, V extends _View>(V view, Future<T> Function(V) action) =>
+  Future<T> _run<T, V extends _View>(V view, Future<T> Function(V) action, {Future<void> Function()? begin}) =>
       _enqueue(() async {
-        await _db.query(view is _Transaction ? 'write' : 'read');
+        await (begin?.call() ?? _db.query(view is _Transaction ? 'write' : 'read'));
         try {
           final result = await action(view);
           view._active = false;
@@ -368,21 +381,8 @@ SourceItemKey? _key(SqlRow row) => row['endpoint_id'] == null ? null : (
 List<String> _episodeKey(DanmakuBindingKey key) =>
     [key.mediaCanonicalId.trim().toLowerCase(), key.episodeKey.trim()];
 
-LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
-  final h = _json(row['history']);
-  return LibraryWatchRecord(
-    recordId: row['record_id'] as String,
-    sourceKey: pending ? null : _key(row),
-    seriesCanonicalId: row['series_id'] as String?,
-    episodeKey: h['episodeKey'] as String?,
-    locator: h['locator'] as String?,
-    displayTitle: h['displayTitle'] as String,
-    lastOpenedAt: _time(h['lastOpenedAt']),
-    lastPositionMs: h['lastPositionMs'] as int,
-    durationMs: h['durationMs'] as int,
-    metadata: h,
-  );
-}
+LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) =>
+    decodeHistoryWatch(row, pending ? null : _key);
 
 class _View implements LibraryM4Snapshot, BindingEvidenceView {
   _View(this._db);

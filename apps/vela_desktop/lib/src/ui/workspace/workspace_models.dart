@@ -398,10 +398,7 @@ final class WorkspaceHeroItem {
   final File? highResPosterFile;
   final File? qualifiedVideoFrameFile;
 
-  final String seriesCanonicalId;
-  final String title;
-  final String statusText;
-  final String primaryButtonLabel;
+  final String seriesCanonicalId, title, statusText, primaryButtonLabel;
   final SeriesPlaybackAction? action;
   final File? landscapeBackdropFile;
   final File? posterOrThumbFile;
@@ -431,6 +428,7 @@ final class WorkspaceDrawerSourceOption {
   final SourceItemAvailability availability;
   final String summaryLabel;
   final bool isSelected;
+  bool get playable => availability == SourceItemAvailability.available || availability == SourceItemAvailability.unknown;
 }
 
 @immutable
@@ -445,18 +443,19 @@ final class WorkspaceDrawerEpisodeModel {
     this.progress,
     this.completed = false,
     this.isCurrent = false,
-    List<WorkspaceDrawerSourceOption> sources = const <WorkspaceDrawerSourceOption>[],
-  }) : sources = List.unmodifiable(sources);
+    List<WorkspaceDrawerSourceOption>? sources,
+  }) : hasPlayableSource = sources == null || sources.any((s) => s.playable),
+       sources = List.unmodifiable(sources ?? const <WorkspaceDrawerSourceOption>[]);
 
   final String episodeKey;
-  final int? episodeNumber;
-  final int? seasonNumber;
+  final int? episodeNumber, seasonNumber;
   final String title;
   final String? originalFileName;
   final String? durationLabel;
   final double? progress;
   final bool completed;
   final bool isCurrent;
+  final bool hasPlayableSource;
   final List<WorkspaceDrawerSourceOption> sources;
 }
 

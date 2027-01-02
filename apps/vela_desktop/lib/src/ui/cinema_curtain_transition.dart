@@ -276,7 +276,17 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
         (start != null &&
             SchedulerBinding.instance.currentSystemFrameTimeStamp - start >=
                 _motion.duration!)) {
-      _sync(completed: true);
+      if (!_light || _phase != CinemaCurtainPhase.returningHome || _motion.value < 1) {
+        _sync(completed: true);
+        return;
+      }
+      // Deliver the last light navigation opacity before detaching the proxy.
+      // Switching to an equal value inside this tick would skip its listener.
+      scheduleMicrotask(() {
+        if (mounted && _phase == CinemaCurtainPhase.returningHome && _motion.value >= 1) {
+          _sync(completed: true);
+        }
+      });
     }
   }
 

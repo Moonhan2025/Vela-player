@@ -20,7 +20,7 @@ import 'workspace_sources/source_list.dart';
 ///   incremental scan/cancel progress, library view toggles, preview posters,
 ///   and obscured add/edit credential forms.
 /// - Visual hierarchy redline: ONLY ONE solid accent primary CTA in the top
-///   right (`+ 添加片源` with `accentColor` + `onAccentColor`); all other buttons
+///   right (`+ 添加片源` with `actionAccentColor` + `onActionAccentColor`); all other buttons
 ///   are outlined/ghost secondary buttons.
 /// - Remove confirmation explicitly states that original files are NOT deleted
 ///   and watch history & progress are preserved.
@@ -340,8 +340,8 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                     fixedSize: const Size.fromHeight(36),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     minimumSize: const Size(0, 36),
-                    backgroundColor: tokens.accentColor,
-                    foregroundColor: tokens.onAccentColor,
+                    backgroundColor: tokens.actionAccentColor,
+                    foregroundColor: tokens.onActionAccentColor,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 0,

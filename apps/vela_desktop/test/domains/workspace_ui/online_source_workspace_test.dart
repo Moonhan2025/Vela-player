@@ -53,6 +53,51 @@ final _payload = jsonEncode({
 });
 
 void main() {
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('explicit return to episode uses the primary action pair $theme', (t) async {
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(surfaceTheme: theme, reduceMotion: true),
+      );
+      var continued = 0;
+      var dismissed = 0;
+      Future<void> show({bool canContinue = true, bool enabled = true}) async {
+        await t.pumpWidget(MaterialApp(home: VelaAppearanceScope(
+          tokens: tokens,
+          child: Scaffold(body: StreamRepositoryView(
+            model: StreamRepositoryViewModel(installResult: StreamRepositoryResult(
+              title: '安装结果', message: '已保存', added: 1, canContinue: canContinue,
+            )),
+            onContinueResult: enabled ? () => continued++ : null,
+            onDismissResult: () => dismissed++,
+          )),
+        )));
+        await t.pumpAndSettle();
+      }
+      const key = 'repository-result-add-and-continue';
+      final trigger = _key(key);
+      await show(canContinue: false);
+      expect(trigger, findsNothing);
+      await show(enabled: false);
+      expect(t.widget<FilledButton>(trigger).onPressed, isNull);
+      await _tap(t, 'repository-result-done');
+      expect(dismissed, 1);
+      await show();
+      expect(continued, 0);
+      expect(trigger.hitTestable(), findsOneWidget);
+      final style = t.widget<FilledButton>(trigger).style!;
+      for (final state in <Set<WidgetState>>[
+        {}, {WidgetState.hovered}, {WidgetState.pressed}, {WidgetState.focused},
+      ]) {
+        expect(style.backgroundColor!.resolve(state), tokens.actionAccentColor);
+        expect(style.foregroundColor!.resolve(state), tokens.onActionAccentColor);
+      }
+      await _tap(t, key);
+      expect(continued, 1);
+      expect(dismissed, 1);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('four tasks wrap, retain the editor and reject a late picker', (t) async {
     await t.binding.setSurfaceSize(const Size(360, 760));
     addTearDown(() => t.binding.setSurfaceSize(null));

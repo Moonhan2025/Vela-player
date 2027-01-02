@@ -1,9 +1,11 @@
+import 'series_guide/guide_sections.dart' show GuideConfirmationActions;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
+import '../vela_micro_widgets.dart';
 
 class SeriesGuideView extends StatefulWidget {
   const SeriesGuideView({
@@ -23,6 +25,7 @@ class SeriesGuideView extends StatefulWidget {
     this.reviewedAt,
     this.onFavoriteChanged,
     this.onRouteSelected,
+    this.chapterIssue,
     this.onPlayCandidate,
     this.onPlayTarget,
     this.onOpenWork,
@@ -46,6 +49,7 @@ class SeriesGuideView extends StatefulWidget {
   final DateTime? reviewedAt;
   final void Function(SeriesGuideScope scope, bool favorite)? onFavoriteChanged;
   final void Function(SeriesGuideScope scope, String routeId)? onRouteSelected;
+  final String? Function(String, LogicalEpisodeKey)? chapterIssue;
   final ValueChanged<SeriesGuideCandidate>? onPlayCandidate;
   final ValueChanged<SeriesGuideJumpTarget>? onPlayTarget;
   final ValueChanged<String>? onOpenWork;
@@ -59,16 +63,33 @@ class SeriesGuideView extends StatefulWidget {
 }
 
 class _SeriesGuideViewState extends State<SeriesGuideView> {
+  final _nextFocus = FocusNode();
+  @override
+  void dispose() {
+    _nextFocus.dispose();
+    super.dispose();
+  }
+
   String? _selectedRouteId;
   final Set<String> _expandedWorkIds = <String>{};
   final Map<SeriesGuideScope, bool> _favoriteOverrides =
       <SeriesGuideScope, bool>{};
   SeriesGuideJumpTarget? _pendingTarget;
+  int _actionRevision = 0;
   _UndoSnapshot? _undo;
+
+  String? _targetIssue(SeriesGuideJumpTarget t) => widget.chapterIssue?.call(t.workId, t.episode);
 
   @override
   void didUpdateWidget(covariant SeriesGuideView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _actionRevision++;
+    final pending = _pendingTarget;
+    if (widget.onPlayTarget == null || (pending != null && _targetIssue(pending) != null) ||
+        widget.current != oldWidget.current ||
+        widget.admission != oldWidget.admission || widget.progress != oldWidget.progress) {
+      _pendingTarget = null;
+    }
     if (oldWidget.scope != widget.scope) {
       _selectedRouteId = null;
       _expandedWorkIds.clear();
@@ -132,6 +153,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
   void _selectRoute(String routeId) {
     final previous = _selectedRouteId;
     setState(() {
+      _actionRevision++;
       _selectedRouteId = routeId;
       _pendingTarget = null;
       _undo = _UndoSnapshot(
@@ -146,6 +168,7 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     final snapshot = _undo;
     if (snapshot == null) return;
     setState(() {
+      _actionRevision++;
       _selectedRouteId = snapshot.previousRouteId;
       _favoriteOverrides
         ..clear()
@@ -171,29 +194,24 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     });
   }
 
-  void _handleNext(SeriesGuideJumpTarget target) {
-    if (target.requiresExplicitConfirmation) {
-      setState(() {
-        _pendingTarget = target;
-      });
-      return;
-    }
-    widget.onPlayTarget?.call(target);
+  void _handleNext(SeriesGuideJumpTarget target, int revision) {
+    if (!mounted || revision != _actionRevision || _targetIssue(target) != null) return;
+    setState(() {
+      _actionRevision++;
+      _pendingTarget = target.requiresExplicitConfirmation ? target : null;
+    });
+    if (!target.requiresExplicitConfirmation) widget.onPlayTarget?.call(target);
   }
 
-  void _confirmPending() {
+  void _finishPending(int revision, {required bool confirm}) {
     final target = _pendingTarget;
-    if (target == null) return;
+    if (!mounted || revision != _actionRevision || target == null) return;
     setState(() {
+      _actionRevision++;
       _pendingTarget = null;
     });
-    widget.onPlayTarget?.call(target);
-  }
-
-  void _cancelPending() {
-    setState(() {
-      _pendingTarget = null;
-    });
+    if (confirm && _targetIssue(target) == null) widget.onPlayTarget?.call(target);
+    if (!confirm) _nextFocus.requestFocus();
   }
 
   @override
@@ -604,8 +622,13 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     final segment = segmentById[target.segmentId];
     final chapter = target.chapter;
     final requiresConfirmation = target.requiresExplicitConfirmation;
-    final pending = _pendingTarget != null &&
-        _pendingTarget!.segmentId == target.segmentId;
+    final issue = _targetIssue(target);
+    final revision = _actionRevision;
+    final prior = _pendingTarget;
+    final pending = prior != null && prior.routeId == target.routeId &&
+        prior.routeIndex == target.routeIndex && prior.episode == target.episode &&
+        prior.segmentId == target.segmentId && prior.workId == target.workId &&
+        requiresConfirmation;
     return Container(
       key: const ValueKey<String>('series-guide-next-card'),
       padding: const EdgeInsets.all(14),
@@ -663,30 +686,31 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
               key: const ValueKey<String>('series-guide-next-action'),
+              focusNode: _nextFocus,
               style: FilledButton.styleFrom(
-                backgroundColor: tokens.accentColor,
-                foregroundColor: tokens.onAccentColor,
+                backgroundColor: tokens.actionAccentColor,
+                foregroundColor: tokens.onActionAccentColor,
                 shape: const RoundedRectangleBorder(
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
                 ),
               ),
-              onPressed: widget.onPlayTarget == null && !requiresConfirmation
+              onPressed: issue != null || widget.onPlayTarget == null
                   ? null
-                  : () => _handleNext(target),
-              icon: Icon(
+                  : () => _handleNext(target, revision),
+              icon: issue != null ? null : Icon(
                 requiresConfirmation
                     ? Icons.warning_amber_rounded
                     : Icons.play_arrow_rounded,
                 size: 16,
               ),
               label: Text(
-                target.crossWork
+                issue ?? (target.crossWork
                     ? '跨作品跳转'
-                    : (requiresConfirmation ? '确认后跳转' : '下一集'),
+                    : (requiresConfirmation ? '确认后跳转' : '下一集')),
               ),
             ),
           ),
-          if (pending) ...<Widget>[
+          if (pending && issue == null) ...<Widget>[
             const SizedBox(height: 10),
             Container(
               key: const ValueKey<String>('series-guide-cross-work-confirm-panel'),
@@ -717,33 +741,11 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                     style: _secondary(tokens),
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      TextButton(
-                        key: const ValueKey<String>(
-                          'series-guide-cross-work-cancel',
-                        ),
-                        onPressed: _cancelPending,
-                        child: const Text('取消'),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        key: const ValueKey<String>(
-                          'series-guide-cross-work-confirm',
-                        ),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: tokens.accentColor,
-                          foregroundColor: tokens.onAccentColor,
-                          shape: const RoundedRectangleBorder(
-                            borderRadius:
-                                VelaVisualTokensFlutterX.controlRadius,
-                          ),
-                        ),
-                        onPressed: _confirmPending,
-                        child: const Text('确认跳转'),
-                      ),
-                    ],
+                  GuideConfirmationActions(
+                    id: 'cross-work',
+                    cancel: () => _finishPending(revision, confirm: false),
+                    confirm: () => _finishPending(revision, confirm: true),
+                    label: '确认跳转',
                   ),
                 ],
               ),
@@ -966,24 +968,26 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     SeriesGuideCandidate? candidate,
   ) {
     final optional = candidate?.optional ?? _isOptional(document, segment);
-    final owned = candidate?.owned ??
-        (widget.library?.owns(segment.id) ?? false);
+    final owned = candidate?.owned ?? widget.library?.owns(segment.id) ?? false;
+    final issue = widget.chapterIssue?.call(work.id, segment.episode);
     final watched = candidate?.watched ??
         (widget.progress?.isWatched(widget.scope, segment.id) ?? false);
     final current = widget.current?.segmentId == segment.id;
     final skipped = _isSkipped(document, segment);
     final movie = candidate?.movieAlternate ?? _isMovie(document, segment);
     VoidCallback? onSegmentTap;
-    final candidateValue = candidate;
-    if (candidateValue != null &&
-        candidateValue.admissible &&
-        widget.onPlayCandidate != null) {
-      final playCallback = widget.onPlayCandidate!;
-      onSegmentTap = () => playCallback(candidateValue);
+    final play = widget.onPlayCandidate;
+    if (issue == null && candidate != null && candidate.admissible && play != null) {
+      final revision = _actionRevision;
+      onSegmentTap = () {
+        if (!mounted || revision != _actionRevision) return;
+        if (widget.chapterIssue?.call(candidate.workId, candidate.episode) == null) play(candidate);
+      };
     }
     final playable = onSegmentTap != null;
-    return GestureDetector(
+    final row = GestureDetector(
       key: ValueKey<String>('series-guide-segment-${segment.id}'),
+      excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
       onTap: onSegmentTap,
       child: Container(
@@ -1041,12 +1045,12 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
                         ),
                       if (owned)
                         _Tag(
-                          key: ValueKey<String>(
-                            'series-guide-owned-${segment.id}',
-                          ),
-                          label: '已拥有',
+                          key: ValueKey<String>('series-guide-owned-${segment.id}'),
+                          label: widget.chapterIssue == null ? '已拥有' : '已收录',
                           color: Color(VelaAccentPalette.emeraldMint.primaryArgb),
                         ),
+                      if (issue != null)
+                        _Tag(label: issue, color: tokens.textSecondaryColor),
                       if (watched)
                         _Tag(
                           key: ValueKey<String>(
@@ -1110,6 +1114,9 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
         ),
       ),
     );
+    return !playable
+        ? row
+        : VelaFocusableButton(key: ValueKey(segment.id), onActivate: onSegmentTap, child: row);
   }
 
   Widget _buildFallback(VelaVisualTokens tokens) {
@@ -1179,12 +1186,13 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
     VelaVisualTokens tokens,
     SeriesGuideWork work,
   ) {
-    return GestureDetector(
+    final open = widget.onOpenWork;
+    final onTap = open == null ? null : () => open(work.id);
+    final row = GestureDetector(
       key: ValueKey<String>('series-guide-fallback-work-${work.id}'),
       behavior: HitTestBehavior.opaque,
-      onTap: widget.onOpenWork == null
-          ? null
-          : () => widget.onOpenWork!(work.id),
+      excludeFromSemantics: true,
+      onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: _card(tokens),
@@ -1215,6 +1223,9 @@ class _SeriesGuideViewState extends State<SeriesGuideView> {
         ),
       ),
     );
+    return onTap == null
+        ? row
+        : VelaFocusableButton(key: ValueKey(work.id), onActivate: onTap, child: row);
   }
 
   List<SeriesGuideWork> _worksInScope(

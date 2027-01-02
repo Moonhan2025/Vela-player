@@ -193,6 +193,7 @@ final class WorkspacePresentation {
               SeriesPlaybackState.watching => '继续播放',
               SeriesPlaybackState.upNext => '播放下一集',
               SeriesPlaybackState.completed => '查看详情',
+              SeriesPlaybackState.unavailable => '暂不可播',
               _ => '立即播放',
             };
       items.add(
@@ -278,16 +279,15 @@ final class WorkspacePresentation {
       final isMovie = SeriesPlaybackActionResolver.inferIsMovie(
         episodes: episodes, seriesTitle: series.displayTitle,
       );
+      final selection = SourceSelectionPolicy(
+        identity: engine, facts: facts, disabledEndpoints: disabledEndpoints,
+      );
       final primaryAction = SeriesPlaybackActionResolver.resolve(
         resolvedSeriesId: resolvedId,
         episodes: episodes,
         sources: seriesSources,
         isMovie: isMovie,
-        selection: SourceSelectionPolicy(
-          identity: engine,
-          facts: facts,
-          disabledEndpoints: disabledEndpoints,
-        ),
+        selection: selection,
       );
       final pref = data.preferencesByResolvedSeries[resolvedId] ?? const SeriesPreference();
       final manualBindings = data.manualBindings;
@@ -338,9 +338,7 @@ final class WorkspacePresentation {
         if (!seenEndpointIds.add(s.endpointId)) continue;
         final ep = endpointMap[s.endpointId];
         final fact = facts[s.key];
-        final proto = ep != null
-            ? effectiveProtocol(ep)
-            : MediaSourceProtocol.localDirectory;
+        final proto = ep != null ? effectiveProtocol(ep) : MediaSourceProtocol.localDirectory;
         final summary = formatSourceOptionSummary(fact, proto);
         availableSources.add(
           WorkspaceDrawerSourceOption(
@@ -362,6 +360,11 @@ final class WorkspacePresentation {
           (sourcesByEpisode[key] ??= []).add(source);
         }
       }
+      final playable = {
+        for (final row in sourcesByEpisode.entries) if (LogicalEpisodeKey.isValid(resolvedId, row.key))
+          for (final source in selection.candidates(LogicalEpisodeKey(resolvedId, row.key), row.value))
+            source.key,
+      };
       final drawerEpisodes = <WorkspaceDrawerEpisodeModel>[
         for (final ep in episodes)
           WorkspaceDrawerEpisodeModel(
@@ -371,12 +374,8 @@ final class WorkspacePresentation {
             title: ep.title.trim().isNotEmpty
                 ? ep.title
                 : (ep.episodeNumber != null ? '第 ${ep.episodeNumber} 集' : '正片'),
-            originalFileName: firstOriginalFileName(
-              sourcesByEpisode[ep.episodeKey] ?? const [],
-            ),
-            durationLabel: ep.durationMs > 0
-                ? formatDurationClock(Duration(milliseconds: ep.durationMs))
-                : null,
+            originalFileName: firstOriginalFileName(sourcesByEpisode[ep.episodeKey] ?? const []),
+            durationLabel: ep.durationMs > 0 ? formatDurationClock(Duration(milliseconds: ep.durationMs)) : null,
             progress: ep.durationMs > 0 && ep.lastPositionMs > 0
                 ? ep.lastPositionMs / ep.durationMs
                 : null,
@@ -393,8 +392,9 @@ final class WorkspacePresentation {
                   protocol: endpointMap[s.endpointId] != null
                       ? effectiveProtocol(endpointMap[s.endpointId]!)
                       : MediaSourceProtocol.localDirectory,
-                  availability: facts[s.key]?.availability ??
-                      SourceItemAvailability.available,
+                  availability: playable.contains(s.key)
+                      ? facts[s.key]?.availability ?? SourceItemAvailability.available
+                      : SourceItemAvailability.disabled,
                   summaryLabel: versionLabel(s, formatSourceOptionSummary(
                     facts[s.key],
                     endpointMap[s.endpointId] != null
@@ -406,13 +406,15 @@ final class WorkspacePresentation {
           ),
       ];
 
+      final firstNumber = drawerEpisodes.firstOrNull?.episodeNumber;
       final primaryButtonLabel = primaryAction.hasUnwatchedGap
           ? '缺少第 ${primaryAction.skippedGapFromEpisode} 集，请选集' : switch (primaryAction.state) {
         SeriesPlaybackState.watching =>
           '继续播放 ${primaryAction.episode?.episodeNumber != null ? '第 ${primaryAction.episode!.episodeNumber} 集' : ''}',
-        SeriesPlaybackState.upNext =>
-          '播放第 ${primaryAction.episode?.episodeNumber ?? 1} 集',
-        SeriesPlaybackState.completed => '重温第 1 集',
+        SeriesPlaybackState.upNext => primaryAction.episode?.episodeNumber == null
+            ? '播放下一集' : '播放第 ${primaryAction.episode!.episodeNumber} 集',
+        SeriesPlaybackState.completed =>
+          firstNumber != null && firstNumber > 0 ? '重温第 $firstNumber 集' : '重温首项',
         SeriesPlaybackState.movie => '播放电影',
         SeriesPlaybackState.unwatched => primaryAction.episode?.episodeNumber == null
             ? '开始播放' : '从第 ${primaryAction.episode!.episodeNumber} 集播放',

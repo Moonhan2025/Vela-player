@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
+import 'search_shortcut_binding.dart';
+import 'shell/shell_command_palette_helper.dart' show PaletteRecentChecks;
 import 'vela_overlay_transition.dart';
 import 'workspace/search/search_result_projection.dart';
 
@@ -53,6 +55,9 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   final _focus = FocusNode();
   final _scroll = ScrollController();
   final _selectionKey = GlobalKey();
+  late final _recent = PaletteRecentChecks(() {
+    if (mounted && !_finished) setState(() {});
+  });
   String _query = '';
   int _selectedIndex = 0;
   bool _finished = false;
@@ -68,10 +73,17 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
       : <CommandPaletteEntry>[...widget.entries, ...widget.extraEntries];
 
   @override
+  void initState() {
+    super.initState();
+    _recent.update(widget.entries);
+  }
+
+  @override
   void didUpdateWidget(CommandPaletteOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.entries != oldWidget.entries ||
         widget.extraEntries != oldWidget.extraEntries) {
+      _recent.update(widget.entries);
       // Playback telemetry may rebuild the host between an arrow and Enter.
       final previous = _matches;
       final id = previous.isEmpty ? null : previous[_selectedIndex].id;
@@ -87,6 +99,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
 
   @override
   void dispose() {
+    _recent.dispose();
     _editor.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -102,6 +115,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
 
   void _finish([CommandPaletteEntry? entry]) {
     if (_finished || _composing) return;
+    if (entry != null && (!_matches.contains(entry) || _recent.disabledReason(entry) != null)) return;
     _finished = true;
     try {
       if (entry != null) widget.onSelected?.call(entry);
@@ -122,10 +136,14 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
     if (_composing) return KeyEventResult.skipRemainingHandlers;
     if (event.synthesized) return KeyEventResult.handled;
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.keyK && HardwareKeyboard.instance.isControlPressed) {
-      if (event is KeyDownEvent) _focus.requestFocus();
-      return KeyEventResult.handled;
-    }
+    final shortcut = SearchShortcutScope.read(context).handle(
+      event,
+      editor: _editor.value,
+      inputFocused: _focus.hasFocus,
+      active: !_finished,
+      focusSearch: _focus.requestFocus,
+    );
+    if (shortcut != null) return shortcut;
     if (key == LogicalKeyboardKey.escape) {
       if (event is KeyDownEvent) _finish();
     } else if (key == LogicalKeyboardKey.enter ||
@@ -313,15 +331,28 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
     final entry = _matches[index];
     final badge = tokens.statusColors(tokens.accentColor);
     final selected = index == _selectedIndex;
+    final reason = _recent.disabledReason(entry);
+    final recentKey = _recent.rowKey(entry);
     return Semantics(
       key: selected ? _selectionKey : null,
+      // A disabled ListTile with no callbacks drops its button role.
+      excludeSemantics: reason != null,
+      label: reason == null ? null : [
+        entry.title, if (entry.subtitle.isNotEmpty) entry.subtitle, reason,
+      ].join('\n'),
+      button: true,
+      enabled: reason == null,
       selected: selected,
       child: ListTile(
+        // The selected GlobalKey follows the record. A held pointer must
+        // stay bound to both that record and its original result position.
+        key: recentKey == null ? null : ValueKey((recentKey, index)),
+        enabled: reason == null,
         dense: true,
         selected: selected,
         selectedTileColor: tokens.statusBg(tokens.accentColor),
-        selectedColor: tokens.focusRingColor,
-        textColor: tokens.textPrimaryColor,
+        selectedColor: reason == null ? tokens.focusRingColor : tokens.textDisabledColor,
+        textColor: reason == null ? tokens.textPrimaryColor : tokens.textDisabledColor,
         shape: const RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
         ),
@@ -333,7 +364,9 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-        trailing: entry.badge != null
+        trailing: reason != null
+            ? Text(reason, style: TextStyle(fontSize: 12, color: tokens.textSecondaryColor))
+            : entry.badge != null
             ? DecoratedBox(
                 decoration: BoxDecoration(
                   color: badge.bg,
@@ -351,7 +384,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
             : entry.isActive
             ? Icon(Icons.check, size: 16, color: tokens.focusRingColor)
             : null,
-        onTap: () => _finish(entry),
+        onTap: reason == null ? () => _finish(entry) : null,
       ),
     );
   }

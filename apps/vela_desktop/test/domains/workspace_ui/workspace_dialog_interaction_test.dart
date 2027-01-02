@@ -162,6 +162,39 @@ void main() {
       expect((await repo.readCatalogSnapshot((view) => view.overrides())).single.revertedAt, isNotNull);
     });
 
+    testWidgets('blocked playback history explains before activation on $theme', (t) async {
+      final owner = (await t.runAsync(() async => _HistoryOwner()))!;
+      addTearDown(owner.workspaceLibrary.dispose);
+      addTearDown(owner.historyStore.close);
+      final history = WorkspaceHistory(
+        controller: () => owner, isDisposed: () => false, catalog: () => null,
+        sources: () => const [], libraryItems: () => const [], endpoints: (_) => null,
+        refresh: () async {}, onRecovered: (_) => fail('unexpected metadata'),
+      );
+      owner.recentWatch.add(RecentWatchEntry(
+        locator: 'vela-stream://bangumi%3A7/bangumi%3A7%3Aep%3A101',
+        episodeKey: 'bangumi:7:ep:101', bangumiSubjectId: 9,
+        bangumiChineseTitle: '旧记录', displayTitle: '旧集', episodeNumber: 1,
+        lastPosition: const Duration(minutes: 2), duration: const Duration(minutes: 20),
+        lastOpenedAt: DateTime.utc(2026),
+      ));
+      final context = await _mount(t, tokens);
+      final done = history.showHistory(context);
+      await t.pumpAndSettle();
+      expect(find.text('在线记录身份不符'), findsOneWidget);
+      final item = find.ancestor(of: find.text('在线记录身份不符'), matching: find.byType(ListTile));
+      expect(t.widget<ListTile>(item).enabled, isFalse);
+      expect(t.widget<ListTile>(item).onTap, isNull);
+      await t.tap(item);
+      await t.pumpAndSettle();
+      expect(find.text('观看历史'), findsOneWidget);
+      expect(owner.opened, isEmpty);
+      await t.tap(find.byTooltip('关闭'));
+      await t.pumpAndSettle();
+      await done;
+      expect(owner.opened, isEmpty);
+    });
+
     testWidgets('playback history theme, empty, cancel and activate on $theme', (t) async {
       // The store drains its save tail during test teardown, outside the
       // widget clock. Its initial completed future must belong there too.
@@ -221,10 +254,22 @@ void main() {
 
   testWidgets('orbit separates playable and attachment drops and identifies search', (t) async {
     await _mount(t, VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
-        const WorkspaceStarOrbitEmptyState());
+        WorkspaceStarOrbitEmptyState(onOpenCommandPalette: () {}));
     expect(find.textContaining('播放时可拖入字幕或弹幕'), findsOneWidget);
     expect(find.text('Ctrl+K'), findsOneWidget);
     expect(find.textContaining('搜索番剧、观看记录、片源或设置'), findsOneWidget);
+  });
+
+  testWidgets('disabled orbit search advertises no active key or tap', (t) async {
+    await _mount(t, VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
+        const WorkspaceStarOrbitEmptyState());
+    expect(find.text('Ctrl+K'), findsNothing);
+    final label = find.text('搜索番剧、观看记录、片源或设置');
+    expect(label, findsOneWidget);
+    final button = find.ancestor(of: label, matching: find.byType(TextButton));
+    expect(t.widget<TextButton>(button).onPressed, isNull);
+    expect(t.getSemantics(button).hint, isEmpty);
+    expect(t.getSemantics(button), isSemantics(isEnabled: false, hasTapAction: false));
   });
 
   for (final grid in [true, false]) {

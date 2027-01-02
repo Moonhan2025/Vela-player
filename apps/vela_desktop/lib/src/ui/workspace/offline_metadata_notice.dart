@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart' show StreamCoverCache;
 import '../appearance_tokens_ext.dart';
+import '../vela_micro_widgets.dart' show VelaOverflowText;
 import 'workspace_models.dart';
 import 'work_detail/models.dart';
 
@@ -174,16 +175,13 @@ class OfflineMetadataNotice extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Tooltip(
-            message: text,
-            child: Text(
-              text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: VelaAppearanceScope.of(context).textSecondaryColor,
-                fontSize: 13,
-              ),
+          child: VelaOverflowText(
+            text,
+            maxLines: 2,
+            scroll: true,
+            style: TextStyle(
+              color: VelaAppearanceScope.of(context).textSecondaryColor,
+              fontSize: 13,
             ),
           ),
         ),

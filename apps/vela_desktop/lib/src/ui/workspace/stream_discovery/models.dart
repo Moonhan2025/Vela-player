@@ -4,6 +4,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../appearance_tokens_ext.dart';
+import '../../control_center/control_center_widgets.dart' show controlCenterTheme;
+
 enum StreamDiscoverySection {
   currentSeason('季度新番'),
   calendar('放送日历'),
@@ -187,91 +190,94 @@ class _DiscoveryFilterDialogState extends State<DiscoveryFilterDialog> {
   int? year;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('番剧索引 · 留空关键词可直接浏览'),
-    scrollable: true,
-    content: Form(
-      key: form,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextFormField(
-            initialValue: initial?.tagGroups
-                .map((tags) => tags.join('、'))
-                .join('；'),
-            decoration: const InputDecoration(
-              labelText: '标签 · 顿号分隔任选，分号分组同时满足',
+  Widget build(BuildContext context) => Theme(
+    data: controlCenterTheme(context, VelaAppearanceScope.of(context)),
+    child: AlertDialog(
+      title: const Text('番剧索引 · 留空关键词可直接浏览'),
+      scrollable: true,
+      content: Form(
+        key: form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: initial?.tagGroups
+                  .map((tags) => tags.join('、'))
+                  .join('；'),
+              decoration: const InputDecoration(
+                labelText: '标签 · 顿号分隔任选，分号分组同时满足',
+              ),
+              onSaved: (value) => tags = value ?? '',
             ),
-            onSaved: (value) => tags = value ?? '',
-          ),
-          TextFormField(
-            initialValue: initial?.platform,
-            decoration: const InputDecoration(labelText: '平台，如 TV'),
-            onSaved: (value) => platform = value?.trim() ?? '',
-          ),
-          TextFormField(
-            initialValue: initial?.from?.year.toString(),
-            decoration: const InputDecoration(labelText: '首播年份'),
-            validator: (value) {
-              year = int.tryParse(value ?? '');
-              return value!.isEmpty ||
-                      year != null && year! >= 1000 && year! <= 9999
-                  ? null
-                  : '请输入四位年份';
-            },
-          ),
-          TextFormField(
-            initialValue: initial?.minScore?.toString(),
-            decoration: const InputDecoration(labelText: '最低评分'),
-            validator: (value) {
-              score = double.tryParse(value ?? '');
-              return value!.isEmpty ||
-                      score != null && score! >= 0 && score! <= 10
-                  ? null
-                  : '评分范围为 0 到 10';
-            },
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: sort,
-            decoration: const InputDecoration(labelText: '页内排序'),
-            items: [
-              for (final entry in const {
-                'default': '默认',
-                'score': '评分',
-                'rank': '排名',
-                'date': '首播日期',
-              }.entries)
-                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
-            ],
-            onChanged: (value) => sort = value!,
-          ),
-        ],
+            TextFormField(
+              initialValue: initial?.platform,
+              decoration: const InputDecoration(labelText: '平台，如 TV'),
+              onSaved: (value) => platform = value?.trim() ?? '',
+            ),
+            TextFormField(
+              initialValue: initial?.from?.year.toString(),
+              decoration: const InputDecoration(labelText: '首播年份'),
+              validator: (value) {
+                year = int.tryParse(value ?? '');
+                return value!.isEmpty ||
+                        year != null && year! >= 1000 && year! <= 9999
+                    ? null
+                    : '请输入四位年份';
+              },
+            ),
+            TextFormField(
+              initialValue: initial?.minScore?.toString(),
+              decoration: const InputDecoration(labelText: '最低评分'),
+              validator: (value) {
+                score = double.tryParse(value ?? '');
+                return value!.isEmpty ||
+                        score != null && score! >= 0 && score! <= 10
+                    ? null
+                    : '评分范围为 0 到 10';
+              },
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: sort,
+              decoration: const InputDecoration(labelText: '页内排序'),
+              items: [
+                for (final entry in const {
+                  'default': '默认',
+                  'score': '评分',
+                  'rank': '排名',
+                  'date': '首播日期',
+                }.entries)
+                  DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+              ],
+              onChanged: (value) => sort = value!,
+            ),
+          ],
+        ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!form.currentState!.validate()) return;
+            form.currentState!.save();
+            final DiscoveryIndexFilters filters = (
+              tagGroups: [
+                for (final group in tags.split(RegExp('[；;]')))
+                  if (group.trim().isNotEmpty) group.split(RegExp('[、,，]')),
+              ],
+              from: year == null ? null : DateTime.utc(year!),
+              until: year == null ? null : DateTime.utc(year! + 1),
+              minScore: score,
+              platform: platform,
+              sort: sort,
+            );
+            Navigator.pop(context, filters);
+          },
+          child: const Text('应用'),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (!form.currentState!.validate()) return;
-          form.currentState!.save();
-          final DiscoveryIndexFilters filters = (
-            tagGroups: [
-              for (final group in tags.split(RegExp('[；;]')))
-                if (group.trim().isNotEmpty) group.split(RegExp('[、,，]')),
-            ],
-            from: year == null ? null : DateTime.utc(year!),
-            until: year == null ? null : DateTime.utc(year! + 1),
-            minScore: score,
-            platform: platform,
-            sort: sort,
-          );
-          Navigator.pop(context, filters);
-        },
-        child: const Text('应用'),
-      ),
-    ],
   );
 }

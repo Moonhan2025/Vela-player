@@ -426,7 +426,8 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
                 shape: shape,
                 textStyle: label,
               ),
-              onPressed: () => item.isOnlineDiscovery ? open(play: true) : widget.onPlay(item),
+              onPressed: !item.isOnlineOnly && item.action?.kind == SeriesPlaybackActionKind.unavailable
+                  ? null : () => item.isOnlineDiscovery ? open(play: true) : widget.onPlay(item),
               icon: const Icon(Icons.play_arrow_rounded, size: 18),
               label: Text(item.primaryButtonLabel),
             ),

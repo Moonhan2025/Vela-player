@@ -11,6 +11,7 @@ import '../../motion/vela_smooth_wheel_scroll.dart';
 import '../../motion/vela_spring_motion.dart';
 import '../../shell/workspace_shell/workspace_history_and_labels.dart';
 import '../../vela_micro_widgets.dart';
+import 'history_projection_delta.dart';
 import 'history_sections.dart';
 import 'history_thumbnail.dart';
 
@@ -30,8 +31,7 @@ class WorkspaceHistoryPage extends StatefulWidget {
     this.active = true,
   });
 
-  final Object binding;
-  final Object revision;
+  final Object binding, revision;
   final Future<List<WorkspaceHistoryRow>> Function() load;
   final HistoryCoverLookup lookup;
   final Object? posterRevision;
@@ -57,11 +57,8 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final instant = _reveal.duration == Duration.zero;
     setState(() {
       if (opening) {
-        if (instant) {
-          _reveal.value = 1;
-        } else {
-          _reveal.forward(from: key == _expanded ? null : 0);
-        }
+        if (instant) { _reveal.value = 1; }
+        else { _reveal.forward(from: key == _expanded ? null : 0); }
         _expanded = key;
       } else if (instant || _reveal.isDismissed) {
         _reveal.value = 0;
@@ -70,9 +67,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
         // Keep the measured extent until the last frame. A new target or
         // reversal cancels this TickerFuture before it can clear the row.
         _reveal.reverse().then((_) {
-          if (mounted && _expanded == key && _reveal.isDismissed) {
-            setState(() => _expanded = null);
-          }
+          if (mounted && _expanded == key && _reveal.isDismissed) setState(() => _expanded = null);
         });
       }
     });
@@ -81,12 +76,14 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
   final _scroll = ScrollController(keepScrollOffset: false);
   final _back = FocusNode();
   var _anchor = GlobalKey();
+  final _projection = HistoryProjectionDelta();
   List<_Item> _items = const [];
   int _generation = 0, _shown = 0, _focusTicket = 0;
   Timer? _midnight, _query, _dispatch;
+  PageStorageBucket? _bucket;
   String? _error, _expanded;
-  bool _stale = false, _returning = true;
-  ({String key, String intent})? _target;
+  bool _stale = false, _returning = true, _leaving = false;
+  ({String key, String intent})? _target, _focused;
   double _height = 0, _heading = 0, _extra = 0;
 
   Object get _slot => (WorkspaceHistoryPage, widget.binding);
@@ -105,7 +102,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final changed = oldWidget.binding != widget.binding;
     if (changed) {
       _items = const [];
-      _target = null;
+      _target = _focused = null;
       _expanded = null;
       _reveal.value = 0;
       _error = null;
@@ -113,14 +110,11 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     if (changed || oldWidget.active != widget.active || oldWidget.revision != widget.revision) {
       if (changed || !oldWidget.active) _returning = true;
       if (changed || !widget.active) {
+        _projection.clear();
         _dispatch?.cancel();
         _dispatch = null;
       }
-      if (widget.active) {
-        _load();
-      } else {
-        _cancel();
-      }
+      widget.active ? _load() : _cancel();
     }
   }
 
@@ -136,11 +130,41 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     _query?.cancel();
     _query = null;
   }
+  (_Return, double) _mark(int i, String? intent, double top) {
+    final row = _items[i].row;
+    return (row.actionKey(intent: intent ?? 'viewport',
+        target: intent == 'details' ? row.workId ?? row.rowKey : row.rowKey,
+        page: 'history', scrollPx: _scroll.offset, focus: intent), top);
+  }
+
+  (_Return, double)? _visible() {
+    if (_items.isEmpty || !_scroll.hasClients || _height == 0) return null;
+    final offset = _scroll.offset, end = offset + _scroll.position.viewportDimension;
+    (_Return, double)? first;
+    for (var i = 0, y = 4.0; i < _items.length && y < end; i++) {
+      final top = y + (_items[i].heading == null ? 0 : _heading);
+      y += _extent(i);
+      if (y <= offset) continue;
+      if (_focused case final f? when f.key == _items[i].row.rowKey && top < end) return _mark(i, f.intent, top);
+      if (offset > 0) first ??= _mark(i, null, top);
+    }
+    return first;
+  }
+
+  @override
+  void deactivate() {
+    if (widget.active && !_leaving && _dispatch == null &&
+        _bucket?.readState(context, identifier: _slot) == null) {
+      _bucket?.writeState(context, _visible(), identifier: _slot);
+    }
+    super.deactivate();
+  }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _cancel();
+    _projection.clear();
     _dispatch?.cancel();
     _reveal.dispose();
     _back.dispose();
@@ -148,9 +172,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     super.dispose();
   }
 
-  void _group(Iterable<WorkspaceHistoryRow> rows) {
-    final now = DateTime.now();
-    final groups = historySections(rows, now: now);
+  void _group(List<HistorySection> groups, DateTime now) {
     _items = [
       for (final group in groups)
         for (final (i, row) in group.rows.indexed)
@@ -158,37 +180,46 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     ];
     _midnight?.cancel();
     _midnight = Timer(DateTime(now.year, now.month, now.day + 1).difference(now),
-        () => setState(() => _group(_items.map((item) => item.row))));
+        () => setState(() {
+          final clock = DateTime.now();
+          _group(historySections(_items.map((item) => item.row), now: clock), clock);
+        }));
   }
 
   void _load() {
     _cancel();
     _error = null;
     final id = _generation;
+    final read = _projection.begin(binding: widget.binding, revision: widget.revision);
     void failed() {
       if (!mounted || id != _generation || _query == null) return;
       setState(() {
         _query!.cancel();
         _query = null;
+        _projection.cancel(read);
         _stale = true;
         _error = _items.isEmpty ? '未能读取观看历史' : '刷新失败，正在显示上次记录';
       });
     }
 
+    (_Return, double)? visible;
     _query = Timer(const Duration(seconds: 15), failed);
     unawaited(Future<List<WorkspaceHistoryRow>>.sync(widget.load).then<void>((rows) {
       if (!mounted || id != _generation || _query == null) return;
+      final now = DateTime.now();
+      final batch = _projection.accept(read, binding: widget.binding,
+          revision: widget.revision, rows: rows, now: now);
+      if (batch == null) return failed();
       setState(() {
         _query!.cancel();
         _query = null;
         _stale = false;
+        if (!_returning) visible = _visible();
         _shown = id;
-        _group(rows);
+        _group(batch.sections, now);
       });
-      if (_returning) {
-        _returning = false;
-        _restore();
-      }
+      if (_returning || visible != null) _restore(visible);
+      _returning = false;
     }, onError: (Object _) => failed()));
   }
 
@@ -197,30 +228,25 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
 
   double _top(int i) {
     var top = 4.0;
-    for (var j = 0; j < i; j++) {
-      top += _extent(j);
-    }
+    for (var j = 0; j < i; j++) { top += _extent(j); }
     return top + (_items[i].heading == null ? 0 : _heading);
   }
 
-  void _restore() {
-    final storage = PageStorage.maybeOf(context);
-    final saved = storage?.readState(context, identifier: _slot);
+  void _restore([(_Return, double)? visible]) {
+    final saved = visible ?? _bucket?.readState(context, identifier: _slot);
     if (saved is! (_Return, double)) return;
-    storage!.writeState(context, null, identifier: _slot);
+    _focused = null;
+    if (visible == null) _bucket!.writeState(context, null, identifier: _slot);
     final i = _items.indexWhere((e) => e.row.rowKey == saved.$1.rowKey);
-    if (i == -1) {
-      _back.requestFocus();
-      return;
-    }
-    _focus(i, saved.$1.focus ?? 'info', relative: saved.$2 - saved.$1.scrollPx);
+    if (i == -1) return _back.requestFocus();
+    _focus(i, saved.$1.focus, relative: saved.$2 - saved.$1.scrollPx);
   }
 
-  void _focus(int i, String intent, {double? relative}) {
+  void _focus(int i, String? intent, {double? relative}) {
     if (i < 0 || i >= _items.length) return;
     final ticket = ++_focusTicket;
     _anchor = GlobalKey();
-    setState(() => _target = (key: _items[i].row.rowKey, intent: intent));
+    setState(() => _target = intent == null ? null : (key: _items[i].row.rowKey, intent: intent));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ticket != _focusTicket || !_scroll.hasClients) return;
       final position = _scroll.position;
@@ -230,6 +256,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
           ? position.pixels.clamp(math.min(end, top), top)
           : top - relative;
       _scroll.jumpTo(offset.clamp(0.0, position.maxScrollExtent).toDouble());
+      if (intent == null) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || ticket != _focusTicket || !widget.active) return;
         final anchor = _anchor.currentContext;
@@ -241,11 +268,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
 
   void _invoke(int i, String intent, Future<void> Function() action) {
     if (!_ready || !_scroll.hasClients) return;
-    final row = _items[i].row;
-    final key = row.actionKey(intent: intent,
-        target: intent == 'details' ? row.workId! : row.rowKey,
-        page: 'history', scrollPx: _scroll.offset, focus: intent);
-    PageStorage.maybeOf(context)?.writeState(context, (key, _top(i)), identifier: _slot);
+    _bucket?.writeState(context, _mark(i, intent, _top(i)), identifier: _slot);
     final id = _generation;
     late final Timer deadline;
     void finish(String? message) {
@@ -265,12 +288,14 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
   }
 
   void _leave() {
-    PageStorage.maybeOf(context)?.writeState(context, null, identifier: _slot);
+    _leaving = true;
+    _bucket?.writeState(context, null, identifier: _slot);
     widget.onBack();
   }
 
   @override
   Widget build(BuildContext context) {
+    _bucket = PageStorage.maybeOf(context);
     final t = VelaAppearanceScope.of(context);
     _reveal.duration = widget.active && TickerMode.valuesOf(context).enabled
         ? VelaMotionPolicy.of(context).hoverDuration : Duration.zero;
@@ -462,6 +487,9 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
         },
         child: VelaFocusableButton(
           label: label, onActivate: action,
+          onFocusChange: (has) {
+            if (has && generation == _generation) _focused = (key: row.rowKey, intent: intent);
+          },
           child: KeyedSubtree(
             key: focus == intent ? _anchor : null,
             child: VelaTactilePress(
@@ -471,7 +499,10 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                 child: InkWell(
                   canRequestFocus: false, excludeFromSemantics: true,
                   borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                  hoverColor: t.controlHoverFillColor, onTap: action, child: child,
+                  hoverColor: intent == 'resume' && t.isLight
+                      ? t.textPrimaryColor.withValues(alpha: .12)
+                      : t.controlHoverFillColor,
+                  onTap: action, child: child,
                 ),
               ),
             ),
@@ -511,9 +542,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
       const SizedBox(width: 8),
       button('resume', playLabel, Icons.play_arrow_rounded, play),
     ]));
-    final summary = control('info', open ? '收起信息' : '展开信息', () {
-      _toggle(row.rowKey);
-    }, Padding(
+    final summary = control('info', open ? '收起信息' : '展开信息', () => _toggle(row.rowKey), Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(children: [
         if (thumbnail) ...[
@@ -562,13 +591,9 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
         ),
       ]),
     ));
-    if (narrow) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Expanded(child: summary), const SizedBox(height: 6), actions,
-      ]);
-    }
-    return Row(children: [
-      Expanded(child: summary), const SizedBox(width: 16), actions,
-    ]);
+    return narrow
+        ? Column(crossAxisAlignment: CrossAxisAlignment.start,
+            children: [Expanded(child: summary), const SizedBox(height: 6), actions])
+        : Row(children: [Expanded(child: summary), const SizedBox(width: 16), actions]);
   }
 }

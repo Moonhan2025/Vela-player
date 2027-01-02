@@ -237,6 +237,7 @@ class HomeLandingSlot extends StatelessWidget {
               ),
               WorkspaceTab.home || WorkspaceTab.library => WorkspaceLibraryView(
                 items: ws.libraryItems,
+                catalogBinding: () => ((ws, ws.controller.workspaceLibrary, ws.controller.workspaceLibrary.catalogRevisionListenable.value), ws.libraryItems),
                 hasNetworkSources: ws.hasNetworkSources,
                 activeFilter: ws.libraryFilter,
                 onFilterChanged: ws.setLibraryFilter,

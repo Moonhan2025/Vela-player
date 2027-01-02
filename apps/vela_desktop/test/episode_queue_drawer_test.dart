@@ -24,6 +24,9 @@ class _QueueController implements VelaPlayerController {
   final played = <int>[];
   @override
   PlaybackState playbackState = const PlaybackState(status: PlaybackStatus.playing);
+  @override
+  MediaItem? get currentItem => active ?? queue.current?.item;
+  MediaItem? active;
 
   @override
   final ValueNotifier<Map<String, MediaDisplayInfo>> displayInfoListenable;
@@ -60,6 +63,68 @@ PlaybackQueueEntry _entry(String path) => PlaybackQueueEntry(
 );
 
 void main() {
+  for (final changed in ['file', 'season', 'work', 'none']) {
+    testWidgets('same locator does not leak progress on $changed replacement', (t) async {
+      const locator = 'reused.mkv';
+      MediaItem item(String change) => MediaItem(
+        id: 'clip', providerId: 'disk', displayTitle: 'clip', kind: MediaSourceKind.localFile,
+        locator: locator, metadata: {'localFileRevision': change == 'file' ? 'new' : 'original'},
+        episodeIdentity: MediaEpisodeIdentity(
+          episodeIndex: 10, episodeKey: change == 'season' ? 's01e10' : 's02e10',
+          series: MediaIdentity(canonicalId: change == 'work' ? 'other' : 'story', title: 'Story'),
+        ),
+      );
+      final player = _QueueController(PlaybackQueue(entries: [PlaybackQueueEntry(
+        item: item('none'), localPath: locator, logicalEpisodeKey: LogicalEpisodeKey('story', 's02e10'),
+      )], currentIndex: 0))
+        ..active = item(changed)
+        ..playbackState = const PlaybackState(status: PlaybackStatus.paused, currentUri: locator,
+            position: Duration(seconds: 17), duration: Duration(seconds: 210));
+      addTearDown(player.displayInfoListenable.dispose);
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeQueueDrawer(
+        controller: player, onClose: () {},
+      ))));
+      await t.pumpAndSettle();
+      expect(find.text(changed == 'none' ? '正在播放 · 已看 8%' : '正在播放'), findsOneWidget);
+      expect(player.played, isEmpty);
+    });
+  }
+  for (final (state, uri, position, duration, badge) in [
+    (PlaybackStatus.paused, 'now.mkv', 16958, 210000, ' · 已看 8%'),
+    (PlaybackStatus.playing, 'now.mkv', 175583, 210000, ' · 已看 83%'),
+    (PlaybackStatus.paused, 'now.mkv', 0, 210000, ''),
+    (PlaybackStatus.opening, 'now.mkv', 16958, 210000, ' · 已看 6%'),
+    (PlaybackStatus.paused, 'old.mkv', 16958, 210000, ' · 已看 6%'),
+    (PlaybackStatus.paused, 'now.mkv', -1, 210000, ' · 已看 6%'),
+    (PlaybackStatus.paused, 'now.mkv', 16958, 0, ' · 已看 6%'),
+    (PlaybackStatus.paused, 'now.mkv', 211000, 210000, ' · 已看 6%'),
+  ]) {
+    testWidgets('current queue snapshot $state $uri $position/$duration', (t) async {
+      const path = 'now.mkv';
+      final player = _QueueController(
+        PlaybackQueue(entries: [_entry(path), _entry('other.mkv')], currentIndex: 0),
+        recentEntries: {for (final p in [path, 'other.mkv']) p: RecentWatchEntry(
+          locator: p, episodeKey: p, displayTitle: p, lastPosition: const Duration(milliseconds: 12375),
+          duration: const Duration(seconds: 210), lastOpenedAt: DateTime.utc(2026),
+        )},
+      )..playbackState = PlaybackState(status: state, currentUri: uri,
+        position: Duration(milliseconds: position), duration: Duration(milliseconds: duration));
+      addTearDown(player.displayInfoListenable.dispose);
+      Future<void> show() async {
+        await t.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeQueueDrawer(
+          controller: player, onClose: () {},
+        ))));
+        await t.pumpAndSettle();
+      }
+      await show();
+      expect(find.text('正在播放$badge'), findsOneWidget);
+      expect(find.textContaining('续播 00:12 · 6%'), findsOneWidget);
+      player.active = _entry('other.mkv').item;
+      await show();
+      expect(find.text('正在播放 · 已看 6%'), findsOneWidget);
+      expect(player.played, isEmpty);
+    });
+  }
   testWidgets('completed current episode ignores stale 55% drawer text', (tester) async {
     const path = 'last.mkv';
     final controller = _QueueController(PlaybackQueue(entries: [_entry(path)], currentIndex: 0),

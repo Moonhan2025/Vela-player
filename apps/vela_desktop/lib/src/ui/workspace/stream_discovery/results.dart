@@ -439,8 +439,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final button = FilledButton.icon(
       key: const ValueKey<String>('stream-discovery-search-submit'),
       style: FilledButton.styleFrom(
-        backgroundColor: tokens.accentColor,
-        foregroundColor: tokens.onAccentColor,
+        backgroundColor: tokens.actionAccentColor,
+        foregroundColor: tokens.onActionAccentColor,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         shape: const RoundedRectangleBorder(
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -449,7 +449,7 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
           fontSize: VelaTypographyTokens.body,
           fontWeight: FontWeight.w700,
         ),
-      ),
+      ).copyWith(animationDuration: VelaMotionPolicy.of(context).hoverDuration),
       onPressed: submitSearch,
       icon: const Icon(Icons.search_rounded, size: 16),
       label: const Text('搜索'),

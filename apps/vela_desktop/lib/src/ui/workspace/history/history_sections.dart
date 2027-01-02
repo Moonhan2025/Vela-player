@@ -26,7 +26,6 @@ List<HistorySection> historySections(
   Iterable<WorkspaceHistoryRow> rows, {
   required DateTime now,
 }) {
-  final today = _localDay(now);
   final newest = <String, WorkspaceHistoryRow>{};
   for (final row in rows) {
     final previous = newest[row.rowKey];
@@ -42,6 +41,15 @@ List<HistorySection> historySections(
       final byDate = b.at.compareTo(a.at);
       return byDate != 0 ? byDate : a.rowKey.compareTo(b.rowKey);
     });
+  return groupOrderedHistory(ordered, now);
+}
+
+/// The caller has already resolved duplicate row keys and time ties.
+List<HistorySection> groupOrderedHistory(
+  Iterable<WorkspaceHistoryRow> ordered,
+  DateTime now,
+) {
+  final today = _localDay(now);
   final groups = <HistoryPeriod, List<WorkspaceHistoryRow>>{};
   for (final row in ordered) {
     final age = today.difference(_localDay(row.at)).inDays;

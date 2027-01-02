@@ -4,6 +4,7 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,6 +13,7 @@ import 'package:vela_desktop/src/config/index.dart' show VelaDataDir;
 import 'package:vela_desktop/src/media/bangumi/index.dart'
     show StreamCoverCache;
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
+import 'package:vela_desktop/src/ui/vela_micro_widgets.dart' show VelaOverflowText, VelaTooltip;
 import 'package:vela_desktop/src/ui/workspace/offline_metadata_notice.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail/hero_widgets.dart';
@@ -143,6 +145,63 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
   }
 
+  testWidgets('overflow follows text scale and resize, including a real tooltip', (tester) async {
+    const name = 'Single line';
+    Future<void> render(double width, double scale) async {
+      await tester.pumpWidget(shell(MediaQuery(
+        data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+        child: SizedBox(
+          width: width,
+          child: const VelaOverflowText(name, style: TextStyle(fontSize: 14)),
+        ),
+      )));
+      await tester.pumpAndSettle();
+    }
+    await render(220, 1);
+    expect(find.byType(VelaTooltip), findsNothing);
+    await render(220, 2);
+    expect(find.byType(VelaTooltip), findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(find.byType(VelaOverflowText)));
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsNWidgets(2));
+    await mouse.removePointer();
+    await tester.pump(const Duration(milliseconds: 500));
+    await render(500, 2);
+    expect(find.byType(VelaTooltip), findsNothing);
+    expect(find.text(name), findsOneWidget);
+  });
+
+  testWidgets('clipped calendar scrolls to the end inside its original notice', (tester) async {
+    session.lostNetwork();
+    await tester.pumpWidget(shell(const SizedBox(
+      width: 264, child: OfflineMetadataNotice(home: true),
+    )));
+    final text = find.textContaining('日历快照');
+    expect(text, findsOneWidget);
+    expect(find.ancestor(of: text, matching: find.byType(Tooltip)), findsNothing);
+    expect(find.ancestor(of: text, matching: find.byType(VelaTooltip)), findsNothing);
+    final view = find.ancestor(of: text, matching: find.byType(Scrollable));
+    final position = tester.state<ScrollableState>(view).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(tester.getSemantics(text).label, contains('周三 番剧乙'));
+    await tester.drag(view, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(position.pixels, position.maxScrollExtent);
+    expect(find.text('搜索片源'), findsOneWidget);
+  });
+
+  testWidgets('detail only exposes a full-title popup on overflow', (tester) async {
+    await wide(tester);
+    await tester.pumpWidget(shell(detail(), scoped: false));
+    await tester.pumpAndSettle();
+    expect(find.text('原始标题'), findsWidgets);
+    expect(find.byTooltip('原始标题'), findsNothing);
+    expect(find.ancestor(of: find.text('原始标题'), matching: find.byType(VelaTooltip)), findsNothing);
+  });
+
   testWidgets(
     'zero cache still searches installed source and index once per item',
     (tester) async {
@@ -151,6 +210,15 @@ void main() {
       await tester.pumpWidget(shell(home(empty: true)));
       expect(find.textContaining('暂无作品资料缓存'), findsOneWidget);
       expect(find.textContaining('日历快照 · 周一 番剧甲、周三 番剧乙'), findsOneWidget);
+      final text = find.textContaining('日历快照');
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      await mouse.moveTo(tester.getCenter(text));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.ancestor(of: text, matching: find.byType(Tooltip)), findsNothing);
+      expect(find.textContaining('日历快照', findRichText: true), findsOneWidget);
+      await mouse.removePointer();
       await tester.tap(find.text('搜索片源'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.enterText(find.byType(EditableText).last, '片源');

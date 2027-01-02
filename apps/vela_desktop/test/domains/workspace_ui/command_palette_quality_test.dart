@@ -1,9 +1,15 @@
-import 'package:flutter/foundation.dart';
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/playback_orchestrator/index.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
 import 'package:vela_desktop/src/quality/enhancement_service.dart';
+import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/shell/shell_command_palette_helper.dart';
 
 import '../../control_center_ui_test.dart';
@@ -103,6 +109,55 @@ void main() {
     );
     await player.enhancementCoordinator.pendingManualSwitch;
   }
+
+  testWidgets('only eight recent files are checked asynchronously and quality stays selectable',
+      (tester) async {
+    final files = List.generate(12, (i) => p.absolute('synthetic', 'record-$i.mkv'));
+    for (var i = files.length - 1; i >= 0; i--) {
+      await player.historyStore.upsert(RecentWatchEntry(
+        locator: files[i], displayTitle: 'Record $i', episodeKey: 'ep-$i',
+        lastPosition: const Duration(seconds: 61), duration: const Duration(seconds: 210),
+        lastOpenedAt: DateTime.utc(2026, 12, 29).subtract(Duration(minutes: i)),
+      ));
+    }
+    final reads = <String>[], syncReads = <String>[];
+    var closes = 0;
+    await IOOverrides.runZoned(() async {
+      Future<void> render() async {
+        await tester.pumpWidget(MaterialApp(home: Scaffold(body: CommandPaletteOverlay(
+          entries: buildShellCommandPaletteEntries(player),
+          onSelected: (entry) => handleShellCommandPaletteSelected(
+            controller: player, entry: entry, onOpenControlCenter: (_) => fail('settings'),
+          ),
+          onClose: () => closes++,
+        ))));
+        await tester.pumpAndSettle();
+      }
+      await render();
+      await render();
+      expect(find.text('本地文件不可用'), findsNWidgets(8));
+      expect(find.text('继续观看 · Record 8'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'record-7.mkv');
+      await tester.pump();
+      expect(find.text('继续观看 · Record 7'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(closes, 0);
+      await tester.enterText(find.byType(TextField), '画质槽 S2');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await player.enhancementCoordinator.pendingManualSwitch;
+      expect(engine.activeSlot, 2);
+      expect(closes, 1);
+    }, stat: (path) async {
+      reads.add(path);
+      throw FileSystemException('missing', path);
+    }, statSync: (path) {
+      syncReads.add(path);
+      throw StateError('unexpected synchronous stat');
+    });
+    expect(reads, unorderedEquals(files.take(8)));
+    expect(syncReads, isEmpty);
+  });
 
   for (final slot in [1, 2]) {
     test(

@@ -1600,4 +1600,124 @@ void main() {
       expect((await openReader()).entries.single.bangumiSubjectId, 99);
     });
   }
+
+  test('a busy progress BEGIN never enters the observer or writer', () async {
+    var observed = 0, entered = 0;
+    raw.execute('BEGIN IMMEDIATE');
+    debugLibraryQueryObserver = (_, _) => observed++;
+    try {
+      final attempt = SqliteLibraryRepository.saveHistory(
+        db, {'scope'}, {'id'}, {'prefix'}, (tx, read) async {
+          entered++;
+          return true;
+        },
+      );
+      await expectLater(attempt, throwsA(isA<LibrarySqliteFailure>().having(
+          (e) => e.resultCode, 'SQLITE_BUSY', 5)));
+    } finally {
+      debugLibraryQueryObserver = null;
+      raw.execute('ROLLBACK');
+    }
+    expect([observed, entered], [0, 0]);
+    await store.upsert(version(11, hash: hashA));
+    expect((await history()).single.lastPositionMs, 11000);
+  });
+
+  test('the progress observer holds the write lock and can abort before decoding', () async {
+    await store.upsert(version(11, hash: hashA));
+    final saved = store.entries.single;
+    final id = (await history()).single.recordId;
+    final stop = StateError('stop at first read');
+    var observed = 0;
+    debugLibraryQueryObserver = (sql, args) {
+      observed++;
+      expect(sql, contains('manual_bangumi_bindings'));
+      expect(sql, contains('watch_history'));
+      expect('?'.allMatches(sql), hasLength(args.length));
+      expect(() => raw.execute('BEGIN IMMEDIATE'),
+          throwsA(isA<SqliteException>().having((e) => e.resultCode, 'SQLITE_BUSY', 5)));
+      throw stop;
+    };
+    try {
+      await expectLater(store.upsert(version(22, hash: hashA)), throwsA(same(stop)));
+    } finally {
+      debugLibraryQueryObserver = null;
+      if (!raw.autocommit) raw.execute('ROLLBACK');
+    }
+    expect(observed, 1);
+    expect(store.entries.single, same(saved));
+    expect(position(id), 11000);
+    await store.upsert(version(23, hash: hashA));
+    expect(position(id), 23000);
+  });
+
+  for (final firstRead in [true, false]) {
+    test('SQLite ${firstRead ? 'batch read' : 'upsert'} failure releases the progress lock', () async {
+      await store.upsert(version(11, hash: hashB));
+      final saved = store.entries.single;
+      final id = (await history()).single.recordId;
+      if (firstRead) {
+        raw.execute('ALTER TABLE manual_bangumi_bindings RENAME COLUMN payload TO unavailable');
+      } else {
+        raw.execute("CREATE TRIGGER reject_progress BEFORE INSERT ON watch_history "
+            "BEGIN SELECT RAISE(ABORT, 'reject progress'); END");
+      }
+      final queries = await observeProgress(() async {
+        await expectLater(store.upsert(version(22, hash: hashB)), throwsA(
+          isA<LibrarySqliteFailure>().having((e) => e.resultCode, 'SQLite result', firstRead ? 1 : 19),
+        ));
+      });
+      expect(queries.map((q) => q.$1.split(' ').first), firstRead ? ['SELECT'] : ['SELECT', 'INSERT']);
+      expect(store.entries.single, same(saved));
+      expect(position(id), 11000);
+      if (firstRead) {
+        raw.execute('ALTER TABLE manual_bangumi_bindings RENAME COLUMN unavailable TO payload');
+      } else {
+        raw.execute('DROP TRIGGER reject_progress');
+      }
+      await store.upsert(version(23, hash: hashB));
+      expect(position(id), 23000);
+      expect((await openReader()).entries.single.lastPosition, const Duration(seconds: 23));
+    });
+  }
+
+  test('a failed progress callback rolls back completed writes and expires both closures', () async {
+    late Future<void> Function() writeAgain;
+    late Future<Map<String, LibraryWatchRecord>> Function() expandAgain;
+    final stop = StateError('after acknowledged write');
+    await expectLater(SqliteLibraryRepository.saveHistory(
+      db, {'scope'}, {'id'}, {'prefix'}, (tx, read) async {
+        writeAgain = () => tx.putWatch(watch('id', 12));
+        final expand = read!.expanded!;
+        expandAgain = () => expand({'id', 'extra'}, {'prefix'});
+        await expectLater(db.readSnapshot((v) => v.watchHistory()), throwsStateError);
+        await tx.putWatch(watch('id', 11));
+        expect((await tx.watchHistory()).single.lastPositionMs, 11);
+        expect(raw.select('SELECT * FROM watch_history'), isEmpty);
+        throw stop;
+      },
+    ), throwsA(same(stop)));
+    expect(await history(), isEmpty);
+    await expectLater(writeAgain(), throwsStateError);
+    await expectLater(expandAgain(), throwsStateError);
+    await store.upsert(version(23, hash: hashB));
+    expect((await history()).single.lastPositionMs, 23000);
+  });
+
+  test('progress saves keep the original combined key limit', () async {
+    for (final count in [499, 500]) {
+      final ids = {for (var i = 0; i < count; i++) 'key-$i'};
+      final queries = await observeProgress(() async {
+        final saved = await SqliteLibraryRepository.saveHistory(db, {'scope'}, ids, {'prefix'}, (tx, read) async {
+          expect(read!.history != null, count == 499);
+          await tx.putWatch(watch('saved-$count', count));
+          return true;
+        });
+        expect(saved, isTrue);
+      });
+      expect(queries.first.$1.contains('watch_history'), count == 499);
+      expect(queries.last.$1, startsWith('INSERT INTO watch_history'));
+    }
+    expect((await history()).map((r) => r.recordId), unorderedEquals(['saved-499', 'saved-500']));
+  });
 }

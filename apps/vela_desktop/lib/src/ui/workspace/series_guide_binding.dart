@@ -48,6 +48,7 @@ class SeriesGuideBindingView extends StatefulWidget {
     this.persistLastPosition,
     this.loadManualOrganization,
     this.persistManualOrganization,
+    this.chapterIssue,
     this.onOpenChapter,
     this.onOpenWork,
     this.onDocumentAccepted,
@@ -72,6 +73,7 @@ class SeriesGuideBindingView extends StatefulWidget {
   final SeriesGuideLastPositionPersister? persistLastPosition;
   final SeriesGuideManualLoader? loadManualOrganization;
   final SeriesGuideManualPersister? persistManualOrganization;
+  final String? Function(String, LogicalEpisodeKey)? chapterIssue;
   final SeriesGuideChapterOpenCallback? onOpenChapter;
   final SeriesGuideWorkOpenCallback? onOpenWork;
   final SeriesGuideDocumentAcceptedCallback? onDocumentAccepted;
@@ -101,6 +103,12 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
   int _acceptedVersion = 0;
   int _viewRevision = 0;
   SeriesGuidePreview? _preview;
+  final _pickFocus = FocusNode();
+  @override
+  void dispose() {
+    _pickFocus.dispose();
+    super.dispose();
+  }
   String? _notice;
   bool _loading = false;
 
@@ -188,13 +196,9 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
       SeriesGuidePosition? position;
       SeriesGuideManualState? manual;
       final confirmedLoader = widget.loadConfirmedLibrary;
-      if (confirmedLoader != null) {
-        confirmed = await confirmedLoader();
-      }
+      if (confirmedLoader != null) confirmed = await confirmedLoader();
       final favoritesLoader = widget.loadFavorites;
-      if (favoritesLoader != null) {
-        favorites = await favoritesLoader();
-      }
+      if (favoritesLoader != null) favorites = await favoritesLoader();
       final progressLoader = widget.loadProgress;
       if (progressLoader != null) {
         progress = await progressLoader(widget.scope);
@@ -326,9 +330,8 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
   }
 
   void _cancelPreview() {
-    setState(() {
-      _preview = null;
-    });
+    setState(() => _preview = null);
+    _pickFocus.requestFocus();
   }
 
   void _showNotice(String message) {
@@ -432,27 +435,23 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
     return buildGuideSections(
       tokens,
       hasContent: _document != null || _activeMessage != null || _fallbackWorks.isNotEmpty,
-      pick: _loading ? null : _pickAndPreview,
+      pickFocus: _pickFocus, pick: _loading ? null : _pickAndPreview,
       undo: _manual.canUndo ? _manual.undoManual : null,
       onClose: widget.onClose,
       notice: _notice,
       preview: _preview,
       confirm: _confirmPreview,
       cancel: _cancelPreview,
-      content: _buildActiveContent(tokens),
+      content: FocusTraversalGroup(
+        policy: FocusTraversalGroup.maybeOf(context), child: _buildActiveContent(tokens)),
     );
   }
 
   Widget _buildActiveContent(VelaVisualTokens tokens) {
     final rawDocument = _document;
     final scope = widget.scope;
-    final document = rawDocument == null
-        ? null
-        : _manual.ordered(rawDocument, scope);
-    final hasActive = document != null ||
-        _activeMessage != null ||
-        _fallbackWorks.isNotEmpty;
-    if (!hasActive) {
+    final document = rawDocument == null ? null : _manual.ordered(rawDocument, scope);
+    if (document == null && _activeMessage == null && _fallbackWorks.isEmpty) {
       if (_preview != null) return const SizedBox.shrink();
       return buildEmptyState(tokens);
     }
@@ -461,12 +460,12 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
         if (entry.key.kind == SeriesGuideScopeKind.subSeries)
           entry.key.id: entry.value,
     };
-    final seriesFavorite = scope.kind == SeriesGuideScopeKind.series
-        ? (_favorites[scope] ?? false)
-        : false;
-    final workFavorite = scope.kind == SeriesGuideScopeKind.work
-        ? (_favorites[scope] ?? false)
-        : false;
+    final favorite = _favorites[scope] ?? false;
+    final owner = widget;
+    final revision = _viewRevision;
+    bool canPlay(String id, LogicalEpisodeKey episode) =>
+        mounted && owner == widget && revision == _viewRevision &&
+        owner.chapterIssue?.call(id, episode) == null;
     return SeriesGuideView(
       key: ValueKey<String>('series-guide-view-$_viewRevision'),
       scope: scope,
@@ -476,15 +475,20 @@ class _SeriesGuideBindingViewState extends State<SeriesGuideBindingView> {
       progress: _progress,
       library: libraryStateFor(document, _confirmedWorks),
       current: _positions[scope],
-      seriesFavorite: seriesFavorite,
+      seriesFavorite: scope.kind == SeriesGuideScopeKind.series && favorite,
       subSeriesFavorites: subSeriesFavorites,
-      workFavorite: workFavorite,
+      workFavorite: scope.kind == SeriesGuideScopeKind.work && favorite,
       reviewSource: document != null ? _activeReadResult?.reviewSource : null,
       reviewedAt: document != null ? _activeReadResult?.reviewedAt : null,
       onFavoriteChanged: _handleFavoriteChanged,
       onRouteSelected: _handleRouteSelected,
-      onPlayCandidate: (value) => _playback.handlePlayCandidate(value),
-      onPlayTarget: (value) => _playback.handlePlayTarget(value),
+      chapterIssue: owner.chapterIssue,
+      onPlayCandidate: (c) {
+        if (canPlay(c.workId, c.episode)) _playback.handlePlayCandidate(c);
+      },
+      onPlayTarget: (t) {
+        if (t.scope == scope && canPlay(t.workId, t.episode)) _playback.handlePlayTarget(t);
+      },
       onOpenWork: (value) => _playback.handleOpenWork(value),
       onUndo: () {},
       onMoveWork: document != null ? _manual.moveWork : null,

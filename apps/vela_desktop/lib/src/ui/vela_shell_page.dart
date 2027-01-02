@@ -44,6 +44,7 @@ import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_loading_overlay.dart';
 import 'playback_osd_overlay.dart';
+import 'search_shortcut_binding.dart' show SearchShortcutScope;
 import 'shell/episode_feedback.dart';
 import 'shell/profile_transfer_actions.dart';
 import 'shell/shell_stream_palette.dart';
@@ -52,6 +53,7 @@ import 'shell/shell_cursor_controller.dart';
 import 'shell/shell_shortcut_dispatcher.dart';
 import 'shell/shell_stage_badges.dart';
 import 'shell/workspace_shell_coordinator.dart';
+import 'shell/pause_badge_position.dart';
 import 'vela_startup_splash.dart';
 import 'update_notice.dart';
 import 'vela_toast.dart';
@@ -1558,11 +1560,14 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   @override
-  Widget build(BuildContext context) => ChromaticAmbientScope(
-    controller: _ambient,
-    child: VelaPosterFlightScope(
-      controller: _posterFlight,
-      child: _themedShell(context),
+  Widget build(BuildContext context) => SearchShortcutScope(
+    config: _shortcuts.configListenable,
+    child: ChromaticAmbientScope(
+      controller: _ambient,
+      child: VelaPosterFlightScope(
+        controller: _posterFlight,
+        child: _themedShell(context),
+      ),
     ),
   );
 
@@ -2258,8 +2263,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                   ),
                 ),
               ),
-              // Bilibili-style pause watermark: floats just above the right end of the
-              // bar while the OSD is visible, then settles into the corner.
               if (ctrl.mediaVisible &&
                   !state.isPlaying &&
                   !autoAdvance &&
@@ -2268,11 +2271,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                   !_controlCenterOpen)
                 ValueListenableBuilder<bool>(
                   valueListenable: _osdVisible,
-                  builder: (context, visible, badge) => AnimatedPositioned(
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutCubic,
-                    right: 25,
-                    bottom: visible ? 94 : 12,
+                  builder: (context, visible, badge) => PauseBadgePosition(
+                    osdVisible: visible,
                     child: badge!,
                   ),
                   child: ShellPausedBadge(

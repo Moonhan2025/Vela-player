@@ -1,8 +1,9 @@
 import 'dart:async';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
@@ -77,10 +78,68 @@ Future<void> _show(WidgetTester tester, Widget page) async {
   await tester.pumpAndSettle();
 }
 
+ScrollPosition _pos(WidgetTester t) => t.widget<ListView>(find.byType(ListView)).controller!.position;
 Finder _in(int row, String label) =>
     find.descendant(of: find.byKey(ValueKey('row-$row')), matching: find.text(label));
 
 void main() {
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('history resume ink survives a real hover on $theme', (t) async {
+      final tokens = VelaVisualTokens.fromPreferences(AppearancePreferences(surfaceTheme: theme));
+      final boundary = GlobalKey();
+      var plays = 0;
+      await _show(t, RepaintBoundary(key: boundary, child: VelaAppearanceScope(
+        tokens: tokens,
+        child: _page(() async => [_row(1, play: () async { plays++; })]),
+      )));
+      final label = _in(1, '继续观看');
+      final action = find.ancestor(of: label, matching: find.byType(InkWell)).first;
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(t.getCenter(action));
+      await t.pumpAndSettle();
+      final rect = t.getRect(action);
+      final image = (boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary)
+          .toImageSync();
+      final data = await t.runAsync(() => image.toByteData(format: ImageByteFormat.rawRgba));
+      final off = 4 * (rect.center.dy.floor() * image.width + rect.left.floor() + 6);
+      image.dispose();
+      final bg = Color.fromARGB(data!.getUint8(off + 3), data.getUint8(off),
+          data.getUint8(off + 1), data.getUint8(off + 2));
+      final fg = t.widget<Text>(label).style!.color!;
+      final a = bg.computeLuminance() + 0.05, b = fg.computeLuminance() + 0.05;
+      final contrast = a > b ? a / b : b / a;
+      debugPrint('history hover $theme bg=$bg fg=$fg ratio=$contrast rect=$rect');
+      expect(fg, tokens.onActionAccentColor);
+      if (tokens.isLight) expect(contrast, greaterThanOrEqualTo(4.5));
+      await t.tap(action);
+      await t.pumpAndSettle();
+      expect(plays, 1);
+    });
+  }
+
+  testWidgets('narrow history actions hit separate targets with enlarged text', (t) async {
+    await t.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final actions = <String>[];
+    await _show(t, _page(() async => [
+      _row(1, title: '长标题' * 60, play: () async { actions.add('play'); }),
+    ], details: (_) => () async { actions.add('details'); }, scale: 1.5));
+    final details = _in(1, '查看详情'), play = _in(1, '继续观看');
+    for (final target in [details, play]) {
+      final ink = find.ancestor(of: target, matching: find.byType(InkWell)).first;
+      final box = t.renderObject<RenderBox>(ink);
+      final extent = box.localToGlobal(box.size.bottomRight(Offset.zero)) -
+          box.localToGlobal(Offset.zero);
+      debugPrint('narrow history target=$extent');
+      expect(extent.dy, greaterThanOrEqualTo(32));
+      await t.tap(target);
+      await t.pumpAndSettle();
+    }
+    expect(actions, ['details', 'play']);
+  });
+
   testWidgets('direct history restart preserves the actual bookmark and open action', (t) async {
     var opened = 0;
     await _show(t, _page(() async => [
@@ -274,6 +333,91 @@ void main() {
     expect(opens, 2);
   });
 
+  for (final path in ['resume', 'details', 'insert', 'scroll']) {
+    testWidgets('restore visible history control after $path', (t) async {
+      final calls = <int>[];
+      final rows = List.generate(80, (i) => _row(i + 1, play: () async { calls.add(i + 1); }));
+      Widget page({bool show = true}) => _page(() async => rows, mounted: show,
+          details: (row) => () async { calls.add(-row.episodeNumber!); });
+      await _show(t, page());
+      _pos(t).jumpTo(1056);
+      await t.pumpAndSettle();
+      final label = _in(13, path == 'resume' ? '继续观看' : '查看详情');
+      final node = Focus.of(t.element(find.ancestor(of: label, matching: find.byType(InkWell)).first));
+      node.requestFocus();
+      await t.pumpAndSettle();
+      expect(node.hasFocus, isTrue);
+      final y = t.getTopLeft(label).dy;
+      await _show(t, page(show: false));
+      await _show(t, page());
+      if (path == 'insert' || path == 'scroll') {
+        final pending = Completer<List<WorkspaceHistoryRow>>();
+        await _show(t, _page(() => pending.future, revision: 2,
+            details: (row) => () async { calls.add(-row.episodeNumber!); }));
+        if (path == 'scroll') _pos(t).jumpTo(2116);
+        pending.complete([_row(-2), _row(-1), ...rows]);
+        await t.pumpAndSettle();
+      }
+      expect(calls, isEmpty);
+      expect(t.getTopLeft(path == 'scroll' ? _in(23, '查看详情') : label).dy, closeTo(y, .01));
+      if (path != 'scroll') {
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(calls, [path == 'resume' ? 13 : -13]);
+      }
+    });
+  }
+  for (final scenario in ['search', 'reorder', 'missing', 'profile', 'back', 'late',
+    'pending', 'failed', 'pendingProfile', 'pendingBack']) {
+    testWidgets('history viewport after sidebar search: $scenario', (t) async {
+      final rows = List.generate(4097, (i) => _row(i + 1));
+      var backs = 0;
+      Widget page({bool mounted = true, String binding = 'p1', int revision = 1}) =>
+          _page(() async => rows, mounted: mounted, binding: binding, revision: revision,
+              back: () => backs++);
+      await _show(t, page());
+      _pos(t).jumpTo(1850);
+      await t.pumpAndSettle();
+      final row = find.byKey(const ValueKey('row-19'));
+      final before = t.getTopLeft(row).dy;
+      final waiting = scenario.startsWith('pending') || scenario == 'failed';
+      final read = Completer<List<WorkspaceHistoryRow>>();
+      if (waiting) {
+        await _show(t, _page(() => read.future, revision: 2, back: () => backs++));
+        if (scenario == 'failed') { read.completeError(StateError('offline')); await t.pumpAndSettle(); }
+        await t.tap(_in(19, '继续观看'));
+      }
+      if (scenario == 'back' || scenario == 'pendingBack') {
+        await t.tap(find.byIcon(Icons.arrow_back_rounded).first);
+        await t.pumpAndSettle();
+        expect(backs, 1);
+      }
+      await _show(t, page(mounted: false));
+      if (waiting && !read.isCompleted) read.complete([_row(5000)]);
+      if (scenario == 'late') {
+        await t.pumpWidget(_page(() => read.future));
+        await t.pump();
+        await _show(t, page(revision: 2));
+        read.complete([_row(5000)]);
+        await t.pumpAndSettle();
+        expect(find.text('作品 5000'), findsNothing);
+      } else {
+        if (scenario == 'reorder') rows.insert(0, _row(6000, at: DateTime(2021)));
+        if (scenario == 'missing') rows.removeRange(0, 30);
+        await _show(t, page(binding: ['profile', 'pendingProfile'].contains(scenario) ? 'p2' : 'p1', revision: 2));
+      }
+      if (['back', 'profile', 'missing', 'pendingBack', 'pendingProfile'].contains(scenario)) {
+        expect(_pos(t).pixels, 0);
+      } else {
+        expect(t.getTopLeft(row).dy, closeTo(before, .01));
+        if (scenario != 'reorder') expect(_pos(t).pixels, closeTo(1850, .01));
+        expect(find.byType(HistoryThumbnail).evaluate().length, lessThan(20));
+        expect(t.widget<IconButton>(find.byType(IconButton).first).focusNode!.hasFocus, isTrue);
+        expect(backs, 0);
+      }
+    });
+  }
+
   testWidgets('lazy return after unmount restores pointer target, offset and keyboard navigation',
       (tester) async {
     final calls = <int>[];
@@ -282,16 +426,14 @@ void main() {
         details: (row) => () async { calls.add(row.episodeNumber!); });
     await _show(tester, page());
     expect(find.byType(HistoryThumbnail).evaluate().length, lessThan(20));
-    ScrollPosition position() => tester.state<ScrollableState>(
-        find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first).position;
-    position().jumpTo(1850);
+    _pos(tester).jumpTo(1850);
     await tester.pumpAndSettle();
-    final offset = position().pixels;
+    final offset = _pos(tester).pixels;
     await tester.tap(_in(19, '查看详情'));
     expect(calls, [19]);
     await _show(tester, page(mounted: false));
     await _show(tester, page());
-    expect(position().pixels, closeTo(offset, .01));
+    expect(_pos(tester).pixels, closeTo(offset, .01));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(calls, [19, 19]);
@@ -299,7 +441,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
     }
-    expect(position().pixels, greaterThan(offset));
+    expect(_pos(tester).pixels, greaterThan(offset));
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.pumpAndSettle();
     expect(calls, [19, 19, 27]);

@@ -10,6 +10,14 @@ import 'motion/vela_spring_motion.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/stream_cover_image.dart';
 
+/// Display completed whole percent like the history and resume labels. Compare
+/// ratios to avoid dropping an exact boundary such as 29/100 to 28.
+String watchProgressLabel(double fraction) {
+  final value = fraction.clamp(0.0, 1.0);
+  final nearest = (value * 100).round();
+  return '${nearest / 100 > value ? nearest - 1 : nearest}%';
+}
+
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// anime library poster wall.
 class VelaPosterCard extends StatefulWidget {
@@ -324,6 +332,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             bottom: 0,
             child: LinearProgressIndicator(
               value: progress.clamp(0.0, 1.0),
+              semanticsValue: watchProgressLabel(progress),
               minHeight: 4,
               backgroundColor: tokens.playbackForeground.withValues(alpha: .24),
               valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
@@ -414,19 +423,16 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                 key: const ValueKey('continue-quick-play'),
                 label: hint,
                 onActivate: quick,
-                child: Tooltip(
-                  message: hint,
-                  child: GestureDetector(
-                    excludeFromSemantics: true,
-                    behavior: HitTestBehavior.opaque,
-                    onTap: quick,
-                    child: Row(children: [
-                      Icon(Icons.play_circle_outline_rounded, color: tokens.actionAccentColor, size: 16),
-                      const SizedBox(width: 4),
-                      Expanded(child: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label))),
-                    ]),
-                  ),
+                child: GestureDetector(
+                  excludeFromSemantics: true,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: quick,
+                  child: Row(children: [
+                    Icon(Icons.play_circle_outline_rounded, color: tokens.actionAccentColor, size: 16),
+                    const SizedBox(width: 4),
+                    Expanded(child: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.label))),
+                  ]),
                 ),
               )
             else
@@ -446,6 +452,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
               borderRadius: BorderRadius.circular(4),
               child: LinearProgressIndicator(
                 value: progress.clamp(0.0, 1.0),
+                semanticsValue: watchProgressLabel(progress),
                 minHeight: 3,
                 backgroundColor: tokens.controlHoverFillColor,
                 valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),

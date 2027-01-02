@@ -22,7 +22,7 @@ void main() {
 
   test('matches the complete P0 default table without conflicts', () {
     const labels = <ShortcutAction, (String?, String?)>{
-      ShortcutAction.togglePlayPause: ('Space', 'K'),
+      ShortcutAction.togglePlayPause: ('Space', null),
       ShortcutAction.seekBackward: ('ArrowLeft', null),
       ShortcutAction.seekForward: ('ArrowRight', null),
       ShortcutAction.volumeUp: ('ArrowUp', null),
@@ -240,9 +240,27 @@ void main() {
       },
     });
     expect(loaded.matchAction(space), customAction);
-    expect(
-      loaded.bindingFor(ShortcutAction.togglePlayPause).secondary?.displayLabel,
-      'K',
-    );
+    expect(loaded.bindingFor(ShortcutAction.togglePlayPause), ShortcutBinding.unbound);
+  });
+
+  test('bare K is opt-in, saved chords survive, reset restores Space only', () {
+    const play = ShortcutAction.togglePlayPause;
+    const search = ShortcutAction.openCommandPalette;
+    const space = ShortcutChord(usbHidUsage: 0x0007002C);
+    const k = ShortcutChord(usbHidUsage: 0x0007000E);
+    const ctrlK = ShortcutChord(usbHidUsage: 0x0007000E, ctrl: true);
+    final saved = ShortcutConfig.fromJson({
+      'bindings': {
+        play.storageKey: const ShortcutBinding(primary: space, secondary: k).toJson(),
+      },
+    });
+    expect(saved.matchAction(k), play);
+    expect(ShortcutConfig.fromJson(saved.toJson()).matchAction(k), play);
+    expect(saved.matchAction(ctrlK), search);
+    for (final reset in [defaults, saved.resetAction(play), saved.resetAll()]) {
+      expect(reset.bindingFor(play), const ShortcutBinding(primary: space));
+      expect(reset.matchAction(k), isNull);
+      expect(reset.matchAction(ctrlK), search);
+    }
   });
 }

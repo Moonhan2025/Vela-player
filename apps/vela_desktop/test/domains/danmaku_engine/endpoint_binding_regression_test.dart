@@ -116,6 +116,10 @@ void main() {
     expect(client.servers.map((s) => s.url), contains(_a));
     await tester.ensureVisible(delete);
     await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(client.servers.map((s) => s.url), contains(_a));
+    expect(find.textContaining('切回内置'), findsNothing);
+    await tester.tap(find.text('确认删除'));
     for (var i = 0; i < 80 && delete.evaluate().isNotEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
       await tester.pump();

@@ -120,16 +120,19 @@ final class WorkspaceHistory {
     return rows;
   }
 
-  Future<List<({String title, String detail, DateTime at, VoidCallback open})>>
-      historyRows() async {
+  Future<List<WorkspaceHistoryRow>> _loadRows() async {
     final binding = _binding;
     if (catalog() == null) await refresh();
     if (isDisposed() || binding != _binding) return const [];
-    if (controller().recentWatch.any((e) => e.streamSubjectId != null && e.seriesTitle == null)) {
-      await restoreTitles();
-    }
-    if (isDisposed() || binding != _binding) return const [];
-    return [for (final row in await projectedRows()) (
+    final recents = controller().recentWatch;
+    if (recents.any((e) => e.streamSubjectId != null && e.seriesTitle == null)) await restoreTitles();
+    return isDisposed() || binding != _binding ? const [] : await projectedRows();
+  }
+
+  Future<List<({String title, String detail, DateTime at, VoidCallback open})>>
+      historyRows() async {
+    final binding = _binding;
+    return [for (final row in await _loadRows()) (
       title: row.title, detail: row.detail, at: row.at,
       open: () {
         if (isDisposed() || binding != _binding) return;
@@ -143,9 +146,10 @@ final class WorkspaceHistory {
   }
 
   Future<void> showHistory(BuildContext context) async {
-    final rows = await historyRows();
-    if (isDisposed() || !context.mounted) return;
-    final play = await showControlCenterDialog<VoidCallback>(context: context, builder: (ctx) {
+    final binding = _binding;
+    final rows = await _loadRows();
+    if (isDisposed() || binding != _binding || !context.mounted) return;
+    final play = await showControlCenterDialog<WorkspaceHistoryRow>(context: context, builder: (ctx) {
       final tokens = VelaAppearanceScope.of(ctx);
       final primary = controlCenterSettingLabel.copyWith(color: tokens.textPrimaryColor);
       final secondary = controlCenterSecondaryText.copyWith(color: tokens.textSecondaryColor);
@@ -161,20 +165,25 @@ final class WorkspaceHistory {
               : ListView.builder(itemCount: rows.length, itemBuilder: (_, i) {
                   final row = rows[i];
                   final t = row.at.toLocal();
+                  final reason = row.disabledReason;
+                  final enabled = reason == null && row.open != null;
                   String pad(int n) => n.toString().padLeft(2, '0');
                   return ListTile(
-                    leading: Icon(Icons.play_circle_outline, color: tokens.iconSecondaryColor),
-                    title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: primary),
-                    subtitle: Text(row.detail, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: secondary),
+                    enabled: enabled,
+                    leading: Icon(enabled ? Icons.play_circle_outline : Icons.info_outline_rounded,
+                        color: tokens.iconSecondaryColor),
+                    title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: primary),
+                    subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      if (!enabled) Text(reason ?? '无法播放', style: secondary),
+                      Text(row.detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: secondary),
+                    ]),
                     trailing: Text('${t.year}-${pad(t.month)}-${pad(t.day)}  ${pad(t.hour)}:${pad(t.minute)}',
                         style: secondary),
-                    onTap: () => Navigator.pop(ctx, row.open));
+                    onTap: enabled ? () => Navigator.pop(ctx, row) : null);
                 })),
         ])));
     });
-    if (!isDisposed() && context.mounted) play?.call();
+    if (!isDisposed() && binding == _binding && context.mounted) unawaited(play?.open?.call());
   }
 
   static String _normalizeOnlineTitleKey(String raw) => raw
