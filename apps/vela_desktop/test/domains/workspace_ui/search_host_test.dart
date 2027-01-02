@@ -163,7 +163,7 @@ void main() {
     expect(requests.single.url.path, '/v0/search/subjects');
     await tap(t, find.text('加载更多'));
     expect(requests.last.url.queryParameters['offset'], '20');
-    expect(find.text('第 2 页'), findsOneWidget);
+    expect(find.text('第 2 页'), findsNothing);
     final list = find.descendant(of: search, matching: find.byType(ListView));
     await t.scrollUntilVisible(find.text('Orbit 39'), 380,
         scrollable: find.descendant(of: list, matching: find.byType(Scrollable)).first);
@@ -175,7 +175,7 @@ void main() {
     final count = requests.length;
     await escape(t);
     expect(t.widget<TextField>(field).controller!.text, 'Orbit');
-    expect(find.text('第 2 页'), findsOneWidget);
+    expect(find.text('第 2 页'), findsNothing);
     expect(find.text('已筛选 · 修改'), findsOneWidget);
     expect(find.text('Orbit 39'), findsOneWidget);
     expect(t.widget<ListView>(list).controller!.offset, offset);
@@ -195,7 +195,8 @@ void main() {
     await t.enterText(field, 'Orbit');
     await tap(t, find.text('番剧'));
     await tap(t, find.text('播放来源'));
-    await tap(t, find.text('直搜播放来源和本地番剧库'));
+    expect(find.text('直搜播放来源和本地番剧库'), findsNothing);
+    await tap(t, find.text('搜索播放来源'));
     expect(stores, 1);
     expect(requests, isEmpty);
     expect(find.textContaining('播放来源不可用'), findsOneWidget);

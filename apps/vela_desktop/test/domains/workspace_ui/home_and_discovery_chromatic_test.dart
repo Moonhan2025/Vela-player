@@ -259,7 +259,7 @@ void main() {
     });
   }
 
-  testWidgets('light home notice stays readable offline, recovering and missing', (tester) async {
+  testWidgets('home omits metadata notice while standalone notice stays readable offline, recovering and missing', (tester) async {
     final pending = Completer<MetadataPatch?>();
     final session = OfflineSession(
       key: 'w', chain: MetadataChain({MetadataSourceTier.bangumiPrimary: (_, _) => pending.future}),
@@ -272,9 +272,17 @@ void main() {
         workId: 'w', session: session, onOpenItem: (_) {},
         child: _home(),
       )));
-      final notice = find.byType(OfflineMetadataNotice);
-      final box = find.ancestor(of: notice, matching: find.byType(DecoratedBox)).first;
-      final fill = (tester.widget<DecoratedBox>(box).decoration as BoxDecoration).color!;
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      await tester.pumpWidget(_host(OfflineMetadataScope(
+        workId: 'w', session: session, onOpenItem: (_) {},
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: _tokens.elevatedSurfaceColor.withValues(alpha: .94),
+          ),
+          child: const OfflineMetadataNotice(workId: 'w'),
+        ),
+      )));
+      final fill = _tokens.elevatedSurfaceColor.withValues(alpha: .94);
       final fg = tester.widget<Text>(find.textContaining(label)).style!.color!;
       for (final base in [_tokens.canvasColor, Colors.black, Colors.white]) {
         final bg = Color.alphaBlend(fill, base);

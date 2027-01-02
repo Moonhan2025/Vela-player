@@ -553,6 +553,7 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
           binding: SearchShortcutScope.of(context),
           enabled: widget.onTap != null,
           reservedWidth: 100,
+          showTooltip: false,
           builder: button,
         ),
       ),

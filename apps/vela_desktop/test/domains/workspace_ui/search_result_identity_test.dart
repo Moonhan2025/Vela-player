@@ -103,7 +103,7 @@ void main() {
     expect(results.first.history!.locator, isNull);
     expect(results.first.disabledReason, '不可用');
     expect(results.first.history!.open, isNull);
-    expect(results.first.subtitle, '第 1 集');
+    expect(results.first.subtitle, '第 1 集 · 已看完');
     expect(results.last.history!.open, same(other.open));
     expect(results.last.history!.online, isTrue);
     final id = results.last.id;
@@ -121,7 +121,7 @@ void main() {
       final result = projectSearchResults(query: query, history: sections,
           group: SearchGroup.history).single;
       expect(result.title, 'Frieren');
-      expect(result.subtitle, isEmpty);
+      expect(result.subtitle, '已看完');
       expect(result.originalFileName, file);
       expect(result.history!.locator, '/private-folder/$file');
     }
@@ -168,9 +168,44 @@ void main() {
       final hit = projectSearchResults(query: query, history: snapshot,
           group: SearchGroup.history).single;
       expect(hit.title, 'Frieren EP01');
-      expect(hit.subtitle, 'Show - 01.mkv');
+      expect(hit.subtitle, 'Show - 01.mkv · 已看完');
       expect(hit.disabledReason, '本地文件不可用');
     }
+  });
+
+  test('search watch progress uses floor once and keeps % inside titles intact', () {
+    WorkspaceHistoryRow progressRow({
+      required String key,
+      String title = '100% 少女',
+      String detail = '第 1 集 · 50% 回忆',
+      int? positionMs,
+      int? durationMs = 210000,
+      bool? completed = false,
+      bool online = true,
+    }) => (
+      rowKey: key, workId: 'bangumi:42', season: null, episodeKey: 'bangumi:42:ep:1',
+      episodeNumber: 1, online: online, locator: 'vela-stream://bangumi:42/ep:1',
+      sources: const [], revision: null, sourceRevision: null, title: title, detail: detail,
+      rawQuery: title, at: _now, positionMs: positionMs, durationMs: durationMs,
+      completed: completed, disabledReason: null, open: () async {},
+    );
+    final rows = [
+      progressRow(key: 'floor-83', positionMs: 175583), // 83.61% -> 83% (not 84%)
+      progressRow(key: 'floor-50', positionMs: 105000), // exact 50%
+      progressRow(key: 'floor-99', positionMs: 209999), // 99.999% -> 99% (not 100%)
+      progressRow(key: 'done', positionMs: 210000, completed: true),
+      progressRow(key: 'unknown', positionMs: 1000, durationMs: null),
+    ];
+    final results = projectSearchResults(
+      query: '', history: historySections(rows, now: _now), group: SearchGroup.history,
+    );
+    final byKey = {for (final r in results) r.id.rowKey: r};
+    expect(byKey['floor-83']!.subtitle, '第 1 集 · 50% 回忆 · 83%');
+    expect(byKey['floor-50']!.subtitle, '第 1 集 · 50% 回忆 · 50%');
+    expect(byKey['floor-99']!.subtitle, '第 1 集 · 50% 回忆 · 99%');
+    expect(byKey['done']!.subtitle, '第 1 集 · 50% 回忆 · 已看完');
+    expect(byKey['unknown']!.subtitle, '第 1 集 · 50% 回忆 · 进度未知');
+    expect(byKey['floor-83']!.title, '100% 少女');
   });
 
   test('settings keep exact alias and every distinct fallback group', () {

@@ -136,11 +136,13 @@ SearchResult _history(WorkspaceHistoryRow row) {
   final file = _fileName(row);
   final detail = file != null && !_isRelease(file) &&
       (row.detail == '本地视频' || row.detail.isEmpty) ? file : row.detail;
+  final info = _detail(name, detail);
+  final progress = historyProgress(row).label;
   return SearchResult._(
     id: (rowKey: row.rowKey, intent: 'resume', target: row.rowKey),
     group: SearchGroup.history,
     title: name,
-    subtitle: _detail(name, detail),
+    subtitle: info.isEmpty ? progress : '$info · $progress',
     history: row,
     disabledReason: row.disabledReason,
   );
@@ -383,7 +385,7 @@ List<SearchResult> seriesSearchRows(
     }
     final main = recent ?? hit;
     final label = recent == null ? hit.subtitle :
-        '继续观看 · ${recent.subtitle} · ${historyProgress(recent.history!).label}';
+        recent.subtitle.isEmpty ? '继续观看' : '继续观看 · ${recent.subtitle}';
     rows.add(SearchResult._(
       id: main.id, title: hit.title, group: SearchGroup.series,
       subtitle: label, entry: main.entry, history: main.history,

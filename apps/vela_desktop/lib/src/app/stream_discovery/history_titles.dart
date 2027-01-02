@@ -209,7 +209,6 @@ final class StreamHistoryTitles {
         if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
           '第 $number 集',
         if (item.episodeTitle.isNotEmpty && item.episodeTitle != title) item.episodeTitle,
-        if (item.duration > Duration.zero) '${(item.progress * 100).round()}%',
       ].join(' · ') : remoteOnly ? '远程记录' : '本地视频';
       rows.add((
         rowKey: jsonEncode([online ? 'stream' : 'file', item.locator, item.episodeKey, item.localFileRevision, item.normalizedStrongVersionKey]),

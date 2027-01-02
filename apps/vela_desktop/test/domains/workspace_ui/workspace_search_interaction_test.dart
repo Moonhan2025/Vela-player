@@ -146,7 +146,8 @@ void main() {
         await mouse.moveTo(t.getCenter(find.byIcon(Icons.arrow_back_rounded)));
         await t.pump(const Duration(milliseconds: 650));
         await t.pumpAndSettle();
-        expect(find.text('返回 · Esc'), findsOneWidget);
+        // Normal layout displays the Esc keycap in the title row, so no duplicate tooltip.
+        expect(find.text('返回 · Esc'), findsNothing);
       }
       expect(closes, 0);
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -160,6 +161,27 @@ void main() {
     });
   }
 
+  testWidgets('header keycaps align with input right edge in normal mode, compact keeps Esc tooltip', (t) async {
+    await t.binding.setSurfaceSize(const Size(900, 600));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await open(t);
+    for (final cap in ['↑', '↓', 'Enter', 'Esc', '选择', '打开', '返回']) {
+      expect(find.text(cap), findsOneWidget);
+    }
+    final inputBox = find.ancestor(of: field, matching: find.byType(DecoratedBox)).first;
+    expect(t.getTopRight(find.text('返回')).dx, closeTo(t.getTopRight(inputBox).dx, 1.0));
+    await t.binding.setSurfaceSize(const Size(480, 600));
+    await t.pump();
+    expect(find.text('选择'), findsNothing);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(find.byIcon(Icons.arrow_back_rounded)));
+    await t.pump(const Duration(milliseconds: 650));
+    await t.pumpAndSettle();
+    expect(find.text('返回 · Esc'), findsOneWidget);
+  });
+
   testWidgets('return hint leaves composition, an upper menu and a retired search alone', (t) async {
     await open(t);
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
@@ -171,7 +193,7 @@ void main() {
       await mouse.moveTo(t.getCenter(find.byIcon(Icons.arrow_back_rounded)));
       await t.pump(const Duration(milliseconds: 650));
       await t.pumpAndSettle();
-      expect(find.text('返回 · Esc'), findsOneWidget);
+      expect(find.text('返回 · Esc'), findsNothing);
     }
 
     await t.showKeyboard(field);
@@ -228,7 +250,7 @@ void main() {
     await mouse.moveTo(t.getCenter(close));
     await t.pump(const Duration(milliseconds: 650));
     await t.pumpAndSettle();
-    expect(find.text('返回 · Esc'), findsOneWidget);
+    expect(find.text('返回 · Esc'), findsNothing);
     expect(find.byType(Tooltip), findsNothing);
     await t.tap(close);
     expect(closes, 1);
@@ -454,9 +476,9 @@ void main() {
     );
     history = historySections([row], now: now);
     await open(tester);
-    expect(find.text('Show - 01.mkv'), findsOneWidget);
+    expect(find.text('Show - 01.mkv · 35%'), findsOneWidget);
     expect(find.textContaining('/isolated'), findsNothing);
-    await tester.tap(find.text('Show - 01.mkv'));
+    await tester.tap(find.text('Show - 01.mkv · 35%'));
     await tester.pump();
     expect(events, ['resume']);
     expect(location!.point!.rowKey, 'history-1');

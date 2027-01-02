@@ -203,36 +203,21 @@ void main() {
   });
 
   testWidgets(
-    'zero cache still searches installed source and index once per item',
+    'home omits offline metadata status row while empty state remains operable',
     (tester) async {
       await wide(tester);
       session.lostNetwork();
       await tester.pumpWidget(shell(home(empty: true)));
-      expect(find.textContaining('暂无作品资料缓存'), findsOneWidget);
-      expect(find.textContaining('日历快照 · 周一 番剧甲、周三 番剧乙'), findsOneWidget);
-      final text = find.textContaining('日历快照');
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer();
-      await mouse.moveTo(tester.getCenter(text));
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
-      expect(find.ancestor(of: text, matching: find.byType(Tooltip)), findsNothing);
-      expect(find.textContaining('日历快照', findRichText: true), findsOneWidget);
-      await mouse.removePointer();
-      await tester.tap(find.text('搜索片源'));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.enterText(find.byType(EditableText).last, '片源');
-      await tester.pump();
-      expect(find.text(_item.displayTitle), findsOneWidget);
-      await tester.tap(find.text(_item.displayTitle));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(opened, [_item]);
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      expect(find.textContaining('暂无作品资料缓存'), findsNothing);
+      expect(find.textContaining('日历快照'), findsNothing);
+      expect(find.text('搜索片源'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'home offline snapshot preserves manual title and suppresses CDN',
+    'home offline snapshot preserves manual title and suppresses CDN without status row',
     (tester) async {
       session.lostNetwork();
       cache = const MetadataPatch(
@@ -242,7 +227,8 @@ void main() {
       );
       manual = '人工标题';
       await tester.pumpWidget(shell(home()));
-      expect(find.textContaining('显示已保存的资料'), findsOneWidget);
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      expect(find.textContaining('显示已保存的资料'), findsNothing);
       final poster = tester.widget<VelaPosterCard>(find.byType(VelaPosterCard));
       expect(poster.title, manual);
       expect(poster.remoteCoverUrl, isNull);
@@ -251,15 +237,79 @@ void main() {
   );
 
   testWidgets(
-    'unscoped home opens sources and failure keeps source and chapter actions',
+    'unscoped home omits metadata notice and history buttons; detail keeps source and chapter actions',
     (tester) async {
       await wide(tester);
       var sources = 0;
+      var history = 0;
       await tester.pumpWidget(
-        shell(home(sources: () => sources++), scoped: false),
+        shell(
+          WorkspaceHomeView(
+            layoutMode: HomeLayoutMode.efficiencyGrid,
+            continueItems: const [],
+            libraryItems: [
+              WorkspaceSeriesCardModel(
+                canonicalId: 'w',
+                title: '原始标题',
+                episodeCount: 2,
+                action: _action,
+                remoteCoverUrl: 'https://example.invalid/cover.jpg',
+              ),
+            ],
+            onOpenSourcesTap: () => sources++,
+            onHistory: () => history++,
+            onPlayContinue: (_) {},
+            onOpenContinueDrawer: (_) {},
+            onPlaySeries: (_) {},
+            onOpenSeriesDrawer: (_) {},
+          ),
+          scoped: false,
+        ),
       );
-      await tester.tap(find.text('查看来源'));
-      expect(sources, 1);
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      expect(find.text('查看来源'), findsNothing);
+      expect(find.text('观看历史'), findsNothing);
+      expect(sources, 0);
+      expect(history, 0);
+      // With continuing items present, home still omits the redundant history button
+      // while preserving '查看全部 ›'.
+      await tester.pumpWidget(
+        shell(
+          WorkspaceHomeView(
+            layoutMode: HomeLayoutMode.efficiencyGrid,
+            continueItems: const [
+              WorkspaceContinueCardModel(
+                seriesCanonicalId: 'w',
+                title: '原始标题',
+                action: SeriesPlaybackAction.online(
+                  state: SeriesPlaybackState.watching,
+                  progress: 0.5,
+                  startPositionMs: 1000,
+                ),
+              ),
+            ],
+            libraryItems: [
+              WorkspaceSeriesCardModel(
+                canonicalId: 'w2',
+                title: '另一部',
+                episodeCount: 2,
+                action: _action,
+              ),
+            ],
+            onHistory: () => history++,
+            onViewAllLibrary: () {},
+            onPlayContinue: (_) {},
+            onOpenContinueDrawer: (_) {},
+            onPlaySeries: (_) {},
+            onOpenSeriesDrawer: (_) {},
+          ),
+          scoped: false,
+        ),
+      );
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      expect(find.text('观看历史'), findsNothing);
+      expect(find.text('继续观看'), findsOneWidget);
+      expect(find.text('查看全部 ›'), findsOneWidget);
       await tester.pumpWidget(shell(detail(failure: '资料获取失败'), scoped: false));
       await tester.pumpAndSettle();
       expect(find.text('资料获取失败'), findsOneWidget);

@@ -91,7 +91,7 @@ Widget _trigger(
 );
 
 void main() {
-  testWidgets('standalone defaults and host replacement update the top bar', (
+  testWidgets('standalone defaults and host replacement update the top bar without hover tooltip', (
     t,
   ) async {
     final config = _settings();
@@ -111,6 +111,20 @@ void main() {
     );
     expect(find.text('Ctrl+K'), findsOneWidget);
     expect(find.text('Ctrl+F'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('workspace-top-bar-search-trigger')),
+        matching: find.byType(VelaTooltip),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('workspace-top-bar-search-trigger')),
+        matching: find.byType(VelaTooltip),
+      ),
+      findsNothing,
+    );
     expect(config.value.bindingFor(_action).primary, _primary);
     final topBar = WorkspaceTopBar(
       activeTab: WorkspaceTab.home,

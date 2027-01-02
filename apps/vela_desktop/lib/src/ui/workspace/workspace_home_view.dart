@@ -129,13 +129,6 @@ class WorkspaceHomeView extends StatefulWidget {
     return hero.highResPosterFile ?? series?.posterFile;
   }
 
-  Widget _historyButton(VelaVisualTokens tokens) => TextButton.icon(
-    onPressed: onHistory,
-    icon: const Icon(Icons.history_rounded, size: 17),
-    label: const Text('观看历史', style: TextStyle(fontSize: VelaTypographyTokens.body)),
-    style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
-  );
-
   @override
   State<WorkspaceHomeView> createState() => _WorkspaceHomeViewState();
 
@@ -143,25 +136,6 @@ class WorkspaceHomeView extends StatefulWidget {
       List<WorkspaceSeriesCardModel> preview) {
     final tokens = VelaAppearanceScope.of(context);
     final scope = OfflineMetadataScope.of(context);
-    final notice = DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.isLight ? tokens.elevatedSurfaceColor.withValues(alpha: .94) : null,
-        border: tokens.isLight ? Border.all(color: tokens.hairlineBorderColor) : null,
-        boxShadow: tokens.isLight ? tokens.cardDropShadows : null,
-        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      ),
-      child: OfflineMetadataNotice(
-        home: true,
-        unmatched:
-            libraryItems.isNotEmpty &&
-            libraryItems.every(
-              (item) =>
-                  item.matchStatus == WorkspaceMatchStatus.unmatched &&
-                  item.discoverySubject == null,
-            ),
-        onSearch: onOpenSourcesTap,
-      ),
-    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportWidth = constraints.maxWidth - leadingInset;
@@ -187,21 +161,7 @@ class WorkspaceHomeView extends StatefulWidget {
             onImportTap: onImportTap,
             onOpenSourcesTap: onOpenSourcesTap,
           );
-          if (scope == null) return foreground(empty);
-          return foreground(Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  horizontalPad,
-                  immersive ? WorkspaceWindowChromeStrip.barHeight : 0,
-                  horizontalPad,
-                  0,
-                ),
-                child: notice,
-              ),
-              Expanded(child: empty),
-            ],
-          ));
+          return foreground(empty);
         }
 
         final feed = HomeFeed(
@@ -237,13 +197,9 @@ class WorkspaceHomeView extends StatefulWidget {
                   ),
                   const SizedBox(height: 24),
                 ],
-                notice,
-                if (admittedContinue.isEmpty && onHistory != null)
-                  Align(alignment: Alignment.centerRight, child: _historyButton(tokens)),
                 if (admittedContinue.isNotEmpty) ...<Widget>[
                   _SectionHeader(
                     title: '继续观看',
-                    trailing: onHistory == null ? null : _historyButton(tokens),
                     accentColor: tokens.accentColor,
                   ),
                   const SizedBox(height: 12),

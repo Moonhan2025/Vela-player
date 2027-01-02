@@ -315,22 +315,23 @@ void main() {
         await tester.pump();
         expect(scope().session.phase, ConnectionPhase.offline);
         final first = scope().session;
-        expect(find.text('搜索片源'), findsOneWidget);
-        await tester.tap(find.text('搜索片源'));
+        expect(find.byType(OfflineMetadataNotice), findsNothing);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('workspace-sidebar-search')),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
-        await tester.enterText(find.byType(EditableText).last, 'VelaQuery');
-        await tester.pump();
-        expect(find.text('在已装片源中搜索'), findsOneWidget);
-        await tester.tap(find.text('在已装片源中搜索'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
-        await tester.pump();
-        const discoveryKey = ValueKey<String>('stream-discovery-view');
-        expect(find.byKey(discoveryKey, skipOffstage: false), findsOneWidget);
-        expect(find.byKey(discoveryKey), findsNothing);
         final search = find.byType(WorkspaceSearchPage);
         expect(search, findsOneWidget);
+        await tester.enterText(
+          find.descendant(of: search, matching: find.byType(EditableText)).first,
+          'VelaQuery',
+        );
+        await tester.pump();
+        await tester.tap(find.descendant(of: search, matching: find.text('番剧')));
+        await tester.pump();
+        await tester.tap(find.descendant(of: search, matching: find.text('播放来源')));
+        await tester.pump();
         expect(
           find.descendant(of: search, matching: find.text('VelaQuery')),
           findsOneWidget,
