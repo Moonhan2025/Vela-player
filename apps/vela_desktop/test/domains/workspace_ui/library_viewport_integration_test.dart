@@ -706,7 +706,7 @@ void main() {
     );
     await shelf.show(t);
     old.onTap();
-    old.onMorePressed!();
+    expect(old.onMorePressed, isNull);
     old.onSecondaryTapUp!(TapUpDetails(kind: PointerDeviceKind.mouse));
     debugPrint(
       'VH stale callback plays=${shelf.played.length} '
@@ -781,7 +781,7 @@ void main() {
       shelf.library = Object();
       first.onTap();
       await shelf.show(t);
-      first.onMorePressed!();
+      expect(first.onMorePressed, isNull);
       final rebound = current();
       expect(rebound, isNot(same(first)));
       shelf.revision++;

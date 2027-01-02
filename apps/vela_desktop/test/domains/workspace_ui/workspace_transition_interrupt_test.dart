@@ -172,8 +172,8 @@ void main() {
     revision++;
     await render();
     expect(_fade(t), closeTo(mid, .001));
-    await t.tap(find.text('查看详情'));
-    await t.tap(find.text('查看详情'));
+    await t.tap(find.text('Episode'));
+    await t.tap(find.text('Episode'));
     expect(opens, 1);
     await render(detail: true);
     opening.complete();

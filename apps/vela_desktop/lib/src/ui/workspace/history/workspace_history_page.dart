@@ -48,31 +48,7 @@ typedef _Return = ({
   String rowKey, String intent, String target, String page, double scrollPx, String? focus,
 });
 
-class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  late final _reveal = AnimationController(vsync: this);
-  late final _turns = _reveal.drive(Tween<double>(begin: 0, end: .5));
-
-  void _toggle(String key) {
-    final opening = key != _expanded || _reveal.isAnimating && !_reveal.isForwardOrCompleted;
-    final instant = _reveal.duration == Duration.zero;
-    setState(() {
-      if (opening) {
-        if (instant) { _reveal.value = 1; }
-        else { _reveal.forward(from: key == _expanded ? null : 0); }
-        _expanded = key;
-      } else if (instant || _reveal.isDismissed) {
-        _reveal.value = 0;
-        _expanded = null;
-      } else {
-        // Keep the measured extent until the last frame. A new target or
-        // reversal cancels this TickerFuture before it can clear the row.
-        _reveal.reverse().then((_) {
-          if (mounted && _expanded == key && _reveal.isDismissed) setState(() => _expanded = null);
-        });
-      }
-    });
-  }
-
+class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObserver {
   final _scroll = ScrollController(keepScrollOffset: false);
   final _back = FocusNode();
   var _anchor = GlobalKey();
@@ -81,10 +57,10 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
   int _generation = 0, _shown = 0, _focusTicket = 0;
   Timer? _midnight, _query, _dispatch;
   PageStorageBucket? _bucket;
-  String? _error, _expanded;
+  String? _error;
   bool _stale = false, _returning = true, _leaving = false;
   ({String key, String intent})? _target, _focused;
-  double _height = 0, _heading = 0, _extra = 0;
+  double _height = 0, _heading = 0;
 
   Object get _slot => (WorkspaceHistoryPage, widget.binding);
   bool get _ready => widget.active && !_stale && _query == null && _dispatch == null;
@@ -103,8 +79,6 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     if (changed) {
       _items = const [];
       _target = _focused = null;
-      _expanded = null;
-      _reveal.value = 0;
       _error = null;
     }
     if (changed || oldWidget.active != widget.active || oldWidget.revision != widget.revision) {
@@ -166,7 +140,6 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     _cancel();
     _projection.clear();
     _dispatch?.cancel();
-    _reveal.dispose();
     _back.dispose();
     _scroll.dispose();
     super.dispose();
@@ -223,8 +196,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     }, onError: (Object _) => failed()));
   }
 
-  double _extent(int i) => _height + (_items[i].heading == null ? 0 : _heading) +
-      (_items[i].row.rowKey == _expanded ? _extra : 0);
+  double _extent(int i) => _height + (_items[i].heading == null ? 0 : _heading);
 
   double _top(int i) {
     var top = 4.0;
@@ -297,12 +269,6 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
   Widget build(BuildContext context) {
     _bucket = PageStorage.maybeOf(context);
     final t = VelaAppearanceScope.of(context);
-    _reveal.duration = widget.active && TickerMode.valuesOf(context).enabled
-        ? VelaMotionPolicy.of(context).hoverDuration : Duration.zero;
-    if (_reveal.duration == Duration.zero && _reveal.isAnimating) {
-      if (!_reveal.isForwardOrCompleted) _expanded = null;
-      _reveal.value = _expanded == null ? 0 : 1;
-    }
     final message = _error ?? (_query != null ? '正在读取…' : _dispatch != null ? '正在打开…' : null);
     return ExcludeFocus(
       excluding: !widget.active,
@@ -329,13 +295,10 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                             fontWeight: FontWeight.w700))),
                     if (message == null && _items.isNotEmpty)
                       Text('${_items.length} 条记录', style: TextStyle(fontSize: 12, color: t.textMutedColor)),
-                    VelaTooltip(
-                      message: _stale ? '重试' : '刷新',
-                      child: IconButton(
-                        onPressed: _query == null && _dispatch == null ? () => setState(_load) : null,
-                        color: t.iconSecondaryColor, disabledColor: t.textDisabledColor,
-                        icon: Icon(Icons.refresh_rounded, size: 19, semanticLabel: _stale ? '重试' : '刷新'),
-                      ),
+                    IconButton(
+                      onPressed: _query == null && _dispatch == null ? () => setState(_load) : null,
+                      color: t.iconSecondaryColor, disabledColor: t.textDisabledColor,
+                      icon: Icon(Icons.refresh_rounded, size: 19, semanticLabel: _stale ? '重试' : '刷新'),
                     ),
                   ]),
                 ),
@@ -381,9 +344,6 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     return parts.join(' · ');
   }
 
-  String _full(WorkspaceHistoryRow row) =>
-      [row.title, _episode(row), _when(row), historyProgress(row).label, ?row.disabledReason].join('   ');
-
   Widget _list(double width, double inset) {
     final t = VelaAppearanceScope.of(context);
     final scaler = MediaQuery.textScalerOf(context);
@@ -392,18 +352,6 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final thumbnail = width - inset * 2 >= 174 + 114 * scale;
     _heading = 20 + 20 * scale;
     _height = 34 + 72 * scale + (narrow ? 14 + 32 * scale : 0);
-    final fullStyle = TextStyle(color: t.textSecondaryColor, fontSize: 13, height: 1.55);
-    final expanded = _expanded == null ? null :
-        _items.where((item) => item.row.rowKey == _expanded).firstOrNull?.row;
-    _extra = 0;
-    if (expanded != null) {
-      final measure = TextPainter(
-        text: TextSpan(text: _full(expanded), style: DefaultTextStyle.of(context).style.merge(fullStyle)),
-        textDirection: Directionality.of(context), textScaler: scaler,
-      )..layout(maxWidth: math.max(1.0, width - inset * 2 - 40));
-      _extra = measure.height.ceilToDouble() + 14;
-      measure.dispose();
-    }
     return VelaSmoothWheelScroll(
       controller: _scroll,
       child: ListView.builder(
@@ -426,13 +374,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
                     .copyWith(color: t.cardSurfaceColor),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Column(children: [
-                    Expanded(child: _row(i, narrow, thumbnail)),
-                    if (_expanded == item.row.rowKey)
-                      SizedBox(height: _extra, child: Align(alignment: Alignment.centerLeft,
-                          child: FadeTransition(opacity: _reveal,
-                              child: Text(_full(item.row), style: fullStyle)))),
-                  ]),
+                  child: _row(i, narrow, thumbnail),
                 ),
               ),
             )),
@@ -462,11 +404,9 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
     final focus = switch (selected) {
       'details' when details != null => 'details',
       'resume' when play != null => 'resume',
-      null => null,
-      _ => 'info',
+      'resume' when details != null => 'details',
+      _ => null,
     };
-    final expanded = _expanded == row.rowKey;
-    final open = expanded && _reveal.isForwardOrCompleted;
     final generation = _generation;
     Widget control(String intent, String label, VoidCallback? action, Widget child) {
       final enabled = action != null;
@@ -493,7 +433,7 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
           child: KeyedSubtree(
             key: focus == intent ? _anchor : null,
             child: VelaTactilePress(
-              enabled: enabled, pressedScale: intent == 'info' ? .99 : .965,
+              enabled: enabled, pressedScale: intent == 'details' ? .99 : .965,
               child: Material(
                 type: MaterialType.transparency,
                 child: InkWell(
@@ -537,60 +477,64 @@ class _HistoryState extends State<WorkspaceHistoryPage> with WidgetsBindingObser
       );
     }
 
-    final actions = FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
-      button('details', '查看详情', Icons.info_outline_rounded, details),
-      const SizedBox(width: 8),
-      button('resume', playLabel, Icons.play_arrow_rounded, play),
-    ]));
-    final summary = control('info', open ? '收起信息' : '展开信息', () => _toggle(row.rowKey), Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(children: [
-        if (thumbnail) ...[
-          HistoryThumbnail(
-            row: row,
-            generation: (_shown, widget.posterRevision),
-            lookup: widget.lookup,
-          ),
-          const SizedBox(width: 14),
-        ],
-        Expanded(child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: t.textPrimaryColor, fontSize: 14, height: 1.4,
-                    fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Row(children: [
-              Flexible(child: Text(_episode(row), maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: t.textSecondaryColor, fontSize: 12, height: 1.35))),
-              const SizedBox(width: 10),
-              Flexible(child: Text(progress.label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: progress.fraction == null && row.completed != true
-                      ? t.textMutedColor : t.accentTextColor, fontSize: 12, height: 1.35))),
-            ]),
-            const SizedBox(height: 3),
-            Text([?row.disabledReason, _when(row)].join('   ·   '),
-                maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: t.textMutedColor, fontSize: 11, height: 1.4)),
-            if (progress.fraction case final value?) ...[
-              const SizedBox(height: 5),
-              LinearProgressIndicator(
-                value: value,
-                semanticsValue: progress.label,
-                minHeight: 3,
-                color: t.accentColor,
-                backgroundColor: t.scrimColor,
-              ),
-            ],
+    final actions = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: button('resume', playLabel, Icons.play_arrow_rounded, play),
+    );
+    final summary = control(
+      'details',
+      '查看详情',
+      _ready && details != null ? () {
+        if (generation == _generation && _items[i].row.rowKey == row.rowKey) {
+          _invoke(i, 'details', details);
+        }
+      } : null,
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(children: [
+          if (thumbnail) ...[
+            HistoryThumbnail(
+              row: row,
+              generation: (_shown, widget.posterRevision),
+              lookup: widget.lookup,
+            ),
+            const SizedBox(width: 14),
           ],
-        )),
-        RotationTransition(
-          turns: expanded ? _turns : const AlwaysStoppedAnimation(0),
-          child: Icon(Icons.expand_more, size: 16, color: t.iconMutedColor),
-        ),
-      ]),
-    ));
+          Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: t.textPrimaryColor, fontSize: 14, height: 1.4,
+                      fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Row(children: [
+                Flexible(child: Text(_episode(row), maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: t.textSecondaryColor, fontSize: 12, height: 1.35))),
+                const SizedBox(width: 10),
+                Flexible(child: Text(progress.label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: progress.fraction == null && row.completed != true
+                        ? t.textMutedColor : t.accentTextColor, fontSize: 12, height: 1.35))),
+              ]),
+              const SizedBox(height: 3),
+              Text([?row.disabledReason, _when(row)].join('   ·   '),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: t.textMutedColor, fontSize: 11, height: 1.4)),
+              if (progress.fraction case final value?) ...[
+                const SizedBox(height: 5),
+                LinearProgressIndicator(
+                  value: value,
+                  semanticsValue: progress.label,
+                  minHeight: 3,
+                  color: t.accentColor,
+                  backgroundColor: t.scrimColor,
+                ),
+              ],
+            ],
+          )),
+        ]),
+      ),
+    );
     return narrow
         ? Column(crossAxisAlignment: CrossAxisAlignment.start,
             children: [Expanded(child: summary), const SizedBox(height: 6), actions])

@@ -56,7 +56,6 @@ abstract class WorkControlsState extends WorkSelectionState {
       value: selected ? source?.displayName ?? '暂无可用来源' : null,
       child: Builder(builder: (trigger) => IconButton(
         key: ValueKey('work-detail-chapter-more-${chapter.chapterKey}'),
-        tooltip: '选择来源与线路',
         iconSize: grid ? 16 : 18,
         padding: EdgeInsets.zero,
         constraints: BoxConstraints(minWidth: size, minHeight: size),
@@ -71,6 +70,7 @@ abstract class WorkControlsState extends WorkSelectionState {
           Icons.more_horiz_rounded,
           key: selected ? _selectedSourceIcon : null,
           color: grid ? tokens.playbackForeground : tokens.iconSecondaryColor,
+          semanticLabel: '选择来源与线路',
         ),
       )),
     );

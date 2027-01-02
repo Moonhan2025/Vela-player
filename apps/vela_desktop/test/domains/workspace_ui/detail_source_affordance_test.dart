@@ -3,12 +3,14 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
+import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 
@@ -335,5 +337,123 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('导入媒体或扫描片源'));
     expect(imports, 1);
+  });
+
+  testWidgets('library removes duplicate more buttons, prefixes multi-season, splits empty copy and drops toggle tooltip', (t) async {
+    await _desktop(t);
+    final drawers = <String>[];
+    final imports = <int>[];
+    final multiSeason = WorkspaceSeriesCardModel(
+      canonicalId: 'multi',
+      title: 'Multi Season Show',
+      episodeCount: 49,
+      seasonCount: 3,
+      action: _action,
+    );
+    Widget library(List<WorkspaceSeriesCardModel> items, WorkspaceLibraryViewMode mode) =>
+        _host(WorkspaceLibraryView(
+          items: items,
+          hasNetworkSources: false,
+          activeFilter: WorkspaceSourceFilter.all,
+          onFilterChanged: (_) {},
+          sort: WorkspaceLibrarySort.title,
+          onSortChanged: (_) {},
+          viewMode: mode,
+          onViewModeChanged: (_) {},
+          onPlaySeries: (_) {},
+          onOpenDrawer: (item) => drawers.add(item.canonicalId),
+          onImportTap: () => imports.add(1),
+        ));
+
+    // 132-30: Multi-season prefix '共 '
+    expect(multiSeason.librarySubtitle, '共 3 季 · 49 集');
+
+    // 132-28 (grid) & 132-38 (view mode toggle has no Tooltip, keeps semantics)
+    await t.pumpWidget(library([multiSeason], WorkspaceLibraryViewMode.grid));
+    await t.pumpAndSettle();
+    expect(find.text('共 3 季 · 49 集'), findsOneWidget);
+    final gridIcon = find.byIcon(Icons.grid_view_rounded);
+    final listIcon = find.byIcon(Icons.view_list_rounded);
+    expect(find.ancestor(of: gridIcon, matching: find.byType(Tooltip)), findsNothing);
+    expect(find.ancestor(of: listIcon, matching: find.byType(Tooltip)), findsNothing);
+    expect(find.byTooltip('海报墙'), findsNothing);
+    expect(find.byTooltip('列表'), findsNothing);
+    expect(t.getSemantics(gridIcon).label, '海报墙');
+    expect(t.getSemantics(listIcon).label, '列表');
+    final poster = t.widget<VelaPosterCard>(
+      find.byKey(const ValueKey('workspace-library-poster-multi')),
+    );
+    expect(poster.onMorePressed, isNull);
+    poster.onSecondaryTapUp!(TapUpDetails(kind: PointerDeviceKind.mouse));
+    expect(drawers, ['multi']);
+
+    // 132-28 (list): no trailing '打开详情' / more_horiz button, secondary tap still opens drawer
+    await t.pumpWidget(library([multiSeason], WorkspaceLibraryViewMode.list));
+    await t.pumpAndSettle();
+    final row = find.byKey(const ValueKey('workspace-library-row-multi'));
+    expect(find.descendant(of: row, matching: find.byIcon(Icons.more_horiz_rounded)), findsNothing);
+    expect(find.byTooltip('打开详情'), findsNothing);
+    await t.tap(row, buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(drawers, ['multi', 'multi']);
+
+    // 132-32: empty filter vs truly empty library
+    await t.enterText(find.byType(TextField), 'no-such-show');
+    await t.pumpAndSettle();
+    expect(find.text('没有符合条件的番剧'), findsOneWidget);
+    expect(find.text('导入媒体或扫描片源'), findsNothing);
+    await t.enterText(find.byType(TextField), '');
+    await t.pumpAndSettle();
+    await t.pumpWidget(library([], WorkspaceLibraryViewMode.grid));
+    await t.pumpAndSettle();
+    expect(find.text('没有符合条件的番剧'), findsNothing);
+    expect(find.text('导入媒体或扫描片源'), findsOneWidget);
+    await t.tap(find.text('导入媒体或扫描片源'));
+    expect(imports, hasLength(1));
+  });
+
+  testWidgets('source preview drops duplicate total count and episode more drops tooltip', (t) async {
+    await _desktop(t);
+    // 132-37: source detail '片库预览' omits redundant '共 X 部'
+    final preview = WorkspaceSeriesCardModel(
+      canonicalId: 'prev-1',
+      title: 'Preview Show',
+      episodeCount: 12,
+      action: _action,
+    );
+    final endpoint = WorkspaceSourceEndpointModel(
+      endpoint: MediaSourceEndpoint(
+        endpointId: 'local-1',
+        kind: MediaSourceKind.localFile,
+        protocol: MediaSourceProtocol.localDirectory,
+        displayName: 'Local Folder',
+        baseUri: Uri.directory(Directory.systemTemp.path),
+      ),
+      availability: SourceItemAvailability.available,
+      seriesCount: 7,
+      episodeCount: 84,
+      previewSeries: [preview],
+    );
+    await t.pumpWidget(_host(WorkspaceSourcesView(
+      endpoints: [endpoint],
+      selectedEndpointId: 'local-1',
+      onSelectEndpoint: (_) {},
+    )));
+    await t.pumpAndSettle();
+    expect(find.text('片库预览'), findsOneWidget);
+    expect(find.textContaining('片库预览  共'), findsNothing);
+
+    // 132-05-03: episode card more button has no Tooltip, preserves semantics and popup trigger
+    await t.pumpWidget(_host(WorkDetailView(model: _model())));
+    await t.pumpAndSettle();
+    final more = _key('chapter-more-e2');
+    expect(find.byTooltip('选择来源与线路'), findsNothing);
+    expect(find.descendant(of: more, matching: find.byType(Tooltip)), findsNothing);
+    expect(
+      t.getSemantics(find.descendant(of: more, matching: find.byIcon(Icons.more_horiz_rounded))).label,
+      '选择来源与线路',
+    );
+    await _tap(t, 'chapter-more-e2');
+    expect(find.text('来源 · 本地优先'), findsOneWidget);
   });
 }

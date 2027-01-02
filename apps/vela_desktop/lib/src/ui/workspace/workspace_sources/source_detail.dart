@@ -253,7 +253,7 @@ Widget buildDetailPane(
             Row(
               children: <Widget>[
                 Text(
-                  '片库预览  共 ${selected.seriesCount} 部',
+                  '片库预览',
                   style: TextStyle(
                     color: tokens.textPrimaryColor,
                     fontSize: VelaTypographyTokens.title,

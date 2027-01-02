@@ -249,7 +249,7 @@ void main() {
     await h.shell.refresh();
     final cards = {for(final card in h.shell.libraryItems) card.canonicalId: card};
     expect(cards['multi']!.title, '远航');
-    expect(cards['multi']!.librarySubtitle, '3 季 · 3 集');
+    expect(cards['multi']!.librarySubtitle, '共 3 季 · 3 集');
     expect(cards['spin']!.librarySubtitle, '剧场版');
     expect(cards['film']!.librarySubtitle, '动画电影');
     expect(cards['only']!.title, '飞行 第二季');
