@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
 
+import '../../control_center/control_center_widgets.dart' show showControlCenterDialog;
 import '../../control_center/network_settings_pane.dart';
 import '../offline_metadata_notice.dart';
 import '../stream_workspace/navigation.dart';
@@ -122,7 +123,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => showDialog<void>(
+                      onPressed: () => showControlCenterDialog<void>(
                         context: context,
                         builder: (ctx) => Dialog(
                           child: SizedBox(

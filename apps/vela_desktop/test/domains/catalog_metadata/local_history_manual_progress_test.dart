@@ -925,4 +925,34 @@ void main() {
       expect(opened(), same(first.lastOpenedAt));
     });
   });
+
+  test('partition evidence is evaluated once per candidate per selection', () {
+    HistoryEvidence evidence(RecentWatchEntry e) =>
+        historyEvidence(e.locator, e.localFileRevision, e.episodeIdentity);
+    final query = evidence(_entry(1, hash: _hash));
+    final entries = [
+      _entry(2, episode: 2, hash: _hash),
+      _entry(3),
+      _entry(4, hash: _hash, series: ' ＡＴＬＡＳ '),
+      _entry(5, hash: _hash),
+    ];
+    final calls = List.filled(entries.length, 0);
+    HistoryEvidence lookup(int i) {
+      calls[i]++;
+      return evidence(entries[i]);
+    }
+
+    final match = selectHistory(query, [0, 1, 3, 2], lookup);
+    expect(match.decision, HistoryDecision.reuse);
+    expect(match.target, 3);
+    expect(match.duplicates, [2]);
+    expect(calls, [1, 1, 1, 1]);
+
+    entries[3] = _entry(6, hash: _hash, subject: 99);
+    final rebound = selectHistory(query, [0, 1, 3, 2], lookup);
+    expect(rebound.decision, HistoryDecision.reuse);
+    expect(rebound.target, 2);
+    expect(rebound.duplicates, isEmpty);
+    expect(calls, [2, 2, 2, 2]);
+  });
 }

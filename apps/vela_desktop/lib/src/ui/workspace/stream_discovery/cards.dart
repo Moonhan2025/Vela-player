@@ -68,52 +68,49 @@ class _SubjectCardState extends State<SubjectCard> {
     final title = nameCn.isNotEmpty
         ? nameCn
         : (name.isNotEmpty ? name : '未命名作品');
+    // This position is a direct touch target even without mouse hover.
     final favoriteButton = onToggleFavorite == null
         ? null
-        : AnimatedOpacity(
-            duration: workspaceMotionDisabled(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 140),
-            opacity: isFavorite || _hovered ? 1.0 : 0.0,
-            alwaysIncludeSemantics: true,
-            child: VelaFocusableButton(
-              key: ValueKey<String>(
-                'stream-discovery-favorite-${widget.section.name}-${subject.id}',
-              ),
-              label: isFavorite ? '取消收藏 $title' : '收藏 $title',
-              onActivate: onToggleFavorite,
-              child: ExcludeSemantics(
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onToggleFavorite,
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
+        : VelaFocusableButton(
+            key: ValueKey<String>(
+              'stream-discovery-favorite-${widget.section.name}-${subject.id}',
+            ),
+            label: isFavorite ? '取消收藏 $title' : '收藏 $title',
+            onActivate: onToggleFavorite,
+            child: ExcludeSemantics(
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onToggleFavorite,
+                  child: AnimatedContainer(
+                    duration: workspaceMotionDisabled(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 140),
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: isFavorite
+                          ? tokens.accentColor
+                          : tokens.curtainColor.withValues(
+                              alpha: _hovered ? .82 : .68,
+                            ),
+                      shape: BoxShape.circle,
+                      border: Border.all(
                         color: isFavorite
                             ? tokens.accentColor
-                            : tokens.curtainColor.withValues(alpha: .68),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: isFavorite
-                              ? tokens.accentColor
-                              : tokens.playbackForeground.withValues(
-                                  alpha: .18,
-                                ),
-                        ),
+                            : tokens.playbackForeground.withValues(alpha: .18),
                       ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        isFavorite
-                            ? Icons.bookmark_rounded
-                            : Icons.bookmark_border_rounded,
-                        size: 16,
-                        color: isFavorite
-                            ? tokens.onAccentColor
-                            : tokens.playbackForeground,
-                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      isFavorite
+                          ? Icons.bookmark_rounded
+                          : Icons.bookmark_border_rounded,
+                      size: 16,
+                      color: isFavorite
+                          ? tokens.onAccentColor
+                          : tokens.playbackForeground,
                     ),
                   ),
                 ),
@@ -400,13 +397,14 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
       fallbackKey: 'bangumi:${subject.id}',
     );
 
-    return MouseRegion(
+    final card = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: VelaTactilePress(
         child: GestureDetector(
           key: ValueKey<String>('stream-calendar-card-${subject.id}'),
+          excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTap: _open,
           child: AnimatedContainer(
@@ -513,21 +511,30 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                           ),
                           const Spacer(),
                           if (widget.onToggleFavorite != null)
-                            Tooltip(
-                              message: widget.isFavorite ? '取消追番' : '追番',
-                              child: InkResponse(
-                                radius: 16,
-                                onTap: widget.onToggleFavorite,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4),
-                                  child: Icon(
-                                    widget.isFavorite
-                                        ? Icons.bookmark_rounded
-                                        : Icons.bookmark_border_rounded,
-                                    size: 18,
-                                    color: widget.isFavorite
-                                        ? tokens.accentColor
-                                        : tokens.textSecondaryColor,
+                            VelaFocusableButton(
+                              label: widget.isFavorite
+                                  ? '取消追番 $title'
+                                  : '追番 $title',
+                              onActivate: widget.onToggleFavorite,
+                              child: Tooltip(
+                                excludeFromSemantics: true,
+                                message: widget.isFavorite ? '取消追番' : '追番',
+                                child: InkResponse(
+                                  canRequestFocus: false,
+                                  excludeFromSemantics: true,
+                                  radius: 16,
+                                  onTap: widget.onToggleFavorite,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: Icon(
+                                      widget.isFavorite
+                                          ? Icons.bookmark_rounded
+                                          : Icons.bookmark_border_rounded,
+                                      size: 18,
+                                      color: widget.isFavorite
+                                          ? tokens.accentColor
+                                          : tokens.textSecondaryColor,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -542,6 +549,11 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
           ),
         ),
       ),
+    );
+    return VelaFocusableButton(
+      key: ValueKey(subject.id),
+      onActivate: _open,
+      child: card,
     );
   }
 }

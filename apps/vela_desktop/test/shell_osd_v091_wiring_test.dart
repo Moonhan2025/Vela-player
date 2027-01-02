@@ -312,6 +312,8 @@ void main() {
         expect(backend.playPauseToggles, 1);
 
         await sendProcessKey(PhysicalKeyboardKey.keyK);
+        expect(backend.playPauseToggles, 1);
+        await sendProcessKey(PhysicalKeyboardKey.space);
         expect(backend.playPauseToggles, 2);
 
         await sendProcessKey(PhysicalKeyboardKey.keyD);

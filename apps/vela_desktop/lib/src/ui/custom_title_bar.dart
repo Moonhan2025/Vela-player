@@ -165,7 +165,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                   children: <Widget>[
                     if (playing)
                       _TitleBarAction(
-                        tooltip: '返回主页',
+                        tooltip: '退出播放',
                         icon: Icons.arrow_back_ios_new_rounded,
                         iconSize: 17,
                         hoverColor: foreground.withAlpha(20),

@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart' show WorkspaceNavLayout;
 
 import '../appearance_tokens_ext.dart';
 import '../motion/vela_spring_motion.dart';
+import '../search_shortcut_binding.dart';
 import '../vela_brand_mark.dart';
 import '../vela_micro_widgets.dart';
 
@@ -470,8 +471,8 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final button = MouseRegion(
-      cursor: SystemMouseCursors.click,
+    Widget button(BuildContext context, Widget? badge) => MouseRegion(
+      cursor: widget.onTap == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
@@ -529,31 +530,9 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
                           ),
                         ),
                       ),
-                      ...<Widget>[
+                      if (badge != null) ...[
                         const SizedBox(width: 8),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: tokens.controlFillColor,
-                            borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                            border: Border.all(
-                              color: tokens.hairlineBorderColor,
-                            ),
-                          ),
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            child: Text(
-                              'Ctrl+K',
-                              style: TextStyle(
-                                color: tokens.textSecondaryColor,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ),
+                        badge,
                       ],
                     ],
                   ),
@@ -568,7 +547,15 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
       label: _label,
       selected: widget.active,
       onActivate: widget.onTap,
-      child: Semantics(hint: 'Ctrl+K', excludeSemantics: true, child: button),
+      child: SizedBox(
+        height: 32,
+        child: SearchShortcutHint(
+          binding: SearchShortcutScope.of(context),
+          enabled: widget.onTap != null,
+          reservedWidth: 100,
+          builder: button,
+        ),
+      ),
     );
   }
 }

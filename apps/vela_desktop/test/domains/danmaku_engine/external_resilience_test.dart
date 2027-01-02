@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,51 @@ import 'package:vela_desktop/src/danmaku/danmu_api_models.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/danmu_request_policy.dart';
 import 'package:vela_desktop/src/quality/network_settings.dart';
+
+// Intercept only the flushed temp and its final rename. All bytes use the real directory.
+class _ServiceTemp implements File {
+  _ServiceTemp(this.file, this.code, this.failures, this.onDenied, {this.afterFlush});
+  final File file;
+  final int code, failures;
+  final Future<void> Function()? onDenied;
+  final Future<void> Function()? afterFlush;
+  @override
+  String get path => file.path;
+  int replacements = 0;
+  int writes = 0;
+
+  @override
+  Future<File> create({bool recursive = false, bool exclusive = false}) {
+    expect(exclusive, isTrue);
+    return file.create(recursive: recursive, exclusive: exclusive);
+  }
+
+  @override
+  Future<File> writeAsString(String contents, {FileMode mode = FileMode.write,
+      Encoding encoding = utf8, bool flush = false}) async {
+    expect(flush, isTrue);
+    writes++;
+    await file.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    await afterFlush?.call();
+    return this;
+  }
+
+  @override
+  Future<File> rename(String newPath) async {
+    if (++replacements <= failures) {
+      await onDenied?.call();
+      throw FileSystemException('replacement blocked', newPath, OSError('busy', code));
+    }
+    return file.rename(newPath);
+  }
+
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete(recursive: recursive);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   group('External service host validation', () {
@@ -341,6 +387,80 @@ void main() {
         expect(await file.readAsBytes(), bytes);
       });
     }
+    for (final present in [false, true]) {
+      test('refuses a writer committed after flush, initially present: $present', () async {
+        final dir = await Directory.systemTemp.createTemp('vela_cfg_race_');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File.fromUri(dir.uri.resolve('vela_runtime.json'));
+        if (present) await file.writeAsString('{"other":42}');
+        const newer = '{"other":43}';
+        late _ServiceTemp temp;
+        var commits = 0;
+        await IOOverrides.runZoned(() => expectLater(save(file), throwsA(isA<FileSystemException>())),
+          createFile: (path) {
+            final target = Zone.root.run(() => File(path));
+            if (!path.startsWith('${file.path}.') || !path.endsWith('.tmp')) return target;
+            return temp = _ServiceTemp(target, 0, 0, null, afterFlush: () async {
+              await file.writeAsString(newer, flush: true);
+              expect(await file.readAsString(), newer);
+              commits++;
+            });
+          });
+        expect(commits, 1);
+        expect(temp.writes, 1);
+        expect(temp.replacements, 0);
+        expect(await file.readAsString(), newer);
+        expect(dir.listSync(), hasLength(1));
+      });
+    }
+
+    for (final scenario in ['busy', 'sharing', 'locked', 'permanent', 'disk', 'changed', 'created', 'removed']) {
+      test('service config replacement preserves unrelated data: $scenario', () async {
+        final dir = await Directory.systemTemp.createTemp('vela_service_replace_');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File.fromUri(dir.uri.resolve('vela_runtime.json'));
+        const original = '{"other":42}';
+        const newer = '{"other":43,"another":true}';
+        if (scenario != 'created') await file.writeAsString(original);
+        final code = switch (scenario) { 'sharing' => 32, 'locked' => 33, 'disk' => 112, _ => 5 };
+        final retryable = Platform.isWindows && code != 112;
+        final recover = retryable && const ['busy', 'sharing', 'locked'].contains(scenario);
+        final changed = scenario == 'changed' || scenario == 'created';
+        final removed = scenario == 'removed';
+        late _ServiceTemp temp;
+        var created = 0;
+        await IOOverrides.runZoned(() async {
+          final pending = save(file);
+          if (recover) {
+            expect((await pending).path, file.path);
+          } else {
+            await expectLater(pending, throwsA(isA<FileSystemException>()));
+          }
+        }, createFile: (path) {
+          final target = Zone.root.run(() => File(path));
+          if (!path.startsWith('${file.path}.') || !path.endsWith('.tmp')) return target;
+          created++;
+          return temp = _ServiceTemp(target, code, scenario == 'permanent' ? 2 : 1, () async {
+            if (changed) await file.writeAsString(newer);
+            if (removed) await file.delete();
+          }, afterFlush: scenario == 'created' ? () async {
+            await file.writeAsString(newer, flush: true);
+          } : null);
+        });
+        expect(created, 1);
+        expect(temp.writes, 1);
+        expect(temp.replacements, scenario == 'created' ? 0 : (retryable && !changed && !removed ? 2 : 1));
+        expect(dir.listSync(), hasLength(removed ? 0 : 1));
+        if (recover) {
+          expect(jsonDecode(await file.readAsString()), {
+            'other': 42, 'danmuApiEndpoint': 'https://danmu.example.com', 'danmuApiServers': <Object?>[],
+          });
+        } else if (!removed) {
+          expect(await file.readAsString(), changed ? newer : original);
+        }
+      });
+    }
+
     test('persistDanmakuServices creates only a missing file', () async {
       final dir = await Directory.systemTemp.createTemp('vela_cfg_');
       addTearDown(() => dir.deleteSync(recursive: true));

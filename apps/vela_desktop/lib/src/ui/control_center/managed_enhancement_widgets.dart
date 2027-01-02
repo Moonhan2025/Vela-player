@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
+import '../vela_micro_widgets.dart' show VelaOverflowText;
 import 'control_center_widgets.dart';
 import 'download_route_picker.dart';
 
@@ -63,14 +64,10 @@ class EnhancementSlotBindingCard extends StatelessWidget {
             const SizedBox(height: 4),
           ],
           if (summary.isNotEmpty) ...[
-            Tooltip(
-              message: summary,
-              child: Text(
-                summary,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 12),
-              ),
+            VelaOverflowText(
+              summary,
+              maxLines: 2,
+              style: TextStyle(color: color, fontSize: 12),
             ),
             const SizedBox(height: 4),
           ],
@@ -1454,17 +1451,13 @@ class _StorageLocationRow extends StatelessWidget {
             Text('保存位置', style: controlCenterTextTheme(context).bodySmall),
             const SizedBox(width: 6),
             Flexible(
-              child: Tooltip(
-                message: pathText,
-                child: Text(
-                  pathText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: VelaAppearanceScope.of(context).textPrimaryColor,
-                    fontSize: 12,
-                    height: 1.5,
-                  ),
+              child: VelaOverflowText(
+                pathText,
+                maxLines: 1,
+                style: TextStyle(
+                  color: VelaAppearanceScope.of(context).textPrimaryColor,
+                  fontSize: 12,
+                  height: 1.5,
                 ),
               ),
             ),

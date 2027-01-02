@@ -897,6 +897,47 @@ void main() {
     expect(_key('workspace-sources-form-pane'), findsOneWidget);
   });
 
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('add source keeps the unique primary action pair $theme', (t) async {
+      await _desktop(t);
+      final tokens = _tokens(theme);
+      var saves = 0;
+      var scans = 0;
+      await t.pumpWidget(_host(
+        WorkspaceSourcesView(
+          endpoints: const [],
+          selectedEndpointId: null,
+          onSelectEndpoint: (_) {},
+          onSaveEndpoint: (_) => saves++,
+          onScanAll: () => scans++,
+        ),
+        theme: theme,
+      ));
+      await t.pumpAndSettle();
+      final add = _key('workspace-sources-add-primary-cta');
+      expect(find.byWidgetPredicate((w) => w is FilledButton), findsOneWidget);
+      expect(t.widget(_key('workspace-sources-scan-all')), isA<OutlinedButton>());
+      expect(t.getSize(add).height, 36);
+      final style = t.widget<FilledButton>(add).style!;
+      for (final state in <Set<WidgetState>>[
+        {}, {WidgetState.hovered}, {WidgetState.pressed}, {WidgetState.focused},
+      ]) {
+        expect(style.backgroundColor!.resolve(state), tokens.actionAccentColor);
+        expect(style.foregroundColor!.resolve(state), tokens.onActionAccentColor);
+      }
+      await t.tap(add);
+      await t.pumpAndSettle();
+      final form = _key('workspace-sources-form-pane');
+      expect(form, findsOneWidget);
+      await t.tap(find.descendant(of: form, matching: find.text('取消')));
+      await t.pumpAndSettle();
+      expect(form, findsNothing);
+      expect(saves, 0);
+      expect(scans, 0);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('light workspace choice chips stay opaque with AA contrast under dark root ThemeData', (t) async {
     for (final accent in VelaAccentPalette.values) {
       final tokens = VelaVisualTokens.fromPreferences(

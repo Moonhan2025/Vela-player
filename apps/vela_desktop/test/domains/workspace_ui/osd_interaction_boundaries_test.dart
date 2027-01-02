@@ -12,6 +12,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
+import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/danmaku_inline_action_bar.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
@@ -57,7 +58,14 @@ class _Player extends VelaPlayerController {
   final occlusion = <(bool, int)>[];
   final played = <int>[];
   int pauseToggles = 0;
+  int fullscreenToggles = 0;
   String audio = '1';
+
+  @override
+  Future<void> toggleFullscreen() {
+    fullscreenToggles++;
+    return super.toggleFullscreen();
+  }
 
   @override
   Future<void> togglePlayPause() async {
@@ -166,6 +174,32 @@ Future<_Player> _mount(WidgetTester t, {bool narrow = false}) async {
 }
 
 void main() {
+  testWidgets('bare or early K never toggles playback, left and right Ctrl+K open once', (t) async {
+    final player = await _mount(t);
+    final panel = find.byType(CommandPaletteOverlay);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.keyK);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.keyK);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+    expect(player.pauseToggles, 0);
+    expect(panel, findsNothing);
+    for (final ctrl in [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.controlRight]) {
+      await t.sendKeyDownEvent(ctrl);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(ctrl);
+      await _transition(t);
+      expect(panel, findsOneWidget);
+      expect(player.pauseToggles, 0);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _transition(t);
+      expect(panel, findsNothing);
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pump();
+    expect(player.pauseToggles, 1);
+  });
+
   for (final narrow in [false, true]) {
     testWidgets('rail endpoints, bucket 23 and one absolute drag, narrow=$narrow', (t) async {
       final player = await _mount(t, narrow: narrow);
@@ -242,6 +276,49 @@ void main() {
     expect(_key('popover-tracks'), findsNothing);
     expect(player.pauseToggles, 0);
   });
+
+  for (final fullscreen in [false, true]) {
+    testWidgets('Esc leaves Tab navigation before fullscreen, fullscreen=$fullscreen', (t) async {
+      final player = await _mount(t);
+      final host = player.playerBackend.surfaceHost as ControlCenterFakeSurfaceHost;
+      host.emitWindowState(host.currentWindowState.copyWith(isFullscreen: fullscreen));
+      await _transition(t);
+      final shell = FocusManager.instance.primaryFocus!;
+      Future<void> tabToButton() async {
+        for (var i = 0; i < 24; i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pump();
+          final target = FocusManager.instance.primaryFocus?.context;
+          if (target?.findAncestorWidgetOfExactType<PlaybackOsdOverlay>() != null &&
+              target?.findAncestorWidgetOfExactType<VelaFocusableButton>() != null) {
+            return;
+          }
+        }
+        fail('Tab must reach a player button');
+      }
+      await tabToButton();
+      expect(shell.hasPrimaryFocus, isFalse);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _transition(t);
+      expect(FocusManager.instance.primaryFocus, same(shell));
+      expect(player.windowState.isFullscreen, fullscreen);
+      expect(player.fullscreenToggles, 0);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(player.pauseToggles, 0);
+      await tabToButton();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(shell.hasPrimaryFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(player.pauseToggles, 1);
+      expect(player.fullscreenToggles, 0);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(player.fullscreenToggles, fullscreen ? 1 : 0);
+    });
+  }
 
   testWidgets('hover preserves editing and Escape dismisses one layer at a time', (t) async {
     final player = await _mount(t);

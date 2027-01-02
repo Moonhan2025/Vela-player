@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../appearance_tokens_ext.dart';
 import '../../command_palette_overlay.dart';
+import '../../search_shortcut_binding.dart';
 import '../../shell/shell_command_palette_helper.dart';
 import '../history/history_sections.dart';
 import '../offline_metadata_notice.dart';
@@ -75,6 +76,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
   final _network = VelaNetworkSettingsStore.instance;
   final _input = FocusNode();
   final _list = FocusNode();
+  final _terms = HistorySearchTerms();
   final _scroll = ScrollController(keepScrollOffset: false);
   late final TextEditingController _editor;
   late String _query;
@@ -91,7 +93,6 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
   bool _left = false;
   bool _composing = false;
   double _extent = 60;
-
   bool get _current => mounted && !_left && !_dismissed && widget.isCurrent();
   int get _index => _rows.indexWhere((row) => row.id == _selection);
   double get _offset => _scroll.hasClients ? _scroll.offset : 0;
@@ -170,6 +171,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
     if (_left) return;
     final changedHost = oldWidget.actions != widget.actions;
     if (changedHost || oldWidget.version != widget.version) {
+      _terms.clear();
       _invalidate(oldWidget.actions);
       if (changedHost) {
         _editor.removeListener(_edit);
@@ -197,13 +199,13 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
   bool get _catalogMode => _group == SearchGroup.series && _scope == SeriesScope.catalog;
 
   void _invalidate(ShellSearchActions actions, {bool clear = true}) {
+    if (_left || _dismissed) _terms.clear();
     _catalog.revoke(clear: clear);
     _cancelAction(actions);
     _sourceMessage = null;
   }
 
   OfflineSession? _session;
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -239,7 +241,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
     final aliases = _localAliases();
     final raw = projectSearchResults(
       query: _query, entries: widget.entries, history: widget.history,
-      generation: _catalog.requestId,
+      generation: _catalog.requestId, historyTerms: _terms,
       filteredIndex: _catalog.filters != null || _catalogMode,
       online: _catalog.items.isEmpty ? null : (
         query: _catalog.query, generation: _catalog.requestId, items: _catalog.items,
@@ -409,12 +411,13 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     if (_composing) return KeyEventResult.skipRemainingHandlers;
     if (!_current || event.synthesized) return KeyEventResult.handled;
+    final shortcut = SearchShortcutScope.read(context).handle(event, editor: _editor.value,
+        inputFocused: _input.hasFocus, active: true, focusSearch: focusSearch);
+    if (shortcut != null) return shortcut;
     final key = event.logicalKey;
     final down = event is KeyDownEvent;
     if (key == LogicalKeyboardKey.escape) {
       if (down) _close();
-    } else if (key == LogicalKeyboardKey.keyK && HardwareKeyboard.instance.isControlPressed) {
-      if (down) focusSearch();
     } else if (!_input.hasFocus && !_list.hasFocus) {
       return KeyEventResult.ignored;
     } else if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
@@ -467,7 +470,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
                     padding: const EdgeInsets.only(bottom: 14),
                     child: Row(children: [
                       Text('搜索', style: TextStyle(color: t.textPrimaryColor,
-                          fontSize: 24, fontWeight: FontWeight.w700)),
+                          fontSize: 18, fontWeight: FontWeight.w700)),
                       const Spacer(),
                       Flexible(flex: 3, child: Text('↑ ↓ 选择    Enter 打开    Esc 返回',
                           maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -498,7 +501,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
                           icon: const Icon(Icons.travel_explore, size: 17),
                           label: Text(label),
                         ),
-                      SearchIconAction('关闭搜索', Icons.close_rounded, hint: '关闭搜索 · Esc',
+                      SearchReturnButton(
                           color: t.iconSecondaryColor, onPressed: _composing ? null : _close),
                     ]),
                   ),

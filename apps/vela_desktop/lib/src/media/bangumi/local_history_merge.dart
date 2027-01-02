@@ -78,17 +78,18 @@ enum HistoryDecision { reuse, allocate, ambiguous }
 ({HistoryDecision decision, T? target, List<T> duplicates}) selectHistory<T extends Object>(
   HistoryEvidence query, Iterable<T> candidates, HistoryEvidence Function(T) evidence,
 ) {
-  final matches = <T>[];
+  final matches = <(T, HistoryEvidence)>[];
   final ambiguous = (decision: HistoryDecision.ambiguous, target: null, duplicates: <T>[]);
   for (final candidate in candidates) {
-    if (sameHistoryPartition(query, evidence(candidate))) matches.add(candidate);
+    final value = evidence(candidate);
+    if (sameHistoryPartition(query, value)) matches.add((candidate, value));
   }
   if (matches.isEmpty) {
     return (decision: HistoryDecision.allocate, target: null, duplicates: <T>[]);
   }
   void prefer(bool Function(HistoryEvidence) exact) {
     if (matches.length < 2) return;
-    final hits = matches.where((c) => exact(evidence(c))).toList();
+    final hits = matches.where((c) => exact(c.$2)).toList();
     if (hits.isEmpty) return;
     matches
       ..clear()
@@ -105,12 +106,12 @@ enum HistoryDecision { reuse, allocate, ambiguous }
       prefer((e) => e.episode == query.episode && e.series == query.series);
     }
   }
-  final only = evidence(matches.first);
+  final only = matches.first.$2;
   // Equal partial hashes alone are not enough to collapse two editions.
   if (matches.length > 1 &&
       (only.revision == null || only.hash == null || only.episode == null ||
        only.subject == null && only.series == null ||
-       matches.skip(1).any((other) => evidence(other) != only))) {
+       matches.skip(1).any((other) => other.$2 != only))) {
     return ambiguous;
   }
   if (only.subject != query.subject && only.series == null && query.series == null &&
@@ -120,8 +121,8 @@ enum HistoryDecision { reuse, allocate, ambiguous }
   }
   return (
     decision: HistoryDecision.reuse,
-    target: matches.first,
-    duplicates: matches.skip(1).toList(),
+    target: matches.first.$1,
+    duplicates: matches.skip(1).map((c) => c.$1).toList(),
   );
 }
 

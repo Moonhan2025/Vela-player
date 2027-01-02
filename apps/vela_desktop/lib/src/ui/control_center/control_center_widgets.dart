@@ -149,10 +149,9 @@ Future<T?> showControlCenterDialog<T>({
 }) {
   final tokens = VelaAppearanceScope.of(context);
   final theme = controlCenterTheme(context, tokens);
-  final duration = controlCenterDuration(
-    tokens,
-    const Duration(milliseconds: 150),
-  );
+  final duration = VelaMotionPolicy.of(context).reduced
+      ? Duration.zero
+      : const Duration(milliseconds: 150);
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,

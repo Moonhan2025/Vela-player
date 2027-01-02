@@ -48,9 +48,7 @@ class _WorkspaceBangumiSearchDialogState
   @override
   void initState() {
     super.initState();
-    if (_keywordCtrl.text.trim().isNotEmpty) {
-      unawaited(_search());
-    }
+    if (_keywordCtrl.text.trim().isNotEmpty) unawaited(_search());
   }
 
   @override
@@ -99,6 +97,8 @@ class _WorkspaceBangumiSearchDialogState
       onKeyEvent: (_, event) {
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape) {
+          final composing = _keywordCtrl.value.composing;
+          if (composing.isValid && !composing.isCollapsed) return KeyEventResult.skipRemainingHandlers;
           Navigator.of(context).pop();
           return KeyEventResult.handled;
         }
@@ -170,8 +170,8 @@ class _WorkspaceBangumiSearchDialogState
                     const SizedBox(width: 8),
                     FilledButton(
                       style: FilledButton.styleFrom(
-                        backgroundColor: tokens.accentColor,
-                        foregroundColor: tokens.onAccentColor,
+                        backgroundColor: tokens.actionAccentColor,
+                        foregroundColor: tokens.onActionAccentColor,
                       ),
                       onPressed: () => unawaited(_search()),
                       child: const Text('搜索'),
@@ -206,7 +206,7 @@ class _WorkspaceBangumiSearchDialogState
                             final title = item.nameCn.trim().isNotEmpty
                                 ? item.nameCn.trim()
                                 : item.name.trim();
-                            return ListTile(
+                            return Material(type: MaterialType.transparency, child: ListTile(
                               tileColor: tokens.insetSurfaceColor,
                               shape: RoundedRectangleBorder(
                                 borderRadius:
@@ -233,7 +233,7 @@ class _WorkspaceBangumiSearchDialogState
                                 style: TextStyle(color: tokens.textMutedColor),
                               ),
                               onTap: () => Navigator.of(context).pop(item),
-                            );
+                            ));
                           },
                         ),
                 ),

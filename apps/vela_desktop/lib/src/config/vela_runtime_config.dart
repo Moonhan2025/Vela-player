@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+
+import 'versioned_file_store.dart';
 
 /// Parses an optional `mpvLogLevel` runtime override (json or
 /// `VELA_MPV_LOG_LEVEL`). Unknown values fall back to `warn`.
@@ -466,8 +469,10 @@ class VelaRuntimeConfig {
   }) async {
     final target = File(filePath);
     final map = <String, dynamic>{};
+    String? original;
     try {
-      final decoded = jsonDecode(await target.readAsString());
+      original = await target.readAsString();
+      final decoded = jsonDecode(original);
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Expected a runtime configuration object');
       }
@@ -491,7 +496,50 @@ class VelaRuntimeConfig {
     await tmp.create(exclusive: true);
     try {
       await tmp.writeAsString('${encoder.convert(map)}\n', flush: true);
-      await tmp.rename(target.path);
+      if (original == null && Platform.isWindows) {
+        // A checked rename can still overwrite a file created after the check.
+        // MoveFileW publishes the flushed sibling only if the name is free.
+        final kernel = DynamicLibrary.open('kernel32.dll');
+        try {
+          final alloc = kernel.lookupFunction<Pointer<Uint16> Function(Uint32, UintPtr),
+              Pointer<Uint16> Function(int, int)>('LocalAlloc');
+          final free = kernel.lookupFunction<Pointer<Void> Function(Pointer<Void>),
+              Pointer<Void> Function(Pointer<Void>)>('LocalFree');
+          final move = kernel.lookupFunction<Int32 Function(Pointer<Uint16>, Pointer<Uint16>),
+              int Function(Pointer<Uint16>, Pointer<Uint16>)>('MoveFileW');
+          final lastError = kernel.lookupFunction<Uint32 Function(), int Function()>('GetLastError', isLeaf: true);
+          final from = p.absolute(tmp.path).codeUnits;
+          final to = p.absolute(filePath).codeUnits;
+          final size = from.length + to.length + 2;
+          final names = alloc(0x40, size * sizeOf<Uint16>());
+          if (names == nullptr) throw FileSystemException('Cannot allocate configuration paths', filePath);
+          try {
+            names.asTypedList(size).setAll(0, [...from, 0, ...to, 0]);
+            final destination = names + (from.length + 1);
+            for (var attempt = 0; move(names, destination) == 0; attempt++) {
+              final code = lastError();
+              if (attempt != 0 || !const {5, 32, 33}.contains(code)) {
+                throw FileSystemException('Cannot create runtime configuration', filePath, OSError('MoveFileW', code));
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 35));
+            }
+          } finally {
+            free(names.cast());
+          }
+        } finally {
+          kernel.close();
+        }
+      } else {
+        // Revalidate after the asynchronous flush and again on sharing retry.
+        await VersionedFileStore.replaceFlushed(tmp, filePath, checkWrite: () {
+          final unchanged = original == null
+              ? FileSystemEntity.typeSync(filePath, followLinks: false) == FileSystemEntityType.notFound
+              : target.readAsStringSync() == original;
+          if (!unchanged) {
+            throw FileSystemException('Runtime configuration changed before replacement', filePath);
+          }
+        });
+      }
     } finally {
       if (await tmp.exists()) await tmp.delete();
     }

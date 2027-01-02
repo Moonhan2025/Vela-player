@@ -463,3 +463,37 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
     return VelaTooltip(message: widget.tooltip!, child: target);
   }
 }
+
+/// Only duplicate a label on hover if its full value is otherwise clipped.
+/// Long calendar snapshots stay in the notice rather than covering the shelf.
+class VelaOverflowText extends StatelessWidget {
+  const VelaOverflowText(this.data, {super.key, required this.style, this.maxLines = 1, this.scroll = false});
+  final String data;
+  final TextStyle style;
+  final int maxLines;
+  final bool scroll;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final label = Text(data, style: style, maxLines: maxLines, overflow: TextOverflow.ellipsis);
+      if (data.isEmpty || !bounds.hasBoundedWidth) return label;
+      final resolved = DefaultTextStyle.of(context).style.merge(style);
+      final bold = MediaQuery.boldTextOf(context);
+      final measure = TextPainter(
+        text: TextSpan(text: data, style: bold ? resolved.copyWith(fontWeight: FontWeight.bold) : resolved),
+        textDirection: Directionality.of(context),
+        locale: Localizations.maybeLocaleOf(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: maxLines, ellipsis: '…',
+      )..layout(maxWidth: bounds.maxWidth);
+      final clipped = measure.didExceedMaxLines;
+      final height = measure.height;
+      measure.dispose();
+      if (!clipped) return label;
+      if (!scroll) return VelaTooltip(message: data, child: label);
+      return SizedBox(height: height,
+          child: SingleChildScrollView(primary: false, child: Text(data, style: style)));
+    },
+  );
+}

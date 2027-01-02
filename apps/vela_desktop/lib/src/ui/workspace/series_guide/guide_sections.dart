@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
@@ -9,15 +10,14 @@ import 'models_and_preview.dart';
 Widget _buildGuideToolbar(
   VelaVisualTokens tokens, {
   required bool hasContent,
+  required FocusNode? pickFocus,
   required VoidCallback? pick,
   required VoidCallback? undo,
   required VoidCallback? onClose,
 }) {
-  return Padding(
-    padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
+  final heading = Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
         Icon(
           Icons.auto_stories_outlined,
           size: 22,
@@ -44,7 +44,11 @@ Widget _buildGuideToolbar(
             ],
           ),
         ),
-        const SizedBox(width: 10),
+    ],
+  );
+  final actions = Wrap(
+    spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
         OutlinedButton.icon(
           key: const ValueKey<String>('series-guide-binding-pick-file'),
           style: OutlinedButton.styleFrom(
@@ -57,12 +61,12 @@ Widget _buildGuideToolbar(
               borderRadius: VelaVisualTokensFlutterX.controlRadius,
             ),
           ),
+          focusNode: pickFocus,
           onPressed: pick,
           icon: const Icon(Icons.file_open_outlined, size: 16),
           label: Text(hasContent ? '重新选择 JSON 文件' : '选择 Vela-Series JSON 文件'),
         ),
         if (undo != null) ...<Widget>[
-          const SizedBox(width: 8),
           OutlinedButton.icon(
             key: const ValueKey<String>(
               'series-guide-binding-undo-manual',
@@ -83,15 +87,26 @@ Widget _buildGuideToolbar(
           ),
         ],
         if (onClose != null) ...<Widget>[
-          const SizedBox(width: 8),
           TextButton(
             key: const ValueKey<String>('series-guide-binding-close'),
             onPressed: onClose,
             child: const Text('返回'),
           ),
         ],
-      ],
-    ),
+    ],
+  );
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
+    child: LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      if (constraints.maxWidth < 700 * scale.clamp(1, 2)) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.start,
+          children: [heading, const SizedBox(height: 10), actions]);
+      }
+      return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(child: heading), const SizedBox(width: 10), actions,
+      ]);
+    }),
   );
 }
 
@@ -192,30 +207,12 @@ Widget _buildPreviewCard(
       ],
     ],
     const SizedBox(height: 8),
-    Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: <Widget>[
-        if (preview.canConfirm) ...<Widget>[
-          FilledButton(
-            key: const ValueKey<String>('series-guide-binding-confirm'),
-            style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentColor,
-              foregroundColor: tokens.onAccentColor,
-              shape: const RoundedRectangleBorder(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              ),
-            ),
-            onPressed: confirm,
-            child: const Text('确认导入'),
-          ),
-          const SizedBox(width: 8),
-        ],
-        TextButton(
-          key: const ValueKey<String>('series-guide-binding-cancel'),
-          onPressed: cancel,
-          child: const Text('取消'),
-        ),
-      ],
+    GuideConfirmationActions(
+      id: 'binding',
+      cancel: cancel,
+      confirm: preview.canConfirm ? confirm : null,
+      label: '确认导入',
+      confirmFirst: true,
     ),
   ];
   return Container(
@@ -318,6 +315,7 @@ String _formatDateTime(DateTime value) {
 
 Widget buildGuideSections(
   VelaVisualTokens tokens, {
+  FocusNode? pickFocus,
   required bool hasContent,
   required VoidCallback? pick,
   required VoidCallback? undo,
@@ -330,12 +328,16 @@ Widget buildGuideSections(
 }) {
   return ColoredBox(
     color: tokens.stageMaskColor,
-    child: Column(
+    child: LayoutBuilder(builder: (context, bounds) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        ConstrainedBox(constraints: BoxConstraints(maxHeight: bounds.maxHeight * .85),
+          child: SingleChildScrollView(child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _buildGuideToolbar(
           tokens,
           hasContent: hasContent,
+          pickFocus: pickFocus,
           pick: pick,
           undo: undo,
           onClose: onClose,
@@ -375,8 +377,86 @@ Widget buildGuideSections(
               cancel: cancel,
             ),
           ),
+        ]))),
         Expanded(child: content),
       ],
-    ),
+    )),
   );
+}
+
+/// Both inline confirmations own Escape while open. Start on the safe option
+/// even when a pointer or an asynchronous picker opened the panel.
+class GuideConfirmationActions extends StatefulWidget {
+  const GuideConfirmationActions({
+    super.key,
+    required this.id,
+    required this.cancel,
+    required this.confirm,
+    required this.label,
+    this.confirmFirst = false,
+  });
+
+  final String id, label;
+  final VoidCallback cancel;
+  final VoidCallback? confirm;
+  final bool confirmFirst;
+
+  @override
+  State<GuideConfirmationActions> createState() => _ConfirmationState();
+}
+
+class _ConfirmationState extends State<GuideConfirmationActions> {
+  final _cancel = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && TickerMode.valuesOf(context).enabled &&
+          ModalRoute.isCurrentOf(context) != false) {
+        _cancel.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _cancel.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final cancel = TextButton(
+      key: ValueKey('series-guide-${widget.id}-cancel'),
+      focusNode: _cancel,
+      onPressed: widget.cancel,
+      child: const Text('取消'),
+    );
+    return FocusScope(
+      onKeyEvent: (_, event) {
+        if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+        if (event is KeyDownEvent && !event.synthesized) widget.cancel();
+        return KeyEventResult.handled;
+      },
+      child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+        if (!widget.confirmFirst) cancel,
+        if (widget.confirm != null)
+          FilledButton(
+            key: ValueKey('series-guide-${widget.id}-confirm'),
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.actionAccentColor,
+              foregroundColor: tokens.onActionAccentColor,
+              shape: const RoundedRectangleBorder(
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              ),
+            ),
+            onPressed: widget.confirm,
+            child: Text(widget.label),
+          ),
+        if (widget.confirmFirst) cancel,
+      ]),
+    );
+  }
 }

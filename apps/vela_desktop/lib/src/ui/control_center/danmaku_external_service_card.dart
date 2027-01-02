@@ -57,6 +57,7 @@ class _DanmakuExternalServiceCardState
   String? _statusMessage;
   bool _statusIsError = false;
   bool _saving = false;
+  bool _confirmingDelete = false;
   int _binding = 0;
   final _probes = <String, Object>{};
   final Map<String, ({bool ok, String text})> _probeResults =
@@ -263,8 +264,55 @@ class _DanmakuExternalServiceCardState
   }
 
   Future<void> _deleteService(DanmakuSourcePreset preset) async {
-    if (_saving || preset.isDefault) return;
+    if (_saving || _confirmingDelete || preset.isDefault) return;
+    final binding = _binding;
     final wasActive = _isActive(preset);
+    final host = Uri.parse(preset.endpointUrl).host;
+    final number = _servers.where((item) => !item.isDefault).toList().indexOf(preset) + 1;
+    final consequence = wasActive ? '删除后将切回内置弹幕服务。' : '当前使用的服务不变。';
+    _confirmingDelete = true;
+    try {
+      final confirmed = await showControlCenterDialog<bool>(
+        context: context,
+        builder: (dialog) {
+          void close(bool accepted) {
+            if (ModalRoute.of(dialog)?.isCurrent == true) {
+              Navigator.pop(dialog, accepted);
+            }
+          }
+
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('删除外置弹幕服务？'),
+            content: Text(
+              '第 $number 个外置服务“${preset.name}”（$host）将从列表中删除。\n$consequence',
+            ),
+            actions: [
+              TextButton(
+                autofocus: true,
+                onPressed: () => close(false),
+                child: const Text('取消'),
+              ),
+              ControlCenterActionButton(
+                variant: ControlCenterActionVariant.danger,
+                label: '确认删除',
+                onPressed: () => close(true),
+              ),
+            ],
+          );
+        },
+      );
+      if (confirmed != true ||
+          !mounted ||
+          binding != _binding ||
+          _saving ||
+          !_servers.contains(preset) ||
+          wasActive != _isActive(preset)) {
+        return;
+      }
+    } finally {
+      _confirmingDelete = false;
+    }
     final nextServers = _servers
         .where((item) => item.id != preset.id)
         .toList(growable: false);
@@ -501,7 +549,7 @@ class _DanmakuExternalServiceCardState
                   buttonKey: ValueKey<String>(
                     'danmaku-service-delete-${preset.id}',
                   ),
-                  variant: ControlCenterActionVariant.secondary,
+                  variant: ControlCenterActionVariant.danger,
                   label: '删除',
                   onPressed:
                       _saving ? null : () => unawaited(_deleteService(preset)),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:ui' show PointerDeviceKind;
 
 // ignore: deprecated_member_use
@@ -13,6 +14,25 @@ import 'package:vela_desktop/src/ui/shell/shell_stream_palette.dart';
 import 'package:vela_desktop/src/ui/shell/workspace_shell/workspace_history_and_labels.dart';
 import 'package:vela_desktop/src/ui/workspace/history/history_sections.dart';
 import 'package:vela_desktop/src/ui/workspace/search/workspace_search_page.dart';
+
+class _SnapshotRows extends ListBase<WorkspaceHistoryRow> {
+  _SnapshotRows(this.row);
+  final WorkspaceHistoryRow row;
+  int reads = 0;
+  @override
+  int get length => 1;
+  @override
+  set length(int size) => throw UnsupportedError('snapshot');
+  @override
+  WorkspaceHistoryRow operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    reads++;
+    return row;
+  }
+  @override
+  void operator []=(int index, WorkspaceHistoryRow value) =>
+      throw UnsupportedError('snapshot');
+}
 
 class _Player extends Fake implements VelaPlayerController {
   @override
@@ -111,13 +131,92 @@ void main() {
   bool editing(WidgetTester tester) =>
       tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus;
 
+  for (final hover in [false, true]) {
+    testWidgets('one Escape exits after repeated search shortcuts, return hint visible=$hover', (t) async {
+      await open(t);
+      final state = key.currentState;
+      await _ctrlK(t);
+      await _ctrlK(t);
+      expect(key.currentState, same(state));
+      expect(editing(t), isTrue);
+      if (hover) {
+        final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(t.getCenter(find.byIcon(Icons.arrow_back_rounded)));
+        await t.pump(const Duration(milliseconds: 650));
+        await t.pumpAndSettle();
+        expect(find.text('返回 · Esc'), findsOneWidget);
+      }
+      expect(closes, 0);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(closes, 1);
+      expect(events, isEmpty);
+      expect(player.requests, isEmpty);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      expect(find.text('返回 · Esc'), findsNothing);
+    });
+  }
+
+  testWidgets('return hint leaves composition, an upper menu and a retired search alone', (t) async {
+    await open(t);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    Future<void> hover() async {
+      await mouse.moveTo(Offset.zero);
+      await t.pumpAndSettle();
+      await mouse.moveTo(t.getCenter(find.byIcon(Icons.arrow_back_rounded)));
+      await t.pump(const Duration(milliseconds: 650));
+      await t.pumpAndSettle();
+      expect(find.text('返回 · Esc'), findsOneWidget);
+    }
+
+    await t.showKeyboard(field);
+    _compose(t);
+    await t.pump();
+    await hover();
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.value.composing, const TextRange(start: 0, end: 3));
+    expect(closes, 0);
+    await t.enterText(field, '番剧');
+    await hover();
+    final result = showMenu<int>(
+      context: t.element(field),
+      position: const RelativeRect.fromLTRB(10, 10, 100, 100),
+      items: const [PopupMenuItem(value: 1, child: Text('上层菜单'))],
+    );
+    await t.pumpAndSettle();
+    expect(find.text('上层菜单'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text('上层菜单'), findsNothing);
+    expect(await result, isNull);
+    expect(closes, 0);
+    expect(t.widget<TextField>(field).controller!.text, '番剧');
+    await hover();
+    current = false;
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(closes, 0);
+    expect(events, isEmpty);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    expect(find.text('返回 · Esc'), findsNothing);
+  });
+
   testWidgets('close names its operation, clears hover on dismissal and leaves clear separate', (t) async {
     await open(t);
     await t.enterText(field, 'Show');
     await t.pump();
-    final close = find.byIcon(Icons.close_rounded);
+    expect(t.widget<Text>(find.text('搜索').first).style?.fontSize, 18);
+    final close = find.byIcon(Icons.arrow_back_rounded);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
     final clear = find.byIcon(Icons.clear_rounded);
-    expect(t.getSemantics(close).label, '关闭搜索');
+    expect(t.getSemantics(close).label, '返回');
     expect(t.getSemantics(clear).label, '清空搜索');
     await t.tap(clear);
     await t.pumpAndSettle();
@@ -129,13 +228,13 @@ void main() {
     await mouse.moveTo(t.getCenter(close));
     await t.pump(const Duration(milliseconds: 650));
     await t.pumpAndSettle();
-    expect(find.text('关闭搜索 · Esc'), findsOneWidget);
+    expect(find.text('返回 · Esc'), findsOneWidget);
     expect(find.byType(Tooltip), findsNothing);
     await t.tap(close);
     expect(closes, 1);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
-    expect(find.text('关闭搜索 · Esc'), findsNothing);
+    expect(find.text('返回 · Esc'), findsNothing);
   });
 
   testWidgets('changing to local scope revokes late online display immediately', (t) async {
@@ -308,6 +407,37 @@ void main() {
     expect(find.textContaining('没有匹配的结果'), findsOneWidget);
     expect(events, isEmpty);
     expect(player.requests, isEmpty);
+  });
+
+  testWidgets('typing reuses history terms only inside one mixed snapshot', (t) async {
+    _SnapshotRows snapshot(String label) => _SnapshotRows((
+      rowKey: 'shared', workId: 'w', season: 2, episodeKey: 'ep', episodeNumber: 1,
+      online: false, locator: null, sources: const [],
+      revision: 1, sourceRevision: 'rev', title: label, detail: 'episode',
+      rawQuery: 'foo-bar', at: DateTime(2026), positionMs: 4, durationMs: 80,
+      completed: false, disabledReason: null, open: () async { events.add(label); },
+    ));
+    final first = snapshot('Example 1');
+    history = [(period: HistoryPeriod.today, rows: first)];
+    await open(t);
+    await t.enterText(field, 'fo');
+    await t.pump();
+    expect(first.reads, greaterThan(0));
+    first.reads = 0;
+    await t.enterText(field, 'foobar');
+    await t.pump();
+    expect(find.text('Example 1'), findsOneWidget);
+    expect(first.reads, 0);
+    version++;
+    await open(t);
+    expect(first.reads, greaterThan(0));
+    history = [(period: HistoryPeriod.today, rows: snapshot('Example 2'))];
+    await open(t);
+    expect(find.text('Example 1'), findsNothing);
+    await t.tap(find.text('Example 2'));
+    await t.pump();
+    expect(events, ['Example 2']);
+    await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('history action captures stable return point before leaving', (tester) async {

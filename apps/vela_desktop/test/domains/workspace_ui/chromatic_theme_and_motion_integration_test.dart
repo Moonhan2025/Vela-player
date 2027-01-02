@@ -3,7 +3,7 @@ import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/rendering.dart' show OpacityLayer, RenderAnimatedOpacity, RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
@@ -116,6 +116,51 @@ Future<void> _escape(WidgetTester tester) async {
 }
 
 void main() {
+  for (final changeDuringPlayback in [false, true]) {
+    testWidgets('light navigation paints on return, switch in player=$changeDuringPlayback', (t) async {
+      final app = await mountChromaticShell(t);
+      Future<void> theme(VelaSurfaceTheme surface) async {
+        await t.runAsync(() => app.store.update(_light.copyWith(
+          followSystemBrightness: false, surfaceTheme: surface,
+          navLayout: changeDuringPlayback ? WorkspaceNavLayout.sidebar : WorkspaceNavLayout.topBar,
+        )));
+        await t.pump();
+        await t.pump(_ms(350));
+      }
+      void checkHome() {
+        final nav = find.byType(WorkspaceNavigationChrome);
+        expect(nav, findsOneWidget);
+        final fade = find.ancestor(of: nav, matching: find.byType(FadeTransition)).first;
+        final render = t.renderObject<RenderAnimatedOpacity>(fade);
+        expect(render.opacity.value, 1);
+        expect((render.debugLayer as OpacityLayer?)?.alpha, 255,
+            reason: 'The navigation must composite fully, even if the last frame was skipped');
+        expect(_key(changeDuringPlayback ? 'workspace-sidebar-search' :
+            'workspace-top-bar-search-trigger').hitTestable(), findsOneWidget);
+      }
+      await theme(changeDuringPlayback ? VelaSurfaceTheme.oledBlack : VelaSurfaceTheme.chromaticLight);
+      checkHome();
+      for (final frames in [[160], [65, 95]]) {
+        await t.runAsync(() => app.player.openMediaItem(
+          const MediaItem(id: 'demo', providerId: 'fake', kind: MediaSourceKind.localFile,
+              displayTitle: 'One', locator: 'one.mkv'), showToast: false));
+        await t.pump();
+        await t.pump(_ms(115));
+        await t.pump(_ms(150));
+        expect(find.byType(WorkspaceNavigationChrome), findsNothing);
+        if (changeDuringPlayback) await theme(VelaSurfaceTheme.chromaticLight);
+        await t.runAsync(() => app.player.closeCurrentMedia());
+        await t.pump();
+        for (final ms in frames) {
+          await t.pump(_ms(ms));
+        }
+        await t.pump();
+        checkHome();
+      }
+      await _unmount(t);
+    });
+  }
+
   testWidgets('scope chips and simple dialogs follow the local darkroom override', (tester) async {
     await _size(tester);
     for (final playing in [false, true, false]) {

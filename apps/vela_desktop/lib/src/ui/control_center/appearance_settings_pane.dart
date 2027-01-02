@@ -368,11 +368,17 @@ class AppearanceSettingsPane extends StatelessWidget {
               color: selected ? badge.border : tokens.hairlineBorderColor,
             ),
       chipAnimationStyle: controlCenterChipAnimation(tokens),
-      backgroundColor: tokens.isLight
-          ? tokens.insetSurfaceColor
-          : tokens.controlFillColor,
-      disabledColor: tokens.insetSurfaceColor,
-      selectedColor: tokens.isLight ? tokens.accentSelectedBgColor : badge.bg,
+      // InkHighlight retains its initial alpha until the pointer leaves.
+      // Resolve hover with the current theme even during a stationary click.
+      color: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return tokens.insetSurfaceColor;
+        final fill = states.contains(WidgetState.selected)
+            ? (tokens.isLight ? tokens.accentSelectedBgColor : badge.bg)
+            : (tokens.isLight ? tokens.insetSurfaceColor : tokens.controlFillColor);
+        return states.contains(WidgetState.hovered)
+            ? Color.alphaBlend(tokens.accentHoverBgColor, fill)
+            : fill;
+      }),
       checkmarkColor: badge.fg,
       onSelected: (_) => onSelected(),
     );

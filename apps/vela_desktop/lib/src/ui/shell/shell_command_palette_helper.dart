@@ -3,11 +3,12 @@ import 'dart:io' show File;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show ValueChanged, VoidCallback, immutable;
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart'
     show BangumiSubjectCandidate, CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
 
 import '../../app/playback_orchestrator/index.dart';
-import '../../media/bangumi/index.dart' show RecentWatchEntry;
+import '../../media/bangumi/index.dart' show LocalFileMediaSourceProvider, RecentWatchEntry;
 import '../../config/index.dart' show VelaProfileBackupService, VelaProfileTransferResult, VelaProfileExportInspection;
 import '../control_center/control_center.dart';
 import '../workspace/search/search_result_projection.dart';
@@ -87,7 +88,7 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
 
   final activeSpec = controller.activeSlotSpec;
   return [
-    for (final entry in controller.recentWatch.take(8)) recentCommand(entry),
+    for (final entry in controller.recentWatch.take(_recentLimit)) recentCommand(entry),
     for (final series in seriesItems)
       CommandPaletteEntry(
         id: 'series:${series.canonicalId}',
@@ -178,6 +179,71 @@ Future<void> _runPaletteAction(
 // CommandPaletteEntry is final. Attach the original immutable evidence to
 // its lifetime without putting version data in the ID or searchable fields.
 final _recentEvidence = Expando<RecentWatchEntry>();
+const _recentLimit = 8;
+
+/// Share file checks across telemetry rebuilds and reordering only for the same target.
+final class PaletteRecentChecks {
+  PaletteRecentChecks(this._changed);
+  final VoidCallback _changed;
+  var _files = <Object, _FileCheck>{};
+  Object? rowKey(CommandPaletteEntry entry) => switch (_recentEvidence[entry]) {
+    final r? => (r.locator, r.episodeKey, r.seriesKey, r.localFileRevision, r.strongVersionKey),
+    null => null,
+  };
+
+  void update(List<CommandPaletteEntry> entries) {
+    final previous = _files;
+    _files = {};
+    for (final entry in entries.take(_recentLimit)) {
+      final item = _recentEvidence[entry];
+      if (item == null || !p.isAbsolute(item.locator)) continue;
+      if (item.locator.replaceAll(r'\', '/').startsWith('//')) continue;
+      final key = rowKey(entry)!;
+      _files[key] ??= previous.remove(key) ?? _FileCheck(item, _changed);
+    }
+    for (final file in previous.values) {
+      file.cancel();
+    }
+  }
+
+  String? disabledReason(CommandPaletteEntry entry) {
+    final item = _recentEvidence[entry];
+    if (item == null) return entry.id.startsWith('recent:') ? '记录不可用' : null;
+    final path = item.locator;
+    if (isStreamRecentLocator(path)) return item.hasStreamIdentityConflict ? '在线记录身份不符' : null;
+    if (path.startsWith('https://') || path.startsWith('http://')) return '远程记录无法直接续播';
+    final file = _files[rowKey(entry)];
+    return file == null ? '无法核实文件' : file.reason;
+  }
+
+  void dispose() => update(const []);
+}
+
+final class _FileCheck {
+  _FileCheck(RecentWatchEntry item, this._changed) {
+    _deadline = Timer(const Duration(seconds: 3), () => _finish('文件检查超时'));
+    unawaited(LocalFileMediaSourceProvider.localFileRevisionForAsync(item.locator).then((live) {
+      final valid = live != null && (item.localFileRevision == null || item.localFileRevision == live);
+      _finish(valid ? null : '本地文件不可用');
+    }));
+  }
+
+  String? reason = '正在检查文件';
+  late final Timer _deadline;
+  VoidCallback? _changed;
+
+  void _finish(String? result) {
+    if (_changed == null) return;
+    reason = result;
+    _changed!();
+    cancel();
+  }
+
+  void cancel() {
+    _deadline.cancel();
+    _changed = null;
+  }
+}
 
 CommandPaletteEntry _bindRecent(RecentWatchEntry recent, CommandPaletteEntry entry) {
   _recentEvidence[entry] = recent;

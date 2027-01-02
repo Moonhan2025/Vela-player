@@ -3,10 +3,12 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/index.dart' show VelaRuntimeConfig;
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center_widgets.dart';
 import 'package:vela_desktop/src/ui/control_center/danmaku_external_service_card.dart';
 
 void main() {
@@ -158,10 +160,40 @@ void main() {
       expect(saved['danmuApiEndpoint'], 'https://danmu.example.com');
       expect(saved['defaultHwdec'], 'nvdec');
 
-      // Delete active external service -> falls back to built-in local service.
-      await tester.tap(
-        find.byKey(const ValueKey<String>('danmaku-service-delete-external-1')),
+      final delete = find.byKey(const ValueKey('danmaku-service-delete-external-1'));
+      final confirm = find.text('确认删除');
+      final before = configFile.readAsStringSync();
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.text('删除外置弹幕服务？'), findsOneWidget);
+      expect(find.textContaining('第 1 个外置服务“测试节点”（danmu.example.com）'), findsOneWidget);
+      expect(find.textContaining('切回内置弹幕服务'), findsOneWidget);
+      expect(
+        tester.widget<ControlCenterActionButton>(find.widgetWithText(
+          ControlCenterActionButton, '确认删除',
+        )).variant,
+        ControlCenterActionVariant.danger,
       );
+      expect(Focus.of(tester.element(find.text('取消'))).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(configFile.readAsStringSync(), before);
+      expect(switched, ['https://danmu.example.com']);
+      expect(find.text('连通成功（42 ms）'), findsOneWidget);
+
+      // Only an explicit confirmation may fall back to the built-in service.
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(Focus.of(tester.element(confirm)).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await waitUntilGone(
         find.byKey(const ValueKey<String>('danmaku-service-row-external-1')),
       );
@@ -176,6 +208,86 @@ void main() {
         const DanmakuSourcePreset.localSidecar().endpointUrl,
       );
       expect(saved['danmuApiServers'], isEmpty);
+      expect(switched, ['https://danmu.example.com', const DanmakuSourcePreset.localSidecar().endpointUrl]);
     },
   );
+
+  for (final theme in VelaSurfaceTheme.values) {
+    testWidgets('delete stays bound to its target, cancels and rolls back in $theme', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('vela_delete_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/vela_runtime.json')..writeAsStringSync('{}');
+      const local = DanmakuSourcePreset.localSidecar();
+      var changes = 0;
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(surfaceTheme: theme, reduceMotion: true),
+      );
+      Widget card(String name) => MaterialApp(
+        home: Scaffold(body: VelaAppearanceScope(
+          tokens: tokens,
+          child: SingleChildScrollView(child: DanmakuExternalServiceCard(
+            initialConfig: VelaRuntimeConfig(
+              ajiRuntimeRoot: '', animejanaiConfPath: '', defaultHwdec: 'nvdec',
+              defaultMediaDir: '', danmuApiEndpoint: local.endpointUrl,
+              danmuApiLauncherPath: '', sourcePath: file.path,
+              danmakuSourcePresets: DanmakuSourcePreset.parse([
+                {'id': 'external-1', 'name': name, 'endpointUrl': 'https://example.invalid/private-path'},
+              ]),
+            ),
+            onActiveChanged: (_, _) async {
+              changes++;
+              throw StateError('switch failed');
+            },
+          )),
+        )),
+      );
+      final delete = find.byKey(const ValueKey('danmaku-service-delete-external-1'));
+      final confirm = find.text('确认删除');
+      await tester.binding.setSurfaceSize(Size(tokens.isLight ? 460 : 960, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(card('甲' * 70));
+      final action = tester.widget<ControlCenterActionButton>(
+        find.widgetWithText(ControlCenterActionButton, '删除'),
+      );
+      expect(action.variant, ControlCenterActionVariant.danger);
+      action.onPressed!();
+      action.onPressed!();
+      await tester.pumpAndSettle();
+      expect(Theme.of(tester.element(confirm)).colorScheme.surface, tokens.surfaceColor);
+      final dialog = find.byType(AlertDialog);
+      expect(find.descendant(of: dialog, matching: find.textContaining('甲')), findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.textContaining('private-path')), findsNothing);
+      expect(find.textContaining('切回内置'), findsNothing);
+      await tester.pumpWidget(card('乙'));
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(changes, 0);
+      expect(file.readAsStringSync(), '{}');
+      expect(find.text('乙'), findsOneWidget);
+      await tester.ensureVisible(delete);
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(file.readAsStringSync(), '{}');
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      final accept = tester.widget<ControlCenterActionButton>(
+        find.widgetWithText(ControlCenterActionButton, '确认删除'),
+      );
+      accept.onPressed!();
+      accept.onPressed!();
+      final error = find.text('切换失败，已恢复原服务配置');
+      for (var i = 0; i < 80 && error.evaluate().isEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await tester.pump();
+      }
+      expect(error, findsOneWidget);
+      expect(changes, 1);
+      expect(delete, findsOneWidget);
+      expect(jsonDecode(file.readAsStringSync())['danmuApiServers'].single['name'], '乙');
+    });
+  }
 }

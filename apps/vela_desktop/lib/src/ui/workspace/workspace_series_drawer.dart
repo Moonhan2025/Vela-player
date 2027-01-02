@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +10,7 @@ import '../motion/vela_matched_poster_flight.dart';
 import '../motion/vela_spring_motion.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_micro_widgets.dart';
+import '../vela_poster_card.dart' show watchProgressLabel;
 import 'workspace_models.dart';
 import 'stream_cover_image.dart';
 import 'work_detail_view.dart';
@@ -77,16 +76,31 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   VelaPosterFlightController? _flight;
   WorkspaceDrawerModel? _retainedModel;
   bool _initialized = false;
+  FocusNode? _opener;
+  void _syncFocus(bool open) {
+    final previous = _opener;
+    if (!open) _opener = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.closeOnEscape || ModalRoute.isCurrentOf(context) == false) return;
+      if (open != (widget.isOpen && widget.model != null)) return;
+      if (open && !_focusScopeNode.hasFocus && _focusScopeNode.canRequestFocus) {
+        _opener ??= FocusManager.instance.primaryFocus;
+        _focusScopeNode.requestFocus();
+      } else if (!open && previous?.context?.mounted == true && previous!.canRequestFocus) {
+        previous.requestFocus();
+      }
+    });
+  }
 
   bool get isAnimating => _controller.isAnimating;
   bool get isVisibleOrClosing => widget.isOpen || isAnimating || _controller.value > 0;
-  bool get _disabled =>
-      VelaMotionPolicy.of(context).reduced || !TickerMode.valuesOf(context).enabled;
+  bool get _disabled => VelaMotionPolicy.of(context).reduced || !TickerMode.valuesOf(context).enabled;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _flight = VelaPosterFlightScope.readOf(context);
+    if (!_initialized && widget.isOpen && widget.model != null) _syncFocus(true);
     if (!_initialized || _disabled) {
       _initialized = true;
       _retainedModel = widget.model;
@@ -104,7 +118,9 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     }
     if (next != null) _retainedModel = next;
     final open = widget.isOpen && next != null;
-    if (open == (oldWidget.isOpen && oldWidget.model != null)) return;
+    final changed = open != (oldWidget.isOpen && oldWidget.model != null);
+    if (changed || open && !oldWidget.closeOnEscape && widget.closeOnEscape) _syncFocus(open);
+    if (!changed) return;
     // Reversing the spring cancels its previous completion callback.
     animateWithVelaSpring(
       _controller,
@@ -130,22 +146,15 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (widget.closeOnEscape &&
-        widget.isOpen &&
-        event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
+    if (widget.closeOnEscape && widget.isOpen &&
+        event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
       _close();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  void _handleScrimTap() {
-    // Only invoke onClose while open; during closing animation absorb clicks.
-    if (widget.isOpen) {
-      _close();
-    }
-  }
+  void _handleScrimTap() { if (widget.isOpen) _close(); }
 
   SeriesPreference _copyPreference(SeriesPreference current, {
     String? Function()? audioLanguage, String? Function()? subtitleLanguage,
@@ -165,22 +174,14 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   Widget build(BuildContext context) {
     final model = widget.model ?? _retainedModel;
     if (!isVisibleOrClosing || model == null) {
-      return Positioned(
-        top: widget.topOffset,
-        right: 0,
-        width: 0,
-        height: 0,
-        child: const SizedBox.shrink(),
-      );
+      return Positioned(top: widget.topOffset, right: 0, width: 0, height: 0,
+        child: const SizedBox.shrink());
     }
 
     final tokens = VelaAppearanceScope.of(context);
 
     return Positioned(
-      top: widget.topOffset,
-      left: 0,
-      right: 0,
-      bottom: 0,
+      top: widget.topOffset, left: 0, right: 0, bottom: 0,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final drawerWidth = (constraints.maxWidth * 0.30).clamp(360.0, 420.0);
@@ -191,9 +192,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                 child: Listener(
                   behavior: HitTestBehavior.opaque,
                   child: GestureDetector(
-                    key: const ValueKey<String>(
-                      'workspace-series-drawer-scrim',
-                    ),
+                    key: const ValueKey<String>('workspace-series-drawer-scrim'),
                     behavior: HitTestBehavior.opaque,
                     onTap: _handleScrimTap,
                     onSecondaryTapUp: (_) {},
@@ -210,29 +209,22 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                 alignment: Alignment.centerRight,
                 child: SlideTransition(
                   position: _controller.drive(
-                    Tween<Offset>(
-                      begin: const Offset(1.0, 0.0),
-                      end: Offset.zero,
-                    ),
+                    Tween<Offset>(begin: const Offset(1.0, 0.0), end: Offset.zero),
                   ),
                   child: FocusScope(
                     node: _focusScopeNode,
-                    autofocus: widget.isOpen,
-                    descendantsAreFocusable: widget.isOpen,
+                    canRequestFocus: widget.isOpen && widget.closeOnEscape,
+                    descendantsAreFocusable: widget.isOpen && widget.closeOnEscape,
                     onKeyEvent: _handleKey,
-                    child: AbsorbPointer(
+                    child: _scopeSemantics(AbsorbPointer(
                       absorbing: !widget.isOpen,
                       child: SizedBox(
-                        key: const ValueKey<String>(
-                          'workspace-series-drawer-panel',
-                        ),
+                        key: const ValueKey<String>('workspace-series-drawer-panel'),
                         width: drawerWidth,
                         height: double.infinity,
                         child: Material(
                           color: tokens.surfaceColor,
-                          shape: Border(
-                            left: BorderSide(color: tokens.hairlineBorderColor),
-                          ),
+                          shape: Border(left: BorderSide(color: tokens.hairlineBorderColor)),
                           child: EpisodeGroups(
                             key: ValueKey(model.seriesCanonicalId),
                             current: model.episodes.any((ep) => ep.isCurrent)
@@ -247,7 +239,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                           ),
                         ),
                       ),
-                    ),
+                    )),
                   ),
                 ),
               ),
@@ -257,6 +249,30 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
       ),
     );
   }
+
+  // Expose the scope itself only until a child takes keyboard focus.
+  Widget _scopeSemantics(Widget panel) => ListenableBuilder(
+    listenable: _focusScopeNode,
+    child: panel,
+    builder: (context, child) {
+      final owns = widget.isOpen && widget.model != null && widget.closeOnEscape &&
+          _focusScopeNode.hasPrimaryFocus;
+      return Semantics(
+        container: true, explicitChildNodes: true,
+        focused: owns ? true : null, label: owns ? '剧集抽屉' : null,
+        child: child,
+      );
+    },
+  );
+
+  // A wrap moves against the Tab direction. Reveal either clipped edge, leaving visible nodes still.
+  final _traversal = ReadingOrderTraversalPolicy(
+    requestFocusCallback: (node, {alignmentPolicy, alignment, duration, curve}) {
+      node.requestFocus();
+      Scrollable.ensureVisible(node.context!, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+      Scrollable.ensureVisible(node.context!, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+    },
+  );
 
   Widget _scrollBody(VelaVisualTokens tokens, WorkspaceDrawerModel model, double drawerWidth, List<int> indices) {
     // Small groups fit the cache. Keep synchronous reveal of the header and preferences.
@@ -290,7 +306,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         ),
       ],
     );
-    return compact ? SingleChildScrollView(child: body) : body;
+    return FocusTraversalGroup(policy: _traversal, child: compact ? SingleChildScrollView(child: body) : body);
   }
 
   void _openDetail(WorkspaceDrawerModel series) {
@@ -324,7 +340,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                 durationLabel: episode.durationLabel,
                 completed: episode.completed,
                 isCurrent: episode.isCurrent,
-                sources: const [
+                sources: !episode.hasPlayableSource ? const [] : const [
                   WorkPlaySourceViewData(sourceId: 'library', displayName: '番剧库', isLocal: true),
                 ],
               ),
@@ -350,16 +366,13 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     ));
   }
 
-  Widget _buildHeader(
-    BuildContext context,
-    VelaVisualTokens tokens,
-    WorkspaceDrawerModel model,
-    double drawerWidth,
-  ) {
+  Widget _buildHeader(BuildContext context, VelaVisualTokens tokens,
+      WorkspaceDrawerModel model, double drawerWidth) {
     // Measure the landing rect at rest while the image moves with the drawer.
+    const closeLabel = '关闭抽屉 (Esc)';
     final slide = Offset(drawerWidth * (1 - _controller.value), 0);
-    final canPlay =
-        model.primaryAction.kind != SeriesPlaybackActionKind.unavailable;
+    final canPlay = model.primaryAction.kind != SeriesPlaybackActionKind.unavailable &&
+        (model.primaryAction.state != SeriesPlaybackState.completed || model.episodes.firstOrNull?.hasPlayableSource == true);
     final selectedKey =
         model.selectedSourceKey ??
         (model.availableSources.isNotEmpty
@@ -408,13 +421,13 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                         ),
                       ),
                       const SizedBox(width: 6),
-                      VelaInteractiveIconButton(
+                      VelaFocusableButton(
                         key: const ValueKey<String>('workspace-drawer-close'),
-                        icon: Icons.close_rounded,
-                        iconSize: 18,
-                        color: tokens.textSecondaryColor,
-                        tooltip: '关闭抽屉 (Esc)',
-                        onTap: _close,
+                        label: closeLabel, selected: false, onActivate: _close,
+                        child: ExcludeSemantics(child: VelaInteractiveIconButton(
+                          icon: Icons.close_rounded, iconSize: 18, color: tokens.textSecondaryColor,
+                          tooltip: closeLabel, onTap: _close,
+                        )),
                       ),
                     ],
                   ),
@@ -428,6 +441,18 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                       fontSize: VelaTypographyTokens.label,
                     ),
                   ),
+                  // The shelf can ellipsize this line. Keep it readable before playback.
+                  if (model.primaryAction.label case final summary?
+                      when canPlay && !model.primaryAction.hasUnwatchedGap &&
+                          summary.isNotEmpty && summary != model.subtitle &&
+                          summary != model.primaryActionLabel)
+                    Text(
+                      summary,
+                      style: TextStyle(
+                        color: tokens.textSecondaryColor,
+                        fontSize: VelaTypographyTokens.label,
+                      ),
+                    ),
                   const SizedBox(height: 10),
                   FilledButton.icon(
                     onPressed: () => _openDetail(model),
@@ -641,10 +666,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     );
   }
 
-  Widget _buildPreferencesSection(
-    VelaVisualTokens tokens,
-    WorkspaceDrawerModel model,
-  ) {
+  Widget _buildPreferencesSection(VelaVisualTokens tokens, WorkspaceDrawerModel model) {
     final pref = model.preference;
     final onPrefChanged = widget.onPreferenceChanged;
 
@@ -830,8 +852,14 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
               foregroundColor: tokens.textSecondaryColor,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             ),
-            onPressed: () => widget.onPlayFromFirst!(model),
-            child: const Text('从第 1 集播放 ›', style: TextStyle(fontSize: VelaTypographyTokens.label)),
+            onPressed: model.episodes.first.hasPlayableSource ? () => widget.onPlayFromFirst!(model) : null,
+            child: Text(
+              switch (model.episodes.first.episodeNumber) {
+                final int n when n > 0 => '从第 $n 集播放 ›',
+                _ => '从首项播放 ›',
+              },
+              style: const TextStyle(fontSize: VelaTypographyTokens.label),
+            ),
           ),
       ]);
 
@@ -963,6 +991,9 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
     final ep = widget.episode;
     final tokens = widget.tokens;
     final versions = ep.sources;
+    final play = ep.hasPlayableSource ? widget.onTap : null;
+    final wholeRow = versions.length <= 1 ||
+        (widget.onVersion == null && versions.every((source) => source.playable));
     final numStr = ep.episodeNumber != null
         ? ep.episodeNumber!.toString().padLeft(2, '0')
         : 'SP';
@@ -971,7 +1002,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
     final name = EpisodeGroups.episodeName(ep.title, ep.originalFileName, ep.episodeNumber);
     Widget titleText = Text(
       name ?? (ep.isCurrent ? '正在播放' : ep.completed ? '已看完' :
-          (progress ?? 0) > 0 ? '已看 ${(progress! * 100).round()}%' : '未观看'),
+          (progress ?? 0) > 0 ? '已看 ${watchProgressLabel(progress!)}' : '未观看'),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
@@ -989,12 +1020,12 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
     }
 
     final row = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
+      cursor: play == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = play != null),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
+        onTap: wholeRow ? play : null,
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
@@ -1012,8 +1043,10 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
-                children: <Widget>[
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: wholeRow ? null : play,
+                child: Row(children: <Widget>[
                   SizedBox(
                     width: 28,
                     child: Text(
@@ -1029,8 +1062,9 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                   ),
                   const SizedBox(width: 6),
                   Expanded(child: titleText),
+                  if (play == null) Text('暂无可用片源', style: TextStyle(color: tokens.textSecondaryColor, fontSize: 11)),
                   const SizedBox(width: 8),
-                  for (final src in ep.sources.take(math.min(2, ep.sources.length)))
+                  for (final src in ep.sources.where((s) => s.playable).take(2))
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: DecoratedBox(
@@ -1039,10 +1073,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                           borderRadius: VelaVisualTokensFlutterX.badgeRadius,
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                           child: Text(
                             src.protocol.shortLabel,
                             style: TextStyle(
@@ -1070,25 +1101,22 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                         fontSize: VelaTypographyTokens.caption,
                       ),
                     ),
-                ],
+                ]),
               ),
               if (versions.length > 1)
                 for (final version in versions.indexed)
                   Padding(
                     padding: const EdgeInsets.only(top: 5, left: 34),
-                    child: VelaTooltip(
-                      message: version.$2.summaryLabel,
-                      child: InkWell(
-                        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                        onTap: widget.onVersion == null
-                            ? null
-                            : () => widget.onVersion!(version.$2.sourceKey),
-                        child: Text(
-                          '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}',
-                          maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.caption,
-                          ),
+                    child: InkWell(
+                      borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+                      onTap: widget.onVersion == null || !version.$2.playable
+                          ? null
+                          : () => widget.onVersion!(version.$2.sourceKey),
+                      child: VelaOverflowText(
+                        '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}${version.$2.playable ? '' : ' · 不可用'}',
+                        maxLines: 2,
+                        style: TextStyle(
+                          color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.caption,
                         ),
                       ),
                     ),
@@ -1099,6 +1127,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                   borderRadius: BorderRadius.circular(3),
                   child: LinearProgressIndicator(
                     value: progress,
+                    semanticsValue: watchProgressLabel(progress),
                     minHeight: 2.5,
                     backgroundColor: tokens.controlFillColor,
                     valueColor: AlwaysStoppedAnimation<Color>(
@@ -1112,6 +1141,6 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
         ),
       ),
     );
-    return VelaFocusableButton(onActivate: widget.onTap, selected: ep.isCurrent, child: row);
+    return VelaFocusableButton(onActivate: play, selected: ep.isCurrent, child: row);
   }
 }

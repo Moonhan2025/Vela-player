@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:vela_desktop/main.dart' as desktop;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
@@ -45,17 +46,107 @@ class _Backend extends ControlCenterFakePlayerBackend {
   NativeVideoSurfaceHost get surfaceHost => _window;
 }
 
+Future<void> _removeProfile(
+  Future<void> Function() remove, {
+  Directory? markers,
+}) async {
+  // The controller queues its own marker write after the startup mirror.
+  if (markers != null) {
+    await LocalStartupService.syncAllowMultiInstanceMarker(false, directory: markers);
+  }
+  try {
+    await remove();
+  } on FileSystemException catch (error) {
+    final code = error.osError?.errorCode;
+    if (!Platform.isWindows || !const {5, 32, 33}.contains(code)) rethrow;
+    debugPrint('Profile cleanup refused (errno $code), retrying once.');
+    await Future<void>.delayed(const Duration(milliseconds: 35));
+    await remove();
+  }
+}
+
+void _profileCleanupTests() {
+  test('profile cleanup deletes a real nested fixture once', () async {
+    final root = await Directory.systemTemp.createTemp('vela-clean-');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    await File.fromUri(root.uri.resolve('library/sample.db')).create(recursive: true);
+    var calls = 0;
+    await _removeProfile(() async {
+      calls++;
+      await root.delete(recursive: true);
+    });
+    expect(calls, 1);
+    expect(await root.exists(), isFalse);
+  });
+
+  test('profile cleanup waits for queued marker publication', () async {
+    final dir = await Directory.systemTemp.createTemp('vela-marker-');
+    addTearDown(() => dir.delete(recursive: true));
+    var settled = false;
+    final write = LocalStartupService.syncAllowMultiInstanceMarker(true, directory: dir)
+        .then((_) => settled = true);
+    try {
+      await _removeProfile(() async {
+        expect(settled, isTrue);
+        expect(await dir.list().toList(), isEmpty);
+      }, markers: dir);
+    } finally {
+      await write;
+    }
+  });
+
+  const denial = FileSystemException('denied', '', OSError('denied', 5));
+  const busy = FileSystemException('busy', '', OSError('busy', 32));
+  const locked = FileSystemException('locked', '', OSError('locked', 33));
+  const full = FileSystemException('full', '', OSError('full', 112));
+
+  for (final error in [denial, busy, locked]) {
+    test('profile cleanup transient error ${error.osError!.errorCode}', () async {
+      var calls = 0;
+      final cleanup = _removeProfile(() async {
+        if (++calls == 1) throw error;
+      });
+      await expectLater(cleanup, Platform.isWindows ? completes : throwsA(same(error)));
+      expect(calls, Platform.isWindows ? 2 : 1);
+    });
+  }
+
+  for (final (name, first, last) in [
+    ('persistent denial', denial, denial),
+    ('sharing violation', busy, busy),
+    ('non-transient error', full, full),
+    ('different final error', denial, full),
+  ]) {
+    test('profile cleanup propagates $name', () async {
+      var calls = 0;
+      final retry = Platform.isWindows && !identical(first, full);
+      await expectLater(
+        _removeProfile(() async => throw (++calls == 1 ? first : last)),
+        throwsA(same(retry ? last : first)),
+      );
+      expect(calls, retry ? 2 : 1);
+    });
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _profileCleanupTests();
   late VelaDataDir data;
   late SqliteLibraryRepository db;
 
   setUp(() async {
     final root = await Directory.systemTemp.createTemp('vela-profile-');
-    addTearDown(() => root.delete(recursive: true));
     data = VelaDataDir.resolve({'LOCALAPPDATA': root.path});
+    addTearDown(() => _removeProfile(
+      () => root.delete(recursive: true),
+      markers: Platform.isWindows ? Directory(data.rootPath) : null,
+    ));
     await Directory(data.rootPath).create(recursive: true);
     db = await SqliteLibraryRepository.open(data);
+    addTearDown(db.close);
   });
 
   for (final existing in [true, false]) {
@@ -185,7 +276,6 @@ void main() {
     final withLook = sections.contains('appearance');
     final suffix = sections.length == 2 ? '' : ' ${sections.single} only';
     test('preloaded stores consume verified rollback (existing=$existing)$suffix', () async {
-      addTearDown(db.close);
       final dir = Directory(data.rootPath);
       final keys = ShortcutCoordinator(directory: dir);
       final look = AppearanceStore(directory: dir);
@@ -266,7 +356,6 @@ void main() {
   }
 
   test('unreadable shortcut config is distinct from verified absence', () async {
-    addTearDown(db.close);
     final file = File(data.child('vela_shortcuts.json'));
     final keys = ShortcutCoordinator(file: file);
     addTearDown(keys.dispose);
@@ -292,7 +381,6 @@ void main() {
   ]) {
     final scenario = changedFirst ? 'after changing accent' : 'duringRead=$duringRead';
     test('snapshot edit preserves rollback fields ($scenario)', () async {
-      addTearDown(db.close);
       final file = File(data.child('vela_appearance.json'));
       final look = AppearanceStore(file: file);
       addTearDown(look.dispose);
@@ -341,7 +429,6 @@ void main() {
     'both', 'missing', 'appearance', 'shortcuts', 'broken', 'stale', 'reselect',
   ]) {
     test('startup delivers recovered stores before edits: $variant', () async {
-      addTearDown(db.close);
       final dir = Directory(data.rootPath);
       final missing = variant == 'missing';
       final broken = variant == 'broken';

@@ -5,10 +5,10 @@ import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:vela_core/vela_core.dart';
 
-import 'sqlite_database_isolate.dart';
 import 'stream_repository/models.dart';
 import 'stream_repository/validation.dart';
 
+typedef SqlRow = Map<String, Object?>;
 typedef LibrarySqlQuery = Future<List<SqlRow>> Function(
   String, [
   List<Object?>,
@@ -77,6 +77,22 @@ Future<String?> readLegacyWatchIdsJson(LibrarySqlQuery? query) async => query ==
 const _watchRange = 'FROM watch_history AS w WHERE w.record_id >= ? AND w.record_id < ?';
 const _historyRangeSql = 'SELECT w.* $_watchRange';
 
+LibraryWatchRecord decodeHistoryWatch(SqlRow row, SourceItemKey? Function(SqlRow)? key) {
+  final h = jsonDecode(row['history'] as String) as Map<String, Object?>;
+  return LibraryWatchRecord(
+    recordId: row['record_id'] as String,
+    sourceKey: key?.call(row),
+    seriesCanonicalId: row['series_id'] as String?,
+    episodeKey: h['episodeKey'] as String?,
+    locator: h['locator'] as String?,
+    displayTitle: h['displayTitle'] as String,
+    lastOpenedAt: DateTime.parse(h['lastOpenedAt'] as String),
+    lastPositionMs: h['lastPositionMs'] as int,
+    durationMs: h['durationMs'] as int,
+    metadata: h,
+  );
+}
+
 void _decodeWatches(Map<String, LibraryWatchRecord> result, Iterable<SqlRow> rows,
     LibraryWatchRecord Function(SqlRow) decode) {
   for (final row in rows) {
@@ -102,15 +118,32 @@ Future<ProgressRead> readProgressInputs(
   Set<String> prefixes,
   LibraryWatchRecord Function(SqlRow) decode,
 ) async {
-  if (query == null || scopes.isEmpty || scopes.contains('') || ids.isEmpty ||
-      prefixes.length != 1 || prefixes.single.isEmpty || scopes.length + ids.length > _keyBatchSize) {
+  final batch = query == null ? null : progressBatch(scopes, ids, prefixes);
+  if (query == null || batch == null) {
     return (bindings: await readManualBindings(tx, query, scopes), history: null, expanded: null, legacyAbsent: false);
+  }
+  final rows = await query(batch.sql, batch.args);
+  return decodeProgressBatch(tx, query, batch, rows, decode);
+}
+
+final class ProgressBatch {
+  const ProgressBatch._(this.sql, this.args, this.offset, this.prefix);
+  final String sql;
+  final List<String> args;
+  final int offset;
+  final String prefix;
+}
+
+ProgressBatch? progressBatch(Set<String> scopes, Set<String> ids, Set<String> prefixes) {
+  if (scopes.isEmpty || scopes.contains('') || ids.isEmpty ||
+      prefixes.length != 1 || prefixes.single.isEmpty || scopes.length + ids.length > _keyBatchSize) {
+    return null;
   }
   const columns = 'record_id, endpoint_id, provider_item_id, series_id, opened_us, history';
   final prefix = prefixes.single;
   final offset = scopes.length;
   final args = [...scopes, ...ids, '$prefix~', '$prefix~~'];
-  final rows = await query(
+  final sql =
     'SELECT scope, payload, NULL AS record_id, NULL AS endpoint_id, NULL AS provider_item_id, '
     'NULL AS series_id, NULL AS opened_us, NULL AS history '
     'FROM manual_bangumi_bindings WHERE scope IN (${_placeholders(scopes.length)}) '
@@ -119,9 +152,15 @@ Future<ProgressRead> readProgressInputs(
     // A single all-null marker proves that a legacy key exists anywhere,
     // including keys outside the requested history range.
     'UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM watch_history '
-    'WHERE record_id = (SELECT record_id FROM watch_history WHERE $_legacyRange LIMIT 1)',
-    args,
-  );
+    'WHERE record_id = (SELECT record_id FROM watch_history WHERE $_legacyRange LIMIT 1)';
+  return ProgressBatch._(sql, args, offset, prefix);
+}
+
+ProgressRead decodeProgressBatch(
+  LibraryTransaction tx, LibrarySqlQuery query, ProgressBatch batch,
+  List<SqlRow> rows, LibraryWatchRecord Function(SqlRow) decode,
+) {
+  final ProgressBatch(:args, :offset, :prefix) = batch;
   final bindings = <String, ManualBangumiSeriesBinding>{};
   var legacyAbsent = true;
   for (final row in rows) {

@@ -177,6 +177,64 @@ SearchResult _subject(BangumiSubjectCandidate subject) {
   );
 }
 
+/// Only this immutable history snapshot is reusable. Settings, commands and
+/// online candidates are still rebuilt and ranked together on every edit.
+final class HistorySearchTerms {
+  HistorySearchTerms([this._sections]);
+
+  Iterable<HistorySection>? _sections;
+  Map<CommandPaletteEntry, SearchResult>? _items;
+
+  void clear() {
+    _sections = null;
+    _items = null;
+  }
+
+  void _bind(Iterable<HistorySection>? sections) {
+    if (identical(_sections, sections)) return;
+    _sections = sections;
+    _items = null;
+  }
+
+  Map<CommandPaletteEntry, SearchResult> _prepare() {
+    final entries = <CommandPaletteEntry, SearchResult>{};
+    for (final row in _sections!.expand((section) => section.rows)) {
+      final result = _history(row);
+      entries[_candidate(result, _keywords(row), true)] = result;
+    }
+    return entries;
+  }
+
+  List<SearchResult> find(String query) => projectSearchResults(
+    query: query, history: _sections, historyTerms: this, group: SearchGroup.history,
+  );
+}
+
+List<String> _keywords(WorkspaceHistoryRow row) => [
+  '继续观看', '续播', '最近观看', '观看记录', row.title, row.detail, row.rawQuery,
+  if (!row.online && row.sources.isEmpty && row.locator != null)
+    MediaTitleSanitizer.stripDirectory(row.locator!),
+  for (final ref in row.sources)
+    if (ref.kind == MediaSourceKind.localFile && ref.locator != null)
+      MediaTitleSanitizer.stripDirectory(ref.locator!),
+];
+
+CommandPaletteEntry _candidate(SearchResult result, List<String> keywords, bool fold) {
+  final fields = <String>{...keywords, result.title, result.subtitle};
+  return CommandPaletteEntry(
+    id: result.id.rowKey,
+    kind: result.entry?.kind ?? CommandPaletteEntryKind.recentWatch,
+    title: result.title,
+    subtitle: result.subtitle,
+    keywords: [
+      ...keywords,
+      if (fold)
+        for (final text in fields)
+          if (text.isNotEmpty) _fold(text),
+    ],
+  );
+}
+
 /// [history] is the ordered output of historySections. Null keeps the legacy
 /// recent shortcuts while the offline projection loads. An empty snapshot is
 /// authoritative. [settings], when provided, must be matches for this query.
@@ -186,6 +244,7 @@ List<SearchResult> projectSearchResults({
   required String query,
   Iterable<CommandPaletteEntry> entries = const [],
   Iterable<HistorySection>? history,
+  HistorySearchTerms? historyTerms,
   SearchGroup group = SearchGroup.all,
   int generation = 0,
   OnlineSearchResponse? online,
@@ -214,32 +273,21 @@ List<SearchResult> projectSearchResults({
       add(result);
       return;
     }
-    final fields = <String>{...keywords, result.title, result.subtitle};
-    final item = CommandPaletteEntry(
-      id: result.id.rowKey,
-      kind: result.entry?.kind ?? CommandPaletteEntryKind.recentWatch,
-      title: result.title,
-      subtitle: result.subtitle,
-      keywords: [
-        ...keywords,
-        if (folded.isNotEmpty)
-          for (final text in fields)
-            if (text.isNotEmpty) _fold(text),
-      ],
-    );
-    candidates[item] = result;
+    candidates[_candidate(result, keywords, folded.isNotEmpty)] = result;
   }
 
+  historyTerms?._bind(history);
   if (history != null && (includeAll || group == SearchGroup.history)) {
-    for (final row in history.expand((section) => section.rows)) {
-      index(_history(row), [
-        '继续观看', '续播', '最近观看', '观看记录', row.title, row.detail, row.rawQuery,
-        if (!row.online && row.sources.isEmpty && row.locator != null)
-          MediaTitleSanitizer.stripDirectory(row.locator!),
-        for (final ref in row.sources)
-          if (ref.kind == MediaSourceKind.localFile && ref.locator != null)
-            MediaTitleSanitizer.stripDirectory(ref.locator!),
-      ]);
+    if (historyTerms != null && folded.isNotEmpty) {
+      candidates.addAll(historyTerms._items ??= historyTerms._prepare());
+    } else {
+      for (final row in history.expand((section) => section.rows)) {
+        if (needle.isEmpty) {
+          add(_history(row));
+        } else {
+          index(_history(row), _keywords(row));
+        }
+      }
     }
   }
   for (final entry in entries) {
