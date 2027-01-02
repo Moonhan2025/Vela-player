@@ -134,7 +134,7 @@ final class WorkspaceHistory {
       historyRows() async {
     final binding = _binding;
     return [for (final row in await _loadRows()) (
-      title: row.title, detail: [if (row.detail.isNotEmpty) row.detail, if (row.online && (row.durationMs ?? 0) > 0) historyProgress(row).label].join(' · '), at: row.at,
+      title: row.title, detail: row.detail, at: row.at,
       open: () {
         if (isDisposed() || binding != _binding) return;
         if (row.disabledReason case final reason?) {
