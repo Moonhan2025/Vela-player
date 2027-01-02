@@ -841,9 +841,13 @@ void main() {
         ),
       );
       await _pumpUi(tester);
+      expect(
+        find.byKey(const ValueKey<String>('stream-discovery-manage-sources')),
+        findsNothing,
+      );
       await _tapVisible(
         tester,
-        find.byKey(const ValueKey<String>('stream-discovery-manage-sources')),
+        find.text('导入来源'),
       );
       expect(
         find.byKey(const ValueKey<String>('stream-workspace-repository')),

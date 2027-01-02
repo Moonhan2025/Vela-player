@@ -181,22 +181,27 @@ void main() {
       );
       await tester.pump();
 
-      final scope = tester.widget<VelaAppearanceScope>(find.byType(VelaAppearanceScope));
-      expect(scope.tokens.reduceMotion, isFalse);
+      final initialScopes = tester
+          .widgetList<VelaAppearanceScope>(find.byType(VelaAppearanceScope))
+          .toList();
+      expect(initialScopes, isNotEmpty);
+      expect(initialScopes.every((s) => !s.tokens.reduceMotion), isTrue);
 
       await tester.runAsync(() => controller.setLowMemoryMode(true));
       await tester.pump();
-      expect(
-        tester.widget<VelaAppearanceScope>(find.byType(VelaAppearanceScope)).tokens.reduceMotion,
-        isTrue,
-      );
+      final lowMemScopes = tester
+          .widgetList<VelaAppearanceScope>(find.byType(VelaAppearanceScope))
+          .toList();
+      expect(lowMemScopes, isNotEmpty);
+      expect(lowMemScopes.every((s) => s.tokens.reduceMotion), isTrue);
 
       await tester.runAsync(() => controller.setLowMemoryReduceMotion(false));
       await tester.pump();
-      expect(
-        tester.widget<VelaAppearanceScope>(find.byType(VelaAppearanceScope)).tokens.reduceMotion,
-        isFalse,
-      );
+      final restoredScopes = tester
+          .widgetList<VelaAppearanceScope>(find.byType(VelaAppearanceScope))
+          .toList();
+      expect(restoredScopes, isNotEmpty);
+      expect(restoredScopes.every((s) => !s.tokens.reduceMotion), isTrue);
     });
 
     testWidgets('ShellPausedBadge & ShellSpeedBoostBadge render cleanly', (tester) async {

@@ -1,8 +1,5 @@
-import 'dart:ui' as ui;
-
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderShaderMask;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/main.dart';
@@ -196,25 +193,7 @@ void main() {
     final paintWidget = tester.widget(paint);
     final stageObject = tester.renderObject(cutout);
     expect(tester.getTopLeft(find.byType(CustomTitleBar)).dy, 0);
-    final shader = tester.widget<ShaderMask>(mask);
-    final renderMask = tester.renderObject<RenderShaderMask>(mask);
-    expect(shader.blendMode, BlendMode.dstIn);
-    expect(renderMask.debugLayer, isNotNull);
-    expect(shader.shaderCallback(const Rect.fromLTWH(0, 0, 100, 20)),
-        isA<ui.Shader>());
-    expect(shader.shaderCallback(Rect.zero), isA<ui.Shader>());
-    final alpha = await tester.runAsync(() async {
-      const bounds = Rect.fromLTWH(0, 0, 1, 100);
-      final recorder = ui.PictureRecorder();
-      Canvas(recorder).drawRect(bounds, Paint()..shader = shader.shaderCallback(bounds));
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(1, 100);
-      final data = (await image.toByteData())!;
-      image.dispose();
-      picture.dispose();
-      return [for (final y in [0, 47, 60, 72, 99]) data.getUint8(y * 4 + 3)];
-    });
-    expect(alpha, [0, 0, inInclusiveRange(65, 190), 255, 255]);
+    expect(mask, findsNothing);
 
     await tester.pump(const Duration(seconds: 3));
     await tester.pump(const Duration(milliseconds: 300));
@@ -223,7 +202,7 @@ void main() {
     expect(tester.widget(overlay), same(canvasWidget));
     expect(tester.widget(paint), same(paintWidget));
     expect(tester.renderObject(cutout), same(stageObject));
-    expect(renderMask.debugLayer, isNull);
+    expect(mask, findsNothing);
 
     tester.widget<CustomTitleBar>(find.byType(CustomTitleBar)).onOpenInAppUpdate!();
     await tester.pump();
