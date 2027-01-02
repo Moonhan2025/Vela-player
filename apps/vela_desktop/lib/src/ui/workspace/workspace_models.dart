@@ -568,7 +568,7 @@ final class WorkspaceSourceEndpointModel {
     List<WorkspaceSourceLibraryViewOption> views = const [],
     List<WorkspaceSeriesCardModel> previewSeries = const [],
     this.directPlaySupported = true,
-    this.credentialProtected = true,
+    this.credentialProtected = true, this.pendingMissingCount = 0,
   }) : views = List.unmodifiable(views),
        previewSeries = List.unmodifiable(previewSeries);
 
@@ -582,6 +582,7 @@ final class WorkspaceSourceEndpointModel {
   final List<WorkspaceSeriesCardModel> previewSeries;
   final bool directPlaySupported;
   final bool credentialProtected;
+  final int pendingMissingCount;
 
   MediaSourceProtocol get effectiveProtocol =>
       endpoint.protocol ??

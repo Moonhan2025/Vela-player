@@ -206,6 +206,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _actions.toggleEndpointEnabled(endpointId, enabled);
   Future<void> testEndpointConnection(String endpointId) => _actions.testEndpointConnection(endpointId);
   Future<void> scanEndpoint(String endpointId) => _actions.scanEndpoint(endpointId);
+  Future<void> confirmMissingForEndpoint(String endpointId) => _actions.confirmMissingForEndpoint(endpointId);
   Future<void> cancelEndpointScan(String endpointId) => _actions.cancelEndpointScan(endpointId);
   Future<void> scanAllEndpoints() => _actions.scanAllEndpoints();
   Future<void> resetAutoMatchedMetadata() => _jobs.resetAutoMatchedMetadata();

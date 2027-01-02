@@ -15,6 +15,7 @@ import '../common/remote_http_transport.dart';
 import '../common/remote_scan_batch_builder.dart';
 import 'webdav_path.dart';
 import 'webdav_propfind_parser.dart';
+import 'webdav_missing_confirmation.dart';
 
 typedef WebdavScanResult = RemoteScanResult;
 
@@ -48,6 +49,9 @@ final class WebdavMediaSourceAdapter
       timeout: _timeout,
     );
   }
+
+  static const int autoConfirmMissingLimit = kWebdavAutoConfirmMissingLimit;
+  static const int maxMissingConfirmItems = kWebdavMaxMissingConfirmItems;
 
   static const _propfindBody =
       '<?xml version="1.0" encoding="utf-8"?>'
@@ -212,6 +216,8 @@ final class WebdavMediaSourceAdapter
     int chunkSize = 100,
     void Function()? checkActive,
     Future<List<SourceItemRef>> Function(Set<String> seen)? unseen,
+    int maxConfirmMissing = kWebdavAutoConfirmMissingLimit,
+    void Function(int checked, int total)? onMissingConfirmProgress,
   }) async {
     final segments = _resolveFolderSegments(rootFolderId);
     final scan = RemoteScanBatchBuilder(checkActive);
@@ -301,7 +307,14 @@ final class WebdavMediaSourceAdapter
 
     if (segments.isEmpty && scan.complete && unseen != null) {
       final prior = await unseen({for (final item in scanItems) item.item.providerItemId});
-      await _confirmMissing(scan, prior);
+      await confirmWebdavMissing(
+        scan: scan,
+        prior: prior,
+        maxConfirmMissing: maxConfirmMissing,
+        onProgress: onMissingConfirmProgress,
+        headCheck: (item, confirmation) =>
+            _readItem(item, 'HEAD', confirmation: confirmation),
+      );
     }
     return scan.build(
       endpointId: endpoint.endpointId,
@@ -311,33 +324,6 @@ final class WebdavMediaSourceAdapter
       chunkSize: chunkSize,
       wholeEndpoint: segments.isEmpty,
     );
-  }
-
-  // A syntactically valid 207 can silently omit a subtree. Avoid an unbounded
-  // series of HEAD requests on broad permission loss or a changed root.
-  Future<void> _confirmMissing(
-    RemoteScanBatchBuilder scan,
-    List<SourceItemRef> prior,
-  ) async {
-    if (prior.length > 4) {
-      scan.incomplete();
-      return;
-    }
-    for (final item in prior) {
-      scan.checkActive?.call();
-      try {
-        await _readItem(item, 'HEAD', confirmation: scan);
-        scan.incomplete();
-        return;
-      } on FormatException {
-        scan.incomplete();
-        return;
-      } on PlaybackConnectionFailure catch (error) {
-        if (error.report.status == ConnectionStatus.notFound) continue;
-        scan.incomplete(error.report.status);
-        return;
-      }
-    }
   }
 
   @override

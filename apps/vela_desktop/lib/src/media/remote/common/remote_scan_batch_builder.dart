@@ -7,14 +7,22 @@ import 'package:vela_core/vela_core.dart';
 /// retiring an unseen source or advancing the endpoint's last full scan.
 final class RemoteScanResult {
   const RemoteScanResult._(
-    this.series, this.batches, this.completion, this.itemCount, this.status,
-  );
+    this.series,
+    this.batches,
+    this.completion,
+    this.itemCount,
+    this.status, {
+    this.pendingMissingCount = 0,
+    this.confirmedMissingIds = const {},
+  });
 
   final List<LibrarySeriesRecord> series;
   final List<LibraryScanBatch> batches;
   final LibraryScanCompletion completion;
   final int itemCount;
   final ConnectionStatus status;
+  final int pendingMissingCount;
+  final Set<String> confirmedMissingIds;
 
   int get videoCount => itemCount;
 
@@ -69,10 +77,20 @@ final class RemoteScanBatchBuilder {
 
   final void Function()? checkActive;
   ConnectionStatus _status = ConnectionStatus.ok;
+  int _pendingMissingCount = 0;
+  Set<String> _confirmedMissingIds = const {};
   bool get complete => _status == ConnectionStatus.ok;
 
   void incomplete([ConnectionStatus reason = ConnectionStatus.protocolError]) {
     if (complete || _status == ConnectionStatus.protocolError) _status = reason;
+  }
+
+  void markPendingMissing(int count) {
+    if (count > 0) _pendingMissingCount = count;
+  }
+
+  void recordConfirmedMissing(Iterable<String> providerItemIds) {
+    _confirmedMissingIds = Set<String>.unmodifiable(providerItemIds);
   }
 
   /// The two server protocols share the same recursive Items query. A short
@@ -325,6 +343,8 @@ final class RemoteScanBatchBuilder {
       ),
       items.length,
       _status,
+      pendingMissingCount: wholeEndpoint ? _pendingMissingCount : 0,
+      confirmedMissingIds: complete ? _confirmedMissingIds : const {},
     );
   }
 

@@ -49,6 +49,7 @@ Widget buildDetailPane(
   required void Function(String, bool)? onToggleEndpointEnabled,
   required ValueChanged<String>? onTestConnection,
   required ValueChanged<String>? onScanEndpoint,
+  ValueChanged<String>? onConfirmMissingEndpoint,
   required ValueChanged<String>? onCancelScan,
   required void Function(String, String, bool)? onToggleLibraryView,
   required ValueChanged<String>? onViewLibraryForEndpoint,
@@ -174,6 +175,20 @@ Widget buildDetailPane(
                   icon: const Icon(Icons.sync_rounded, size: 16),
                   label: const Text('增量扫描'),
                 ),
+              if (scan == null &&
+                  selected.pendingMissingCount > 0 &&
+                  onConfirmMissingEndpoint != null)
+                OutlinedButton.icon(
+                  key: const ValueKey<String>(
+                    'workspace-sources-confirm-missing',
+                  ),
+                  style: secondaryOutlinedStyle(tokens),
+                  onPressed: ep.enabled
+                      ? () => onConfirmMissingEndpoint(ep.endpointId)
+                      : null,
+                  icon: const Icon(Icons.fact_check_outlined, size: 16),
+                  label: Text('分批核对缺失 (${selected.pendingMissingCount})'),
+                ),
               if (scan != null && onCancelScan != null)
                 OutlinedButton.icon(
                   key: const ValueKey<String>(
@@ -217,6 +232,24 @@ Widget buildDetailPane(
                       tokens: tokens,
                       hasIndex: selected.seriesCount > 0 || selected.episodeCount > 0,
                     ),
+            ),
+          ],
+          if (scan == null && selected.pendingMissingCount > 0) ...<Widget>[
+            const SizedBox(height: 12),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                selected.pendingMissingCount > 64
+                    ? '检测到 ${selected.pendingMissingCount} 项未见记录（超过单次核对上限 64 项），已保留原记录，请检查片源目录。'
+                    : '检测到 ${selected.pendingMissingCount} 项未见记录，已保留原记录；点击「分批核对缺失 (${selected.pendingMissingCount})」按每批 4 项安全确认。',
+                key: const ValueKey<String>(
+                  'workspace-sources-pending-missing-hint',
+                ),
+                style: TextStyle(
+                  color: tokens.statusFg(kControlCenterWarning),
+                  fontSize: VelaTypographyTokens.caption,
+                ),
+              ),
             ),
           ],
           if (scan != null) ...<Widget>[

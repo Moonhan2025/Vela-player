@@ -10,6 +10,7 @@ import '../../vela_toast.dart';
 import '../../workspace/workspace.dart';
 import 'bangumi_search_dialog.dart';
 import 'catalog_projection.dart';
+import 'endpoint_scan_actions.dart';
 import 'hero_and_drawer_projection.dart';
 import 'workspace_history_and_labels.dart';
 import 'media_jobs_and_backfill.dart';
@@ -20,7 +21,12 @@ final class WorkspaceActions {
     required this.controller, required this.isDisposed, required this.onChanged,
     required this.refresh, required this.publish, required this.cards,
     required this.nav, required this.jobs, required this.presentation, this.localDirectoryPicker,
-  });
+  }) {
+    _scans = WorkspaceEndpointScanActions(
+      controller: controller, isDisposed: isDisposed, onScanChange: _notifyScanChange,
+      refresh: refresh, publish: publish, cards: cards, jobs: jobs,
+    );
+  }
 
   final VelaPlayerController Function() controller;
   final bool Function() isDisposed;
@@ -31,12 +37,12 @@ final class WorkspaceActions {
   final WorkspaceMediaJobs jobs;
   final WorkspacePresentation presentation;
   final Future<String?> Function()? localDirectoryPicker;
+  late final WorkspaceEndpointScanActions _scans;
 
   List<WorkspaceSourceEndpointModel> _endpointModels = const [];
-  final Map<String, WorkspaceSourceScanProgress> _scanProgressByEndpoint = {};
   final Map<String, ConnectionReport> _connectionReportsByEndpoint = {};
 
-  bool get isScanning => _scanProgressByEndpoint.isNotEmpty;
+  bool get isScanning => _scans.isScanning;
   List<WorkspaceSourceEndpointModel> get endpointModels => _endpointModels;
 
   Future<void> playSeries(
@@ -309,16 +315,12 @@ final class WorkspaceActions {
     );
   }
 
-  Future<String?> pickLocalDirectory() async {
-    if (localDirectoryPicker != null) return localDirectoryPicker!();
-    return getDirectoryPath();
-  }
+  Future<String?> pickLocalDirectory() async =>
+      localDirectoryPicker != null ? localDirectoryPicker!() : getDirectoryPath();
 
   Future<void> saveEndpointDraft(WorkspaceSourceDraft draft) async {
     if (isDisposed()) return;
-    final endpointId =
-        draft.endpointId ??
-        '${draft.protocol.name}-${DateTime.now().microsecondsSinceEpoch}';
+    final endpointId = draft.endpointId ?? '${draft.protocol.name}-${DateTime.now().microsecondsSinceEpoch}';
     await saveWorkspaceEndpoint(
       controller().workspaceLibrary, endpointId: endpointId, existing: cards.endpoint(endpointId),
       protocol: draft.protocol, location: draft.location, displayName: draft.displayName,
@@ -332,7 +334,7 @@ final class WorkspaceActions {
     if (isDisposed()) return;
     await controller().workspaceLibrary.removeEndpoint(endpointId);
     _connectionReportsByEndpoint.remove(endpointId);
-    _scanProgressByEndpoint.remove(endpointId);
+    _scans.clearProgress(endpointId);
     nav.removedEndpoint(endpointId);
     await refresh();
   }
@@ -347,9 +349,7 @@ final class WorkspaceActions {
     if (isDisposed()) return;
     final endpoint = cards.endpoint(endpointId);
     if (endpoint == null) return;
-    final report = await controller().workspaceLibrary.testEndpointConnection(
-      endpoint,
-    );
+    final report = await controller().workspaceLibrary.testEndpointConnection(endpoint);
     if (isDisposed()) return;
     _connectionReportsByEndpoint[endpointId] = report;
     await refresh();
@@ -360,63 +360,10 @@ final class WorkspaceActions {
     onChanged();
   }
 
-  Future<void> scanEndpoint(String endpointId) async {
-    if (isDisposed() || _scanProgressByEndpoint.containsKey(endpointId)) return;
-    _scanProgressByEndpoint[endpointId] = const WorkspaceSourceScanProgress(
-      statusLabel: '正在扫描片源…',
-    );
-    publish();
-    _notifyScanChange();
-    try {
-      final summary = await controller().workspaceLibrary.scanEndpoint(
-        endpointId,
-      );
-      if (!isDisposed() && summary.succeeded && (summary.relinked > 0 || summary.review > 0)) {
-        controller().pushToast(
-          '扫描完成，已恢复 ${summary.relinked} 个文件的关联',
-          subtitle: summary.review > 0
-              ? '${summary.review} 个文件需核对剧集和时间轴，请在选集中确认版本'
-              : null,
-        );
-      }
-      if (!isDisposed() && !summary.succeeded && summary.message != null) {
-        controller().pushToast(
-          summary.cancelled ? '已取消扫描' : '扫描失败',
-          subtitle: summary.cancelled && summary.message == '已取消扫描' ? null : summary.message,
-          kind: summary.cancelled ? VelaToastKind.info : VelaToastKind.warning,
-        );
-      }
-    } finally {
-      _scanProgressByEndpoint.remove(endpointId);
-      if (!isDisposed()) {
-        jobs.syncMatchGeneration();
-        publish();
-        _notifyScanChange();
-        await refresh();
-      }
-    }
-  }
-
-  Future<void> cancelEndpointScan(String endpointId) async {
-    if (isDisposed() || _scanProgressByEndpoint[endpointId]?.cancelling != false) return;
-    _scanProgressByEndpoint[endpointId] = const WorkspaceSourceScanProgress(
-      statusLabel: '正在取消扫描…', cancelling: true,
-    );
-    _notifyScanChange();
-    await controller().workspaceLibrary.cancelEndpointScan(endpointId);
-  }
-
-  Future<void> scanAllEndpoints() async {
-    if (isDisposed()) return;
-    final enabledIds = cards.endpoints
-        .where((ep) => ep.enabled)
-        .map((ep) => ep.endpointId)
-        .toList(growable: false);
-    for (final id in enabledIds) {
-      if (isDisposed()) break;
-      await scanEndpoint(id);
-    }
-  }
+  Future<void> scanEndpoint(String endpointId) => _scans.scanEndpoint(endpointId);
+  Future<void> confirmMissingForEndpoint(String endpointId) => _scans.confirmMissingForEndpoint(endpointId);
+  Future<void> cancelEndpointScan(String endpointId) => _scans.cancelEndpointScan(endpointId);
+  Future<void> scanAllEndpoints() => _scans.scanAllEndpoints();
 
   SourceItemRef? _resolvePreferredSourceRef(
     String seriesCanonicalId,
@@ -433,13 +380,12 @@ final class WorkspaceActions {
         sameEndpoint.singleOrNull;
   }
 
-  // A scan status change has no new catalog data. Reuse its card counts
-  // and previews while refreshing the live connection and progress fields.
   void buildEndpointModels(Iterable<MediaSourceEndpoint> endpoints, [WorkspaceEndpointCards? projection]) {
     final previous = {
       if (projection == null)
         for (final m in _endpointModels) m.endpoint.endpointId: m,
     };
+    final lib = controller().workspaceLibrary;
     _endpointModels = List.unmodifiable([
       for (final ep in endpoints)
         WorkspaceSourceEndpointModel(
@@ -448,9 +394,10 @@ final class WorkspaceActions {
           seriesCount: projection?.series[ep.endpointId]?.length ?? previous[ep.endpointId]?.seriesCount ?? 0,
           episodeCount: projection?.episodes[ep.endpointId] ?? previous[ep.endpointId]?.episodeCount ?? 0,
           connectionReport: _connectionReportsByEndpoint[ep.endpointId],
-          scanProgress: _scanProgressByEndpoint[ep.endpointId],
+          scanProgress: _scans.progressFor(ep.endpointId),
           previewSeries: projection?.series[ep.endpointId] ?? previous[ep.endpointId]?.previewSeries ?? const [],
           credentialProtected: effectiveProtocol(ep).isNetwork && ep.credentialRef != null,
+          pendingMissingCount: lib.pendingMissingCount(ep.endpointId),
         ),
     ]);
   }
@@ -464,16 +411,13 @@ final class WorkspaceActions {
         ConnectionStatus.authFailed || ConnectionStatus.forbidden =>
           SourceItemAvailability.authenticationRequired,
         ConnectionStatus.notFound => SourceItemAvailability.missing,
-        ConnectionStatus.unreachable ||
-        ConnectionStatus.timeout ||
-        ConnectionStatus.protocolError ||
-        ConnectionStatus.tlsError => SourceItemAvailability.offline,
+        ConnectionStatus.unreachable || ConnectionStatus.timeout ||
+        ConnectionStatus.protocolError || ConnectionStatus.tlsError =>
+          SourceItemAvailability.offline,
         _ => SourceItemAvailability.unknown,
       };
     }
-    return ep.lastScannedAt != null
-        ? SourceItemAvailability.available
-        : SourceItemAvailability.unknown;
+    return ep.lastScannedAt != null ? SourceItemAvailability.available : SourceItemAvailability.unknown;
   }
 
   void updatePreview(String rootId, WorkspaceSeriesCardModel Function(WorkspaceSeriesCardModel) updateSeriesCard) {
@@ -481,18 +425,14 @@ final class WorkspaceActions {
       for (final ep in _endpointModels)
         if (ep.previewSeries.any((s) => s.canonicalId == rootId))
           WorkspaceSourceEndpointModel(
-            endpoint: ep.endpoint,
-            availability: ep.availability,
-            seriesCount: ep.seriesCount,
-            episodeCount: ep.episodeCount,
-            connectionReport: ep.connectionReport,
-            scanProgress: ep.scanProgress,
+            endpoint: ep.endpoint, availability: ep.availability,
+            seriesCount: ep.seriesCount, episodeCount: ep.episodeCount,
+            connectionReport: ep.connectionReport, scanProgress: ep.scanProgress,
             views: ep.views,
-            previewSeries: [
-              for (final s in ep.previewSeries) updateSeriesCard(s),
-            ],
+            previewSeries: [for (final s in ep.previewSeries) updateSeriesCard(s)],
             directPlaySupported: ep.directPlaySupported,
             credentialProtected: ep.credentialProtected,
+            pendingMissingCount: ep.pendingMissingCount,
           )
         else
           ep,

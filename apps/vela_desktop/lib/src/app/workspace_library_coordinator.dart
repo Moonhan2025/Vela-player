@@ -64,6 +64,7 @@ final class WorkspaceScanSummary {
     this.itemCount = 0,
     this.relinked = 0,
     this.review = 0,
+    this.pendingMissingCount = 0,
     this.connectionStatus,
     this.message,
   });
@@ -74,6 +75,7 @@ final class WorkspaceScanSummary {
   final int itemCount;
   final int relinked;
   final int review;
+  final int pendingMissingCount;
   final ConnectionStatus? connectionStatus;
   final String? message;
 }
@@ -135,6 +137,7 @@ class WorkspaceLibraryCoordinator {
       <String, RemoteMediaSourceAdapter>{};
   final Map<String, MediaSourceEndpoint> _endpointCache =
       <String, MediaSourceEndpoint>{};
+  final _pendingMissing = WorkspacePendingMissingStore();
   final _activeScans = <int, String>{};
   final ValueNotifier<int> _catalogRevision = ValueNotifier<int>(0);
   final _activity = ValueNotifier<({LogicalEpisodeKey episode, int seq, bool committed})?>(null);
@@ -833,6 +836,7 @@ class WorkspaceLibraryCoordinator {
       rethrow;
     }
     _adapterCache.remove(endpoint.endpointId);
+    _pendingMissing.remove(endpoint.endpointId);
     _endpointCache[endpoint.endpointId] = saved;
     if (retired != null) await _discardCredential(retired!);
     _notifyCatalogChanged(const []);
@@ -871,6 +875,7 @@ class WorkspaceLibraryCoordinator {
       await tx.putEndpoint(updated);
       _endpointCache[endpointId] = updated;
       _adapterCache.remove(endpointId);
+      _pendingMissing.remove(endpointId);
     });
     _notifyCatalogChanged(const []);
   }
@@ -899,6 +904,7 @@ class WorkspaceLibraryCoordinator {
       }
     });
     _adapterCache.remove(endpointId);
+    _pendingMissing.remove(endpointId);
     _endpointCache.remove(endpointId);
     if (deleteCredential &&
         !refStillUsed &&
@@ -984,27 +990,44 @@ class WorkspaceLibraryCoordinator {
     }
   }
 
-  Future<WorkspaceScanSummary> scanEndpoint(String endpointId) async {
+  int pendingMissingCount(String endpointId) => _pendingMissing.count(
+    endpointId, disposed: _disposed, adapter: _adapterCache[endpointId], endpoint: _endpointCache[endpointId],
+  );
+
+  Future<WorkspaceScanSummary> scanEndpoint(String endpointId) =>
+      _launchEndpointScan(endpointId, confirmMissing: false);
+
+  Future<WorkspaceScanSummary> confirmMissingForEndpoint(
+    String endpointId, {
+    void Function(int checked, int total, int remaining)? onProgress,
+  }) => _launchEndpointScan(endpointId, confirmMissing: true, onMissingProgress: onProgress);
+
+  Future<WorkspaceScanSummary> _launchEndpointScan(
+    String endpointId, {
+    required bool confirmMissing,
+    void Function(int checked, int total, int remaining)? onMissingProgress,
+  }) async {
     // Register before the first await. A retry gets its own ID even if an
     // earlier request is still waiting for the repository or the network.
     final scanId = ++_scanSeq;
     _activeScans[scanId] = endpointId;
     try {
-      return await _runEndpointScan(endpointId, scanId);
+      return await _runEndpointScan(endpointId, scanId, confirmMissing: confirmMissing, onMissingProgress: onMissingProgress);
     } catch (_) {
       if (!_disposed && _activeScans.containsKey(scanId)) rethrow;
-      return WorkspaceScanSummary(
-        endpointId: endpointId,
-        succeeded: false,
-        cancelled: true,
-        message: '已取消扫描',
-      );
+      return WorkspaceScanSummary(endpointId: endpointId, succeeded: false, cancelled: true,
+        message: confirmMissing ? '已取消核对' : '已取消扫描');
     } finally {
       _activeScans.remove(scanId);
     }
   }
 
-  Future<WorkspaceScanSummary> _runEndpointScan(String endpointId, int scanId) async {
+  Future<WorkspaceScanSummary> _runEndpointScan(
+    String endpointId,
+    int scanId, {
+    bool confirmMissing = false,
+    void Function(int checked, int total, int remaining)? onMissingProgress,
+  }) async {
     WorkspaceScanSummary failure(String message, [ConnectionStatus? status]) =>
         WorkspaceScanSummary(endpointId: endpointId, succeeded: false, message: message, connectionStatus: status);
 
@@ -1020,9 +1043,17 @@ class WorkspaceLibraryCoordinator {
     final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
     checkActive();
     final endpoint = endpoints.where((ep) => ep.endpointId == endpointId).firstOrNull;
-    if (endpoint == null) return failure(ConnectionStatus.notFound.safeMessage, ConnectionStatus.notFound);
-    if (!endpoint.enabled) return failure('片源已禁用');
+    if (endpoint == null) {
+      _pendingMissing.remove(endpointId);
+      return failure(ConnectionStatus.notFound.safeMessage, ConnectionStatus.notFound);
+    }
+    if (!endpoint.enabled) {
+      _pendingMissing.remove(endpointId);
+      return failure('片源已禁用');
+    }
     if (endpoint.kind == MediaSourceKind.localFile) {
+      _pendingMissing.remove(endpointId);
+      if (confirmMissing) return failure('仅 WebDAV 片源支持分批核对缺失');
       final scanner = await ensureLocalScanner();
       checkActive();
       if (scanner == null) return failure('扫描器不可用');
@@ -1060,21 +1091,34 @@ class WorkspaceLibraryCoordinator {
 
     _activeScans.removeWhere((id, target) => id < scanId && target == endpointId);
     final adapter = adapterForEndpoint(endpoint);
+    if (confirmMissing && adapter is! WebdavMediaSourceAdapter) {
+      _pendingMissing.remove(endpointId);
+      return failure('仅 WebDAV 片源支持分批核对缺失');
+    }
+    if (adapter != null &&
+        !_pendingMissing.takeAndMatches(endpointId, adapter: adapter, endpoint: endpoint) &&
+        confirmMissing) {
+      return failure('片源配置已变更，待核对记录已失效，请重新扫描');
+    }
+    if (adapter == null) _pendingMissing.remove(endpointId);
     void checkRemote() {
       if (!identical(adapter, _adapterCache[endpointId])) _activeScans.remove(scanId);
       checkActive();
     }
-
     final session = 'remote_${scanId}_${_nowUtc().microsecondsSinceEpoch}';
-    return runWorkspaceRemoteScan(
-      repo: repo,
-      endpoint: endpoint,
-      adapter: adapter,
-      sessionId: session,
-      checkRemote: checkRemote,
-      invalidateScan: () => _activeScans.remove(scanId),
-      onCatalogChanged: _notifyCatalogChanged,
+    final summary = await runWorkspaceRemoteScan(
+      repo: repo, endpoint: endpoint, adapter: adapter, sessionId: session,
+      checkRemote: checkRemote, invalidateScan: () => _activeScans.remove(scanId),
+      onCatalogChanged: _notifyCatalogChanged, confirmMissing: confirmMissing,
+      onMissingProgress: onMissingProgress,
     );
+    if (!confirmMissing && !summary.succeeded && summary.pendingMissingCount > 0 &&
+        adapter != null && !_disposed && _activeScans.containsKey(scanId) &&
+        identical(adapter, _adapterCache[endpointId])) {
+      _endpointCache[endpointId] = endpoint;
+      _pendingMissing.record(endpointId, count: summary.pendingMissingCount, adapter: adapter, endpoint: endpoint);
+    }
+    return summary;
   }
 
   Future<void> cancelEndpointScan(String endpointId) async {
@@ -1339,6 +1383,7 @@ class WorkspaceLibraryCoordinator {
     _disposed = true;
     final pendingEndpoints = _activeScans.values.toSet();
     _activeScans.clear();
+    _pendingMissing.clear();
     _adapterCache.clear();
     _endpointCache.clear();
     _activity.dispose();
