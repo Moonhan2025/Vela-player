@@ -1028,11 +1028,12 @@ class WorkspaceLibraryCoordinator {
       // Fence old poster jobs before the scanner rewrites their source keys.
       _matchGeneration++;
       await negativeCache.clearAll();
+      await loadRecentOpens();
       checkActive();
-      final result = await scanner.scanEndpoint(
-        endpoint,
-        knownEndpoints: endpoints,
-      );
+      final result = await scanner.scanEndpoint(endpoint, knownEndpoints: endpoints, hasPendingBookmark: (old, before) {
+        final id = old.seriesCanonicalId, ep = old.episodeKey, mark = (id == null || ep == null) ? null : _opened[_openKey(LogicalEpisodeKey(id, ep))];
+        return mark != null && mark.revision != null && mark.source == _sourceDigest(old.key, before);
+      });
       if (result.completed && !result.cancelled && result.moves.isNotEmpty) {
         try {
           await _relocateBookmarks(repo, checkActive, result.moves);
