@@ -371,4 +371,119 @@ void main() {
     );
     expect(preCopyBlock.trimRight(), endsWith('ClearErrors'));
   });
+
+  test('D-02 preserves same-host different-case paths in danmuServers and across reload while deduplicating scheme/host/slash', () async {
+    final sandbox = makeSandbox('vela_d02_persist_');
+    final appDir = Directory(p.join(sandbox.path, 'app'))..createSync();
+    final userDir = Directory(p.join(sandbox.path, 'user'))..createSync();
+    final exePath = p.join(appDir.path, 'vela_desktop.exe');
+    final runtimeFile = File(p.join(appDir.path, 'vela_runtime.json'));
+    final userServicesFile = File(
+      p.join(userDir.path, DanmakuServiceStore.userServicesFileName),
+    );
+    const serviceUpper = 'https://danmu.example.com/ServiceA';
+    const serviceLower = 'https://danmu.example.com/servicea';
+
+    await runtimeFile.writeAsString(jsonEncode(<String, Object?>{
+      'danmuApiEndpoint': local.endpointUrl,
+      'danmuApiServers': <Object?>[],
+    }));
+
+    final servers = DanmakuSourcePreset.parse(<Object?>[
+      <String, Object?>{
+        'id': 'external-1',
+        'name': '大写路径',
+        'endpointUrl': serviceUpper,
+        'enabled': true,
+        'type': 'remote',
+      },
+      <String, Object?>{
+        'id': 'external-2',
+        'name': '重复大写',
+        'endpointUrl': 'HTTPS://DANMU.EXAMPLE.COM/ServiceA/',
+        'enabled': true,
+        'type': 'remote',
+      },
+      <String, Object?>{
+        'id': 'external-3',
+        'name': '小写路径',
+        'endpointUrl': serviceLower,
+        'enabled': true,
+        'type': 'remote',
+      },
+    ]);
+
+    await VelaRuntimeConfig.persistUserDanmakuServices(
+      filePath: userServicesFile.path,
+      activeEndpoint: serviceUpper,
+      servers: servers,
+    );
+
+    final reloaded = VelaRuntimeConfig.load(
+      resolvedExecutable: exePath,
+      workingDirectory: appDir.path,
+      userServicesPath: userServicesFile.path,
+    );
+
+    expect(reloaded.danmuApiEndpoint, serviceUpper);
+    expect(
+      reloaded.danmakuSourcePresets
+          .where((item) => !item.isDefault)
+          .map((item) => item.endpointUrl),
+      <String>[serviceUpper, serviceLower],
+    );
+    expect(
+      reloaded.danmuServers.map((s) => s.url),
+      <String>[serviceUpper, serviceLower],
+    );
+    // When built-in sidecar is active, all three distinct canonical URLs remain in danmuServers.
+    await VelaRuntimeConfig.persistUserDanmakuServices(
+      filePath: userServicesFile.path,
+      activeEndpoint: local.endpointUrl,
+      servers: servers,
+    );
+    final withLocalActive = VelaRuntimeConfig.load(
+      resolvedExecutable: exePath,
+      workingDirectory: appDir.path,
+      userServicesPath: userServicesFile.path,
+    );
+    expect(
+      withLocalActive.danmuServers.map((s) => s.url),
+      <String>[local.endpointUrl, serviceUpper, serviceLower],
+    );
+
+    // Direct danmuServers deduplication honors canonical URI key even on raw presets.
+    expect(
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey(
+        'HTTPS://DANMU.EXAMPLE.COM/ServiceA/',
+      ),
+      serviceUpper,
+    );
+    expect(
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey(serviceUpper),
+      isNot(VelaRuntimeConfig.canonicalDanmakuEndpointKey(serviceLower)),
+    );
+    expect(
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey(r'foo\Bar/'),
+      'foo/Bar',
+    );
+    expect(
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey('http://[::1]:9321/ServiceA/'),
+      'http://[::1]:9321/ServiceA',
+    );
+
+    // Built-in endpoint comparison with scheme/host case or trailing slash writes nothing.
+    final defaultUserFile = File(p.join(userDir.path, 'default_services.json'));
+    await runtimeFile.writeAsString(jsonEncode(<String, Object?>{
+      'danmuApiEndpoint': 'HTTP://127.0.0.1:9321/87654321/',
+      'danmuApiServers': <Object?>[],
+    }));
+    final defaultLoaded = VelaRuntimeConfig.load(
+      resolvedExecutable: exePath,
+      workingDirectory: appDir.path,
+      userServicesPath: defaultUserFile.path,
+    );
+    expect(defaultLoaded.danmuApiEndpoint, local.endpointUrl);
+    expect(defaultUserFile.existsSync(), isFalse);
+  });
 }

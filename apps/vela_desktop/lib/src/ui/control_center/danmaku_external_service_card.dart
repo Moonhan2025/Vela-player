@@ -123,14 +123,15 @@ class _DanmakuExternalServiceCardState
       VelaRuntimeConfig.normalizePath(raw).replaceFirst(RegExp(r'/+$'), '');
 
   bool _isActive(DanmakuSourcePreset preset) {
-    final target = _normalizeEndpoint(preset.endpointUrl).toLowerCase();
-    final active = _normalizeEndpoint(_activeEndpoint).toLowerCase();
+    final target = VelaRuntimeConfig.canonicalDanmakuEndpointKey(preset.endpointUrl);
+    final active = VelaRuntimeConfig.canonicalDanmakuEndpointKey(_activeEndpoint);
     if (preset.isDefault) {
       return active == target ||
           !_servers.any(
             (item) =>
                 !item.isDefault &&
-                _normalizeEndpoint(item.endpointUrl).toLowerCase() == active,
+                VelaRuntimeConfig.canonicalDanmakuEndpointKey(item.endpointUrl) ==
+                    active,
           );
     }
     return active == target;
@@ -232,10 +233,11 @@ class _DanmakuExternalServiceCardState
       return;
     }
     final normalized = validation.normalizedUrl!;
+    final normalizedKey = VelaRuntimeConfig.canonicalDanmakuEndpointKey(normalized);
     final duplicate = _servers.any(
       (item) =>
-          _normalizeEndpoint(item.endpointUrl).toLowerCase() ==
-          normalized.toLowerCase(),
+          VelaRuntimeConfig.canonicalDanmakuEndpointKey(item.endpointUrl) ==
+          normalizedKey,
     );
     if (duplicate) {
       setState(() => _formError = '该服务地址已存在于列表中');

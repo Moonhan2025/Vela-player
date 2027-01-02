@@ -26,7 +26,8 @@ final class DanmakuServiceStore {
   static const int schemaVersion = 1;
   static const DanmakuSourcePreset _local = DanmakuSourcePreset.localSidecar();
 
-  static final String _localNormalized = _normalizeEndpoint(_local.endpointUrl);
+  static final String _localNormalized =
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey(_local.endpointUrl);
 
   /// Loads user-scoped danmaku services, migrating once from a legacy upgrade
   /// snapshot or from custom values inside `<exeDir>/vela_runtime.json`.
@@ -108,7 +109,7 @@ final class DanmakuServiceStore {
 
   static bool _hasCustom(String endpoint, List<DanmakuSourcePreset> servers) =>
       servers.any((item) => !item.isDefault) ||
-      _normalizeEndpoint(endpoint).toLowerCase() != _localNormalized.toLowerCase();
+      VelaRuntimeConfig.canonicalDanmakuEndpointKey(endpoint) != _localNormalized;
 
   static String? _resolveSnapshotPath(String userPath, String? explicit) {
     final trimmed = explicit?.trim() ?? '';
@@ -175,7 +176,7 @@ final class DanmakuServiceStore {
     final candidate = _normalizeEndpoint(rawEndpoint);
     var activeEndpoint = _localNormalized;
     if (candidate.isNotEmpty &&
-        candidate.toLowerCase() != _localNormalized.toLowerCase()) {
+        VelaRuntimeConfig.canonicalDanmakuEndpointKey(candidate) != _localNormalized) {
       final check = VelaRuntimeConfig.validateExternalDanmakuServiceUrl(candidate);
       if (check.isValid && check.normalizedUrl != null) {
         activeEndpoint = check.normalizedUrl!;

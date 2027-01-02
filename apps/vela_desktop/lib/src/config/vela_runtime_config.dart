@@ -65,7 +65,9 @@ class VelaRuntimeConfig {
           ? danmuApiEndpoint
           : preset.endpointUrl;
       final url = normalizePath(endpoint).replaceFirst(RegExp(r'/+$'), '');
-      if (seen.add(url.toLowerCase())) servers.add((url: url, label: preset.name));
+      if (seen.add(canonicalDanmakuEndpointKey(url))) {
+        servers.add((url: url, label: preset.name));
+      }
     }
     return List.unmodifiable(servers);
   }
@@ -237,8 +239,8 @@ class VelaRuntimeConfig {
       );
       resolvedPresets = serviceState.servers;
       final isRuntimeDefault =
-          normalizePath(runtimeEndpoint).replaceFirst(RegExp(r'/+$'), '').toLowerCase() ==
-              normalizePath(localSidecar.endpointUrl).toLowerCase();
+          canonicalDanmakuEndpointKey(runtimeEndpoint) ==
+              canonicalDanmakuEndpointKey(localSidecar.endpointUrl);
       resolvedEndpoint = (!hadUserFile &&
               !hadLegacyFile &&
               isRuntimeDefault &&
@@ -292,6 +294,25 @@ class VelaRuntimeConfig {
 
   static String normalizePath(String input) {
     return input.trim().replaceAll('\\', '/');
+  }
+
+  /// Canonical comparison key for danmaku service URLs: scheme and host are
+  /// compared case-insensitively while path case is preserved and trailing
+  /// slashes are stripped.
+  static String canonicalDanmakuEndpointKey(String raw) {
+    final cleaned = normalizePath(raw);
+    final uri = Uri.tryParse(cleaned);
+    if (uri != null && uri.hasScheme && uri.hasAuthority && uri.host.isNotEmpty) {
+      final cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+      return uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+            path: cleanPath,
+          )
+          .toString();
+    }
+    return cleaned.replaceFirst(RegExp(r'/+$'), '');
   }
 
   static String? _locateConfigFile(
