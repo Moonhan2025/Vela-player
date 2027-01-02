@@ -35,6 +35,7 @@ class WorkspaceSourcesView extends StatefulWidget {
     this.onToggleEndpointEnabled,
     this.onTestConnection,
     this.onScanEndpoint,
+    this.onConfirmMissingEndpoint,
     this.onCancelScan,
     this.onScanAll,
     this.onToggleLibraryView,
@@ -53,6 +54,7 @@ class WorkspaceSourcesView extends StatefulWidget {
   final void Function(String endpointId, bool enabled)? onToggleEndpointEnabled;
   final ValueChanged<String>? onTestConnection;
   final ValueChanged<String>? onScanEndpoint;
+  final ValueChanged<String>? onConfirmMissingEndpoint;
   final ValueChanged<String>? onCancelScan;
   final VoidCallback? onScanAll;
   final void Function(String endpointId, String viewId, bool enabled)?
@@ -497,6 +499,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                             onToggleEndpointEnabled: widget.onToggleEndpointEnabled,
                             onTestConnection: widget.onTestConnection,
                             onScanEndpoint: widget.onScanEndpoint,
+                            onConfirmMissingEndpoint: widget.onConfirmMissingEndpoint,
                             onCancelScan: widget.onCancelScan,
                             onToggleLibraryView: widget.onToggleLibraryView,
                             onViewLibraryForEndpoint: widget.onViewLibraryForEndpoint,

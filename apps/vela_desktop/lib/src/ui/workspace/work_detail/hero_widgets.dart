@@ -469,24 +469,52 @@ Widget buildRatingPanel(
   required bool expanded,
   required VoidCallback onToggle,
 }) {
+  Widget lightPill(String key, Color bg, Color border, double radius, EdgeInsets pad, Widget child) =>
+      DecoratedBox(
+        key: ValueKey<String>(key),
+        decoration: BoxDecoration(
+          color: bg, borderRadius: BorderRadius.circular(radius), border: Border.all(color: border),
+        ),
+        child: Padding(padding: pad, child: child),
+      );
+  final scoreText = Text(
+    rating.score > 0 ? rating.score.toStringAsFixed(1) : '--',
+    style: TextStyle(
+      color: tokens.isLight ? const Color(0xFFB45309) : tokens.statusFg(kControlCenterWarning),
+      fontSize: 20, fontWeight: FontWeight.w800, height: 1.1,
+    ),
+  );
+  final rankText = rating.rank == null ? null : Text(
+    '#${rating.rank}',
+    style: TextStyle(
+      color: tokens.isLight ? tokens.accentTextColor : tokens.focusRingColor,
+      fontSize: 12, fontWeight: tokens.isLight ? FontWeight.w700 : FontWeight.w500, height: 1.2,
+    ),
+  );
   return Wrap(
     key: const ValueKey<String>('work-detail-rating-panel'),
     crossAxisAlignment: WrapCrossAlignment.center,
     spacing: 8,
     children: [
-      Text(
-        rating.score > 0 ? rating.score.toStringAsFixed(1) : '--',
-        style: TextStyle(
-          color: tokens.statusFg(kControlCenterWarning),
-          fontSize: 20,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-      if (rating.rank != null)
-        Text(
-          '#${rating.rank}',
-          style: TextStyle(color: tokens.focusRingColor, fontSize: 12),
-        ),
+      if (tokens.isLight)
+        lightPill(
+          'work-detail-rating-score-badge',
+          Color.alphaBlend(kControlCenterWarning.withValues(alpha: 0.14), tokens.cardSurfaceColor),
+          kControlCenterWarning.withValues(alpha: 0.45),
+          8, const EdgeInsets.symmetric(horizontal: 8, vertical: 2), scoreText,
+        )
+      else
+        scoreText,
+      if (rankText != null)
+        if (tokens.isLight)
+          lightPill(
+            'work-detail-rating-rank-badge',
+            Color.alphaBlend(tokens.accentSelectedBgColor, tokens.cardSurfaceColor),
+            tokens.accentColor.withValues(alpha: 0.45),
+            6, const EdgeInsets.symmetric(horizontal: 7, vertical: 2), rankText,
+          )
+        else
+          rankText,
       Text(
         '${formatCount(rating.total)} 人评分',
         style: TextStyle(color: tokens.textMutedColor, fontSize: 11),

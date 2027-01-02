@@ -196,10 +196,46 @@ class SearchScopeBar extends StatelessWidget {
               _choice(context, item.label, scope == item, () => onScope(item)),
             if (scope == SeriesScope.catalog) ...[
               if (onFilters != null)
-                TextButton.icon(
-                  onPressed: enabled ? onFilters : null,
-                  icon: const Icon(Icons.tune_rounded, size: 16),
-                  label: Text(section.filters == null ? '筛选与排序' : '已筛选 · 修改'),
+                Builder(
+                  builder: (context) {
+                    final t = VelaAppearanceScope.of(context);
+                    final active = section.filters != null;
+                    return TextButton.icon(
+                      key: const ValueKey<String>('search-catalog-filter-button'),
+                      onPressed: enabled ? onFilters : null,
+                      style: TextButton.styleFrom(
+                        foregroundColor: active || !t.isLight
+                            ? t.accentTextColor
+                            : t.textPrimaryColor,
+                        disabledForegroundColor: t.textDisabledColor,
+                        backgroundColor: active
+                            ? t.accentSelectedBgColor
+                            : (t.isLight ? t.cardSurfaceColor : t.controlFillColor),
+                        side: BorderSide(
+                          color: active
+                              ? t.accentSubtleBorderColor
+                              : (t.isLight
+                                    ? t.hairlineBorderColor
+                                    : t.accentSubtleBorderColor),
+                        ),
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        minimumSize: const Size(0, 34),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 16),
+                      label: Text(active ? '已筛选 · 修改' : '筛选与排序'),
+                    );
+                  },
                 ),
               const SizedBox(width: 8),
               if (section.busy)

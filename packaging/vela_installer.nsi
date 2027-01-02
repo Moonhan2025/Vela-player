@@ -432,6 +432,18 @@ Section "Vela" SecInstall
   ${If} ${Errors}
     !insertmacro PrecheckFail "安装失败：无法保存重试信息。"
   ${EndIf}
+  ; Preserve legacy danmaku service settings once before replacing vela_runtime.json.
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\vela_runtime.json") i.r7'
+  ${If} $7 != -1
+    IntOp $7 $7 & 0x410
+    ${If} $7 == 0
+    ${AndIfNot} ${FileExists} "$LOCALAPPDATA\Vela\danmaku_services.json"
+    ${AndIfNot} ${FileExists} "$LOCALAPPDATA\Vela\danmaku_services_legacy_runtime.json"
+      CreateDirectory "$LOCALAPPDATA\Vela"
+      CopyFiles /SILENT /FILESONLY "$INSTDIR\vela_runtime.json" "$LOCALAPPDATA\Vela\danmaku_services_legacy_runtime.json"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
   File /r "${PAYLOAD_DIR}\*"
   ${If} ${Errors}
     !insertmacro PrecheckFail "安装失败：无法覆盖程序文件，请关闭 Vela 后重试。"

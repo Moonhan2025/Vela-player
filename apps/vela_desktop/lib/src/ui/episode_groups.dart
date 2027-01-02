@@ -32,8 +32,13 @@ class EpisodeGroups extends StatefulWidget {
     if (RegExp(r'小剧场|小劇場|mini[ _-]?theater', caseSensitive: false).hasMatch(name)) {
       return '小剧场';
     }
-    if (RegExp(r'\b(?:OVA|OAD)\b', caseSensitive: false).hasMatch(name)) return 'OVA / OAD';
-    if (RegExp(r'\b(?:NCOP|NCED|PV|CM|MENU|TRAILER)\d*\b|预告|菜单|花絮', caseSensitive: false).hasMatch(name)) {
+    if (RegExp(r'(?<![A-Za-z0-9])(?:OVA|OAD)(?![A-Za-z])', caseSensitive: false).hasMatch(name)) {
+      return 'OVA / OAD';
+    }
+    if (RegExp(
+      r'(?<![A-Za-z0-9])(?:NCOP|NCED|PV|CM|MENU|TRAILER)(?![A-Za-z])|预告|菜单|花絮',
+      caseSensitive: false,
+    ).hasMatch(name)) {
       return '其他';
     }
     if (special || season == 0) return '特典';

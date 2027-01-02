@@ -51,7 +51,8 @@ class _DanmakuExternalServiceCardState
   late final TextEditingController _urlInput;
   late String _activeEndpoint;
   late List<DanmakuSourcePreset> _servers;
-  late String _configPath;
+  String? _configPath;
+  String? _userServicesPath;
 
   String? _formError;
   String? _statusMessage;
@@ -73,9 +74,22 @@ class _DanmakuExternalServiceCardState
 
   void _loadBinding() {
     final cfg = widget.initialConfig ?? VelaRuntimeConfig.load();
-    _configPath = widget.configFilePath?.trim().isNotEmpty == true
-        ? widget.configFilePath!.trim()
-        : cfg.resolvePersistPath();
+    final explicit = widget.configFilePath?.trim() ?? '';
+    final userPath = cfg.userServicesPath?.trim() ?? '';
+    final source = cfg.sourcePath?.trim() ?? '';
+    if (explicit.isNotEmpty) {
+      _configPath = explicit;
+      _userServicesPath = null;
+    } else if (userPath.isNotEmpty) {
+      _configPath = null;
+      _userServicesPath = userPath;
+    } else if (widget.initialConfig != null && source.isNotEmpty) {
+      _configPath = source;
+      _userServicesPath = null;
+    } else {
+      _configPath = null;
+      _userServicesPath = VelaRuntimeConfig.resolveUserDanmakuServicesPath();
+    }
     _servers = List<DanmakuSourcePreset>.from(cfg.danmakuSourcePresets);
     _activeEndpoint = _normalizeEndpoint(cfg.danmuApiEndpoint);
     if (_activeEndpoint.isEmpty) _activeEndpoint = _normalizeEndpoint(_local.endpointUrl);
@@ -109,14 +123,15 @@ class _DanmakuExternalServiceCardState
       VelaRuntimeConfig.normalizePath(raw).replaceFirst(RegExp(r'/+$'), '');
 
   bool _isActive(DanmakuSourcePreset preset) {
-    final target = _normalizeEndpoint(preset.endpointUrl).toLowerCase();
-    final active = _normalizeEndpoint(_activeEndpoint).toLowerCase();
+    final target = VelaRuntimeConfig.canonicalDanmakuEndpointKey(preset.endpointUrl);
+    final active = VelaRuntimeConfig.canonicalDanmakuEndpointKey(_activeEndpoint);
     if (preset.isDefault) {
       return active == target ||
           !_servers.any(
             (item) =>
                 !item.isDefault &&
-                _normalizeEndpoint(item.endpointUrl).toLowerCase() == active,
+                VelaRuntimeConfig.canonicalDanmakuEndpointKey(item.endpointUrl) ==
+                    active,
           );
     }
     return active == target;
@@ -144,15 +159,22 @@ class _DanmakuExternalServiceCardState
     });
     final binding = _binding;
     final path = _configPath;
+    final userPath = _userServicesPath;
+    Future<void> persist(String active, List<DanmakuSourcePreset> list) =>
+        userPath != null
+            ? VelaRuntimeConfig.persistUserDanmakuServices(
+                filePath: userPath, activeEndpoint: active, servers: list,
+              )
+            : VelaRuntimeConfig.persistDanmakuServices(
+                filePath: path!, activeEndpoint: active, servers: list,
+              );
     final previous = _activeEndpoint;
     final servers = _servers;
     final controls = widget.controls;
     final change = widget.onActiveChanged;
     var persisted = false;
     try {
-      await VelaRuntimeConfig.persistDanmakuServices(
-        filePath: path, activeEndpoint: nextActive, servers: nextServers,
-      );
+      await persist(nextActive, nextServers);
       persisted = true;
       if (binding != _binding) return;
       if (switchClient) {
@@ -169,9 +191,7 @@ class _DanmakuExternalServiceCardState
         // The sidecar can change its server list before reconfiguration fails.
         message = '切换失败，已恢复原服务配置';
         try {
-          await VelaRuntimeConfig.persistDanmakuServices(
-            filePath: path, activeEndpoint: previous, servers: servers,
-          );
+          await persist(previous, servers);
         } catch (_) {
           message = '切换失败，无法恢复原服务配置，请检查写入权限';
         }
@@ -213,10 +233,11 @@ class _DanmakuExternalServiceCardState
       return;
     }
     final normalized = validation.normalizedUrl!;
+    final normalizedKey = VelaRuntimeConfig.canonicalDanmakuEndpointKey(normalized);
     final duplicate = _servers.any(
       (item) =>
-          _normalizeEndpoint(item.endpointUrl).toLowerCase() ==
-          normalized.toLowerCase(),
+          VelaRuntimeConfig.canonicalDanmakuEndpointKey(item.endpointUrl) ==
+          normalizedKey,
     );
     if (duplicate) {
       setState(() => _formError = '该服务地址已存在于列表中');

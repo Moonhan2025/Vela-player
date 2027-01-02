@@ -1,6 +1,6 @@
 # Vela 历代版本导读
 
-**截至 [v1.3.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.2)，2027-01-02。** 如果只想选片开看，请去该版发布页下载安装包；下面是为查变化保留的历史，而不是升级顺序。
+**截至 [v1.3.3](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.3)，2027-01-02。** 如果只想选片开看，请去该版发布页下载安装包；下面是为查变化保留的历史，而不是升级顺序。
 
 ## 先按你想做的事找
 
@@ -20,6 +20,7 @@
 
 | 版本 · 记录日 | 这一版能做什么 | 发布日 · 入口 |
 |---|---|---|
+| [v1.3.3](https://github.com/Moonhan2025/Vela-player/blob/v1.3.3/CHANGELOG.md#L12-L28) · 2027-01-02 | 升级或覆盖安装不再丢失自定义外置弹幕服务；修复本地移动重扫失联、WebDAV 403 与多缺项核验、诊断热键重绑及浅色模式下筛选与评分对比度。 | [2027-01-02](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.3) |
 | [v1.3.2](https://github.com/Moonhan2025/Vela-player/blob/eab27404d7756b6c251ccf717838ee0a54b295cb/CHANGELOG.md#L8-L21) · 2027-01-02 | 查季度新番时可以向后翻到未来季度，按卡片上的爱心追番；播放时顶部弹幕不再被控制栏截掉。 | [2027-01-02](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.2) |
 | [v1.3.1](https://github.com/Moonhan2025/Vela-player/blob/eab27404d7756b6c251ccf717838ee0a54b295cb/CHANGELOG.md#L22-L35) · 2027-01-02 | 从观看历史点进详情再返回，列表还停在刚才的位置；点「续看」或「重温」前，也能看清将要播放哪一集。 | [2027-01-02](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.1) |
 | [v1.3.0](https://github.com/Moonhan2025/Vela-player/blob/eab27404d7756b6c251ccf717838ee0a54b295cb/CHANGELOG.md#L36-L49) · 2026-12-31 | 首页卡片把「看详情」和「接着看」分开了。即使同一路径换过影片版本，也会分别保护已有观看记录。 | [2027-01-01](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.0) |

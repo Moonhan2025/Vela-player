@@ -12,6 +12,7 @@ import '../../config/index.dart'
         kAppVersion,
         AppearanceStore,
         ShortcutCoordinator,
+        resolveShortcutUsbHidUsage,
         IssueFeedbackHelper,
         StartupEnvironmentSnapshot,
         StartupEnvironmentProbe,
@@ -331,10 +332,25 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       widget.onClose();
       return KeyEventResult.handled;
     }
+    final coordinator = widget.shortcutCoordinator;
     final keys = HardwareKeyboard.instance;
-    if (key == LogicalKeyboardKey.keyD && keys.isControlPressed && keys.isShiftPressed) {
-      if (_isTextInputFocused(FocusManager.instance.primaryFocus)) {
+    final action = coordinator != null
+        ? coordinator.resolveKeyEvent(event)
+        : ShortcutConfig.defaults.matchAction(
+            ShortcutChord(
+              usbHidUsage: resolveShortcutUsbHidUsage(event),
+              ctrl: keys.isControlPressed,
+              alt: keys.isAltPressed,
+              shift: keys.isShiftPressed,
+              meta: keys.isMetaPressed,
+            ),
+          );
+    if (action == ShortcutAction.openDiagnostics) {
+      if (_section == ControlCenterSection.shortcuts && _isRecordingShortcut) {
         return KeyEventResult.handled;
+      }
+      if (_isTextInputFocused(FocusManager.instance.primaryFocus)) {
+        return KeyEventResult.ignored;
       }
       // Toggle-off prototype: opening the centre stays the shell's job.
       widget.onClose();

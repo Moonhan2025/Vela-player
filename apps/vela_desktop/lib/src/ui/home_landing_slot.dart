@@ -264,8 +264,8 @@ class HomeLandingSlot extends StatelessWidget {
                   onToggleEndpointEnabled: (id, enabled) =>
                       unawaited(ws.toggleEndpointEnabled(id, enabled)),
                   onTestConnection: ws.testEndpointConnection,
-                  onScanEndpoint: (id) => unawaited(ws.scanEndpoint(id)),
-                  onCancelScan: (id) => unawaited(ws.cancelEndpointScan(id)),
+                  onScanEndpoint: (id) => unawaited(ws.scanEndpoint(id)), onCancelScan: (id) => unawaited(ws.cancelEndpointScan(id)),
+                  onConfirmMissingEndpoint: (id) => unawaited(ws.confirmMissingForEndpoint(id)),
                   onScanAll: ws.endpointModels.isEmpty
                       ? null
                       : () => unawaited(ws.scanAllEndpoints()),

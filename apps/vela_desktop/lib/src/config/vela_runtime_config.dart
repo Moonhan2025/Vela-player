@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import 'danmaku_service_store.dart';
+import 'vela_data_dir.dart';
 import 'versioned_file_store.dart';
 
 /// Parses an optional `mpvLogLevel` runtime override (json or
@@ -36,6 +38,7 @@ class VelaRuntimeConfig {
     this.mpvLogFile = '',
     this.mpvLogLevel = BackendLogLevel.warn,
     this.sourcePath,
+    this.userServicesPath,
   });
 
   static const String fileName = 'vela_runtime.json';
@@ -62,12 +65,15 @@ class VelaRuntimeConfig {
           ? danmuApiEndpoint
           : preset.endpointUrl;
       final url = normalizePath(endpoint).replaceFirst(RegExp(r'/+$'), '');
-      if (seen.add(url.toLowerCase())) servers.add((url: url, label: preset.name));
+      if (seen.add(canonicalDanmakuEndpointKey(url))) {
+        servers.add((url: url, label: preset.name));
+      }
     }
     return List.unmodifiable(servers);
   }
 
   final String? sourcePath;
+  final String? userServicesPath;
 
   /// Optional machine-local mpv log mirror for diagnostics/evidence.
   final String mpvLogFile;
@@ -135,6 +141,8 @@ class VelaRuntimeConfig {
   static VelaRuntimeConfig load({
     String? resolvedExecutable,
     String? workingDirectory,
+    String? userServicesPath,
+    String? legacySnapshotPath,
   }) {
     String? source;
     Map<String, dynamic> json = const <String, dynamic>{};
@@ -194,11 +202,60 @@ class VelaRuntimeConfig {
             ? normalizePath(p.join(runtimeRoot, 'danmu_api/start_hidden.vbs'))
             : '');
 
-    final resolvedEndpoint = _firstNonEmpty(<String?>[
+    final runtimeEndpoint = _firstNonEmpty(<String?>[
           _optionalString(json['danmuApiEndpoint']),
-          Platform.environment['VELA_DANMU_API_ENDPOINT'],
         ]) ??
         localSidecar.endpointUrl;
+    final envEndpoint = _firstNonEmpty(<String?>[
+      Platform.environment['VELA_DANMU_API_ENDPOINT'],
+    ]);
+    final fallbackPresets = _parsePresets(json['danmuApiServers']);
+    final enableUserStore = userServicesPath != null ||
+        (resolvedExecutable == null && workingDirectory == null);
+    String? effectiveUserServicesPath;
+    String resolvedEndpoint;
+    List<DanmakuSourcePreset> resolvedPresets;
+    if (enableUserStore) {
+      effectiveUserServicesPath = userServicesPath?.trim().isNotEmpty == true
+          ? userServicesPath!.trim()
+          : resolveUserDanmakuServicesPath();
+      final effectiveLegacyPath = legacySnapshotPath?.trim().isNotEmpty == true
+          ? legacySnapshotPath!.trim()
+          : p.join(
+              p.dirname(effectiveUserServicesPath),
+              DanmakuServiceStore.legacyRuntimeSnapshotFileName,
+            );
+      final hadUserFile =
+          FileSystemEntity.typeSync(effectiveUserServicesPath, followLinks: false) !=
+              FileSystemEntityType.notFound;
+      final hadLegacyFile =
+          FileSystemEntity.typeSync(effectiveLegacyPath, followLinks: false) !=
+              FileSystemEntityType.notFound;
+      final serviceState = DanmakuServiceStore.loadOrMigrateSync(
+        userServicesPath: effectiveUserServicesPath,
+        legacySnapshotPath: effectiveLegacyPath,
+        fallbackEndpoint: runtimeEndpoint,
+        fallbackServers: fallbackPresets,
+      );
+      resolvedPresets = serviceState.servers;
+      final isRuntimeDefault =
+          canonicalDanmakuEndpointKey(runtimeEndpoint) ==
+              canonicalDanmakuEndpointKey(localSidecar.endpointUrl);
+      resolvedEndpoint = (!hadUserFile &&
+              !hadLegacyFile &&
+              isRuntimeDefault &&
+              serviceState.activeEndpoint == localSidecar.endpointUrl &&
+              envEndpoint != null)
+          ? envEndpoint
+          : serviceState.activeEndpoint;
+    } else {
+      resolvedEndpoint = _firstNonEmpty(<String?>[
+            _optionalString(json['danmuApiEndpoint']),
+            envEndpoint,
+          ]) ??
+          localSidecar.endpointUrl;
+      resolvedPresets = fallbackPresets;
+    }
 
     return VelaRuntimeConfig(
       ajiRuntimeRoot: normalizePath(runtimeRoot),
@@ -211,7 +268,7 @@ class VelaRuntimeConfig {
       defaultMediaDir:
           _firstNonEmpty(<String?>[_optionalString(json['defaultMediaDir'])]) ?? '',
       danmuApiEndpoint: resolvedEndpoint,
-      danmakuSourcePresets: _parsePresets(json['danmuApiServers']),
+      danmakuSourcePresets: resolvedPresets,
       danmuApiLauncherPath: resolvedLauncher,
       mpvTargetPeak: json['mpvTargetPeak'] is int ? json['mpvTargetPeak'] as int : null,
       mpvLogFile: _resolveOptionalPath(
@@ -226,6 +283,7 @@ class VelaRuntimeConfig {
         Platform.environment['VELA_MPV_LOG_LEVEL'],
       ])),
       sourcePath: source,
+      userServicesPath: effectiveUserServicesPath,
     );
   }
 
@@ -236,6 +294,25 @@ class VelaRuntimeConfig {
 
   static String normalizePath(String input) {
     return input.trim().replaceAll('\\', '/');
+  }
+
+  /// Canonical comparison key for danmaku service URLs: scheme and host are
+  /// compared case-insensitively while path case is preserved and trailing
+  /// slashes are stripped.
+  static String canonicalDanmakuEndpointKey(String raw) {
+    final cleaned = normalizePath(raw);
+    final uri = Uri.tryParse(cleaned);
+    if (uri != null && uri.hasScheme && uri.hasAuthority && uri.host.isNotEmpty) {
+      final cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+      return uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+            path: cleanPath,
+          )
+          .toString();
+    }
+    return cleaned.replaceFirst(RegExp(r'/+$'), '');
   }
 
   static String? _locateConfigFile(
@@ -305,6 +382,10 @@ class VelaRuntimeConfig {
     return null;
   }
 
+  /// Parses legacy `url|label` strings and structured preset rows.
+  static List<DanmakuSourcePreset> parseDanmakuPresets(Object? raw) =>
+      _parsePresets(raw);
+
   // Accept legacy url|label strings as well as frozen preset rows.
   static List<DanmakuSourcePreset> _parsePresets(Object? raw) {
     final entries = raw is String ? raw.split(',') : raw;
@@ -344,6 +425,28 @@ class VelaRuntimeConfig {
     }
     final exeDir = File(resolvedExecutable ?? Platform.resolvedExecutable).parent.path;
     return normalizePath(p.join(exeDir, fileName));
+  }
+
+  /// Resolves the user-scoped `danmaku_services.json` path under [VelaDataDir].
+  static String resolveUserDanmakuServicesPath() =>
+      VelaDataDir.current().child(DanmakuServiceStore.userServicesFileName);
+
+  /// Atomically persists user-scoped danmaku services into `danmaku_services.json`.
+  static Future<File> persistUserDanmakuServices({
+    String? filePath,
+    required String activeEndpoint,
+    required List<DanmakuSourcePreset> servers,
+    String? legacySnapshotPath,
+  }) {
+    final targetPath = (filePath != null && filePath.trim().isNotEmpty)
+        ? filePath.trim()
+        : resolveUserDanmakuServicesPath();
+    return DanmakuServiceStore.persist(
+      filePath: targetPath,
+      activeEndpoint: activeEndpoint,
+      servers: servers,
+      legacySnapshotPath: legacySnapshotPath,
+    );
   }
 
   static final RegExp _controlOrSpace = RegExp(r'[\x00-\x20\x7f\\]');

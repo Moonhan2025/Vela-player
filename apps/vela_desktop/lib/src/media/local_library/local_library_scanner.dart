@@ -84,22 +84,27 @@ typedef _MoveCandidate = ({
   RecentWatchEntry entry,
 });
 
+typedef _RecoveredRelink = ({
+  _MoveCandidate prior,
+  SourceItemRef next,
+  SourceItemFacts nextFacts,
+});
+
+Set<SourceItemKey> _activeSplitKeys(Iterable<IdentityOverride> overrides) => {
+  for (final o in overrides)
+    if (o.revertedAt == null && o.sourceKey != null) o.sourceKey!,
+};
+
 // A size match only bounds the search. It never proves an identity. Collect
 // these once, lazily, when a scan actually discovers a previously unseen path.
-Future<Map<int, List<_MoveCandidate>>> _moveCandidates(
-  LibraryCatalogSnapshot view,
-) async {
+Future<Map<int, List<_MoveCandidate>>> _moveCandidates(LibraryCatalogSnapshot view) async {
   final roots = <String, String>{
-    for (final endpoint in await view.endpoints())
-      if (endpoint.enabled) endpoint.endpointId: ?endpointRootPath(endpoint),
+    for (final ep in await view.endpoints()) if (ep.enabled) ep.endpointId: ?endpointRootPath(ep),
   };
   final byPath = <String, List<LibraryWatchRecord>>{};
   for (final row in await view.watchHistory()) {
     final path = row.locator;
-    if (path == null || !p.isAbsolute(path) ||
-        path.replaceAll('\\', '/').startsWith('//')) {
-      continue;
-    }
+    if (path == null || !p.isAbsolute(path) || path.replaceAll('\\', '/').startsWith('//')) continue;
     (byPath[localPathKey(path)] ??= []).add(row);
   }
   if (byPath.isEmpty) return {};
@@ -110,38 +115,62 @@ Future<Map<int, List<_MoveCandidate>>> _moveCandidates(
   final facts = await view.factsForKeys(sources.map((s) => s.key));
   final result = <int, List<_MoveCandidate>>{};
   for (final source in sources) {
-    final fact = facts[source.key];
-    final root = roots[source.endpointId];
-    if (root == null ||
-        !isSameOrSubPathKey(localPathKey(source.locator!), localPathKey(root))) {
-      continue;
-    }
+    final fact = facts[source.key], root = roots[source.endpointId];
+    if (root == null || !isSameOrSubPathKey(localPathKey(source.locator!), localPathKey(root))) continue;
     if (fact == null || (fact.fileSizeBytes ?? 0) <= 0) continue;
     for (final watch in byPath[localPathKey(source.locator!)]!) {
       final entry = RecentWatchEntry.fromJson(watch.toHistoryRow());
-      if (entry == null ||
-          !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(entry.partialHash16Mb ?? '')) {
-        continue;
-      }
-      (result[fact.fileSizeBytes!] ??= []).add((
-        source: source, facts: fact, watch: watch, entry: entry,
-      ));
+      if (entry == null || !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(entry.partialHash16Mb ?? '')) continue;
+      (result[fact.fileSizeBytes!] ??= []).add((source: source, facts: fact, watch: watch, entry: entry));
     }
   }
   return result;
 }
 
-bool _conflictingMove(_MoveCandidate prior, _ScannedFileDto next) {
+bool _hasConflictingMove(_MoveCandidate prior, {required bool isSpecial, int? seasonNumber, int? episodeNumber}) {
   final (:source, :facts, :watch, :entry) = prior;
   bool conflicts(Object? a, Object? b) => a != null && b != null && a != b;
-  return next.isSpecial || source.episodeKey!.startsWith('sp_') ||
+  return isSpecial || source.episodeKey!.startsWith('sp_') ||
       conflicts(watch.sourceKey, source.key) ||
       conflicts(watch.seriesCanonicalId, source.seriesCanonicalId) ||
-      conflicts(facts.seasonNumber, next.seasonNumber) ||
-      conflicts(facts.episodeNumber, next.episodeNumber) ||
-      conflicts(entry.episodeNumber, next.episodeNumber) ||
+      conflicts(facts.seasonNumber, seasonNumber) ||
+      conflicts(facts.episodeNumber, episodeNumber) ||
+      conflicts(entry.episodeNumber, episodeNumber) ||
       conflicts(entry.episodeNumber, facts.episodeNumber) ||
       facts.modifiedAt?.isAfter(watch.lastOpenedAt) == true;
+}
+
+Future<_RecoveredRelink?> _uniqueRelinkTarget(
+  LibraryCatalogSnapshot view, {
+  required String endpointId,
+  required _MoveCandidate prior,
+  required Map<String, SourceItemRef> existingById,
+  required Set<String> seenProviderItemIds,
+  required Set<SourceItemKey> splits,
+}) async {
+  final old = prior.source, id = old.seriesCanonicalId!, ep = old.episodeKey!;
+  final epSources = await view.sourcesForEpisode(id, ep);
+  final epFacts = await view.factsForKeys(epSources.map((s) => s.key));
+  final live = [
+    for (final s in epSources)
+      if (s.key != old.key &&
+          !(s.endpointId == endpointId && !seenProviderItemIds.contains(s.providerItemId)) &&
+          epFacts[s.key]?.availability == SourceItemAvailability.available)
+        s,
+  ];
+  if (live.length != 1) return null;
+  final cand = live.single, fact = epFacts[cand.key];
+  if (cand.endpointId != endpointId || !seenProviderItemIds.contains(cand.providerItemId) ||
+      !existingById.containsKey(cand.providerItemId) || cand.locator == null || fact == null ||
+      fact.fileSizeBytes != prior.facts.fileSizeBytes || fact.modifiedAt != prior.facts.modifiedAt ||
+      splits.contains(cand.key) ||
+      _hasConflictingMove(prior, isSpecial: ep.startsWith('sp_'),
+          seasonNumber: fact.seasonNumber, episodeNumber: fact.episodeNumber)) {
+    return null;
+  }
+  return (await view.evidence(cand.key)).any((e) => e.origin == 'local_relink')
+      ? (prior: prior, next: cand, nextFacts: fact)
+      : null;
 }
 
 /// Resident background-Isolate incremental scanner for local multi-directory
@@ -205,23 +234,18 @@ class LocalLibraryScanner {
   Future<LocalScanResult> scanEndpoint(
     MediaSourceEndpoint endpoint, {
     Iterable<MediaSourceEndpoint> knownEndpoints = const [],
+    bool Function(SourceItemRef old, SourceItemFacts before)? hasPendingBookmark,
   }) {
     if (_disposed) {
-      return Future<LocalScanResult>.error(
-        StateError('LocalLibraryScanner has been disposed'),
-      );
+      return Future<LocalScanResult>.error(StateError('LocalLibraryScanner has been disposed'));
     }
-    if (endpoint.kind != MediaSourceKind.localFile ||
-        endpoint.baseUri.scheme.toLowerCase() != 'file') {
-      return Future<LocalScanResult>.error(
-        ArgumentError('Endpoint ${endpoint.endpointId} is not a local directory'),
-      );
+    if (endpoint.kind != MediaSourceKind.localFile || endpoint.baseUri.scheme.toLowerCase() != 'file') {
+      return Future<LocalScanResult>.error(ArgumentError('Endpoint ${endpoint.endpointId} is not a local directory'));
     }
     // Register synchronously, even while an earlier scan owns the endpoint.
     // Cancellation only applies to jobs already submitted, never to a retry.
     final jobId = _nextJobId++;
-    final scanSessionId =
-        'scan_${jobId}_${DateTime.now().microsecondsSinceEpoch}';
+    final scanSessionId = 'scan_${jobId}_${DateTime.now().microsecondsSinceEpoch}';
     final endpointId = endpoint.endpointId;
     _activeJobEndpoints[jobId] = endpointId;
     final previous = _endpointQueues[endpointId] ?? Future<void>.value();
@@ -229,54 +253,36 @@ class LocalLibraryScanner {
     late final Future<void> chained;
     chained = previous.then((_) async {
       try {
-        final result = await _runEndpointScan(
-          endpoint,
-          jobId: jobId,
-          scanSessionId: scanSessionId,
-          knownEndpoints: knownEndpoints,
-        );
-        completer.complete(result);
+        completer.complete(await _runEndpointScan(
+          endpoint, jobId: jobId, scanSessionId: scanSessionId,
+          knownEndpoints: knownEndpoints, hasPendingBookmark: hasPendingBookmark,
+        ));
       } on _ScanCancelled {
         completer.complete(LocalScanResult(
-          endpointId: endpointId,
-          scanSessionId: scanSessionId,
-          completed: false,
-          cancelled: true,
+          endpointId: endpointId, scanSessionId: scanSessionId, completed: false, cancelled: true,
         ));
       } catch (error, stack) {
         completer.completeError(error, stack);
       } finally {
         _activeJobEndpoints.remove(jobId);
         _cancelledJobs.remove(jobId);
-        if (identical(_endpointQueues[endpointId], chained)) {
-          _endpointQueues.remove(endpointId);
-        }
+        if (identical(_endpointQueues[endpointId], chained)) _endpointQueues.remove(endpointId);
       }
     });
     _endpointQueues[endpointId] = chained;
     return completer.future;
   }
 
-  Future<List<LocalScanResult>> scanEndpoints(
-    Iterable<MediaSourceEndpoint> endpoints,
-  ) async {
-    if (_disposed) {
-      throw StateError('LocalLibraryScanner has been disposed');
-    }
+  Future<List<LocalScanResult>> scanEndpoints(Iterable<MediaSourceEndpoint> endpoints) async {
+    if (_disposed) throw StateError('LocalLibraryScanner has been disposed');
     final localEndpoints = endpoints
-        .where(
-          (e) =>
-              e.kind == MediaSourceKind.localFile &&
-              e.baseUri.scheme.toLowerCase() == 'file',
-        )
+        .where((e) => e.kind == MediaSourceKind.localFile && e.baseUri.scheme.toLowerCase() == 'file')
         .toList(growable: false);
     if (localEndpoints.isEmpty) return const <LocalScanResult>[];
     final results = <LocalScanResult>[];
     for (final endpoint in localEndpoints) {
       if (_disposed) break;
-      results.add(
-        await scanEndpoint(endpoint, knownEndpoints: localEndpoints),
-      );
+      results.add(await scanEndpoint(endpoint, knownEndpoints: localEndpoints));
     }
     return List<LocalScanResult>.unmodifiable(results);
   }
@@ -318,6 +324,7 @@ class LocalLibraryScanner {
     required int jobId,
     required String scanSessionId,
     required Iterable<MediaSourceEndpoint> knownEndpoints,
+    bool Function(SourceItemRef old, SourceItemFacts before)? hasPendingBookmark,
   }) async {
     bool isCancelled() => _disposed || _cancelledJobs.contains(jobId);
     void checkCancelled() {
@@ -526,7 +533,8 @@ class LocalLibraryScanner {
                 final old = prior.source;
                 if (stillPresent.contains(old.key)) continue;
                 if (old.endpointId == endpoint.endpointId && seenProviderItemIds.contains(old.providerItemId)) continue;
-                final conflict = _conflictingMove(prior, dto);
+                final conflict = _hasConflictingMove(prior, isSpecial: dto.isSpecial,
+                    seasonNumber: dto.seasonNumber, episodeNumber: dto.episodeNumber);
                 if (conflict || remainingChecks == 0) {
                   if (!conflict) unresolved.add(old.key);
                   review.add(dto.providerItemId);
@@ -569,10 +577,7 @@ class LocalLibraryScanner {
               final now = DateTime.now().toUtc();
               // A binding may have changed while the file was being read.
               final current = matches.isEmpty ? null : await _moveCandidates(tx);
-              final splits = matches.isEmpty ? const <SourceItemKey>{} : {
-                for (final o in await tx.overrides())
-                  if (o.revertedAt == null && o.sourceKey != null) o.sourceKey!,
-              };
+              final splits = matches.isEmpty ? const <SourceItemKey>{} : _activeSplitKeys(await tx.overrides());
 
               for (final dto in event.entries) {
                 seenProviderItemIds.add(dto.providerItemId);
@@ -629,7 +634,8 @@ class LocalLibraryScanner {
                       live.source.seriesCanonicalId != old.seriesCanonicalId ||
                       live.source.episodeKey != old.episodeKey ||
                       live.entry.partialHash16Mb != move.entry.partialHash16Mb ||
-                      _conflictingMove(live, dto) ||
+                      _hasConflictingMove(live, isSpecial: dto.isSpecial,
+                          seasonNumber: dto.seasonNumber, episodeNumber: dto.episodeNumber) ||
                       splits.contains(old.key) || splits.contains(key)) {
                     move = null;
                     review.add(dto.providerItemId);
@@ -776,8 +782,40 @@ class LocalLibraryScanner {
         return incompleteResult();
       }
 
+      final recovered = verifyMovedFile == null ? const <_RecoveredRelink>[] : await _recoverPendingRelinks(
+        endpointId: endpoint.endpointId, existingById: existingById, seenProviderItemIds: seenProviderItemIds,
+        moves: moves, stillPresent: stillPresent, unresolved: unresolved, remainingChecks: remainingChecks,
+        verify: verifyMovedFile!, checkCancelled: checkCancelled, moveCandidates: moveCandidates,
+        hasPendingBookmark: hasPendingBookmark,
+      );
       final missingAffected = <String>{};
       await transaction((tx) async {
+        if (recovered.isNotEmpty) {
+          final current = await _moveCandidates(tx), splits = _activeSplitKeys(await tx.overrides());
+          for (final item in recovered) {
+            final old = item.prior.source, live = current[item.prior.facts.fileSizeBytes]?.singleOrNull;
+            if (live == null || live.source.key != old.key || live.source.locator != old.locator ||
+                live.watch.recordId != item.prior.watch.recordId || live.facts.modifiedAt != item.prior.facts.modifiedAt ||
+                live.source.seriesCanonicalId != old.seriesCanonicalId || live.source.episodeKey != old.episodeKey ||
+                live.entry.partialHash16Mb != item.prior.entry.partialHash16Mb ||
+                splits.contains(old.key) || splits.contains(item.next.key) ||
+                unresolved.contains(old.key) || stillPresent.contains(old.key) ||
+                (hasPendingBookmark != null
+                    ? !hasPendingBookmark(live.source, live.facts)
+                    : live.facts.availability == SourceItemAvailability.missing)) {
+              continue;
+            }
+            final confirmed = await _uniqueRelinkTarget(tx, endpointId: endpoint.endpointId, prior: live,
+                existingById: existingById, seenProviderItemIds: seenProviderItemIds, splits: splits);
+            if (confirmed == null || confirmed.next.key != item.next.key || confirmed.next.locator != item.next.locator ||
+                confirmed.nextFacts.fileSizeBytes != item.nextFacts.fileSizeBytes ||
+                confirmed.nextFacts.modifiedAt != item.nextFacts.modifiedAt) {
+              continue;
+            }
+            moves.add((live.source, live.facts, confirmed.next, confirmed.nextFacts));
+            relinkedFiles++;
+          }
+        }
         for (final ref in existingById.values) {
           if (seenProviderItemIds.contains(ref.providerItemId)) continue;
           final loc = ref.locator;
@@ -786,27 +824,16 @@ class LocalLibraryScanner {
             continue;
           }
           final prevFact = existingFacts[ref.key];
-          if (prevFact == null ||
-              prevFact.availability != SourceItemAvailability.missing) {
+          if (prevFact == null || prevFact.availability != SourceItemAvailability.missing) {
             markedMissing++;
-            if (ref.seriesCanonicalId != null) {
-              final resolvedId = identityEngine.resolveSeries(
-                ref.seriesCanonicalId!,
-              );
-              missingAffected.add(resolvedId);
-            }
+            if (ref.seriesCanonicalId != null) missingAffected.add(identityEngine.resolveSeries(ref.seriesCanonicalId!));
           }
         }
         checkCancelled();
-        await tx.finishScan(
-          LibraryScanCompletion(
-            endpointId: endpoint.endpointId,
-            scanSessionId: scanSessionId,
-            finishedAt: DateTime.now().toUtc(),
-            complete: true,
-            cancelled: false,
-          ),
-        );
+        await tx.finishScan(LibraryScanCompletion(
+          endpointId: endpoint.endpointId, scanSessionId: scanSessionId,
+          finishedAt: DateTime.now().toUtc(), complete: true, cancelled: false,
+        ));
       });
 
       if (missingAffected.isNotEmpty) {
@@ -845,6 +872,80 @@ class LocalLibraryScanner {
         ),
       );
     }
+  }
+
+  Future<List<_RecoveredRelink>> _recoverPendingRelinks({
+    required String endpointId,
+    required Map<String, SourceItemRef> existingById,
+    required Set<String> seenProviderItemIds,
+    required List<(SourceItemRef, SourceItemFacts, SourceItemRef, SourceItemFacts)> moves,
+    required Set<SourceItemKey> stillPresent,
+    required Set<SourceItemKey> unresolved,
+    required int remainingChecks,
+    required Future<String?> Function(String path) verify,
+    required void Function() checkCancelled,
+    Map<int, List<_MoveCandidate>>? moveCandidates,
+    bool Function(SourceItemRef old, SourceItemFacts before)? hasPendingBookmark,
+  }) async {
+    final alreadyMoved = {for (final m in moves) m.$1.key};
+    final pending = await repository.readCatalogSnapshot((view) async {
+      final candidates = moveCandidates ?? await _moveCandidates(view);
+      final splits = _activeSplitKeys(await view.overrides());
+      final items = <_RecoveredRelink>[];
+      for (final possible in candidates.values) {
+        if (possible.length != 1) continue;
+        final prior = possible.single, old = prior.source;
+        if (old.endpointId != endpointId || seenProviderItemIds.contains(old.providerItemId) ||
+            alreadyMoved.contains(old.key) || stillPresent.contains(old.key) ||
+            unresolved.contains(old.key) || splits.contains(old.key)) {
+          continue;
+        }
+        if (hasPendingBookmark != null
+            ? !hasPendingBookmark(old, prior.facts)
+            : prior.facts.availability == SourceItemAvailability.missing) {
+          continue;
+        }
+        final target = await _uniqueRelinkTarget(view, endpointId: endpointId, prior: prior,
+            existingById: existingById, seenProviderItemIds: seenProviderItemIds, splits: splits);
+        if (target != null) items.add(target);
+      }
+      return items;
+    });
+    if (pending.isEmpty) return const [];
+    final verified = <_RecoveredRelink>[];
+    var checks = remainingChecks;
+    for (final item in pending) {
+      checkCancelled();
+      final old = item.prior.source, next = item.next;
+      if (checks <= 0) {
+        unresolved.add(old.key);
+        continue;
+      }
+      try {
+        if (await FileSystemEntity.type(old.locator!, followLinks: false) != FileSystemEntityType.notFound) {
+          stillPresent.add(old.key);
+          continue;
+        }
+        if (await FileSystemEntity.type(next.locator!, followLinks: false) != FileSystemEntityType.file) {
+          unresolved.add(old.key);
+          continue;
+        }
+        checks--;
+        final hash = await verify(next.locator!);
+        final stat = await FileStat.stat(next.locator!);
+        final stable = hash != null && stat.size == item.prior.facts.fileSizeBytes &&
+            stat.modified.millisecondsSinceEpoch == item.prior.facts.modifiedAt?.millisecondsSinceEpoch &&
+            await FileSystemEntity.type(old.locator!, followLinks: false) == FileSystemEntityType.notFound;
+        if (!stable || hash.toLowerCase() != item.prior.entry.partialHash16Mb!.toLowerCase()) {
+          unresolved.add(old.key);
+          continue;
+        }
+        verified.add(item);
+      } on FileSystemException {
+        unresolved.add(old.key);
+      }
+    }
+    return verified;
   }
 
   EpisodeMetadataPatch _buildSafeMetadataPatch({
@@ -988,32 +1089,18 @@ sealed class _WorkerEvent {
 }
 
 final class _ScanBatchMsg extends _WorkerEvent {
-  const _ScanBatchMsg(
-    super.jobId,
-    this.entries,
-    this.scannedFiles,
-    this.scannedDirs,
-  );
-
+  const _ScanBatchMsg(super.jobId, this.entries, this.scannedFiles, this.scannedDirs);
   final List<_ScannedFileDto> entries;
-  final int scannedFiles;
-  final int scannedDirs;
+  final int scannedFiles, scannedDirs;
 }
 
 final class _ScanCompletedMsg extends _WorkerEvent {
-  const _ScanCompletedMsg(
-    super.jobId, {
-    required this.cancelled,
-    required this.rootUnavailable,
-    required this.totalFiles,
-    required this.totalDirs,
-    this.errorCode,
+  const _ScanCompletedMsg(super.jobId, {
+    required this.cancelled, required this.rootUnavailable,
+    required this.totalFiles, required this.totalDirs, this.errorCode,
   });
-
-  final bool cancelled;
-  final bool rootUnavailable;
-  final int totalFiles;
-  final int totalDirs;
+  final bool cancelled, rootUnavailable;
+  final int totalFiles, totalDirs;
   final String? errorCode;
 }
 
@@ -1053,14 +1140,8 @@ final class _LocalScanWorkerHost {
     }
     if (port == null || _disposed) {
       _jobControllers.remove(request.jobId);
-      yield _ScanCompletedMsg(
-        request.jobId,
-        cancelled: true,
-        rootUnavailable: false,
-        totalFiles: 0,
-        totalDirs: 0,
-        errorCode: 'worker_unavailable',
-      );
+      yield _ScanCompletedMsg(request.jobId, cancelled: true, rootUnavailable: false,
+          totalFiles: 0, totalDirs: 0, errorCode: 'worker_unavailable');
       unawaited(controller.close());
       return;
     }
@@ -1072,15 +1153,7 @@ final class _LocalScanWorkerHost {
     final controller = _jobControllers.remove(jobId);
     if (controller != null && !controller.isClosed) {
       _commandPort?.send(_CancelJobRequest(jobId));
-      controller.add(
-        _ScanCompletedMsg(
-          jobId,
-          cancelled: true,
-          rootUnavailable: false,
-          totalFiles: 0,
-          totalDirs: 0,
-        ),
-      );
+      controller.add(_ScanCompletedMsg(jobId, cancelled: true, rootUnavailable: false, totalFiles: 0, totalDirs: 0));
       unawaited(controller.close());
     }
   }
@@ -1183,16 +1256,8 @@ final class _LocalScanWorkerHost {
     _commandPort = null;
     for (final entry in _jobControllers.entries.toList(growable: false)) {
       if (!entry.value.isClosed) {
-        entry.value.add(
-          _ScanCompletedMsg(
-            entry.key,
-            cancelled: true,
-            rootUnavailable: false,
-            totalFiles: 0,
-            totalDirs: 0,
-            errorCode: 'worker_exited',
-          ),
-        );
+        entry.value.add(_ScanCompletedMsg(entry.key, cancelled: true, rootUnavailable: false,
+            totalFiles: 0, totalDirs: 0, errorCode: 'worker_exited'));
         unawaited(entry.value.close());
       }
     }
@@ -1225,31 +1290,17 @@ final class _LocalScanWorkerHost {
             Isolate.exit();
           });
         case _ScanJobRequest():
-          jobChain = jobChain.then(
-            (_) => _executeScanJob(message, replyPort, cancelledJobs),
-          );
+          jobChain = jobChain.then((_) => _executeScanJob(message, replyPort, cancelledJobs));
       }
     });
   }
 
-  static Future<void> _executeScanJob(
-    _ScanJobRequest req,
-    SendPort replyPort,
-    Set<int> cancelledJobs,
-  ) async {
+  static Future<void> _executeScanJob(_ScanJobRequest req, SendPort replyPort, Set<int> cancelledJobs) async {
     bool isCancelled() => cancelledJobs.contains(req.jobId);
 
     if (isCancelled()) {
       cancelledJobs.remove(req.jobId);
-      replyPort.send(
-        _ScanCompletedMsg(
-          req.jobId,
-          cancelled: true,
-          rootUnavailable: false,
-          totalFiles: 0,
-          totalDirs: 0,
-        ),
-      );
+      replyPort.send(_ScanCompletedMsg(req.jobId, cancelled: true, rootUnavailable: false, totalFiles: 0, totalDirs: 0));
       return;
     }
 
@@ -1258,33 +1309,14 @@ final class _LocalScanWorkerHost {
     try {
       rootType = FileSystemEntity.typeSync(rootPath, followLinks: false);
     } on FileSystemException {
-      replyPort.send(
-        _ScanCompletedMsg(
-          req.jobId,
-          cancelled: false,
-          rootUnavailable: true,
-          totalFiles: 0,
-          totalDirs: 0,
-          errorCode: 'root_stat_failed',
-        ),
-      );
+      replyPort.send(_ScanCompletedMsg(req.jobId, cancelled: false, rootUnavailable: true,
+          totalFiles: 0, totalDirs: 0, errorCode: 'root_stat_failed'));
       return;
     }
 
     if (rootType != FileSystemEntityType.directory) {
-      replyPort.send(
-        _ScanCompletedMsg(
-          req.jobId,
-          cancelled: false,
-          rootUnavailable: true,
-          totalFiles: 0,
-          totalDirs: 0,
-          errorCode:
-              rootType == FileSystemEntityType.link
-                  ? 'root_is_link'
-                  : 'root_missing',
-        ),
-      );
+      replyPort.send(_ScanCompletedMsg(req.jobId, cancelled: false, rootUnavailable: true, totalFiles: 0,
+          totalDirs: 0, errorCode: rootType == FileSystemEntityType.link ? 'root_is_link' : 'root_missing'));
       return;
     }
 
@@ -1294,29 +1326,17 @@ final class _LocalScanWorkerHost {
     final visitedDirKeys = <String>{rootKey};
     final visitedCanonicalDirs = <String>{_canonicalDirKey(rootPath, rootKey)};
     final seenFileKeys = <String>{};
-    final queue = Queue<({Directory dir, bool isRoot})>()
-      ..add((dir: Directory(rootPath), isRoot: true));
+    final queue = Queue<({Directory dir, bool isRoot})>()..add((dir: Directory(rootPath), isRoot: true));
 
     final batch = <_ScannedFileDto>[];
-    var totalFiles = 0;
-    var totalDirs = 0;
-    var entriesSinceYield = 0;
+    var totalFiles = 0, totalDirs = 0, entriesSinceYield = 0;
     String? errorCode;
 
     Future<void> flushBatch() async {
       if (batch.isEmpty) return;
-      replyPort.send(
-        _ScanBatchMsg(
-          req.jobId,
-          List<_ScannedFileDto>.unmodifiable(batch),
-          totalFiles,
-          totalDirs,
-        ),
-      );
+      replyPort.send(_ScanBatchMsg(req.jobId, List<_ScannedFileDto>.unmodifiable(batch), totalFiles, totalDirs));
       batch.clear();
-      if (req.batchDelayMs > 0) {
-        await Future<void>.delayed(Duration(milliseconds: req.batchDelayMs));
-      }
+      if (req.batchDelayMs > 0) await Future<void>.delayed(Duration(milliseconds: req.batchDelayMs));
     }
 
     while (queue.isNotEmpty) {
@@ -1326,18 +1346,13 @@ final class _LocalScanWorkerHost {
 
       try {
         await for (final entity in current.dir.list(followLinks: false)) {
-          if ((++entriesSinceYield & 63) == 0) {
-            await Future<void>.delayed(Duration.zero);
-          }
+          if ((++entriesSinceYield & 63) == 0) await Future<void>.delayed(Duration.zero);
           if (isCancelled()) break;
 
           if (entity is Link) continue;
           final FileSystemEntityType entityType;
           try {
-            entityType = FileSystemEntity.typeSync(
-              entity.path,
-              followLinks: false,
-            );
+            entityType = FileSystemEntity.typeSync(entity.path, followLinks: false);
           } on IOException {
             errorCode ??= 'entry_unreadable';
             continue;
@@ -1352,21 +1367,16 @@ final class _LocalScanWorkerHost {
             final dirKey = localPathKey(entity.path);
             if (_isExcluded(dirKey, req.excludedChildRootKeys)) continue;
             final canonical = _canonicalDirKey(entity.path, dirKey);
-            if (!visitedDirKeys.add(dirKey) ||
-                !visitedCanonicalDirs.add(canonical)) {
-              continue;
-            }
+            if (!visitedDirKeys.add(dirKey) || !visitedCanonicalDirs.add(canonical)) continue;
             queue.add((dir: Directory(entity.path), isRoot: false));
             continue;
           }
 
           if (entityType != FileSystemEntityType.file) continue;
-          final ext = p.extension(entity.path).toLowerCase();
-          if (!extSet.contains(ext)) continue;
+          if (!extSet.contains(p.extension(entity.path).toLowerCase())) continue;
 
           final fileKey = localPathKey(entity.path);
-          if (_isExcluded(fileKey, req.excludedChildRootKeys)) continue;
-          if (!seenFileKeys.add(fileKey)) continue;
+          if (_isExcluded(fileKey, req.excludedChildRootKeys) || !seenFileKeys.add(fileKey)) continue;
 
           final FileStat stat;
           try {
@@ -1382,51 +1392,28 @@ final class _LocalScanWorkerHost {
 
           final classified = classifier.classifyFile(entity.path);
           totalFiles++;
-          batch.add(
-            _ScannedFileDto(
-              providerItemId: classified.providerItemId,
-              locator: classified.locator,
-              sizeBytes: stat.size,
-              modifiedMs: stat.modified.toUtc().millisecondsSinceEpoch,
-              seriesCanonicalId: classified.seriesCanonicalId,
-              seriesDisplayTitle: classified.seriesDisplayTitle,
-              episodeKey: classified.episodeKey,
-              episodeTitle: classified.episodeTitle,
-              isSpecial: classified.isSpecial,
-              seasonNumber: classified.seasonNumber,
-              episodeNumber: classified.episodeNumber,
-              resolutionHint: classified.resolutionHint,
-              container: classified.container,
-              releaseEpisodeNumber: classified.releaseEpisodeNumber,
-              specialType: classified.specialType,
-              episodeStart: classified.episodeStart,
-              episodeEnd: classified.episodeEnd,
-              fractionalEpisodeNumber: classified.fractionalEpisodeNumber,
-              segmentIndex: classified.segmentIndex,
-              segmentCount: classified.segmentCount,
-              discNumber: classified.discNumber,
-              packageOrder: classified.packageOrder,
-              conflictReasons: classified.conflictReasons,
-            ),
-          );
+          batch.add(_ScannedFileDto(
+            providerItemId: classified.providerItemId, locator: classified.locator,
+            sizeBytes: stat.size, modifiedMs: stat.modified.toUtc().millisecondsSinceEpoch,
+            seriesCanonicalId: classified.seriesCanonicalId, seriesDisplayTitle: classified.seriesDisplayTitle,
+            episodeKey: classified.episodeKey, episodeTitle: classified.episodeTitle,
+            isSpecial: classified.isSpecial, seasonNumber: classified.seasonNumber,
+            episodeNumber: classified.episodeNumber, resolutionHint: classified.resolutionHint,
+            container: classified.container, releaseEpisodeNumber: classified.releaseEpisodeNumber,
+            specialType: classified.specialType, episodeStart: classified.episodeStart,
+            episodeEnd: classified.episodeEnd, fractionalEpisodeNumber: classified.fractionalEpisodeNumber,
+            segmentIndex: classified.segmentIndex, segmentCount: classified.segmentCount,
+            discNumber: classified.discNumber, packageOrder: classified.packageOrder,
+            conflictReasons: classified.conflictReasons,
+          ));
 
-          if (batch.length >= req.batchSize) {
-            await flushBatch();
-          }
+          if (batch.length >= req.batchSize) await flushBatch();
         }
       } on IOException {
         if (current.isRoot) {
           cancelledJobs.remove(req.jobId);
-          replyPort.send(
-            _ScanCompletedMsg(
-              req.jobId,
-              cancelled: false,
-              rootUnavailable: true,
-              totalFiles: 0,
-              totalDirs: totalDirs,
-              errorCode: 'root_unreadable',
-            ),
-          );
+          replyPort.send(_ScanCompletedMsg(req.jobId, cancelled: false, rootUnavailable: true,
+              totalFiles: 0, totalDirs: totalDirs, errorCode: 'root_unreadable'));
           return;
         }
         // Keep scanning siblings, but unseen files cannot prove deletion.
@@ -1436,16 +1423,8 @@ final class _LocalScanWorkerHost {
 
     if (!isCancelled()) await flushBatch();
     final cancelled = cancelledJobs.remove(req.jobId);
-    replyPort.send(
-      _ScanCompletedMsg(
-        req.jobId,
-        cancelled: cancelled,
-        rootUnavailable: false,
-        totalFiles: totalFiles,
-        totalDirs: totalDirs,
-        errorCode: cancelled ? null : errorCode,
-      ),
-    );
+    replyPort.send(_ScanCompletedMsg(req.jobId, cancelled: cancelled, rootUnavailable: false,
+        totalFiles: totalFiles, totalDirs: totalDirs, errorCode: cancelled ? null : errorCode));
   }
 
   static bool _isExcluded(String key, List<String> excludedRootKeys) {

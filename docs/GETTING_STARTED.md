@@ -4,12 +4,12 @@
 
 ## 选一个适合你的包
 
-下面是 [v1.3.2 正式版](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.2)的文件；以后安装新的版本，请从[最新发布页](https://github.com/Moonhan2025/Vela-player/releases/latest)核对版本和文件名，不要拿旧版本的校验值核对新包。
+下面是 [v1.3.3 正式版](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.3)的文件；以后安装新的版本，请从[最新发布页](https://github.com/Moonhan2025/Vela-player/releases/latest)核对版本和文件名，不要拿旧版本的校验值核对新包。
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.3.2.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-Setup-1.3.2.exe) | 72.96 MiB | 日常使用推荐；默认按当前用户安装，可选文件关联 |
-| [`Vela-1.3.2-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-1.3.2-portable.zip) | 106.46 MiB | 解压后运行；观看数据仍写入当前用户的数据目录 |
+| [`Vela-Setup-1.3.3.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-Setup-1.3.3.exe) | 72.99 MiB | 日常使用推荐；默认按当前用户安装，可选文件关联 |
+| [`Vela-1.3.3-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-1.3.3-portable.zip) | 106.48 MiB | 解压后运行；观看数据仍写入当前用户的数据目录 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -19,18 +19,18 @@
 
 ## 校验下载文件
 
-安装器和播放器尚未代码签名。到正式发布页的附件区下载所选的包和 [SHA256SUMS.txt](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/SHA256SUMS.txt)。在下载目录打开 PowerShell，运行下面与自己文件名对应的一行：
+安装器和播放器尚未代码签名。到正式发布页的附件区下载所选的包和 [SHA256SUMS.txt](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/SHA256SUMS.txt)。在下载目录打开 PowerShell，运行下面与自己文件名对应的一行：
 
 ```powershell
-Get-FileHash .\Vela-Setup-1.3.2.exe -Algorithm SHA256
-Get-FileHash .\Vela-1.3.2-portable.zip -Algorithm SHA256
+Get-FileHash .\Vela-Setup-1.3.3.exe -Algorithm SHA256
+Get-FileHash .\Vela-1.3.3-portable.zip -Algorithm SHA256
 ```
 
 输出的 Hash 要与校验文件中**同名文件**的一行一致（不区分大小写）。不同就先别运行，回到发布页核对版本并重新下载。摘要一致只能说明文件与对应摘要匹配，不代替数字签名。
 
 ```text
-ff9475df464f0c77a1d4a4094096dc5e2e8424006eb41228d53eb9a6f07059d5  Vela-Setup-1.3.2.exe  76,504,130 bytes
-d0a3ded0b5c4d2074f99d2baad0621bc2acb76abb502c381e663fdb3eaa7e7cb  Vela-1.3.2-portable.zip  111,631,507 bytes
+c304682e48ce9af11b7ab82558ee659af3ee41c751c3a4ea75890280bf86bcb9  Vela-Setup-1.3.3.exe  76,540,197 bytes
+0b94f6254c5706cfdf2a9d29b8ba7c9fa56c58fcb6a72139a4cdbd95f2df3499  Vela-1.3.3-portable.zip  111,648,865 bytes
 ```
 
 

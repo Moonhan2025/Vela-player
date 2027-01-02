@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-Setup-1.3.2.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-1.3.2-portable.zip)** &nbsp;·&nbsp; [Release v1.3.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.2) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-Setup-1.3.3.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-1.3.3-portable.zip)** &nbsp;·&nbsp; [Release v1.3.3](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.3) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.3.2 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.3.3 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,14 +52,14 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和多余提示，改进放送日历、未来季度、详情页背景与剧照加载节奏，升级跨页封面环境光、浅色层次与通透悬浮播放叠层，并修复主题切换重放旧通知。想了解每次变化，见 [历代版本导读](docs/releases/HISTORY.md) 与 [发行记录](docs/releases/RELEASES.md)；尚未交付的方向见 [路线图](docs/ROADMAP.md)。
+v1.3.3 将自定义外置弹幕服务独立持久化至用户数据目录以避免升级丢失，修复本地文件移动中断重扫失联、WebDAV 局部 403 阻断、多缺项分批核验、外置弹幕路径大小写区分、诊断快捷键重绑、特殊命名剧集分组及浅色模式筛选与评分对比度。想了解每次变化，见 [历代版本导读](docs/releases/HISTORY.md) 与 [发行记录](docs/releases/RELEASES.md)；尚未交付的方向见 [路线图](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.3.2.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-Setup-1.3.2.exe) | 72.96 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.3.2-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-1.3.2-portable.zip) | 106.46 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.3.3.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-Setup-1.3.3.exe) | 72.99 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.3.3-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/Vela-1.3.3-portable.zip) | 106.48 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -82,11 +82,11 @@ v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和�
 **SHA256**
 
 ```text
-ff9475df464f0c77a1d4a4094096dc5e2e8424006eb41228d53eb9a6f07059d5  Vela-Setup-1.3.2.exe  76,504,130 bytes
-d0a3ded0b5c4d2074f99d2baad0621bc2acb76abb502c381e663fdb3eaa7e7cb  Vela-1.3.2-portable.zip  111,631,507 bytes
+c304682e48ce9af11b7ab82558ee659af3ee41c751c3a4ea75890280bf86bcb9  Vela-Setup-1.3.3.exe  76,540,197 bytes
+0b94f6254c5706cfdf2a9d29b8ba7c9fa56c58fcb6a72139a4cdbd95f2df3499  Vela-1.3.3-portable.zip  111,648,865 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.3.2.exe -Algorithm SHA256` 校验，对照 [本版 SHA256SUMS.txt](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/SHA256SUMS.txt) 中同名文件的摘要。不一致就不要运行；哈希一致不能代替数字签名。
+可用 `Get-FileHash .\Vela-Setup-1.3.3.exe -Algorithm SHA256` 校验，对照 [本版 SHA256SUMS.txt](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.3/SHA256SUMS.txt) 中同名文件的摘要。不一致就不要运行；哈希一致不能代替数字签名。
 
 **安装与更新**
 
@@ -133,14 +133,14 @@ Vela 可以免费下载使用。发现页的番表只有作品信息，不含视
 <details>
 <summary>我的电脑能用吗？有没有手机版？</summary>
 
-v1.3.2 发布的是 Windows 10 / 11 x64 版，播放需要支持 Vulkan 的显卡原厂驱动。这个版本没有 macOS、Linux、Android 或 iOS 安装包。
+v1.3.3 发布的是 Windows 10 / 11 x64 版，播放需要支持 Vulkan 的显卡原厂驱动。这个版本没有 macOS、Linux、Android 或 iOS 安装包。
 
 </details>
 
 <details>
 <summary>Windows 提示「未知发布者」，还能装吗？</summary>
 
-v1.3.2 的安装器和播放器尚未代码签名。先确认来自项目的正式发布页，再按[校验步骤](docs/GETTING_STARTED.md#校验下载文件)比对同版本、同名文件的 SHA‑256；不一致就不要运行。哈希一致也不能代替数字签名或证明文件安全。
+v1.3.3 的安装器和播放器尚未代码签名。先确认来自项目的正式发布页，再按[校验步骤](docs/GETTING_STARTED.md#校验下载文件)比对同版本、同名文件的 SHA‑256；不一致就不要运行。哈希一致也不能代替数字签名或证明文件安全。
 
 </details>
 
@@ -187,7 +187,7 @@ v1.3.2 的安装器和播放器尚未代码签名。先确认来自项目的正�
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.3.2`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。历史版本可按标签查看。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.3.3`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。历史版本可按标签查看。
 
 <details>
 <summary><b>技术架构</b></summary>
