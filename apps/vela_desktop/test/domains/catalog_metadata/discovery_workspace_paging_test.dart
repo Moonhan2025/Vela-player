@@ -103,7 +103,7 @@ void main() {
       expect(commits, 0);
       expect(db.select('SELECT * FROM stream_favorites'), hasLength(5));
       expect(
-        find.descendant(of: toggle(3), matching: find.byIcon(Icons.bookmark_rounded)),
+        find.descendant(of: toggle(3), matching: find.byIcon(Icons.favorite_rounded)),
         findsOneWidget,
       );
       expect(toggle(4), findsOneWidget);

@@ -126,7 +126,9 @@ void main() {
     await _show(t, _page(() async => [
       _row(1, title: '长标题' * 60, play: () async { actions.add('play'); }),
     ], details: (_) => () async { actions.add('details'); }, scale: 1.5));
-    final details = _in(1, '查看详情'), play = _in(1, '继续观看');
+    final details = _in(1, '长标题' * 60), play = _in(1, '继续观看');
+    expect(_in(1, '查看详情'), findsNothing);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
     for (final target in [details, play]) {
       final ink = find.ancestor(of: target, matching: find.byType(InkWell)).first;
       final box = t.renderObject<RenderBox>(ink);
@@ -268,7 +270,7 @@ void main() {
     expect(attempts, 2);
   });
 
-  testWidgets('narrow scaled layout reveals the complete title and disabled reason', (tester) async {
+  testWidgets('narrow scaled layout keeps unmatched body inert and removes disclosure', (tester) async {
     await tester.binding.setSurfaceSize(const Size(416, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final title = List.filled(15, '同一部作品的很长的名字').join();
@@ -277,17 +279,15 @@ void main() {
       _row(1, title: title, reason: '本地文件不可用'),
       _row(2, work: null, reason: '暂无可用片源'),
     ], scale: 1.6, details: (row) => () async { opened++; }));
+    expect(find.text('查看详情'), findsNothing);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
     await tester.tap(_in(1, '无法播放'));
-    await tester.tap(_in(2, '查看详情'));
+    await tester.tap(_in(2, '作品 2'));
     expect(opened, 0);
-    await tester.tap(_in(1, '查看详情'));
+    await tester.tap(_in(1, title));
     await tester.pumpAndSettle();
     expect(opened, 1);
-    await tester.tap(find.text(title));
-    await tester.pumpAndSettle();
-    expect(find.textContaining(title), findsNWidgets(2));
-    final full = tester.widgetList<Text>(find.textContaining(title)).singleWhere((t) => t.maxLines == null);
-    expect(full.data, contains('本地文件不可用'));
+    expect(find.textContaining(title), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -342,7 +342,7 @@ void main() {
       await _show(t, page());
       _pos(t).jumpTo(1056);
       await t.pumpAndSettle();
-      final label = _in(13, path == 'resume' ? '继续观看' : '查看详情');
+      final label = _in(13, path == 'resume' ? '继续观看' : '作品 13');
       final node = Focus.of(t.element(find.ancestor(of: label, matching: find.byType(InkWell)).first));
       node.requestFocus();
       await t.pumpAndSettle();
@@ -359,7 +359,7 @@ void main() {
         await t.pumpAndSettle();
       }
       expect(calls, isEmpty);
-      expect(t.getTopLeft(path == 'scroll' ? _in(23, '查看详情') : label).dy, closeTo(y, .01));
+      expect(t.getTopLeft(path == 'scroll' ? _in(23, '作品 23') : label).dy, closeTo(y, .01));
       if (path != 'scroll') {
         await t.sendKeyEvent(LogicalKeyboardKey.enter);
         await t.pumpAndSettle();
@@ -429,7 +429,7 @@ void main() {
     _pos(tester).jumpTo(1850);
     await tester.pumpAndSettle();
     final offset = _pos(tester).pixels;
-    await tester.tap(_in(19, '查看详情'));
+    await tester.tap(_in(19, '作品 19'));
     expect(calls, [19]);
     await _show(tester, page(mounted: false));
     await _show(tester, page());
@@ -447,19 +447,24 @@ void main() {
     expect(calls, [19, 19, 27]);
   });
 
-  testWidgets('return to a reordered unavailable row focuses its disclosure, not a replacement',
+  testWidgets('return to a reordered unavailable row focuses its details body, not a replacement',
       (tester) async {
     var plays = 0;
-    var rows = [_row(1, play: () async { plays++; }), _row(2)];
-    Widget page(bool active) => _page(() async => rows, active: active);
+    var detailsOpened = 0;
+    var rows = [_row(1, play: () async { plays++; }), _row(2, play: () async { plays++; })];
+    Widget page(bool active) => _page(
+      () async => rows,
+      active: active,
+      details: (row) => () async { if (row.episodeNumber == 1) detailsOpened++; },
+    );
     await _show(tester, page(true));
     await tester.tap(_in(1, '继续观看'));
     await _show(tester, page(false));
-    rows = [_row(2), _row(1, reason: '本地文件不可用', at: DateTime(2018))];
+    rows = [_row(2, play: () async { plays++; }), _row(1, reason: '本地文件不可用', at: DateTime(2018))];
     await _show(tester, page(true));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(find.textContaining('作品 1'), findsNWidgets(2));
+    expect(detailsOpened, 1);
     expect(plays, 1);
   });
 
@@ -483,98 +488,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('disclosure reverses in place, switches rows and respects a motion change',
-      (t) async {
-    final rows = List.generate(120, (i) => _row(i, title: 'Title-$i;'));
-    Widget page({bool reduced = false, bool active = true}) => VelaAppearanceScope(
-      tokens: VelaVisualTokens.fromPreferences(
-          AppearancePreferences.defaults.copyWith(reduceMotion: reduced)),
-      child: _page(() async => rows, active: active),
-    );
-    await _show(t, page());
-    Finder title(int i) => find.text('Title-$i;');
-    Finder extra(int i) => find.textContaining('Title-$i;   ');
-    Finder row(int i) => find.byKey(ValueKey('row-$i'));
-    double angleCos(int i) {
-      final arrow = find.descendant(of: row(i), matching: find.byWidgetPredicate(
-        (w) => w is Icon && (w.icon == Icons.expand_more || w.icon == Icons.expand_less),
-      ));
-      final box = t.renderObject<RenderBox>(arrow.first);
-      final matrix = box.getTransformTo(t.renderObject(row(i)));
-      return matrix.entry(0, 0) / matrix.getMaxScaleOnAxis();
-    }
-    double fade(int i) => t.widget<FadeTransition>(find.descendant(
-      of: row(i), matching: find.byType(FadeTransition),
-    ).first).opacity.value;
-    final collapsed = t.getRect(row(0));
-    final target = t.getRect(title(0));
-    await t.tap(title(0));
-    await t.pump();
-    final opened = t.getRect(row(0));
-    await t.pump(const Duration(milliseconds: 50));
-    final before = angleCos(0);
-    debugPrint('opening cos=$before closed=$collapsed open=$opened');
-    expect(before, inExclusiveRange(-.999, .999));
-    expect(fade(0), inExclusiveRange(0, 1));
-    expect(opened.height, greaterThan(collapsed.height));
-    expect(t.getRect(row(0)), opened);
-    await t.tap(title(0));
-    await t.pump();
-    expect(angleCos(0), closeTo(before, .001));
-    await t.pump(const Duration(milliseconds: 20));
-    expect(angleCos(0), greaterThan(before));
-    await t.tap(title(0));
-    await t.pump();
+  testWidgets('simplified history row opens details from poster/body and isolates play action', (t) async {
+    final actions = <String>[];
+    await _show(t, _page(() async => [
+      _row(1, title: 'Matched Show', play: () async { actions.add('play-1'); }),
+      _row(2, work: null, title: 'Unmatched Show', play: () async { actions.add('play-2'); }),
+    ], details: (row) => () async { actions.add('details-${row.episodeNumber}'); }));
+    expect(find.byIcon(Icons.expand_more), findsNothing);
+    expect(find.text('查看详情'), findsNothing);
+    // Poster tap opens details without playing.
+    await t.tap(find.descendant(
+      of: find.byKey(const ValueKey('row-1')),
+      matching: find.byType(HistoryThumbnail),
+    ));
     await t.pumpAndSettle();
-    expect(angleCos(0), closeTo(-1, .001));
-    expect(fade(0), 1);
-    expect(t.getRect(title(0)), target);
-    await t.tap(title(1));
-    await t.pump();
-    expect(extra(0), findsNothing);
-    expect(t.getRect(row(0)), collapsed);
-    await t.pump(const Duration(milliseconds: 45));
-    expect(fade(1), inExclusiveRange(0, 1));
-    await t.pumpWidget(page(reduced: true));
-    expect(fade(1), 1);
-    expect(angleCos(1), closeTo(-1, .001));
-    await t.tap(title(1));
-    await t.pump();
-    expect(extra(1), findsNothing);
-    expect(angleCos(1), closeTo(1, .001));
-    await t.pumpWidget(page());
-    await t.tap(title(1));
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 60));
-    await t.tap(title(1));
-    await t.pump();
-    await t.pumpWidget(page(active: false));
-    await t.pumpWidget(page());
+    // Play button only plays without triggering details.
+    await t.tap(_in(1, '继续观看'));
     await t.pumpAndSettle();
-    expect(extra(1), findsNothing);
-    expect(t.takeException(), isNull);
-    expect(t.binding.transientCallbackCount, 0);
+    // Unmatched row body tap is safe no-op while play button remains playable.
+    await t.tap(_in(2, 'Unmatched Show'));
+    await t.pumpAndSettle();
+    await t.tap(_in(2, '继续观看'));
+    await t.pumpAndSettle();
+    expect(actions, ['details-1', 'play-1', 'play-2']);
   });
 
-  testWidgets('system disabled disclosure updates in one frame at narrow width', (t) async {
-    await t.binding.setSurfaceSize(const Size(460, 540));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    await _show(t, _page(() async => [_row(1, title: 'Long title 1')], system: true));
-    final title = find.text('Long title 1');
-    final extra = find.textContaining('Long title 1   ');
-    await t.tap(title);
-    await t.pump();
-    expect(extra, findsOneWidget);
-    final fades = t.widgetList<FadeTransition>(find.ancestor(
-      of: extra, matching: find.byType(FadeTransition),
-    ));
-    for (final fade in fades) {
-      expect(fade.opacity.value, 1);
-    }
-    await t.tap(title);
-    await t.pump();
-    expect(extra, findsNothing);
+  testWidgets('history refresh button has no tooltip wrapper while keeping semantics and retry', (t) async {
+    var attempts = 0;
+    await _show(t, _page(() async {
+      if (++attempts == 1) throw StateError('offline');
+      return [_row(1)];
+    }));
+    final refresh = find.widgetWithIcon(IconButton, Icons.refresh_rounded);
+    expect(find.ancestor(of: refresh, matching: find.byType(Tooltip)), findsNothing);
+    expect(find.ancestor(of: refresh, matching: find.byType(RawTooltip)), findsNothing);
+    expect(t.getSemantics(find.byIcon(Icons.refresh_rounded)).label, '重试');
+    await t.tap(refresh);
     await t.pumpAndSettle();
-    expect(t.takeException(), isNull);
+    expect(t.getSemantics(find.byIcon(Icons.refresh_rounded)).label, '刷新');
+    expect(find.ancestor(of: refresh, matching: find.byType(RawTooltip)), findsNothing);
+    expect(attempts, 2);
   });
 }

@@ -530,7 +530,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
               children: <Widget>[
                 ControlCenterSwitchRow(
                   label: '显示弹幕',
-                  description: '隐藏弹幕并保留已载入的弹幕源',
+                  description: '关闭后保留已加载的弹幕源。',
                   value: controller.danmakuVisible,
                   switchKey: const ValueKey<String>('danmaku-visible-switch'),
                   card: false,
@@ -581,7 +581,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                               segments: const [
                                 ButtonSegment(
                                   value: DanmakuScriptMode.toSimplified,
-                                  label: Text('转为简体（默认）'),
+                                  label: Text('转为简体'),
                                 ),
                                 ButtonSegment(
                                   value: DanmakuScriptMode.original,
@@ -659,7 +659,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
               children: <Widget>[
                 ControlCenterSwitchRow(
                   label: '屏内直点弹幕',
-                  description: '暂停时直接点击弹幕，播放时按住 Alt 悬停后点击',
+                  description: '暂停时直接点，播放时按住 Alt 再点。',
                   switchKey: const ValueKey<String>(
                     'danmaku-inline-interaction-switch',
                   ),
@@ -670,7 +670,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
                 ControlCenterSwitchRow(
                   label: 'HDR 弹幕亮度自适应',
-                  description: '在 HDR 屏幕上自动收敛弹幕亮度，SDR 环境不生效',
+                  description: '仅在 HDR 屏幕上调低亮度。',
                   switchKey: const ValueKey<String>(
                     'danmaku-hdr-adaptive-switch',
                   ),
@@ -982,7 +982,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                           errorText: customProxyError,
                           errorMaxLines: 2,
                           helperText: customProxyError == null
-                              ? '支持 http / https / socks5 / socks5h，默认不接受内嵌账号或密码'
+                              ? '支持 HTTP、HTTPS、SOCKS5、SOCKS5H。默认禁止内嵌账号或密码。'
                               : null,
                           onChanged: (_) => setState(() {
                             _proxyStatus = null;
@@ -1012,7 +1012,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '更改仅在点击「应用」后生效，不会打断当前播放。',
+                              '点击「应用」生效，不中断播放。',
                               style: controlCenterTextTheme(context).bodySmall,
                             ),
                           ),
@@ -1255,7 +1255,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             const SizedBox(height: 14),
             ControlCenterCard(
               child: Text(
-                '在播放控制栏的弹幕高级设置中搜索或导入弹幕',
+                '在播放栏的弹幕高级设置中搜索或导入。',
                 style: TextStyle(
                   color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: VelaTypographyTokens.label,

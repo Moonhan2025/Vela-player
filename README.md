@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.1/Vela-Setup-1.3.1.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.1/Vela-1.3.1-portable.zip)** &nbsp;·&nbsp; [Release v1.3.1](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.1) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-Setup-1.3.2.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-1.3.2-portable.zip)** &nbsp;·&nbsp; [Release v1.3.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.3.2) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.3.1 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.3.2 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,14 +52,14 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.3.1 减少大型番剧库和观看历史的重复计算，改进返回列表时的位置保持、键盘导航和续看提示。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和多余提示，改进放送日历、未来季度、详情页背景与剧照加载节奏，升级跨页封面环境光、浅色层次与通透悬浮播放叠层，并修复主题切换重放旧通知。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.3.1.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.1/Vela-Setup-1.3.1.exe) | 72.95 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.3.1-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.1/Vela-1.3.1-portable.zip) | 106.44 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.3.2.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-Setup-1.3.2.exe) | 72.96 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.3.2-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/Vela-1.3.2-portable.zip) | 106.46 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -80,11 +80,11 @@ v1.3.1 减少大型番剧库和观看历史的重复计算，改进返回列表�
 **SHA256**
 
 ```text
-a3a6616549da02d5112ef8e3492b5978b49d61fbea8e2369527b52d0f8d4044f  Vela-Setup-1.3.1.exe  76,495,424 bytes
-228894c3f053bee0b2aa78dd7a142494fd4f8692b587bf6dc324d1480b239762  Vela-1.3.1-portable.zip  111,606,419 bytes
+ff9475df464f0c77a1d4a4094096dc5e2e8424006eb41228d53eb9a6f07059d5  Vela-Setup-1.3.2.exe  76,504,130 bytes
+d0a3ded0b5c4d2074f99d2baad0621bc2acb76abb502c381e663fdb3eaa7e7cb  Vela-1.3.2-portable.zip  111,631,507 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.3.1.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.3.2.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
@@ -111,7 +111,7 @@ a3a6616549da02d5112ef8e3492b5978b49d61fbea8e2369527b52d0f8d4044f  Vela-Setup-1.3
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.3.1`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。历史版本可按标签查看。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.3.2`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。历史版本可按标签查看。
 
 <details>
 <summary><b>技术架构</b></summary>

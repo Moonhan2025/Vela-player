@@ -82,6 +82,7 @@ Widget _home(HomeLayoutMode mode, {
             ),
           ],
           onHistory: () {},
+          onViewAllLibrary: () {},
           onPlayContinue: (_) {},
           onOpenContinueDrawer: (_) {},
           onPlaySeries: (_) {},
@@ -139,7 +140,8 @@ void main() {
         expect(state.staticRowPainterCount, 0);
         expect(tester.renderObject(dots), paintsNothing);
       }
-      await tester.tap(find.byIcon(Icons.history_rounded));
+      expect(find.byIcon(Icons.history_rounded), findsNothing);
+      await tester.tap(find.text('查看全部 ›'));
       expect(state.activeRippleCount, 0);
       await tester.tap(
         find.byKey(const ValueKey('workspace-home-poster-series')),

@@ -390,6 +390,25 @@ void main() {
       expect(filter['air_date'], <String>['>=2026-10-01', '<2027-01-01']);
     });
 
+    test('future season empty 200 response completes instead of failing as invalidPayload', () async {
+      final client = HttpBangumiSearchClient(
+        clock: () => DateTime.utc(2027, 1, 2),
+        client: MockClient((_) async => _json(<String, Object?>{'data': <Object?>[], 'total': 0})),
+      );
+      final futureEmpty = await client.fetchCurrentSeason(now: DateTime.utc(2028, 10, 1));
+      expect(futureEmpty.status, BangumiFetchStatus.complete);
+      expect(futureEmpty.items, isEmpty);
+      expect(futureEmpty.issue, isNull);
+
+      final malformed = HttpBangumiSearchClient(
+        clock: () => DateTime.utc(2027, 1, 2),
+        client: MockClient((_) async => _json(<String, Object?>{'data': 'bad', 'total': 0})),
+      );
+      final bad = await malformed.fetchCurrentSeason(now: DateTime.utc(2028, 10, 1));
+      expect(bad.status, BangumiFetchStatus.failed);
+      expect(bad.issue, BangumiFetchIssue.invalidPayload);
+    });
+
     test('popular discovery uses heat sort with the required empty keyword', () async {
       http.Request? captured;
       final client = HttpBangumiSearchClient(

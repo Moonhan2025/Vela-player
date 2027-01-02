@@ -398,7 +398,7 @@ void main() {
       final scrim = tester.widget<DecoratedBox>(_key('custom-title-bar-scrim'));
       final gradient = (scrim.decoration as BoxDecoration).gradient!;
       final heading = tester.widget<Text>(_in(title, find.text('One')));
-      expect(gradient.colors.first, const Color(0x8C000000));
+      expect(gradient.colors.every((c) => c.a == 0.0), isTrue);
       expect(heading.style!.shadows, isNotEmpty);
       expect(heading.style!.color, tokens.playbackForeground);
       final headerBase = Color.alphaBlend(gradient.colors.first, Colors.black);
@@ -420,8 +420,8 @@ void main() {
           .first;
       expect(bar.colors, const [
         Color(0x00000000),
-        Color(0x8C000000),
-        Color(0xD8000000),
+        Color(0x26000000),
+        Color(0x4A000000),
       ]);
       final bottom = Color.alphaBlend(bar.colors.last, Colors.black);
       for (final icon in tester.widgetList<Icon>(_in(osd, find.byType(Icon)))) {

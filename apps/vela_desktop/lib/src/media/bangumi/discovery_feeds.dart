@@ -391,9 +391,14 @@ final class BangumiDiscoveryFeeds {
       }
     }
     final ordered = <BangumiSubjectCandidate>[...clean, ...coverlessUnknown];
-    // A genuinely empty first response still uses the schedule fallback.
-    // Raw rows that disappeared during cleaning are valid page progress.
-    final emptyFirst = offset == 0 && page.searchRowCount == 0;
+    final current = _clock();
+    final target = now ?? current;
+    final targetQuarter = target.year * 4 + (target.month - 1) ~/ 3;
+    final currentQuarter = current.year * 4 + (current.month - 1) ~/ 3;
+    // A genuinely empty first response still uses the schedule fallback for current/past seasons.
+    // Future seasons returning HTTP 200 with zero rows are valid empty states (not yet announced).
+    final emptyFirst =
+        offset == 0 && page.searchRowCount == 0 && targetQuarter <= currentQuarter;
     return BangumiSubjectPage(
       items: List<BangumiSubjectCandidate>.unmodifiable(ordered),
       total: page.total,

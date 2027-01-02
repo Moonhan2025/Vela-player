@@ -318,8 +318,8 @@ void main() {
       final rows = await shell.historyRows();
       expect(rows, hasLength(2));
       expect(rows.map((e) => e.title), everyElement('药屋少女的呢喃 第三季'));
-      expect(rows.first.detail, '第 52 集 · 最后一册 · 20%');
-      expect(rows.last.detail, '第 51 集 · 上一册 · 10%');
+      expect(rows.first.detail, '第 52 集 · 最后一册');
+      expect(rows.last.detail, '第 51 集 · 上一册');
       expect(shell.continueItems.single.title, rows.first.title);
       expect(shell.continueItems.single.discoverySubject!.nameCn, rows.first.title);
       expect(shell.continueItems.single.action.progress, .2);

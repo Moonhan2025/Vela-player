@@ -190,8 +190,10 @@ class _DiscoveryFilterDialogState extends State<DiscoveryFilterDialog> {
   int? year;
 
   @override
-  Widget build(BuildContext context) => Theme(
-    data: controlCenterTheme(context, VelaAppearanceScope.of(context)),
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return Theme(
+    data: controlCenterTheme(context, tokens),
     child: AlertDialog(
       title: const Text('番剧索引 · 留空关键词可直接浏览'),
       scrollable: true,
@@ -238,6 +240,9 @@ class _DiscoveryFilterDialogState extends State<DiscoveryFilterDialog> {
             ),
             DropdownButtonFormField<String>(
               initialValue: sort,
+              dropdownColor: tokens.elevatedSurfaceColor,
+              style: TextStyle(color: tokens.textPrimaryColor),
+              iconEnabledColor: tokens.textSecondaryColor,
               decoration: const InputDecoration(labelText: '页内排序'),
               items: [
                 for (final entry in const {
@@ -280,4 +285,5 @@ class _DiscoveryFilterDialogState extends State<DiscoveryFilterDialog> {
       ],
     ),
   );
+  }
 }

@@ -215,11 +215,14 @@ class _VersionLabelState extends State<_VersionLabel> {
         dimension: 32,
         child: IconButton(
           key: const ValueKey('about-copy-version'),
-          tooltip: _copied ? '已复制' : '复制版本号',
           onPressed: _copying ? null : _copy,
           padding: EdgeInsets.zero,
           color: _copied ? VelaAppearanceScope.of(context).focusRingColor : VelaAppearanceScope.of(context).textSecondaryColor,
-          icon: Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 15),
+          icon: Icon(
+            _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+            size: 15,
+            semanticLabel: _copied ? '已复制' : '复制版本号',
+          ),
         ),
       ),
     ],

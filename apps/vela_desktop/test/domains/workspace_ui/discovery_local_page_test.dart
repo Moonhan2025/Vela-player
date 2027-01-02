@@ -561,9 +561,11 @@ void main() {
       await t.tap(find.text('转生成为魔剑 第二季').first);
       await t.pump();
       expect(opened, [412008]);
-      await t.tap(
+      expect(
         find.byKey(const ValueKey('stream-discovery-manage-sources')),
+        findsNothing,
       );
+      await t.tap(find.text('导入来源'));
       await t.pump();
       expect(imports, 1);
       held.complete(http.Response('', 503));

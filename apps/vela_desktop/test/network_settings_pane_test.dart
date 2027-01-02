@@ -206,7 +206,7 @@ void main() {
         expect(find.text('连接成功 · 耗时 88 ms'), findsOneWidget);
 
         // Discovery cache stats & clear button.
-        expect(find.textContaining('已缓存 1 条'), findsOneWidget);
+        expect(find.textContaining('1 条 · '), findsOneWidget);
         final clearButton = find.byKey(
           const ValueKey<String>('network-clear-cache'),
         );
@@ -216,8 +216,8 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
         });
         await tester.pumpAndSettle();
-        await pumpUntilFound(tester, find.textContaining('已缓存 0 条'));
-        expect(find.textContaining('已缓存 0 条'), findsOneWidget);
+        await pumpUntilFound(tester, find.textContaining('0 条 · '));
+        expect(find.textContaining('0 条 · '), findsOneWidget);
       },
     );
   });

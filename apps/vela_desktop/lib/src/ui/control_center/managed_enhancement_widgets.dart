@@ -184,8 +184,8 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
                       key: const ValueKey<String>('enhancement-source-byor'),
                       title: '本地自备目录',
                       subtitle: managedRuntime.byorBound
-                          ? '已选择自备目录（仅读取校验）'
-                          : '未选择自备目录',
+                          ? '已选择（仅读取校验）'
+                          : '未选择',
                       active: active == EnhancementRuntimeSource.byor,
                       available: managedRuntime.byorBound,
                       enabled: !busy && onSwitchSource != null,
@@ -203,8 +203,11 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
           if (bothReady) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              '官方内置组件与本地自备目录均已就绪；当前生效：'
-              '${active == EnhancementRuntimeSource.managed ? '官方内置组件' : active == EnhancementRuntimeSource.byor ? '本地自备目录' : '未激活'}',
+              switch (active) {
+                EnhancementRuntimeSource.managed => '两种来源均已就绪。当前使用官方内置组件。',
+                EnhancementRuntimeSource.byor => '两种来源均已就绪。当前使用本地自备目录。',
+                EnhancementRuntimeSource.none => '两种来源均已就绪，当前未激活。',
+              },
               key: const ValueKey<String>('enhancement-source-both-note'),
               style: TextStyle(
                 color: VelaAppearanceScope.of(context).textMutedColor,
@@ -224,9 +227,9 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
     }
     if (managedRuntime.isInstalled) {
       final version = managedRuntime.installedBundleVersion.trim();
-      return version.isEmpty ? '已安装，可随时切换激活' : '已安装 $version';
+      return version.isEmpty ? '已安装，可切换' : '已安装 $version';
     }
-    return '尚未安装，可下方一键下载';
+    return '未安装，可在下方下载。';
   }
 }
 
@@ -438,7 +441,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    '原保存位置仍保留已安装的旧版本官方组件，可一键清理以释放原磁盘空间。',
+                    '旧位置仍有官方组件，可清理以释放空间。',
                     style: TextStyle(
                       color: tokens.textSecondaryColor,
                       fontSize: 12,
@@ -464,7 +467,7 @@ class ManagedRuntimeCard extends StatelessWidget {
           ],
           if (!managedRuntime.isInstalled) ...<Widget>[
             Text(
-              '基础超分包（必选）：约 $baseSizeText，支持${QualityTierLabels.upscale}。',
+              '基础超分包（必选，约 $baseSizeText）',
               style: TextStyle(
                 color: tokens.textPrimaryColor,
                 fontSize: 13,
@@ -517,7 +520,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '安装后可使用${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}的默认链，也可稍后补装。',
+                              '${QualityTierLabels.dualEngine}和${QualityTierLabels.interpolate}的默认链需要此包，可稍后补装。',
                               style: TextStyle(
                                 color: tokens.textMutedColor,
                                 fontSize: 12,
@@ -534,9 +537,9 @@ class ManagedRuntimeCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '预计下载：${formatControlCenterBytes(selectedDownloadBytes)} · '
-              '所需可用空间：${formatControlCenterBytes(requiredDiskBytes)} · '
-              '下载完成后自动校验 SHA-256 摘要',
+              '下载约 ${formatControlCenterBytes(selectedDownloadBytes)} · '
+              '需可用空间 ${formatControlCenterBytes(requiredDiskBytes)} · '
+              '下载后自动校验 SHA-256',
               style: TextStyle(
                 color: tokens.textSecondaryColor,
                 fontSize: 12,
@@ -547,7 +550,7 @@ class ManagedRuntimeCard extends StatelessWidget {
             Text(
               '许可声明：animejanai_overlay 为 GPL-2.0；trt_runtime_windows_x64 与 '
               'component_rife 的上游许可状态仍为 unresolved（未取得可复核 SPDX 声明），'
-              '仅在你主动点击安装后从官方 GitHub Releases 直接下载。',
+              '点击安装后才下载，可能按设置使用镜像。',
               key: ValueKey<String>('managed-license-notice'),
               style: TextStyle(
                 color: tokens.textMutedColor,
@@ -624,7 +627,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '已安装基础超分包（${QualityTierLabels.upscale}可用，${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}默认链需 RIFE 4.26）',
+                      '已安装${QualityTierLabels.upscale}包。${QualityTierLabels.dualEngine}和${QualityTierLabels.interpolate}的默认链需要 RIFE 4.26。',
                       style: TextStyle(
                         color: tokens.textPrimaryColor,
                         fontSize: 13,
@@ -633,7 +636,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '增量下载 RIFE 4.26 模型包（约 $rifeSizeText，自动校验摘要；component_rife 许可为 unresolved）。',
+                      'RIFE 4.26 约 $rifeSizeText，自动校验摘要。component_rife 许可仍为 unresolved。',
                       style: TextStyle(
                         color: tokens.textSecondaryColor,
                         fontSize: 12,

@@ -628,4 +628,65 @@ void main() {
     await t.pumpWidget(const SizedBox());
     expect(t.takeException(), isNull);
   });
+
+  testWidgets('simplified history row keeps verified covers across refresh/detail return and blocks mismatch', (t) async {
+    final poster = await _warm(t, 401);
+    final wrongSeason = _card(poster: poster, season: 2);
+    final aggregate = _card(poster: poster, seasons: 2);
+    final matched = _card(poster: poster, season: 1);
+    final row1 = _row(episode: 1, season: 1, revision: 3, sourceRevision: 'v3');
+    final row2 = _row(episode: 2, season: 1, revision: 3, sourceRevision: 'v3');
+    final row3 = _row(episode: 3, season: 1, revision: 3, sourceRevision: 'v3');
+    var openedDetails = 0;
+    Widget page(int revision, {bool active = true}) => MaterialApp(
+      home: Scaffold(
+        body: WorkspaceHistoryPage(
+          binding: 'same-binding',
+          revision: revision,
+          active: active,
+          load: () async => [row1, row2, row3],
+          lookup: (r) async => switch (r.episodeNumber) {
+            1 => historyLibraryCard(r, [matched]),
+            2 => historyLibraryCard(r, [wrongSeason]),
+            _ => historyLibraryCard(r, [aggregate]),
+          },
+          detailsFor: (_) => () async { openedDetails++; },
+          onBack: () => fail('unexpected back'),
+        ),
+      ),
+    );
+    Finder inRow(String key) => find.descendant(
+      of: find.byKey(ValueKey(key)),
+      matching: find.byType(Image),
+    );
+    Finder placeholderInRow(String key) => find.descendant(
+      of: find.byKey(ValueKey(key)),
+      matching: _placeholder,
+    );
+    await t.pumpWidget(page(1));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.expand_more), findsNothing);
+    expect(inRow(row1.rowKey), findsOneWidget);
+    expect(_path(t.widget<Image>(inRow(row1.rowKey))), poster.path);
+    expect(placeholderInRow(row2.rowKey), findsOneWidget);
+    expect(placeholderInRow(row3.rowKey), findsOneWidget);
+
+    // Open details from the simplified row body, deactivate, then return & refresh.
+    await t.tap(find.descendant(
+      of: find.byKey(ValueKey(row1.rowKey)),
+      matching: find.byType(HistoryThumbnail),
+    ));
+    await t.pumpAndSettle();
+    expect(openedDetails, 1);
+    await t.pumpWidget(page(1, active: false));
+    await t.pumpAndSettle();
+    await t.pumpWidget(page(2, active: true));
+    await t.pumpAndSettle();
+    expect(inRow(row1.rowKey), findsOneWidget);
+    expect(_path(t.widget<Image>(inRow(row1.rowKey))), poster.path);
+    expect(placeholderInRow(row2.rowKey), findsOneWidget);
+    expect(placeholderInRow(row3.rowKey), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    expect(t.takeException(), isNull);
+  });
 }

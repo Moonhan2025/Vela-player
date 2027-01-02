@@ -108,12 +108,14 @@ class SearchShortcutHint extends StatelessWidget {
     required this.binding,
     required this.enabled,
     required this.reservedWidth,
+    this.showTooltip = true,
     required this.builder,
   });
 
   final SearchShortcutBinding binding;
   final bool enabled;
   final double reservedWidth;
+  final bool showTooltip;
   final Widget Function(BuildContext context, Widget? keycap) builder;
 
   @override
@@ -137,18 +139,16 @@ class SearchShortcutHint extends StatelessWidget {
         ? SearchShortcutBinding._labels(current)
         : const <String>[];
     final hint = labels.join(' 或 ');
+    final content = LayoutBuilder(
+      builder: (context, box) => builder(
+        context,
+        labels.isEmpty ? null : _keycap(context, box, labels.first),
+      ),
+    );
     return Semantics(
       excludeSemantics: true,
       hint: hint,
-      child: VelaTooltip(
-        message: hint,
-        child: LayoutBuilder(
-          builder: (context, box) => builder(
-            context,
-            labels.isEmpty ? null : _keycap(context, box, labels.first),
-          ),
-        ),
-      ),
+      child: showTooltip ? VelaTooltip(message: hint, child: content) : content,
     );
   }
 

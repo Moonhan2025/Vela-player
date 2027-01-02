@@ -15,6 +15,7 @@ import '../../control_center/control_center_widgets.dart'
 
 import 'package:vela_core/vela_core.dart';
 
+import '../stream_cover_image.dart';
 import '../workspace_transition.dart';
 
 class CollectionStatsStrip extends StatelessWidget {
@@ -240,11 +241,14 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
     final tokens = VelaAppearanceScope.of(context);
     if (file == null && tokens.isLight) return const SizedBox.shrink();
     final canvas = tokens.canvasColor;
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final artwork = file != null
         ? ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22, tileMode: ui.TileMode.clamp),
+            imageFilter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16, tileMode: ui.TileMode.clamp),
             child: Image(
-              image: ResizeImage(FileImage(file), width: 160),
+              image: canonicalPosterFileProvider(FileImage(file), cacheWidth),
               fit: BoxFit.cover,
               alignment: const Alignment(0, -0.25),
               filterQuality: FilterQuality.medium,
@@ -264,13 +268,13 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
           );
     // Keep the antialiased dstIn edge outside the clip during fractional scrolling.
     const bleed = EdgeInsets.only(bottom: 2);
-    // Fold light (8%) and dark (44%) intensity into alpha to avoid an Opacity layer.
+    // Fold light (38%) and dark (44%) intensity into alpha to avoid an Opacity layer.
     final maskGradient = tokens.isLight
         ? const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            stops: [0.0, 0.25, 0.56, 0.86, 1.0],
-            colors: [Color(0x14000000), Color(0x10000000), Color(0x05000000), Color(0x01000000), Color(0x00000000)],
+            stops: [0.0, 0.28, 0.58, 0.84, 1.0],
+            colors: [Color(0x60000000), Color(0x44000000), Color(0x22000000), Color(0x0A000000), Color(0x00000000)],
           )
         : const LinearGradient(
             begin: Alignment.topCenter,
@@ -293,16 +297,18 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
                   child: Padding(padding: bleed, child: artwork),
                 ),
               ),
-              if (!tokens.isLight)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [canvas.withValues(alpha: .16), canvas.withAlpha(0)],
-                    ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      canvas.withValues(alpha: tokens.isLight ? .12 : .16),
+                      canvas.withAlpha(0),
+                    ],
                   ),
                 ),
+              ),
             ],
           ),
         ),
@@ -488,14 +494,17 @@ Widget buildRatingPanel(
       if (rating.counts.values.any((c) => c > 0))
         IconButton(
           key: const ValueKey<String>('work-detail-rating-toggle'),
-          tooltip: expanded ? '收起评分分布' : '展开评分分布',
           style: IconButton.styleFrom(
             minimumSize: const Size.square(28),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: EdgeInsets.zero,
             foregroundColor: tokens.textSecondaryColor,
           ),
-          icon: Icon(expanded ? Icons.expand_less : Icons.bar_chart_rounded, size: 18),
+          icon: Icon(
+            expanded ? Icons.expand_less : Icons.bar_chart_rounded,
+            size: 18,
+            semanticLabel: expanded ? '收起评分分布' : '展开评分分布',
+          ),
           onPressed: onToggle,
         ),
     ],

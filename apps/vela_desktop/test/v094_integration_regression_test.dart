@@ -103,7 +103,7 @@ void main() {
     ), findsNothing);
     expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(3));
     expect(find.descendant(of: pane, matching: find.text('减少动态效果')), findsNothing);
-    for (final label in ['跟随系统', '主页封面环境光微渗色', '极简模式隐藏顶栏']) {
+    for (final label in ['跟随系统', '封面环境光', '极简模式隐藏顶栏']) {
       expect(find.descendant(of: pane, matching: find.text(label)), findsOneWidget);
     }
 
@@ -417,10 +417,8 @@ chain_1_rife=yes
       final scrimBox = tester.widget<DecoratedBox>(scrimFinder).decoration as BoxDecoration;
       final gradient = scrimBox.gradient! as LinearGradient;
       expect(gradient.colors, const [
-        Color(0x8C000000),
-        Color(0x4D000000),
-        Color(0x1A000000),
-        Colors.transparent,
+        Color(0x00000000),
+        Color(0x00000000),
       ]);
 
       final shellStack = tester.widget<Stack>(

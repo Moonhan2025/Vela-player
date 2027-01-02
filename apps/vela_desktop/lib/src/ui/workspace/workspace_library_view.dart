@@ -145,7 +145,7 @@ Future<void> showWorkspaceUnavailableDialog(
 /// - Reuses [VelaPosterCard] with ZERO progress bar and ZERO current episode number.
 /// - Automatically hides network protocol tabs (WebDAV / Emby / Jellyfin) when
 ///   [hasNetworkSources] is false.
-/// - Left-click obeys the 6-state playback table; hover `⋯` or right-click opens
+/// - Left-click obeys the 6-state playback table; right-click opens
 ///   the right-side drawer.
 class WorkspaceLibraryView extends StatefulWidget {
   const WorkspaceLibraryView({
@@ -434,7 +434,6 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
             fallbackThumbnailFile: item.fallbackThumbnailFile,
             gradientPlaceholder: item.gradientPlaceholder,
             onTap: tap,
-            onMorePressed: () => openDrawer(item),
             onSecondaryTapUp: (_) => openDrawer(item, captured: true),
           ),
         ]);
@@ -641,9 +640,9 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       children: <Widget>[
                         Icon(Icons.movie_filter_outlined, size: 36, color: tokens.iconMutedColor),
                         const SizedBox(height: 10),
-                        Text('当前筛选下暂无番剧',
+                        Text(widget.items.isEmpty ? '暂无番剧' : '没有符合条件的番剧',
                             style: TextStyle(color: tokens.textSecondaryColor, fontSize: VelaTypographyTokens.body)),
-                        if (onImportTap != null) ...<Widget>[
+                        if (widget.items.isEmpty && onImportTap != null) ...<Widget>[
                           const SizedBox(height: 12),
                           OutlinedButton(
                             style: tokens.workspaceActionStyle,
@@ -760,7 +759,6 @@ class _ViewModeToggle extends StatelessWidget {
         for (final mode in WorkspaceLibraryViewMode.values)
           IconButton(
             isSelected: viewMode == mode,
-            tooltip: mode == WorkspaceLibraryViewMode.grid ? '海报墙' : '列表',
             onPressed: () => onChanged(mode),
             style: IconButton.styleFrom(
               foregroundColor: viewMode == mode ? tokens.accentTextColor : tokens.iconSecondaryColor,
@@ -770,7 +768,8 @@ class _ViewModeToggle extends StatelessWidget {
               fixedSize: const Size.square(36),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            icon: Icon(mode == WorkspaceLibraryViewMode.grid ? Icons.grid_view_rounded : Icons.view_list_rounded, size: 16),
+            icon: Icon(mode == WorkspaceLibraryViewMode.grid ? Icons.grid_view_rounded : Icons.view_list_rounded,
+                size: 16, semanticLabel: mode == WorkspaceLibraryViewMode.grid ? '海报墙' : '列表'),
           ),
       ]),
     );
@@ -866,8 +865,6 @@ class _LibraryListRow extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 6),
                   child: ProtocolTag(label: proto.shortLabel),
                 ),
-              IconButton(tooltip: '打开详情', onPressed: onOpenDrawer,
-                  icon: Icon(Icons.more_horiz_rounded, color: tokens.textSecondaryColor, size: 18)),
             ],
           ),
         ),

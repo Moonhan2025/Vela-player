@@ -482,7 +482,7 @@ void main() {
       }
       await tester.tap(_key('control-center-nav-shortcuts'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('搜索设置'));
+      await tester.tap(find.bySemanticsLabel('搜索设置'));
       await tester.pumpAndSettle();
       final search = _key('control-center-search');
       await tester.enterText(search, 'dan');

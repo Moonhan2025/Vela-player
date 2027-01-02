@@ -364,7 +364,9 @@ void main() {
     for (var i = 0; i < 9; i++) {
       arrive(i);
       await tick(t, 100);
-      expect(raw, findsNWidgets(2));
+      // 3.2s settle (i == 6, 700ms after firstPaint) releases ready 0..6 once;
+      // 7..8 still batch with 9 without per-still flickering.
+      expect(raw, findsNWidgets(i < 6 ? 2 : 9));
     }
     await t.tap(find.byKey(const ValueKey('c0')));
     expect(taps, 1);
@@ -548,6 +550,138 @@ void main() {
     await show(t, entries);
     await waitFor(() => raw.evaluate().length == 5);
     expect(sent, {...recovered, url(30): 1, url(2): 2, url(3): 2});
+    await close(t);
+  });
+
+  testWidgets('3.2s settle releases 11 ready stills without waiting for 1 slow still', (t) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(12));
+    EpisodeStillFrames? latestFrames;
+    await t.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: TickerMode(
+            enabled: true,
+            child: EpisodeStillBatch(
+              scope: const ('profile', 'A', 's1', 1),
+              chapters: entries,
+              firstVisible: 0,
+              lastVisible: 11,
+              columns: 3,
+              pixelWidth: 160,
+              builder: (context, batch) {
+                latestFrames = batch;
+                return Wrap(
+                  children: [
+                    for (final c in entries)
+                      SizedBox(
+                        key: ValueKey(c.chapterKey),
+                        width: 80,
+                        height: 45,
+                        child: batch.background(c.chapterKey, const SizedBox.expand()),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tick(t, 2500);
+    expect(raw, findsNothing);
+    for (var i = 0; i < 11; i++) {
+      arrive(i);
+      await tick(t, 40);
+      expect(raw, findsNothing, reason: 'must not flicker one-by-one before 3.2s');
+    }
+    await tick(t, 259);
+    expect(raw, findsNothing);
+    await tick(t, 1); // 3200 ms total
+    expect(raw, findsNWidgets(11));
+    expect(latestFrames!.allowLocalRead(entries[0]), isFalse);
+    expect(latestFrames!.allowLocalRead(entries[11]), isTrue);
+    await tick(t, 2000);
+    arrive(11);
+    await tick(t);
+    expect(raw, findsNWidgets(12));
+    expect(latestFrames!.allowLocalRead(entries[11]), isFalse);
+    await close(t);
+  });
+
+  testWidgets('3.2s settle control publishes all 12/12 ready stills in one batch', (t) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(12));
+    await show(t, entries, last: 11);
+    await tick(t, 2500);
+    expect(raw, findsNothing);
+    for (var i = 0; i < 12; i++) {
+      arrive(i);
+    }
+    await tick(t, 699);
+    expect(raw, findsNothing);
+    await tick(t, 1);
+    expect(raw, findsNWidgets(12));
+    await close(t);
+  });
+
+  testWidgets('late still after 8s deadline is dropped without re-request', (t) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(12));
+    await show(t, entries, last: 11);
+    await tick(t, 2500);
+    for (var i = 0; i < 11; i++) {
+      arrive(i);
+    }
+    await tick(t, 700); // 3.2s -> 11/12 released
+    expect(raw, findsNWidgets(11));
+    await tick(t, 7300); // 10.5s total -> deadline fires
+    expect(raw, findsNWidgets(11));
+    arrive(11);
+    await tick(t, 1000);
+    expect(raw, findsNWidgets(11));
+    await close(t);
+  });
+
+  testWidgets('remaining slow stills after 3.2s batch together without per-still flicker', (t) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(12));
+    await show(t, entries, last: 11);
+    await tick(t, 2500);
+    for (var i = 0; i < 10; i++) {
+      arrive(i);
+    }
+    await tick(t, 700);
+    expect(raw, findsNWidgets(10));
+    arrive(10);
+    await tick(t, 500);
+    expect(raw, findsNWidgets(10), reason: 'remaining slow stills batch together');
+    arrive(11);
+    await tick(t);
+    expect(raw, findsNWidgets(12));
+    await close(t);
+  });
+
+  testWidgets('fast switch to another work or season after 3.2s rejects late still', (t) async {
+    final entries = List.generate(12, episode);
+    await prepare(t, Iterable.generate(13));
+    await show(t, entries, last: 11, work: 'A', generation: 1);
+    await tick(t, 2500);
+    for (var i = 0; i < 11; i++) {
+      arrive(i);
+    }
+    await tick(t, 700);
+    expect(raw, findsNWidgets(11));
+    await show(t, [episode(12)], last: 0, work: 'B', generation: 1);
+    expect(raw, findsNothing);
+    arrive(11); // late frame from work A
+    await tick(t, 1000);
+    expect(raw, findsNothing);
+    arrive(12);
+    await tick(t);
+    expect(raw, findsOneWidget);
     await close(t);
   });
 }

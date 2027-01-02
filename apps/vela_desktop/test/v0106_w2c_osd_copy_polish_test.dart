@@ -341,7 +341,7 @@ void main() {
         final row = find.byKey(const ValueKey<String>('playback-skip-startup-splash-switch'));
         expect(row, findsOneWidget);
         expect(find.text('跳过启动动画'), findsOneWidget);
-        expect(find.text('启动后直接进入主页'), findsOneWidget);
+        expect(find.text('启动后直接进入主页'), findsNothing);
 
         Switch toggle() => tester.widget<Switch>(
           find.descendant(of: row, matching: find.byType(Switch)),

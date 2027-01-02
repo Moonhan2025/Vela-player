@@ -20,6 +20,7 @@ import 'package:vela_desktop/src/ui/motion/vela_smooth_wheel_scroll.dart';
 import 'package:vela_desktop/src/ui/motion/vela_spring_motion.dart';
 import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery/models.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace_transition.dart';
@@ -65,7 +66,7 @@ Future<void> _open(
 }
 
 Future<void> _query(WidgetTester tester, String query) async {
-  await tester.tap(find.byTooltip('搜索设置'));
+  await tester.tap(find.bySemanticsLabel('搜索设置'));
   await tester.pumpAndSettle();
   await tester.enterText(_search, query);
   await tester.pump();
@@ -165,9 +166,16 @@ void main() {
     expect(tokens.canvasColor, const Color(0xFFF7F8FA));
     expect(tokens.surfaceColor, const Color(0xFFFFFFFF));
 
-    // Verify clean spatial hierarchy: single outer shadow, airy #F7F8FA right pane,
-    // and white settings group cards floating cleanly on it.
+    // Verify clean spatial hierarchy: single outer shadow, pure white left nav,
+    // macOS light grey #F2F3F6 right pane, and pure white group cards on it.
     final overlayRoot = find.byKey(const ValueKey('control-center-overlay'));
+    final leftNav = find
+        .ancestor(
+          of: find.byKey(const ValueKey('control-center-nav-header-drag')),
+          matching: find.byType(Container),
+        )
+        .first;
+    expect(tester.widget<Container>(leftNav).color, tokens.surfaceColor);
     final outerShell = find.descendant(
       of: overlayRoot,
       matching: find.byWidgetPredicate(
@@ -188,7 +196,7 @@ void main() {
             w is Container &&
             w.decoration is BoxDecoration &&
             (w.decoration! as BoxDecoration).borderRadius == VelaVisualTokensFlutterX.cardRadius &&
-            (w.decoration! as BoxDecoration).color == tokens.canvasColor,
+            (w.decoration! as BoxDecoration).color == tokens.insetSurfaceColor,
       ),
     );
     expect(rightPane, findsOneWidget);
@@ -207,7 +215,9 @@ void main() {
     // Selected accent swatch uses subtle outer tint/ring instead of thick black border.
     final selectedSwatch = tester.widget<ChoiceChip>(
       find.descendant(
-        of: find.byTooltip(VelaAccentPalette.sakuraPink.displayLabel),
+        of: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == VelaAccentPalette.sakuraPink.displayLabel,
+        ),
         matching: find.byType(ChoiceChip),
       ),
     );
@@ -932,4 +942,116 @@ void main() {
       }
     });
   }
+
+  testWidgets('B7 light hierarchy and explicit non-dark controls under dark root theme', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final light = VelaVisualTokens.fromPreferences(
+      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight),
+    );
+    final dark = VelaVisualTokens.fromPreferences(
+      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticDark),
+    );
+
+    // 1. WorkspaceSidebar: light uses insetSurfaceColor, dark keeps sidebarSurfaceColor.
+    for (final (tokens, expectedBg) in [
+      (light, light.insetSurfaceColor),
+      (dark, dark.sidebarSurfaceColor),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: velaDesktopTheme(),
+          home: VelaAppearanceScope(
+            tokens: tokens,
+            child: Scaffold(
+              body: WorkspaceSidebar(
+                activeTab: WorkspaceTab.home,
+                onTabSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final sidebarContainer = tester.widget<Container>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey<String>('workspace-sidebar')),
+              matching: find.byType(Container),
+            )
+            .first,
+      );
+      expect(
+        (sidebarContainer.decoration! as BoxDecoration).color,
+        expectedBg,
+      );
+    }
+
+    // 2. SourceTabStrip 4 ChoiceChips in StreamWorkspace avoid dark root theme fill.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: velaDesktopTheme(),
+        home: VelaAppearanceScope(
+          tokens: light,
+          child: const Scaffold(
+            body: StreamWorkspace(
+              embedded: true,
+              initialDestination: StreamWorkspaceDestination.rules,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    for (final tab in ['local', 'discover', 'installed', 'manage']) {
+      final chipFinder = find.byKey(ValueKey<String>('stream-sources-tab-$tab'));
+      final chip = tester.widget<ChoiceChip>(chipFinder);
+      expect(Theme.of(tester.element(chipFinder)).canvasColor, Colors.transparent);
+      expect(chip.color, isNotNull);
+      expect(chip.color!.resolve(const <WidgetState>{}), Colors.transparent);
+      expect(
+        chip.color!.resolve(const <WidgetState>{WidgetState.selected}),
+        Colors.transparent,
+      );
+      expect(
+        chip.color!.resolve(const <WidgetState>{WidgetState.hovered}),
+        light.controlHoverFillColor,
+      );
+      expect(chip.surfaceTintColor, Colors.transparent);
+      expect(chip.shadowColor, Colors.transparent);
+      expect(chip.elevation, 0);
+      expect(chip.pressElevation, 0);
+      if (chip.selected) {
+        expect(chip.labelStyle?.color, light.accentTextColor);
+      }
+    }
+
+    // 3. DiscoveryFilterDialog DropdownButtonFormField uses light elevated surface.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: velaDesktopTheme(),
+        home: VelaAppearanceScope(
+          tokens: light,
+          child: const Scaffold(body: DiscoveryFilterDialog()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dropdown = tester.widget<DropdownButtonFormField<String>>(
+      find.byType(DropdownButtonFormField<String>),
+    );
+    final fieldState = tester.state(find.byType(DropdownButtonFormField<String>));
+    final innerButton = tester.widget<DropdownButton<String>>(
+      find.descendant(
+        of: find.byWidget(fieldState.widget),
+        matching: find.byType(DropdownButton<String>),
+      ),
+    );
+    expect(dropdown, isNotNull);
+    expect(innerButton.dropdownColor, light.elevatedSurfaceColor);
+    expect(innerButton.style?.color, light.textPrimaryColor);
+    expect(innerButton.iconEnabledColor, light.textSecondaryColor);
+  });
 }

@@ -270,12 +270,12 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
           ),
         ),
         IconButton(
-          tooltip: '关闭 (Esc)',
           onPressed: _close,
           icon: Icon(
             Icons.close_rounded,
             color: tokens.textSecondaryColor,
             size: 18,
+            semanticLabel: '关闭',
           ),
         ),
       ],

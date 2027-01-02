@@ -192,7 +192,7 @@ void main() {
     ))));
 
     final tile = find.ancestor(
-      of: find.text('主页封面环境光微渗色'), matching: find.byType(SwitchListTile),
+      of: find.text('封面环境光'), matching: find.byType(SwitchListTile),
     );
     expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
     expect(appearance.value.homeAmbientTintEnabled, isTrue);

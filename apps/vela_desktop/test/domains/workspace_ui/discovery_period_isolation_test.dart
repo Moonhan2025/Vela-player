@@ -3,6 +3,7 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -11,6 +12,7 @@ import 'package:vela_desktop/src/config/index.dart';
 import 'package:vela_desktop/src/media/bangumi/index.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery/discovery_controls.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery/requests.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_discovery_view.dart';
@@ -70,13 +72,15 @@ void main() {
     final title = find.byKey(const ValueKey('period-title'));
     final bounds = [for (final target in [left, title, right]) t.getRect(target)];
     expect(bounds.first.width, bounds.last.width);
-    expect(t.widget<IconButton>(right).onPressed, isNull);
-    await t.tap(right);
-    await t.pump();
-    expect(requests, hasLength(1));
+    expect(t.widget<IconButton>(right).onPressed, isNotNull);
     await t.tap(title);
     await t.pumpAndSettle();
-    await t.enterText(find.byType(TextFormField), '2020');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('选择季度'), findsNothing);
+    expect(find.text('取消'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('season-picker-year-label')));
+    await t.pump();
+    await t.enterText(find.byKey(const ValueKey('season-picker-year-input')), '2020');
     await t.pump();
     await t.tap(find.text('冬季').last);
     await t.pumpAndSettle();
@@ -98,7 +102,7 @@ void main() {
     await t.tap(find.text('本季'));
     await t.pumpAndSettle();
     expect(requests.last.anchor, isNull);
-    expect(t.widget<IconButton>(right).onPressed, isNull);
+    expect(t.widget<IconButton>(right).onPressed, isNotNull);
     expect(find.text(current), findsOneWidget);
   });
 
@@ -128,17 +132,22 @@ void main() {
     final cells = [for (final day in days) t.getRect(day)];
     expect(cells.map((cell) => cell.width), everyElement(closeTo(cells.first.width, .01)));
     expect(cells.map((cell) => cell.top), everyElement(cells.first.top));
-    expect(find.text('未知'), findsNWidgets(5));
+    expect(cells.first.height, lessThan(70));
+    expect(find.descendant(of: find.byType(DiscoveryDayStrip), matching: find.text('未知')), findsNothing);
+    expect(find.descendant(of: find.byType(DiscoveryDayStrip), matching: find.textContaining('部更新')), findsNothing);
     expect(find.text('12/28'), findsOneWidget);
     expect(find.text('1/3'), findsOneWidget);
+    expect(find.text('2026 秋季新番'), findsOneWidget);
     expect(find.descendant(of: days.first, matching: find.text('今天')), findsOneWidget);
     expect(find.descendant(of: days.first, matching: find.byIcon(Icons.circle)), findsOneWidget);
     await t.tap(days.first);
     await t.pumpAndSettle();
     expect(find.text('当天暂无更新'), findsOneWidget);
+    expect(find.text('已加载全部'), findsNothing);
     await t.tap(days.last);
     await t.pumpAndSettle();
     expect(state.selectedCalendarDayIndex, -7);
+    expect(find.text('2027 冬季新番'), findsOneWidget);
     await t.binding.setSurfaceSize(const Size(420, 820));
     await t.pumpAndSettle();
     expect(t.getRect(days.last).right, lessThanOrEqualTo(420));
@@ -396,5 +405,149 @@ void main() {
     expect(page.week!.start, monday);
     expect(page.week!.source, DiscoveryWeekSource.calendar);
     expect(page.weekSubjects, isEmpty);
+  });
+
+  testWidgets('calendar header stays on one row with cross-year season, ongoing items, and no footer', (t) async {
+    final monday = DateTime(2026, 12, 28);
+    const ongoing = BangumiSubjectCandidate(id: 90, name: 'Ongoing Autumn', nameCn: '跨季连载', score: 8.5);
+    const newShow = BangumiSubjectCandidate(id: 91, name: 'Winter Premiere', nameCn: '一月新番', score: 7.2);
+    await _mount(t, StreamDiscoveryView(
+      initialSection: _calendar,
+      hasConfiguredSources: true,
+      onOpenSubject: (_) {},
+      onManageSources: () {},
+      loadCalendar: (_) async {
+        await _requestAt(t, DateTime(2026, 12, 29));
+        return StreamDiscoveryPageResult(
+          status: _ok,
+          items: const [],
+          week: DiscoveryWeek(date: monday, requestedAt: DateTime(2026, 12, 29), source: DiscoveryWeekSource.calendar),
+          calendarDays: const [
+            StreamDiscoveryCalendarDay(weekdayId: 2, label: '周二', items: [ongoing, newShow]),
+            StreamDiscoveryCalendarDay(weekdayId: 5, label: '周五', items: [ongoing]),
+          ],
+        );
+      },
+    ));
+    expect(find.text('2026 秋季新番'), findsOneWidget);
+    expect(find.text('12/29 · 周二 · 2 部更新'), findsOneWidget);
+    expect(find.text('跨季连载'), findsOneWidget);
+    expect(find.text('一月新番'), findsOneWidget);
+    expect(find.text('已加载全部'), findsNothing);
+    // Title, count badge, week switcher, and sort toggle share one horizontal row on 1440px.
+    final titleY = t.getCenter(find.text('2026 秋季新番')).dy;
+    final badgeY = t.getCenter(find.text('12/29 · 周二 · 2 部更新')).dy;
+    final periodY = t.getCenter(find.byKey(const ValueKey('period-title'))).dy;
+    final sortY = t.getCenter(find.byKey(const ValueKey('stream-calendar-sort-score'))).dy;
+    expect(badgeY, closeTo(titleY, 6));
+    expect(periodY, closeTo(titleY, 6));
+    expect(sortY, closeTo(titleY, 6));
+    // Switching sort does not change update count.
+    await t.tap(find.byKey(const ValueKey('stream-calendar-sort-score')));
+    await t.pumpAndSettle();
+    expect(find.text('12/29 · 周二 · 2 部更新'), findsOneWidget);
+    // Selecting 2027/1/1 updates season & year without filtering cross-season ongoing anime.
+    await t.tap(find.byKey(const ValueKey('weekday-5')));
+    await t.pumpAndSettle();
+    expect(find.text('2027 冬季新番'), findsOneWidget);
+    expect(find.text('1/1 · 周五 · 1 部更新'), findsOneWidget);
+    expect(find.text('跨季连载'), findsOneWidget);
+  });
+
+  testWidgets('future seasons allow up to next year Autumn, distinguish empty vs failure, and support Esc', (t) async {
+    final opened = <BangumiSubjectCandidate>[];
+    final toggled = <BangumiSubjectCandidate>[];
+    var failNext = false;
+    final state = await _mount(t, StreamDiscoveryView(
+      hasConfiguredSources: true,
+      onOpenSubject: opened.add,
+      onManageSources: () {},
+      onToggleFavorite: toggled.add,
+      loadCurrentSeason: (request) async {
+        if (failNext) {
+          return const StreamDiscoveryPageResult(
+            items: [],
+            status: StreamDiscoveryPageStatus.failed,
+            message: '网络错误',
+          );
+        }
+        final anchor = request.anchor;
+        if (anchor != null && anchor.year == request.requestedAt!.year + 1 && anchor.month == 10) {
+          return const StreamDiscoveryPageResult(items: [], status: _ok);
+        }
+        if (anchor != null && anchor.year == request.requestedAt!.year + 1) {
+          return const StreamDiscoveryPageResult(items: [_other], status: _ok);
+        }
+        return const StreamDiscoveryPageResult(items: [_show], status: _ok);
+      },
+    ));
+    final today = state.sections[StreamDiscoverySection.currentSeason]!.requestedAt!;
+    final nextYear = today.year + 1;
+    // Open lightweight popover and verify equal-width horizontal season row & Esc dismiss.
+    await t.tap(find.byKey(const ValueKey('period-title')));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('选择季度'), findsNothing);
+    final seasonRects = [
+      for (final name in ['冬季', '春季', '夏季', '秋季'])
+        t.getRect(find.byKey(ValueKey('season-picker-item-$name'))),
+    ];
+    expect(seasonRects.map((r) => r.top), everyElement(closeTo(seasonRects.first.top, .5)));
+    expect(seasonRects.map((r) => r.width), everyElement(closeTo(seasonRects.first.width, .5)));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('season-picker-item-冬季')), findsNothing);
+    expect(state.sections[StreamDiscoverySection.currentSeason]!.anchor, isNull);
+
+    // Clicking outside dismisses without changing selection.
+    await t.tap(find.byKey(const ValueKey('period-title')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('season-picker-item-冬季')), findsOneWidget);
+    await t.tapAt(const Offset(10, 10));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('season-picker-item-冬季')), findsNothing);
+    expect(state.sections[StreamDiscoverySection.currentSeason]!.anchor, isNull);
+
+    // Navigate via popover year next arrow to next year Spring (has items).
+    await t.tap(find.byKey(const ValueKey('period-title')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('season-picker-year-next')));
+    await t.pump();
+    expect(t.widget<IconButton>(find.byKey(const ValueKey('season-picker-year-next'))).onPressed, isNull);
+    await t.tap(find.byKey(const ValueKey('season-picker-item-春季')));
+    await t.pumpAndSettle();
+    expect(find.text('$nextYear 年 · 春季'), findsOneWidget);
+    expect(find.text('本季'), findsOneWidget);
+    expect(find.text('回到本季'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('stream-discovery-subject-currentSeason-42')));
+    await t.tap(find.byKey(const ValueKey('stream-discovery-favorite-currentSeason-42')));
+    expect(opened.single.id, 42);
+    expect(toggled.single.id, 42);
+
+    // Step to next year Autumn (empty valid response -> empty state, NOT error).
+    await t.tap(find.byKey(const ValueKey('period-next')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('period-next')));
+    await t.pumpAndSettle();
+    expect(find.text('$nextYear 年 · 秋季'), findsOneWidget);
+    expect(t.widget<IconButton>(find.byKey(const ValueKey('period-next'))).onPressed, isNull);
+    expect(find.text('该季暂无已公布的新番'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stream-discovery-retry-currentSeason')), findsNothing);
+
+    // Network failure shows error banner with working Retry button.
+    failNext = true;
+    await t.tap(find.byKey(const ValueKey('stream-discovery-refresh-currentSeason')));
+    await t.pumpAndSettle();
+    expect(find.text('网络错误'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stream-discovery-retry-currentSeason')), findsOneWidget);
+    failNext = false;
+    await t.tap(find.byKey(const ValueKey('stream-discovery-retry-currentSeason')));
+    await t.pumpAndSettle();
+    expect(find.text('该季暂无已公布的新番'), findsOneWidget);
+
+    // Single 本季 button returns to current season.
+    await t.tap(find.text('本季'));
+    await t.pumpAndSettle();
+    expect(state.sections[StreamDiscoverySection.currentSeason]!.anchor, isNull);
   });
 }

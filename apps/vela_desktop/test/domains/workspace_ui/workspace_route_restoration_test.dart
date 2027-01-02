@@ -13,6 +13,7 @@ import 'package:vela_desktop/src/config/index.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/home_landing_slot.dart';
+import 'package:vela_desktop/src/ui/workspace/history/history_thumbnail.dart';
 import 'package:vela_desktop/src/ui/workspace/history/workspace_history_page.dart';
 import 'package:vela_desktop/src/ui/workspace/search/workspace_search_page.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
@@ -272,7 +273,7 @@ void main() {
     await tester.enterText(field, '正在追的番剧');
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('workspace-sidebar-tab-history')));
-    final details = find.descendant(of: history, matching: find.text('查看详情'));
+    final details = find.descendant(of: history, matching: find.byType(HistoryThumbnail));
     await waitFor(() => details.evaluate().length == 2);
     final ws = tester.widget<HomeLandingSlot>(find.byType(HomeLandingSlot)).workspaceCoordinator!;
     await tester.tap(details.first);

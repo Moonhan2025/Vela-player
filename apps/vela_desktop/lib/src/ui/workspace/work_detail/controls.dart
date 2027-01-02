@@ -56,7 +56,6 @@ abstract class WorkControlsState extends WorkSelectionState {
       value: selected ? source?.displayName ?? '暂无可用来源' : null,
       child: Builder(builder: (trigger) => IconButton(
         key: ValueKey('work-detail-chapter-more-${chapter.chapterKey}'),
-        tooltip: '选择来源与线路',
         iconSize: grid ? 16 : 18,
         padding: EdgeInsets.zero,
         constraints: BoxConstraints(minWidth: size, minHeight: size),
@@ -71,6 +70,7 @@ abstract class WorkControlsState extends WorkSelectionState {
           Icons.more_horiz_rounded,
           key: selected ? _selectedSourceIcon : null,
           color: grid ? tokens.playbackForeground : tokens.iconSecondaryColor,
+          semanticLabel: '选择来源与线路',
         ),
       )),
     );
@@ -110,7 +110,6 @@ abstract class WorkControlsState extends WorkSelectionState {
               IconButton(
                 key: const ValueKey<String>('work-detail-view-grid'),
                 isSelected: episodeGridView,
-                tooltip: '网格视图',
                 iconSize: 16,
                 constraints: const BoxConstraints(
                   minWidth: 32,
@@ -123,12 +122,11 @@ abstract class WorkControlsState extends WorkSelectionState {
                     setState(() => episodeGridView = true);
                   }
                 },
-                icon: const Icon(Icons.grid_view_rounded),
+                icon: const Icon(Icons.grid_view_rounded, semanticLabel: '网格视图'),
               ),
               IconButton(
                 key: const ValueKey<String>('work-detail-view-list'),
                 isSelected: !episodeGridView,
-                tooltip: '列表视图',
                 iconSize: 16,
                 constraints: const BoxConstraints(
                   minWidth: 32,
@@ -141,7 +139,7 @@ abstract class WorkControlsState extends WorkSelectionState {
                     setState(() => episodeGridView = false);
                   }
                 },
-                icon: const Icon(Icons.view_list_rounded),
+                icon: const Icon(Icons.view_list_rounded, semanticLabel: '列表视图'),
               ),
             ],
           ),
@@ -342,6 +340,23 @@ abstract class WorkControlsState extends WorkSelectionState {
     final action = loading ? widget.onCancelLoading : widget.onRetryLoading;
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 90;
+      final button = IconButton(
+        key: ValueKey(loading ? 'work-detail-cancel-loading' : 'work-detail-retry'),
+        onPressed: action,
+        iconSize: 16,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+        style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+        icon: Icon(
+          action == null
+              ? Icons.info_outline_rounded
+              : loading
+              ? Icons.close_rounded
+              : Icons.refresh_rounded,
+          semanticLabel: action == null ? null : (loading ? '取消加载' : '重试'),
+        ),
+      );
+      final tooltip = compact ? message : action == null || loading ? '' : '重试';
       return Row(
         children: [
           if (!compact && loading && model.loadingProgress != null) ...[
@@ -357,19 +372,7 @@ abstract class WorkControlsState extends WorkSelectionState {
             ),
             const SizedBox(width: 6),
           ],
-          Tooltip(
-            message: compact ? message : action == null ? '' : (loading ? '取消加载' : '重试'),
-            child: IconButton(
-              key: ValueKey(loading ? 'work-detail-cancel-loading' : 'work-detail-retry'),
-              onPressed: action,
-              iconSize: 16,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-              style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              icon: Icon(action == null ? Icons.info_outline_rounded :
-                  loading ? Icons.close_rounded : Icons.refresh_rounded),
-            ),
-          ),
+          tooltip.isEmpty ? button : Tooltip(message: tooltip, child: button),
         ],
       );
     });

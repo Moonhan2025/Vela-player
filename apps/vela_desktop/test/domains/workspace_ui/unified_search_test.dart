@@ -179,7 +179,7 @@ void main() {
     expect(requests.last.filters, filters);
     expect(requests.last.cursor, 'next-1');
     expect(requests.last.offset, 20);
-    expect(find.text('第 2 页'), findsOneWidget);
+    expect(find.text('第 2 页'), findsNothing);
     final list = find.byType(ListView);
     expect(t.widget<ListView>(list).childrenDelegate.estimatedChildCount, 41);
     await t.scrollUntilVisible(find.text('Online 39'), 380, scrollable:
@@ -195,7 +195,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pumpWidget(page(key, location));
     await t.pumpAndSettle();
-    expect(find.text('第 2 页'), findsOneWidget);
+    expect(find.text('第 2 页'), findsNothing);
     expect(find.text('Online 39'), findsOneWidget);
     expect(t.widget<ListView>(find.byType(ListView)).controller!.offset, location.scrollPx);
     expect(t.widget<TextField>(field).controller!.text, 'Show');
@@ -264,7 +264,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('加载更多'));
       await t.pumpAndSettle();
-      expect(find.text('第 2 页'), findsOneWidget);
+      expect(find.text('第 2 页'), findsNothing);
       expect(find.text('Online 1'), findsOneWidget);
       await t.tap(find.text('Online 1'));
       await t.pumpAndSettle();
@@ -352,7 +352,7 @@ void main() {
           expect(retry.filters, filters);
           expect(retry.cursor, 'A');
         }
-        expect(find.text('第 2 页'), findsOneWidget);
+        expect(find.text('第 2 页'), findsNothing);
         expect(find.text('Online 1'), findsOneWidget);
         expect(find.text('Online 2'), findsNothing);
         expect(find.text('Online 3'), findsOneWidget);
@@ -429,12 +429,10 @@ void main() {
     await t.pump();
     expect(find.text('Local Show'), findsOneWidget);
     expect(sourceQueries, isEmpty);
-    await t.tap(find.text('直搜播放来源和本地番剧库'));
-    await t.pumpAndSettle();
-    expect(sourceQueries, ['Show']);
+    expect(find.text('直搜播放来源和本地番剧库'), findsNothing);
     await t.tap(find.text('搜索播放来源'));
     await t.pumpAndSettle();
-    expect(sourceQueries, ['Show', 'Show']);
+    expect(sourceQueries, ['Show']);
     expect(find.text('Local Show'), findsOneWidget);
     expect(requests, isEmpty);
   });
@@ -509,6 +507,7 @@ void main() {
     expect(full.single.history!.season, 2);
     expect(full.single.alternatives.map((x) => x.id.intent), ['details', 'onlineDetails']);
     expect(full.single.subtitle, contains('继续观看'));
+    expect(RegExp(r'\d+%').allMatches(full.single.subtitle).map((m) => m.group(0)), ['25%']);
     expect(raw.where((x) => x.history != null), hasLength(2));
     expect(comprehensiveSearchRows(raw, full, 'Show').where((x) => x.history != null),
         hasLength(2));

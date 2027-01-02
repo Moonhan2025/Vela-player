@@ -62,7 +62,7 @@ void main() {
   testWidgets('only content moves, always from right, with interruptible exit', (tester) async {
     await _open(tester);
     final nav = tester.getCenter(_nav('startup'));
-    final close = tester.getCenter(find.byTooltip('关闭 (Esc)'));
+    final close = tester.getCenter(find.bySemanticsLabel('关闭'));
     final origin = tester.getTopLeft(_pane('playback'));
     final width = tester.getSize(_pane('playback')).width;
     await tester.tap(_nav('startup'));
@@ -72,7 +72,7 @@ void main() {
     expect(tester.getTopLeft(_pane('playback')).dx, inExclusiveRange(origin.dx - 16, origin.dx));
     expect(_pane('playback').hitTestable(), findsNothing);
     expect(tester.getCenter(_nav('startup')), nav);
-    expect(tester.getCenter(find.byTooltip('关闭 (Esc)')), close);
+    expect(tester.getCenter(find.bySemanticsLabel('关闭')), close);
     await tester.tap(_nav('video'));
     await tester.pump();
     expect(_pane('playback'), findsNothing);

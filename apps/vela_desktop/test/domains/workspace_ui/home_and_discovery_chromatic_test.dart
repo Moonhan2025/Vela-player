@@ -259,7 +259,7 @@ void main() {
     });
   }
 
-  testWidgets('light home notice stays readable offline, recovering and missing', (tester) async {
+  testWidgets('home omits metadata notice while standalone notice stays readable offline, recovering and missing', (tester) async {
     final pending = Completer<MetadataPatch?>();
     final session = OfflineSession(
       key: 'w', chain: MetadataChain({MetadataSourceTier.bangumiPrimary: (_, _) => pending.future}),
@@ -272,9 +272,17 @@ void main() {
         workId: 'w', session: session, onOpenItem: (_) {},
         child: _home(),
       )));
-      final notice = find.byType(OfflineMetadataNotice);
-      final box = find.ancestor(of: notice, matching: find.byType(DecoratedBox)).first;
-      final fill = (tester.widget<DecoratedBox>(box).decoration as BoxDecoration).color!;
+      expect(find.byType(OfflineMetadataNotice), findsNothing);
+      await tester.pumpWidget(_host(OfflineMetadataScope(
+        workId: 'w', session: session, onOpenItem: (_) {},
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: _tokens.elevatedSurfaceColor.withValues(alpha: .94),
+          ),
+          child: const OfflineMetadataNotice(workId: 'w'),
+        ),
+      )));
+      final fill = _tokens.elevatedSurfaceColor.withValues(alpha: .94);
       final fg = tester.widget<Text>(find.textContaining(label)).style!.color!;
       for (final base in [_tokens.canvasColor, Colors.black, Colors.white]) {
         final bg = Color.alphaBlend(fill, base);
@@ -1621,5 +1629,47 @@ void main() {
     final failedChip = _key('workspace-hero-switcher-1');
     expect(find.descendant(of: failedChip, matching: find.text('加载失败回退')), findsOneWidget);
     expect(tester.getSize(failedChip), const Size(104, 52));
+  });
+
+  testWidgets('B7 HomeMatrixBackground boosts light hero ambient light without changing dark', (
+    tester,
+  ) async {
+    final topTint = ValueNotifier<int?>(0xFF3A7AFE);
+    final leftTint = ValueNotifier<int?>(0xFFFF5E7E);
+    final recentTint = ValueNotifier<int?>(0xFF22AA88);
+    addTearDown(topTint.dispose);
+    addTearDown(leftTint.dispose);
+    addTearDown(recentTint.dispose);
+
+    for (final (theme, expectedUpper, expectedLower) in [
+      (VelaSurfaceTheme.chromaticLight, 0.46, 0.34),
+      (VelaSurfaceTheme.chromaticDark, 0.38, 0.27),
+    ]) {
+      final prefs = AppearancePreferences(surfaceTheme: theme, reduceMotion: true);
+      await tester.pumpWidget(
+        _host(
+          HomeMatrixBackground(
+            cinemaHeroEdge: 320,
+            cinemaHeroTint: topTint,
+            cinemaHeroLeftTint: leftTint,
+            ambientTintArgb: recentTint,
+            child: const SizedBox.expand(),
+          ),
+          prefs,
+        ),
+      );
+      await tester.pump();
+      double alphaOf(String key) {
+        final box = tester.widget<DecoratedBox>(_key(key));
+        return ((box.decoration as BoxDecoration).gradient! as RadialGradient)
+            .colors
+            .first
+            .a;
+      }
+
+      expect(alphaOf('cinema-hero-light'), closeTo(expectedUpper, 0.002));
+      expect(alphaOf('cinema-hero-left-light'), closeTo(expectedUpper, 0.002));
+      expect(alphaOf('cinema-recent-light'), closeTo(expectedLower, 0.002));
+    }
   });
 }

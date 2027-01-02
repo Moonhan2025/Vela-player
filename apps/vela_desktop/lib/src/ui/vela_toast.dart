@@ -27,10 +27,12 @@ class VelaLeftSlideToast extends StatefulWidget {
     super.key,
     required this.toast,
     this.positionInShell = false,
+    this.onExpired,
   });
 
   final VelaToastMessage? toast;
   final bool positionInShell;
+  final ValueChanged<VelaToastMessage>? onExpired;
 
   @override
   State<VelaLeftSlideToast> createState() => _VelaLeftSlideToastState();
@@ -90,6 +92,7 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     _move(true);
     _hideTimer = Timer(message.duration, () {
       if (mounted) _move(false);
+      widget.onExpired?.call(message);
     });
   }
 
@@ -145,6 +148,7 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
         }
         _hideTimer?.cancel();
         _move(false);
+        widget.onExpired?.call(msg);
         onPressed();
       },
       style: TextButton.styleFrom(

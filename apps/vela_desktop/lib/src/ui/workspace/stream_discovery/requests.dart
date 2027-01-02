@@ -500,13 +500,13 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
       ..filters = sections[section]!.filters);
   }
 
-  Widget dateControls(StreamDiscoverySection section, SectionState state) {
+  Widget dateControls(StreamDiscoverySection section, SectionState state, {bool showNote = true}) {
     final week = section == StreamDiscoverySection.calendar;
     final id = state.requestId;
     final anchor = state.anchor;
     return DiscoveryPeriod(
       calendar: week, anchor: anchor, now: state.requestedAt ?? DateTime.now(),
-      week: state.week,
+      week: state.week, showNote: showNote,
       select: (date, {bool deferred = false}) {
         // Arrows supersede pending pagination. A picker may outlive its request.
         if (!mounted || !_visible || active != section || sections[section] != state ||

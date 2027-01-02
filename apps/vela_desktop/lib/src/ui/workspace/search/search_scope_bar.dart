@@ -10,26 +10,75 @@ import 'search_catalog.dart';
 import 'search_result_projection.dart';
 
 class SearchIconAction extends StatelessWidget {
-  const SearchIconAction(this.label, this.icon, {super.key, this.hint, this.color, required this.onPressed});
+  const SearchIconAction(this.label, this.icon, {super.key, this.hint, this.color, this.showTooltip = true, required this.onPressed});
 
   final String label;
   final IconData icon;
   final String? hint;
   final Color? color;
+  final bool showTooltip;
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => VelaTooltip(
-    message: hint ?? label,
-    child: IconButton(icon: Icon(icon, semanticLabel: label), color: color, onPressed: onPressed),
-  );
+  Widget build(BuildContext context) {
+    final button = IconButton(icon: Icon(icon, semanticLabel: label), color: color, onPressed: onPressed);
+    return showTooltip ? VelaTooltip(message: hint ?? label, child: button) : button;
+  }
+}
+
+class SearchHeaderKeycaps extends StatelessWidget {
+  const SearchHeaderKeycaps({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final capStyle = TextStyle(
+      color: tokens.textSecondaryColor,
+      fontWeight: FontWeight.w500,
+      fontSize: 10.5,
+    );
+    final labelStyle = TextStyle(color: tokens.textMutedColor, fontSize: 12);
+    Widget keycap(String key) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.controlFillColor,
+        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+        border: Border.all(color: tokens.hairlineBorderColor),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Text(key, style: capStyle, maxLines: 1, softWrap: false),
+      ),
+    );
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          keycap('↑'),
+          const SizedBox(width: 4),
+          keycap('↓'),
+          const SizedBox(width: 6),
+          Text('选择', style: labelStyle),
+          const SizedBox(width: 14),
+          keycap('Enter'),
+          const SizedBox(width: 6),
+          Text('打开', style: labelStyle),
+          const SizedBox(width: 14),
+          keycap('Esc'),
+          const SizedBox(width: 6),
+          Text('返回', style: labelStyle),
+        ],
+      ),
+    );
+  }
 }
 
 class SearchReturnButton extends StatefulWidget {
-  const SearchReturnButton({super.key, required this.color, required this.onPressed});
+  const SearchReturnButton({super.key, required this.color, required this.onPressed, this.showTooltip = true});
 
   final Color color;
   final VoidCallback? onPressed;
+  final bool showTooltip;
 
   @override
   State<SearchReturnButton> createState() => _SearchReturnButtonState();
@@ -61,8 +110,12 @@ class _SearchReturnButtonState extends State<SearchReturnButton> {
   Widget build(BuildContext context) => MouseRegion(
     onEnter: (_) => FocusManager.instance.addEarlyKeyEventHandler(_escape),
     onExit: (_) => _leave(),
-    child: SearchIconAction('返回', Icons.arrow_back_rounded, hint: '返回 · Esc',
-        color: widget.color, onPressed: widget.onPressed),
+    child: SearchIconAction(
+      '返回', Icons.arrow_back_rounded,
+      hint: widget.showTooltip ? '返回 · Esc' : null,
+      showTooltip: widget.showTooltip,
+      color: widget.color, onPressed: widget.onPressed,
+    ),
   );
 }
 
@@ -76,7 +129,6 @@ class SearchScopeBar extends StatelessWidget {
     required this.onScope,
     required this.section,
     required this.onFilters,
-    required this.onSources,
     required this.onMore,
     required this.onRetry,
     required this.onCancel,
@@ -89,7 +141,7 @@ class SearchScopeBar extends StatelessWidget {
   final ValueChanged<SearchGroup> onGroup;
   final ValueChanged<SeriesScope> onScope;
   final SectionState section;
-  final VoidCallback? onFilters, onSources;
+  final VoidCallback? onFilters;
   final VoidCallback onMore, onRetry, onCancel;
   final bool enabled;
 
@@ -126,7 +178,6 @@ class SearchScopeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = VelaAppearanceScope.of(context);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -150,24 +201,16 @@ class SearchScopeBar extends StatelessWidget {
                   icon: const Icon(Icons.tune_rounded, size: 16),
                   label: Text(section.filters == null ? '筛选与排序' : '已筛选 · 修改'),
                 ),
-              if (section.nextPage > 0)
-                Text('第 ${section.nextPage} 页', style: TextStyle(color: t.textMutedColor)),
               const SizedBox(width: 8),
-              if (section.busy) ...[
-                if (section.nextPage > 0) const SizedBox(width: 88),
-                DiscoveryAction(icon: Icons.stop_circle_outlined, label: '取消', onPressed: onCancel),
-              ] else if (section.notice != null)
+              if (section.busy)
+                DiscoveryAction(icon: Icons.stop_circle_outlined, label: '取消', onPressed: onCancel)
+              else if (section.notice != null)
                 DiscoveryAction(icon: Icons.replay_rounded, label: '重试', onPressed: enabled ? onRetry : null)
               else if (section.hasMore)
                 SizedBox(height: 40, child: TextButton(
                   onPressed: enabled ? onMore : null, child: const Text('加载更多'),
                 )),
             ],
-            if (scope == SeriesScope.sources)
-              TextButton(
-                onPressed: enabled ? onSources : null,
-                child: const Text('直搜播放来源和本地番剧库'),
-              ),
           ]),
         ),
       ],

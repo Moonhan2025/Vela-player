@@ -10,6 +10,7 @@ import '../../../config/index.dart' show VelaNetworkSettingsStore;
 import '../../../media/bangumi/index.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
+import '../../workspace/history/history_thumbnail.dart' show historyProgress;
 import '../../workspace/workspace.dart';
 
 typedef WorkspaceHistoryRow = ({
@@ -175,7 +176,7 @@ final class WorkspaceHistory {
                     title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: primary),
                     subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       if (!enabled) Text(reason ?? '无法播放', style: secondary),
-                      Text(row.detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: secondary),
+                      Text([if (row.detail.isNotEmpty) row.detail, if (row.online && (row.durationMs ?? 0) > 0) historyProgress(row).label].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: secondary),
                     ]),
                     trailing: Text('${t.year}-${pad(t.month)}-${pad(t.day)}  ${pad(t.hour)}:${pad(t.minute)}',
                         style: secondary),

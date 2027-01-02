@@ -1199,4 +1199,291 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 45)),
   );
+
+  WorkDetailViewModel detailFixture({
+    WorkResumeViewData resume = const WorkResumeViewData(),
+    bool isLoading = false,
+    String? loadingStageLabel,
+    String? failureMessage,
+    BangumiSubjectRating? rating,
+  }) => WorkDetailViewModel(
+    workId: 'bangumi:8',
+    title: 'Test Show',
+    resume: resume,
+    isLoading: isLoading,
+    loadingStageLabel: loadingStageLabel,
+    failureMessage: failureMessage,
+    subjectDetail: rating == null
+        ? null
+        : BangumiSubjectDetail(subjectId: 8, rating: rating),
+    seasons: <WorkSeasonViewData>[
+      WorkSeasonViewData(
+        seasonKey: 'bangumi:8:s1',
+        label: '第 1 季',
+        chapters: <WorkChapterViewData>[
+          WorkChapterViewData(
+            chapterKey: 'bangumi:8:ep:801',
+            episodeNumber: 1,
+            title: '第一话',
+            sources: const <WorkPlaySourceViewData>[
+              WorkPlaySourceViewData(
+                sourceId: 'local',
+                displayName: 'Local',
+                isLocal: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+
+  testWidgets(
+    'hero actions place nearby resume last in inline and narrow layouts without shifting peers',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final baseKeys = <String>[
+        'work-detail-continue',
+        'work-detail-favorite',
+        'work-detail-open-source-probe',
+        'work-detail-hero-overflow',
+      ];
+      Widget wrap(WorkResumeViewData resume) => _host(
+        WorkDetailView(
+          model: detailFixture(resume: resume),
+          onPlayChapter: (_) {},
+          onFavoriteChanged: (_) {},
+          onOpenSourceProbeSheet: () {},
+        ),
+      );
+
+      // Wide inline layout without nearby button.
+      await tester.pumpWidget(wrap(const WorkResumeViewData()));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('work-detail-nearby')), findsNothing);
+      final baseLefts = <String, double>{
+        for (final k in baseKeys)
+          k: tester.getTopLeft(find.byKey(ValueKey(k))).dx,
+      };
+      for (var i = 1; i < baseKeys.length; i++) {
+        expect(
+          baseLefts[baseKeys[i]]!,
+          greaterThan(baseLefts[baseKeys[i - 1]]!),
+        );
+      }
+
+      // Wide inline layout with nearby button: order is fixed, peers do not shift, nearby is far right.
+      await tester.pumpWidget(
+        wrap(
+          const WorkResumeViewData(
+            chapterKey: 'bangumi:8:ep:801',
+            positionMs: 60000,
+            durationMs: 1440000,
+            knownCut: false,
+            nearbyPositionMs: 30000,
+          ),
+        ),
+      );
+      await tester.pump();
+      final actions = find.byKey(const ValueKey('work-detail-hero-actions'));
+      final nearby = find.byKey(const ValueKey('work-detail-nearby'));
+      expect(find.descendant(of: actions, matching: nearby), findsOneWidget);
+      for (final k in baseKeys) {
+        expect(
+          tester.getTopLeft(find.byKey(ValueKey(k))).dx,
+          baseLefts[k],
+          reason: '$k must not shift when nearby button appears',
+        );
+      }
+      expect(
+        tester.getTopLeft(nearby).dx,
+        greaterThan(
+          tester
+              .getTopLeft(find.byKey(const ValueKey('work-detail-hero-overflow')))
+              .dx,
+        ),
+      );
+
+      // Narrow fallback layout (< 720px): continue -> (favorite, probe, overflow) -> nearby.
+      await tester.binding.setSurfaceSize(const Size(600, 900));
+      await tester.pump();
+      expect(actions, findsNothing);
+      final continueBottom = tester
+          .getBottomLeft(find.byKey(const ValueKey('work-detail-continue')))
+          .dy;
+      final rowTop = tester
+          .getTopLeft(find.byKey(const ValueKey('work-detail-favorite')))
+          .dy;
+      final rowBottom = tester
+          .getBottomLeft(find.byKey(const ValueKey('work-detail-hero-overflow')))
+          .dy;
+      final nearbyTop = tester.getTopLeft(nearby).dy;
+      expect(rowTop, greaterThanOrEqualTo(continueBottom));
+      expect(nearbyTop, greaterThanOrEqualTo(rowBottom));
+    },
+  );
+
+  testWidgets(
+    'nearby resume button applies exact raw-ms threshold across duration boundaries',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final cases = <(int? durationMs, int nearbyMs, bool expectedVisible)>[
+        // 90 s -> threshold 1800 ms
+        (90000, 1799, false),
+        (90000, 1800, true),
+        // 5 min -> threshold 6000 ms
+        (300000, 5999, false),
+        (300000, 6000, true),
+        // 24 min -> threshold 28800 ms
+        (1440000, 2000, false),
+        (1440000, 28799, false),
+        (1440000, 28800, true),
+        // 25 min -> capped at 30000 ms
+        (1500000, 29999, false),
+        (1500000, 30000, true),
+        // 45 min -> capped at 30000 ms
+        (2700000, 29999, false),
+        (2700000, 30000, true),
+        // null / <= 0 -> 30000 ms
+        (null, 29999, false),
+        (null, 30000, true),
+        (0, 29999, false),
+        (0, 30000, true),
+        (-1000, 29999, false),
+        (-1000, 30000, true),
+        // non-integer 2%: ceil(100001 * 0.02) = ceil(2000.02) = 2001 ms
+        (100001, 2000, false),
+        (100001, 2001, true),
+      ];
+
+      for (final (durationMs, nearbyMs, expectedVisible) in cases) {
+        await tester.pumpWidget(
+          _host(
+            WorkDetailView(
+              model: detailFixture(
+                resume: WorkResumeViewData(
+                  chapterKey: 'bangumi:8:ep:801',
+                  positionMs: 60000,
+                  durationMs: durationMs,
+                  knownCut: false,
+                  nearbyPositionMs: nearbyMs,
+                ),
+              ),
+              onPlayChapter: (_) {},
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('work-detail-nearby')),
+          expectedVisible ? findsOneWidget : findsNothing,
+          reason:
+              'durationMs=$durationMs nearbyMs=$nearbyMs should be ${expectedVisible ? "visible" : "hidden"}',
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'work detail removes three tooltip groups while keeping semantics and interactions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final semantics = tester.ensureSemantics();
+      try {
+        var cancelCount = 0;
+        var retryCount = 0;
+        await tester.pumpWidget(
+          _host(
+            WorkDetailView(
+              model: detailFixture(
+                isLoading: true,
+                loadingStageLabel: '正在整理章节与播放来源…',
+                rating: const BangumiSubjectRating(
+                  score: 8.5,
+                  total: 100,
+                  counts: <int, int>{8: 50, 9: 50},
+                ),
+              ),
+              onCancelLoading: () => cancelCount++,
+              onRetryLoading: () => retryCount++,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 05-02: grid/list view toggles have no tooltip, keep semanticLabel & selection.
+        expect(find.byTooltip('网格视图'), findsNothing);
+        expect(find.byTooltip('列表视图'), findsNothing);
+        expect(find.bySemanticsLabel('网格视图'), findsOneWidget);
+        expect(find.bySemanticsLabel('列表视图'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('work-detail-view-list')));
+        await tester.pump();
+        expect(
+          tester
+              .widget<IconButton>(
+                find.byKey(const ValueKey('work-detail-view-list')),
+              )
+              .isSelected,
+          isTrue,
+        );
+
+        // 05-06: non-compact loading cancel button has no tooltip, keeps semanticLabel & action.
+        expect(find.byTooltip('取消加载'), findsNothing);
+        expect(find.bySemanticsLabel('取消加载'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('work-detail-cancel-loading')),
+        );
+        expect(cancelCount, 1);
+
+        // 05-11: rating toggle has no tooltip in either state, keeps semanticLabel & action.
+        expect(find.byTooltip('展开评分分布'), findsNothing);
+        expect(find.byTooltip('收起评分分布'), findsNothing);
+        expect(find.bySemanticsLabel('展开评分分布'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('work-detail-rating-toggle')));
+        await tester.pump();
+        expect(find.byTooltip('收起评分分布'), findsNothing);
+        expect(find.bySemanticsLabel('收起评分分布'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('work-detail-rating-histogram')),
+          findsOneWidget,
+        );
+
+        // Retry (non-loading) keeps its tooltip & action.
+        await tester.pumpWidget(
+          _host(
+            WorkDetailView(
+              model: WorkDetailViewModel(
+                workId: 'bangumi:8',
+                title: 'Test Show',
+                failureMessage: '临时目录失败',
+                seasons: <WorkSeasonViewData>[
+                  WorkSeasonViewData(
+                    seasonKey: 'bangumi:8:s1',
+                    label: '第 1 季',
+                    chapters: <WorkChapterViewData>[
+                      WorkChapterViewData(
+                        chapterKey: 'provisional:ep:1',
+                        episodeNumber: 1,
+                        title: '临时',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              onRetryLoading: () => retryCount++,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byTooltip('重试'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('work-detail-retry')));
+        expect(retryCount, 1);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
 }

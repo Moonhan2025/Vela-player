@@ -174,15 +174,25 @@ void main() {
       }
 
       final ambientRow = find.ancestor(
-        of: find.text('主页封面环境光微渗色'),
+        of: find.text('封面环境光'),
         matching: find.byType(ControlCenterSwitchRow),
       );
+      expect(find.text('纯黑主题下不可用。'), findsNothing);
       final enabledHeight = tester.getSize(ambientRow).height;
 
       prefs.value = prefs.value.copyWith(oledPureBlack: true);
       await tester.pump();
+      expect(find.text('纯黑主题下不可用。'), findsOneWidget);
       final disabledHeight = tester.getSize(ambientRow).height;
-      expect((disabledHeight - enabledHeight).abs(), lessThanOrEqualTo(1.0));
+      expect(disabledHeight, greaterThanOrEqualTo(enabledHeight));
+
+      prefs.value = prefs.value.copyWith(oledPureBlack: false);
+      await tester.pump();
+      expect(find.text('纯黑主题下不可用。'), findsNothing);
+      expect(
+        (tester.getSize(ambientRow).height - enabledHeight).abs(),
+        lessThanOrEqualTo(1.0),
+      );
     });
 
     testWidgets('ControlCenterOverlay nests Reduce Motion under Low Memory Mode and syncs scope', (tester) async {

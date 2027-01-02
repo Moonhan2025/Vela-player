@@ -42,9 +42,10 @@ void main() {
             prefs.value = prefs.value.copyWith(reduceMotion: value),
       )));
       for (final palette in VelaAccentPalette.values) {
-        expect(find.byTooltip(palette.displayLabel), findsOneWidget);
+        expect(find.byTooltip(palette.displayLabel), findsNothing);
+        expect(find.bySemanticsLabel(palette.displayLabel), findsOneWidget);
       }
-      final cyan = find.byTooltip(VelaAccentPalette.skyCyan.displayLabel);
+      final cyan = find.bySemanticsLabel(VelaAccentPalette.skyCyan.displayLabel);
       await tester.tap(cyan);
       await tester.pumpAndSettle();
       expect(prefs.value.accent, VelaAccentPalette.skyCyan);

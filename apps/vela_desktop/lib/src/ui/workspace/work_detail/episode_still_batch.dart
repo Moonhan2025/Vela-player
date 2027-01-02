@@ -317,7 +317,13 @@ class _EpisodeStillBatchState extends State<EpisodeStillBatch>
     _recovering = true;
     _settle = Timer(const Duration(milliseconds: 700), () {
       _settle = null;
-      if (_remaining.isEmpty) _publish();
+      if (_remaining.isEmpty) {
+        _publish();
+      } else if (_images.isNotEmpty) {
+        _errors.removeWhere((url, _) => _images.containsKey(url));
+        _retainReady();
+        setState(() {});
+      }
     });
     _deadline = Timer(const Duration(seconds: 8), () {
       _remaining.clear();

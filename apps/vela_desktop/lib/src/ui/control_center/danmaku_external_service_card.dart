@@ -371,13 +371,6 @@ class _DanmakuExternalServiceCardState
     return ControlCenterGroupedCard(
       key: const ValueKey<String>('danmaku-external-service-card'),
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
-          child: Text(
-            '默认使用内置弹幕服务；也可添加兼容的自定义外置弹幕服务地址。',
-            style: controlCenterTextTheme(context).bodySmall,
-          ),
-        ),
         for (final preset in _servers)
           _buildServiceRow(preset, accent: accent, padding: rowPadding),
         Padding(

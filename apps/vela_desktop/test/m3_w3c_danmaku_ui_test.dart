@@ -362,7 +362,7 @@ void main() {
         ),
       );
 
-      expect(find.textContaining('暂停时直接点击弹幕'), findsOneWidget);
+      expect(find.textContaining('暂停时直接点，播放时按住 Alt 再点。'), findsOneWidget);
       await _tapKey(tester, 'danmaku-inline-interaction-switch');
       expect(inlineCalls, 1);
       await _tapKey(tester, 'danmaku-hdr-adaptive-switch');
@@ -498,10 +498,10 @@ void main() {
         }
 
         expect(
-          find.textContaining('离线弹幕仍会保留'),
+          find.textContaining('保留离线弹幕'),
           findsOneWidget,
         );
-        expect(find.textContaining('服务端状态不可控'), findsWidgets);
+        expect(find.textContaining('仅重置本机记录，不影响外置服务。'), findsOneWidget);
 
         final toggle = find.byKey(
           const ValueKey<String>('danmaku-source-toggle-s0'),
@@ -519,7 +519,7 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(resetCalls, 1);
-        expect(find.textContaining('服务端状态不可控'), findsWidgets);
+        expect(find.textContaining('仅重置本机记录，不影响外置服务。'), findsOneWidget);
         final resetResult = tester.widget<Text>(
           find.byKey(const ValueKey<String>('danmaku-source-reset-result')),
         );

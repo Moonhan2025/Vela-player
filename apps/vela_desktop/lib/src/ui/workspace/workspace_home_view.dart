@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
+import '../chromatic_mist_background.dart';
 import '../home_matrix_background.dart';
 import '../motion/vela_smooth_wheel_scroll.dart';
 import '../motion/vela_spring_motion.dart';
@@ -129,13 +130,6 @@ class WorkspaceHomeView extends StatefulWidget {
     return hero.highResPosterFile ?? series?.posterFile;
   }
 
-  Widget _historyButton(VelaVisualTokens tokens) => TextButton.icon(
-    onPressed: onHistory,
-    icon: const Icon(Icons.history_rounded, size: 17),
-    label: const Text('观看历史', style: TextStyle(fontSize: VelaTypographyTokens.body)),
-    style: TextButton.styleFrom(foregroundColor: tokens.textSecondaryColor),
-  );
-
   @override
   State<WorkspaceHomeView> createState() => _WorkspaceHomeViewState();
 
@@ -143,25 +137,6 @@ class WorkspaceHomeView extends StatefulWidget {
       List<WorkspaceSeriesCardModel> preview) {
     final tokens = VelaAppearanceScope.of(context);
     final scope = OfflineMetadataScope.of(context);
-    final notice = DecoratedBox(
-      decoration: BoxDecoration(
-        color: tokens.isLight ? tokens.elevatedSurfaceColor.withValues(alpha: .94) : null,
-        border: tokens.isLight ? Border.all(color: tokens.hairlineBorderColor) : null,
-        boxShadow: tokens.isLight ? tokens.cardDropShadows : null,
-        borderRadius: VelaVisualTokensFlutterX.controlRadius,
-      ),
-      child: OfflineMetadataNotice(
-        home: true,
-        unmatched:
-            libraryItems.isNotEmpty &&
-            libraryItems.every(
-              (item) =>
-                  item.matchStatus == WorkspaceMatchStatus.unmatched &&
-                  item.discoverySubject == null,
-            ),
-        onSearch: onOpenSourcesTap,
-      ),
-    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportWidth = constraints.maxWidth - leadingInset;
@@ -187,21 +162,7 @@ class WorkspaceHomeView extends StatefulWidget {
             onImportTap: onImportTap,
             onOpenSourcesTap: onOpenSourcesTap,
           );
-          if (scope == null) return foreground(empty);
-          return foreground(Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  horizontalPad,
-                  immersive ? WorkspaceWindowChromeStrip.barHeight : 0,
-                  horizontalPad,
-                  0,
-                ),
-                child: notice,
-              ),
-              Expanded(child: empty),
-            ],
-          ));
+          return foreground(empty);
         }
 
         final feed = HomeFeed(
@@ -237,13 +198,9 @@ class WorkspaceHomeView extends StatefulWidget {
                   ),
                   const SizedBox(height: 24),
                 ],
-                notice,
-                if (admittedContinue.isEmpty && onHistory != null)
-                  Align(alignment: Alignment.centerRight, child: _historyButton(tokens)),
                 if (admittedContinue.isNotEmpty) ...<Widget>[
                   _SectionHeader(
                     title: '继续观看',
-                    trailing: onHistory == null ? null : _historyButton(tokens),
                     accentColor: tokens.accentColor,
                   ),
                   const SizedBox(height: 12),
@@ -404,11 +361,27 @@ class _WorkspaceBackdropState extends State<_WorkspaceBackdrop> {
   final _heroLeftTint = ValueNotifier<int?>(null);
   int _generation = 0;
   int _heroGeneration = 0;
+  ChromaticAmbientController? _ambient;
 
   @override
   void initState() {
     super.initState();
     _refresh(null);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = ChromaticAmbientScope.maybeOf(context);
+    if (next == _ambient) return;
+    _ambient?.detachHomeSurface();
+    _ambient = next;
+    _ambient?.attachHomeSurface();
+    final left = _heroLeftTint.value;
+    final right = _heroTint.value;
+    if (left != null || right != null) {
+      _ambient?.setHeroEdgeTints(left, right);
+    }
   }
 
   @override
@@ -448,10 +421,15 @@ class _WorkspaceBackdropState extends State<_WorkspaceBackdrop> {
     if (!mounted || generation != _heroGeneration) return;
     _heroLeftTint.value = left;
     _heroTint.value = right;
+    if (left != null || right != null) {
+      _ambient?.setHeroEdgeTints(left, right);
+    }
   }
 
   @override
   void dispose() {
+    _ambient?.detachHomeSurface();
+    _ambient = null;
     _tint.dispose();
     _heroTint.dispose();
     _heroLeftTint.dispose();

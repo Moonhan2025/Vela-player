@@ -183,14 +183,14 @@ void main() {
       detectInstallMode: () async => null,
     )));
     await tester.pumpAndSettle();
-    expect(find.text('开启硬件解码后可选择解码器'), findsOneWidget);
+    expect(find.text('先开启硬件解码。'), findsOneWidget);
     final picker = find.byType(ControlCenterDropdown<PlanBHwdecMode>);
     expect(tester.widget<ControlCenterDropdown<PlanBHwdecMode>>(picker).onChanged, isNull);
     await tester.runAsync(() => controller.setPlaybackPreferences(
       PlaybackPreferences.defaults.copyWith(hwdecEnabled: true),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('开启硬件解码后可选择解码器'), findsNothing);
+    expect(find.text('先开启硬件解码。'), findsNothing);
     expect(tester.widget<ControlCenterDropdown<PlanBHwdecMode>>(picker).onChanged, isNotNull);
   });
 }

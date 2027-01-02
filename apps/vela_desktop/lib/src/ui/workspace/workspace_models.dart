@@ -366,7 +366,7 @@ final class WorkspaceSeriesCardModel {
     if (type != WorkspaceMediaType.anime && type != WorkspaceMediaType.tv) {
       return '${type.label} · $episodeCount 集';
     }
-    if (seasonCount > 1) return '$seasonCount 季 · $episodeCount 集';
+    if (seasonCount > 1) return '共 $seasonCount 季 · $episodeCount 集';
     return type == WorkspaceMediaType.tv ? '电视剧 · $episodeCount 集' : '共 $episodeCount 集';
   }
 }

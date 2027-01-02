@@ -50,7 +50,10 @@ void main() {
       Directionality(
         textDirection: TextDirection.ltr,
         child: MediaQuery(
-          data: const MediaQueryData(devicePixelRatio: 1),
+          data: const MediaQueryData(
+            devicePixelRatio: 1,
+            disableAnimations: true,
+          ),
           child: DanmakuCanvasOverlay(
             pipeline: pipeline,
             repaintListenable: position,

@@ -84,6 +84,28 @@ void main() {
     expect(await rows(), isEmpty);
   });
 
+  test('online recent detail omits rounded percentage so search formats progress once', () async {
+    final onlineEntry = RecentWatchEntry(
+      locator: 'vela-stream://${Uri.encodeComponent('bangumi:42')}/${Uri.encodeComponent('bangumi:42:ep:1')}',
+      episodeKey: 'bangumi:42:ep:1',
+      displayTitle: '50% 回忆',
+      bangumiChineseTitle: '100% 少女',
+      episodeNumber: 1,
+      lastPosition: const Duration(milliseconds: 175583), // 83.61%
+      duration: const Duration(milliseconds: 210000),
+      lastOpenedAt: at,
+    );
+    final rows = await StreamHistoryTitles.projectRows(
+      library: library, catalog: null, recents: [onlineEntry], names: const {},
+      subjects: const {}, entryTitle: (_) => '100% 少女',
+      openRecent: (_) async => fail('unexpected'),
+      openLogical: (_, _) async => fail('unexpected'), current: () => true,
+    );
+    expect(rows.single.detail, '第 1 集 · 50% 回忆');
+    expect(rows.single.detail, isNot(contains('84%')));
+    expect(rows.single.detail, isNot(contains('83%')));
+  });
+
   test('different edits retain separate rows and never donate a bookmark', () async {
     final recents = <RecentWatchEntry>[];
     for (final suffix in ['one', 'two']) {

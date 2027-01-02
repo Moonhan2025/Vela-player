@@ -471,10 +471,9 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
                     child: Row(children: [
                       Text('搜索', style: TextStyle(color: t.textPrimaryColor,
                           fontSize: 18, fontWeight: FontWeight.w700)),
-                      const Spacer(),
-                      Flexible(flex: 3, child: Text('↑ ↓ 选择    Enter 打开    Esc 返回',
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: t.textMutedColor, fontSize: 12))),
+                      const SizedBox(width: 12),
+                      const Expanded(child: Align(
+                          alignment: Alignment.centerRight, child: SearchHeaderKeycaps())),
                     ]),
                   ),
                 DecoratedBox(
@@ -502,7 +501,7 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
                           label: Text(label),
                         ),
                       SearchReturnButton(
-                          color: t.iconSecondaryColor, onPressed: _composing ? null : _close),
+                          color: t.iconSecondaryColor, showTooltip: compact, onPressed: _composing ? null : _close),
                     ]),
                   ),
                 ),
@@ -513,7 +512,6 @@ class WorkspaceSearchPageState extends State<WorkspaceSearchPage> {
                     section: _catalog, onGroup: (group) => _changeGroup(group),
                     onScope: (scope) => _changeGroup(SearchGroup.series, scope),
                     onFilters: widget.actions.loadSearch == null ? null : _filters,
-                    onSources: direct,
                     onMore: () => _searchOnline(more: true),
                     onRetry: () => _searchOnline(more: _catalog.retryMore, refresh: true),
                     onCancel: () => setState(() {

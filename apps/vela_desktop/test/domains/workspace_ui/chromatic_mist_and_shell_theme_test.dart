@@ -125,8 +125,8 @@ void main() {
             final color = OklchColor.fromArgb(argb);
             expect(color.alpha, 255);
             if (light) {
-              expect(color.l, inInclusiveRange(.950, .975));
-              expect(color.c, inInclusiveRange(.011, .022));
+              expect(color.l, inInclusiveRange(.885, .945));
+              expect(color.c, inInclusiveRange(.040, .095));
             } else {
               expect(color.l, lessThan(.4));
               expect(color.c, lessThan(.12));
@@ -355,8 +355,8 @@ void main() {
         final color = OklchColor.fromArgb(argb);
         expect(((color.h - hue + 180) % 360 - 180).abs(), lessThan(22));
         if (theme == VelaSurfaceTheme.chromaticLight) {
-          expect(color.l, inInclusiveRange(.950, .975));
-          expect(color.c, inInclusiveRange(.011, .022));
+          expect(color.l, inInclusiveRange(.885, .945));
+          expect(color.c, inInclusiveRange(.040, .095));
         }
       }
       source.setCoverSource(sourceId: 'detail:next', fallbackColor: Colors.orange);

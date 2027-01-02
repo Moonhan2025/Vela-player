@@ -603,10 +603,10 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
           ),
           const SizedBox(height: 8),
           Text(
-            auto ? '优先使用自定义镜像，再尝试内置镜像，最后回退官方源。' : '只从官方源下载，保留已保存的镜像设置。',
+            auto ? '优先自定义镜像，再试内置镜像和官方源。' : '仅用官方源，保留镜像设置。',
             style: controlCenterTextTheme(context).bodySmall,
           ),
-          Text('适用于 Vela、AnimeJaNai 和 RIFE。使用官方摘要在本机校验 SHA-256，设置对新任务生效。',
+          Text('适用于 Vela、AnimeJaNai 和 RIFE 的新下载。按官方摘要在本机校验 SHA-256。',
             style: controlCenterTextTheme(context).bodySmall),
           if (auto) ...[
             const SizedBox(height: 12),
@@ -618,7 +618,7 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
               outline: true,
               labelText: '自定义 HTTPS 镜像前缀（可选）',
               hintText: 'https://mirror.example.org/',
-              helperText: '前缀后会拼接完整官方链接。留空保存即可清除。',
+              helperText: '前缀后拼接完整官方链接。留空保存可清除。',
               onChanged: (_) => setState(() {
                 _error = null;
                 _saved = false;
