@@ -165,6 +165,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                             active: active,
                             onSelected: selectSection,
                             onManageSources: widget.onManageSources,
+                            showManageSources: widget.hasConfiguredSources,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -180,6 +181,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
                       active: active,
                       onSelected: selectSection,
                       onManageSources: widget.onManageSources,
+                      showManageSources: widget.hasConfiguredSources,
                     ),
             ),
             const SizedBox(height: 2),
@@ -288,7 +290,7 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '尚未配置播放来源。仍可浏览发现、在线搜索、查看作品与收藏；添加来源后即可播放本地或远程媒体。',
+                '还没添加播放来源，可先浏览和追番。',
                 style: TextStyle(
                   color: status.fg,
                   fontSize: VelaTypographyTokens.label,
@@ -388,7 +390,10 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
         children.add(SizedBox(height: inlineUtility ? 6 : 8));
         children.add(buildSubjectGrid(section, state.items, tokens));
       }
-      if (!state.busy) children.add(buildFooter(section, state, tokens));
+      if (!state.busy &&
+          (section != StreamDiscoverySection.calendar || state.hasMore)) {
+        children.add(buildFooter(section, state, tokens));
+      }
     }
     return buildScrollPage(section, horizontalPad, children);
   }

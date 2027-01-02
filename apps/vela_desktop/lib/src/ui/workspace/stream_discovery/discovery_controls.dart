@@ -5,8 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
+import '../../motion/vela_smooth_wheel_scroll.dart';
 import '../../vela_micro_widgets.dart';
 import '../workspace_transition.dart';
+import 'cards.dart';
+import 'models.dart';
+
+const discoverySeasonNames = ['冬季', '春季', '夏季', '秋季'];
 
 class DiscoveryAction extends StatelessWidget {
   const DiscoveryAction({
@@ -126,5 +131,225 @@ class DiscoveryRankControl extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class DiscoveryCalendarHeader extends StatelessWidget {
+  const DiscoveryCalendarHeader({
+    super.key,
+    required this.selectedDate,
+    required this.badgeText,
+    required this.historical,
+    required this.period,
+    required this.sortByScore,
+    required this.onSortChanged,
+    required this.tokens,
+  });
+
+  final DateTime selectedDate;
+  final String badgeText;
+  final bool historical;
+  final Widget period;
+  final bool sortByScore;
+  final ValueChanged<bool> onSortChanged;
+  final VelaVisualTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = tokens.statusColors(tokens.accentColor);
+    final season = discoverySeasonNames[(selectedDate.month - 1) ~/ 3];
+    final title = Text(
+      '${selectedDate.year} $season新番',
+      style: TextStyle(
+        color: tokens.textPrimaryColor,
+        fontSize: VelaTypographyTokens.display,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+    final badge = DecoratedBox(
+      decoration: BoxDecoration(
+        color: status.bg,
+        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Text(
+          badgeText,
+          style: TextStyle(
+            color: status.fg,
+            fontSize: VelaTypographyTokens.caption,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+    final sort = DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.surfaceColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: tokens.hairlineBorderColor),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CalendarSortPill(
+              key: const ValueKey<String>('stream-calendar-sort-popular'),
+              label: '热度优先',
+              selected: !sortByScore,
+              tokens: tokens,
+              onTap: () => onSortChanged(false),
+            ),
+            CalendarSortPill(
+              key: const ValueKey<String>('stream-calendar-sort-score'),
+              label: '评分优先',
+              selected: sortByScore,
+              tokens: tokens,
+              onTap: () => onSortChanged(true),
+            ),
+          ],
+        ),
+      ),
+    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      LayoutBuilder(builder: (_, box) {
+        final left = Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [title, badge, period],
+        );
+        if (box.maxWidth >= 900) {
+          return Row(children: [
+            Expanded(child: left),
+            const SizedBox(width: 10),
+            sort,
+          ]);
+        }
+        return Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [title, badge, period, sort],
+        );
+      }),
+      if (historical)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            '仅显示已知分集，缺失日期未知',
+            style: TextStyle(
+              color: tokens.textMutedColor,
+              fontSize: VelaTypographyTokens.caption,
+            ),
+          ),
+        ),
+    ]);
+  }
+}
+
+/// Missing weekdays have no source index and never become selectable updates.
+class DiscoveryDayStrip extends StatefulWidget {
+  const DiscoveryDayStrip({
+    super.key,
+    required this.days,
+    required this.start,
+    required this.selected,
+    required this.today,
+    required this.historical,
+    required this.onSelect,
+  });
+  final List<StreamDiscoveryCalendarDay> days;
+  final DateTime start;
+  final int selected;
+  final int? today;
+  final bool historical;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<DiscoveryDayStrip> createState() => _DiscoveryDayStripState();
+}
+
+class _DiscoveryDayStripState extends State<DiscoveryDayStrip> {
+  final _scroll = ScrollController();
+  (double, double, int)? _layout;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final days = widget.days;
+    final numbered = days.every((day) => (day.weekdayId ?? 0) >= 1 && (day.weekdayId ?? 0) <= 7);
+    final slots = [
+      for (var i = 0; i < 7; i++)
+        numbered ? days.indexWhere((d) => d.weekdayId == i + 1) : (i < days.length ? i : -1),
+    ];
+    final selected = slots.indexOf(widget.selected);
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return LayoutBuilder(builder: (context, box) {
+      final width = math.max(box.maxWidth / 7, 98.0 * scale);
+      final layout = (box.maxWidth, width, selected);
+      if (_layout != layout && selected >= 0) {
+        _layout = layout;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _layout != layout || !_scroll.hasClients) return;
+          final offset = (selected + .5) * width - box.maxWidth / 2;
+          _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent).toDouble());
+        });
+      }
+      Widget cell(int i) {
+        final index = slots[i];
+        final day = index < 0 ? null : days[index];
+        final start = widget.start;
+        final date = DateTime(start.year, start.month, start.day + i);
+        return Expanded(
+          key: ValueKey('weekday-${i + 1}'),
+          child: CalendarDayPill(
+            key: index < 0 ? null : ValueKey('stream-calendar-day-$index'),
+            label: day?.label ?? '周${'一二三四五六日'[i]}',
+            date: numbered ? '${date.month}/${date.day}' : day?.subtitle ?? '日期未知',
+            isToday: index >= 0 && widget.today == index,
+            selected: index == widget.selected,
+            tokens: tokens,
+            onTap: index < 0 ? null : () => widget.onSelect(index),
+          ),
+        );
+      }
+
+      return VelaSmoothWheelScroll(
+        controller: _scroll,
+        scrollDirection: Axis.horizontal,
+        child: SingleChildScrollView(
+          controller: _scroll,
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: width * 7,
+            height: 56 * scale,
+            child: Stack(fit: StackFit.expand, children: [
+              if (selected >= 0)
+                WorkspacePill(
+                  index: selected,
+                  count: 7,
+                  vertical: false,
+                  decoration: BoxDecoration(
+                    color: tokens.accentSelectedBgColor,
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                  ),
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (var i = 0; i < 7; i++) cell(i)],
+              ),
+            ]),
+          ),
+        ),
+      );
+    });
   }
 }

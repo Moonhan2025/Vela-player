@@ -10,8 +10,8 @@ import '../../motion/vela_spring_motion.dart';
 
 import '../stream_workspace/navigation.dart';
 import 'cards.dart';
+import 'discovery_controls.dart';
 import 'feedback.dart';
-import 'discovery_period.dart';
 import 'models.dart';
 import 'requests.dart';
 
@@ -19,7 +19,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
   @override
   Iterable<Widget> buildMessages(StreamDiscoverySection section, SectionState state,
       VelaVisualTokens tokens) => [
-    if (section == StreamDiscoverySection.currentSeason || section == StreamDiscoverySection.calendar)
+    if (section == StreamDiscoverySection.currentSeason ||
+        (section == StreamDiscoverySection.calendar && state.calendarDays.isEmpty))
       periodStyle(tokens, dateControls(section, state)),
     if (section == StreamDiscoverySection.popular) rankingStyle(tokens, rankingControls(state)),
     ...super.buildMessages(section, state, tokens),
@@ -97,11 +98,16 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final (:todayIdx, :activeIdx) = resolveCalendarDaySelection(
         days, now: now, hasAnchor: state.anchor != null, selected: selectedCalendarDayIndex);
     final activeDay = days[activeIdx];
+    final weekStart = state.week?.start ?? DiscoveryWeek.monday(now);
     final date = state.week?.dateOf(activeDay.weekdayId);
+    final selectedDate = date ??
+        (activeDay.weekdayId != null && activeDay.weekdayId! >= 1 && activeDay.weekdayId! <= 7
+            ? DateTime(weekStart.year, weekStart.month, weekStart.day + activeDay.weekdayId! - 1)
+            : now);
     final stamp = date == null ? '' : '${date.month}/${date.day} · ';
-    final status = tokens.statusColors(tokens.accentColor);
-    final quarter = ((now.month - 1) ~/ 3) + 1;
-    final seasonName = ['冬季', '春季', '夏季', '秋季'][quarter - 1];
+    final badgeText = state.anchor != null && activeDay.items.isEmpty
+        ? '$stamp${activeDay.label} · 放送未知'
+        : '$stamp${activeDay.label} · ${activeDay.items.length} 部更新';
     final sortedItems = List<BangumiSubjectCandidate>.of(activeDay.items);
     if (calendarSortByScore) {
       sortedItems.sort((a, b) {
@@ -115,81 +121,18 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
 
     return <Widget>[
       const SizedBox(height: 12),
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Text(
-                  state.anchor == null ? '${now.year} 年$seasonName新番时间表' : '已知放送记录',
-                  style: TextStyle(
-                    color: tokens.textPrimaryColor,
-                    fontSize: VelaTypographyTokens.display,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: status.bg,
-                    borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      state.anchor != null && activeDay.items.isEmpty
-                          ? '$stamp${activeDay.label} · 放送未知'
-                          : '$stamp${activeDay.label} · ${activeDay.items.length} 部更新',
-                      style: TextStyle(
-                        color: status.fg,
-                        fontSize: VelaTypographyTokens.caption,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: tokens.surfaceColor,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: tokens.hairlineBorderColor),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  CalendarSortPill(
-                    key: const ValueKey<String>('stream-calendar-sort-popular'),
-                    label: '热度优先',
-                    selected: !calendarSortByScore,
-                    tokens: tokens,
-                    onTap: () => setState(() => calendarSortByScore = false),
-                  ),
-                  CalendarSortPill(
-                    key: const ValueKey<String>('stream-calendar-sort-score'),
-                    label: '评分优先',
-                    selected: calendarSortByScore,
-                    tokens: tokens,
-                    onTap: () => setState(() => calendarSortByScore = true),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+      DiscoveryCalendarHeader(
+        selectedDate: selectedDate,
+        badgeText: badgeText,
+        historical: state.anchor != null,
+        period: periodStyle(tokens, dateControls(section, state, showNote: false)),
+        sortByScore: calendarSortByScore,
+        onSortChanged: (byScore) => setState(() => calendarSortByScore = byScore),
+        tokens: tokens,
       ),
       const SizedBox(height: 14),
       DiscoveryDayStrip(
-        days: days, start: state.week?.start ?? DiscoveryWeek.monday(now),
+        days: days, start: weekStart,
         today: todayIdx, selected: activeIdx, historical: state.anchor != null,
         onSelect: (i) => setState(() => selectedCalendarDayIndex = calendarDaySelectionToken(days[i], i)),
       ),

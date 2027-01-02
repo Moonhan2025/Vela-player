@@ -19,11 +19,13 @@ class DiscoveryPillBar extends StatefulWidget {
     required this.active,
     required this.onSelected,
     required this.onManageSources,
+    this.showManageSources = true,
   });
 
   final StreamDiscoverySection active;
   final ValueChanged<StreamDiscoverySection> onSelected;
   final VoidCallback onManageSources;
+  final bool showManageSources;
 
   @override
   State<DiscoveryPillBar> createState() => _DiscoveryPillBarState();
@@ -116,13 +118,15 @@ class _DiscoveryPillBarState extends State<DiscoveryPillBar> {
                 ),
               ),
             ),
-            Container(
-              width: 1,
-              height: 18,
-              margin: const EdgeInsets.symmetric(horizontal: 8),
-              color: tokens.subtleDividerColor,
-            ),
-            _AddSourceButton(onOpen: widget.onManageSources),
+            if (widget.showManageSources) ...[
+              Container(
+                width: 1,
+                height: 18,
+                margin: const EdgeInsets.symmetric(horizontal: 8),
+                color: tokens.subtleDividerColor,
+              ),
+              _AddSourceButton(onOpen: widget.onManageSources),
+            ],
           ],
         ),
       ),

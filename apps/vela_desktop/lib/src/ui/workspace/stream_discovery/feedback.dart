@@ -433,7 +433,8 @@ abstract class DiscoveryFeedbackState extends DiscoveryRequestState {
     VelaVisualTokens tokens,
   ) {
     final message = switch (section) {
-      StreamDiscoverySection.currentSeason => '本季暂无内容',
+      StreamDiscoverySection.currentSeason =>
+        sections[section]!.anchor != null ? '该季暂无已公布的新番' : '本季暂无内容',
       StreamDiscoverySection.calendar => '日历暂无内容',
       StreamDiscoverySection.popular => '暂无热门内容',
       StreamDiscoverySection.favorites => '还没有追番或收藏',

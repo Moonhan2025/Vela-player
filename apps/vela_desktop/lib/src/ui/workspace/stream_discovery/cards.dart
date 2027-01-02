@@ -53,7 +53,6 @@ class SubjectCard extends StatefulWidget {
 
 class _SubjectCardState extends State<SubjectCard> {
   final _poster = GlobalKey();
-  bool _hovered = false;
 
   void _open() => _openSubject(_poster, widget.subject, widget.onOpen);
 
@@ -61,123 +60,183 @@ class _SubjectCardState extends State<SubjectCard> {
   Widget build(BuildContext context) {
     final subject = widget.subject;
     final tokens = widget.tokens;
-    final isFavorite = widget.isFavorite;
     final onToggleFavorite = widget.onToggleFavorite;
     final nameCn = subject.nameCn.trim();
     final name = subject.name.trim();
     final title = nameCn.isNotEmpty
         ? nameCn
         : (name.isNotEmpty ? name : '未命名作品');
-    // This position is a direct touch target even without mouse hover.
     final favoriteButton = onToggleFavorite == null
         ? null
-        : VelaFocusableButton(
-            key: ValueKey<String>(
+        : _DiscoveryFavoriteHeartButton(
+            buttonKey: ValueKey<String>(
               'stream-discovery-favorite-${widget.section.name}-${subject.id}',
             ),
-            label: isFavorite ? '取消收藏 $title' : '收藏 $title',
-            onActivate: onToggleFavorite,
-            child: ExcludeSemantics(
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onToggleFavorite,
-                  child: AnimatedContainer(
-                    duration: workspaceMotionDisabled(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 140),
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: isFavorite
-                          ? tokens.accentColor
-                          : tokens.curtainColor.withValues(
-                              alpha: _hovered ? .82 : .68,
-                            ),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isFavorite
-                            ? tokens.accentColor
-                            : tokens.playbackForeground.withValues(alpha: .18),
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      isFavorite
-                          ? Icons.bookmark_rounded
-                          : Icons.bookmark_border_rounded,
-                      size: 16,
-                      color: isFavorite
-                          ? tokens.onAccentColor
-                          : tokens.playbackForeground,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            title: title,
+            isFavorite: widget.isFavorite,
+            tokens: tokens,
+            onToggle: onToggleFavorite,
           );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          VelaTactilePress(
-            child: AspectRatio(
-              aspectRatio: 2 / 3,
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  VelaFocusableButton(
-                    key: ValueKey<String>(
-                      'stream-discovery-subject-${widget.section.name}-${subject.id}',
-                    ),
-                    label: '查看作品：$title',
-                    onActivate: _open,
-                    child: ExcludeSemantics(
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _open,
-                          child: _SubjectCover(
-                            poster: _poster,
-                            subject: subject,
-                          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        VelaTactilePress(
+          child: AspectRatio(
+            aspectRatio: 2 / 3,
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                VelaFocusableButton(
+                  key: ValueKey<String>(
+                    'stream-discovery-subject-${widget.section.name}-${subject.id}',
+                  ),
+                  label: '查看作品：$title',
+                  onActivate: _open,
+                  child: ExcludeSemantics(
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _open,
+                        child: _SubjectCover(
+                          poster: _poster,
+                          subject: subject,
                         ),
                       ),
                     ),
                   ),
-                  if (favoriteButton != null)
-                    Positioned(right: 8, top: 8, child: favoriteButton),
-                ],
-              ),
+                ),
+                if (favoriteButton != null)
+                  Positioned(right: 8, top: 8, child: favoriteButton),
+              ],
             ),
           ),
-          MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _open,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tokens.textPrimaryColor,
-                    fontSize: VelaTypographyTokens.body,
-                    fontWeight: FontWeight.w600,
-                    height: 1.25,
-                  ),
+        ),
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _open,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textPrimaryColor,
+                  fontSize: VelaTypographyTokens.body,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
                 ),
               ),
             ),
           ),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+class _DiscoveryFavoriteHeartButton extends StatefulWidget {
+  const _DiscoveryFavoriteHeartButton({
+    this.buttonKey,
+    required this.title,
+    required this.isFavorite,
+    required this.tokens,
+    required this.onToggle,
+  });
+
+  final Key? buttonKey;
+  final String title;
+  final bool isFavorite;
+  final VelaVisualTokens tokens;
+  final VoidCallback onToggle;
+
+  @override
+  State<_DiscoveryFavoriteHeartButton> createState() =>
+      _DiscoveryFavoriteHeartButtonState();
+}
+
+class _DiscoveryFavoriteHeartButtonState
+    extends State<_DiscoveryFavoriteHeartButton>
+    with SingleTickerProviderStateMixin {
+  bool _hovered = false;
+  late final AnimationController _bounce = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
+  late final Animation<double> _scale = TweenSequence<double>([
+    TweenSequenceItem(
+      tween: Tween(begin: 1.0, end: 1.2)
+          .chain(CurveTween(curve: Curves.easeOutCubic)),
+      weight: 45,
+    ),
+    TweenSequenceItem(
+      tween: Tween(begin: 1.2, end: 1.0)
+          .chain(CurveTween(curve: Curves.easeInCubic)),
+      weight: 55,
+    ),
+  ]).animate(_bounce);
+
+  @override
+  void didUpdateWidget(_DiscoveryFavoriteHeartButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isFavorite != widget.isFavorite &&
+        !workspaceMotionDisabled(context)) {
+      _bounce.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _bounce.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final fg = tokens.playbackForeground;
+    return VelaFocusableButton(
+      key: widget.buttonKey,
+      label: widget.isFavorite ? '取消追番 ${widget.title}' : '追番 ${widget.title}',
+      onActivate: widget.onToggle,
+      child: ExcludeSemantics(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onToggle,
+            child: ScaleTransition(
+              scale: _scale,
+              child: Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: tokens.curtainColor.withValues(
+                    alpha: _hovered ? .84 : .68,
+                  ),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: fg.withValues(alpha: _hovered ? .34 : .22),
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  widget.isFavorite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  size: 16,
+                  color: widget.isFavorite ? tokens.accentColor : fg,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -276,7 +335,6 @@ class CalendarDayPill extends StatefulWidget {
     super.key,
     required this.label,
     required this.date,
-    required this.count,
     required this.isToday,
     required this.selected,
     required this.tokens,
@@ -284,7 +342,6 @@ class CalendarDayPill extends StatefulWidget {
   });
 
   final String label, date;
-  final int? count;
   final bool isToday;
   final bool selected;
   final VelaVisualTokens tokens;
@@ -302,10 +359,8 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
     final t = widget.tokens;
     final fg = widget.selected ? t.accentTextColor
         : widget.onTap == null ? t.textMutedColor : t.textPrimaryColor;
-    final count = widget.count;
-    final detail = count == null ? '未知' : '$count 部更新';
     return VelaFocusableButton(
-      label: '${widget.label}，${widget.date}${widget.isToday ? '，今天' : ''}，$detail',
+      label: '${widget.label}，${widget.date}${widget.isToday ? '，今天' : ''}',
       selected: widget.selected,
       onActivate: widget.onTap,
       child: ExcludeSemantics(
@@ -337,8 +392,6 @@ class _CalendarDayPillState extends State<CalendarDayPill> {
                 ]),
                 const SizedBox(height: 4),
                 Text(widget.date, style: TextStyle(color: fg, fontSize: 12, height: 1.3)),
-                const SizedBox(height: 2),
-                Text(detail, style: TextStyle(color: t.textMutedColor, fontSize: 11, height: 1.3)),
               ]),
             ),
           ),
@@ -511,33 +564,14 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                           ),
                           const Spacer(),
                           if (widget.onToggleFavorite != null)
-                            VelaFocusableButton(
-                              label: widget.isFavorite
-                                  ? '取消追番 $title'
-                                  : '追番 $title',
-                              onActivate: widget.onToggleFavorite,
-                              child: Tooltip(
-                                excludeFromSemantics: true,
-                                message: widget.isFavorite ? '取消追番' : '追番',
-                                child: InkResponse(
-                                  canRequestFocus: false,
-                                  excludeFromSemantics: true,
-                                  radius: 16,
-                                  onTap: widget.onToggleFavorite,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4),
-                                    child: Icon(
-                                      widget.isFavorite
-                                          ? Icons.bookmark_rounded
-                                          : Icons.bookmark_border_rounded,
-                                      size: 18,
-                                      color: widget.isFavorite
-                                          ? tokens.accentColor
-                                          : tokens.textSecondaryColor,
-                                    ),
-                                  ),
-                                ),
+                            _DiscoveryFavoriteHeartButton(
+                              buttonKey: ValueKey<String>(
+                                'stream-discovery-favorite-calendar-${subject.id}',
                               ),
+                              title: title,
+                              isFavorite: widget.isFavorite,
+                              tokens: tokens,
+                              onToggle: widget.onToggleFavorite!,
                             ),
                         ],
                       ),

@@ -185,16 +185,17 @@ void main() {
 
     expect(find.text('发现'), findsOneWidget);
     expect(find.byKey(const ValueKey('stream-discovery-back')), findsOneWidget);
-    expect(find.byKey(const ValueKey('stream-discovery-manage-sources')), findsOneWidget);
-    expect(find.text('添加播放来源'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stream-discovery-manage-sources')), findsNothing);
+    expect(find.text('添加播放来源'), findsNothing);
     expect(find.byKey(const ValueKey('stream-discovery-no-sources-banner')), findsOneWidget);
+    expect(find.text('还没添加播放来源，可先浏览和追番。'), findsOneWidget);
     for (final section in StreamDiscoverySection.values) {
       expect(_tab(section), findsOneWidget);
     }
     expect(_subjectKey(StreamDiscoverySection.currentSeason, 1), findsOneWidget);
     expect(opened, isEmpty);
 
-    await tester.tap(find.byKey(const ValueKey('stream-discovery-manage-sources')));
+    await tester.tap(find.text('导入来源'));
     await tester.pump();
     expect(managed, 1);
     await tester.tap(find.byKey(const ValueKey('stream-discovery-back')));
@@ -235,7 +236,7 @@ void main() {
     expect(
       find.descendant(
         of: _favoriteKey(StreamDiscoverySection.currentSeason, 1),
-        matching: find.byIcon(Icons.bookmark_rounded),
+        matching: find.byIcon(Icons.favorite_rounded),
       ),
       findsOneWidget,
     );
@@ -788,6 +789,7 @@ void main() {
     final semantics = tester.ensureSemantics();
     try {
       final view = StreamDiscoveryView(
+        hasConfiguredSources: true,
         onOpenSubject: (_) {},
         onManageSources: () {},
         onBack: () {},
@@ -800,7 +802,7 @@ void main() {
       expect(find.bySemanticsLabel('添加播放来源'), findsOneWidget);
       expect(find.bySemanticsLabel('季度新番'), findsOneWidget);
       expect(find.bySemanticsLabel('查看作品：作品一'), findsOneWidget);
-      expect(find.bySemanticsLabel('收藏 作品一'), findsOneWidget);
+      expect(find.bySemanticsLabel('追番 作品一'), findsOneWidget);
     } finally {
       semantics.dispose();
     }
@@ -1001,5 +1003,102 @@ void main() {
       expect(find.text('非今一'), findsOneWidget);
       expect(find.text('非今二'), findsNothing);
     });
+  });
+
+  testWidgets('configured sources show manage button and hide banner', (tester) async {
+    await tester.pumpWidget(_host(StreamDiscoveryView(
+      hasConfiguredSources: true,
+      onOpenSubject: (_) {},
+      onManageSources: () {},
+      loadCurrentSeason: (_) async => _result([_subject(1, nameCn: '作品')]),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stream-discovery-no-sources-banner')), findsNothing);
+    expect(find.byKey(const ValueKey('stream-discovery-manage-sources')), findsOneWidget);
+  });
+
+  testWidgets('discovery cards share circular heart favorite without tooltip and honor reduceMotion', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      for (final section in [StreamDiscoverySection.currentSeason, StreamDiscoverySection.calendar]) {
+        await tester.pumpWidget(_host(StreamDiscoveryView(
+          key: ValueKey(section),
+          initialSection: section,
+          hasConfiguredSources: true,
+          favoriteIds: const {2},
+          onOpenSubject: (_) {},
+          onManageSources: () {},
+          onToggleFavorite: (_) {},
+          loadCurrentSeason: (_) async => _result([
+            _subject(1, nameCn: '未追番'),
+            _subject(2, nameCn: '已追番'),
+          ]),
+          loadCalendar: (_) async => _result(
+            const [],
+            days: [
+              StreamDiscoveryCalendarDay(
+                weekdayId: DateTime.now().weekday,
+                label: '今天',
+                items: [_subject(1, nameCn: '未追番'), _subject(2, nameCn: '已追番')],
+              ),
+            ],
+          ),
+        )));
+        await tester.pumpAndSettle();
+        final unfaved = find.byKey(ValueKey('stream-discovery-favorite-${section.name}-1'));
+        final faved = find.byKey(ValueKey('stream-discovery-favorite-${section.name}-2'));
+        expect(unfaved, findsOneWidget);
+        expect(faved, findsOneWidget);
+        expect(find.descendant(of: unfaved, matching: find.byIcon(Icons.favorite_border_rounded)), findsOneWidget);
+        expect(find.descendant(of: faved, matching: find.byIcon(Icons.favorite_rounded)), findsOneWidget);
+        final content = find.byKey(ValueKey('stream-discovery-scroll-${section.name}'));
+        expect(find.descendant(of: content, matching: find.byIcon(Icons.bookmark_rounded)), findsNothing);
+        expect(find.descendant(of: content, matching: find.byIcon(Icons.bookmark_border_rounded)), findsNothing);
+        expect(find.ancestor(of: unfaved, matching: find.byType(Tooltip)), findsNothing);
+        expect(find.ancestor(of: faved, matching: find.byType(Tooltip)), findsNothing);
+        expect(find.bySemanticsLabel('追番 未追番'), findsOneWidget);
+        expect(find.bySemanticsLabel('取消追番 已追番'), findsOneWidget);
+        final favedBox = tester.widget<Container>(
+          find.descendant(of: faved, matching: find.byType(Container)).first,
+        );
+        final favedDec = favedBox.decoration as BoxDecoration;
+        expect(favedDec.shape, BoxShape.circle);
+        expect(favedDec.color, isNot(_tokens.accentColor));
+        expect(favedDec.color!.toARGB32() & 0x00FFFFFF, _tokens.curtainColor.toARGB32() & 0x00FFFFFF);
+        final favedIcon = tester.widget<Icon>(
+          find.descendant(of: faved, matching: find.byIcon(Icons.favorite_rounded)),
+        );
+        expect(favedIcon.color, _tokens.accentColor);
+      }
+
+      // Non-reduced motion should bounce slightly on toggle.
+      await tester.pumpWidget(MaterialApp(
+        home: VelaAppearanceScope(
+          tokens: VelaVisualTokens.fromPreferences(const AppearancePreferences(reduceMotion: false)),
+          child: Scaffold(
+            body: StreamDiscoveryView(
+              hasConfiguredSources: true,
+              onOpenSubject: (_) {},
+              onManageSources: () {},
+              onToggleFavorite: (_) {},
+              loadCurrentSeason: (_) async => _result([_subject(1, nameCn: '动画')]),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final btn = _favoriteKey(StreamDiscoverySection.currentSeason, 1);
+      await tester.tap(btn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final animatedScale = tester.widget<ScaleTransition>(
+        find.descendant(of: btn, matching: find.byType(ScaleTransition)).first,
+      );
+      expect(animatedScale.scale.value, greaterThan(1.0));
+      await tester.pumpAndSettle();
+      expect(animatedScale.scale.value, closeTo(1.0, 0.001));
+    } finally {
+      semantics.dispose();
+    }
   });
 }

@@ -60,7 +60,7 @@ void main() {
 
         await tester.pumpWidget(page(true));
         await tester.pumpAndSettle();
-        final icon = find.byIcon(Icons.bookmark_border_rounded);
+        final icon = find.byIcon(Icons.favorite_border_rounded);
         final main = calendar
             ? find.text('夏')
             : find.byIcon(Icons.movie_outlined);

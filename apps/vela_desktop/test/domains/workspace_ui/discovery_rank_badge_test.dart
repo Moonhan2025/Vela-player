@@ -451,7 +451,7 @@ void main() {
     await tester.tap(_key('stream-discovery-tab-currentSeason'));
     await tester.pumpAndSettle();
     expect(find.textContaining('#'), findsNothing);
-    expect(tester.widget<IconButton>(_key('period-next')).onPressed, isNull);
+    expect(tester.widget<IconButton>(_key('period-next')).onPressed, isNotNull);
     await tester.tap(_key('period-previous'));
     await tester.pumpAndSettle();
     expect(requests.last.anchor, isNotNull);
@@ -515,7 +515,7 @@ void main() {
     expect(find.text('今天'), findsNothing);
     final absent = find.byKey(const ValueKey('weekday-7'));
     expect(find.descendant(of: absent, matching: find.text('周日')), findsOneWidget);
-    expect(find.descendant(of: absent, matching: find.text('未知')), findsOneWidget);
+    expect(find.descendant(of: absent, matching: find.text('未知')), findsNothing);
     expect(tester.getSemantics(absent), isSemantics(isEnabled: false, hasTapAction: false));
     final first = requests.last.anchor!;
     expect(find.text('${first.month}/${first.day} · 周一 · 1 部更新'), findsOneWidget);
