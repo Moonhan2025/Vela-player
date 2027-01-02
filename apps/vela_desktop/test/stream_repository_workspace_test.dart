@@ -1307,9 +1307,9 @@ void main() {
     await tester.pumpAndSettle();
 
     for (final tab in StreamRepositoryTab.values) {
-      final chip = tester.widget<ChoiceChip>(
-        find.byKey(ValueKey<String>('repository-tab-${tab.name}')),
-      );
+      final chipFinder = find.byKey(ValueKey<String>('repository-tab-${tab.name}'));
+      final chip = tester.widget<ChoiceChip>(chipFinder);
+      expect(Theme.of(tester.element(chipFinder)).canvasColor, Colors.transparent);
       expect(chip.color, isNotNull);
       expect(
         chip.color!.resolve(const <WidgetState>{WidgetState.selected}),

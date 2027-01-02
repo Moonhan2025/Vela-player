@@ -112,7 +112,7 @@ void main() {
             final leftDeco =
                 tester.widget<DecoratedBox>(leftGlow).decoration as BoxDecoration;
             final leftGrad = leftDeco.gradient! as RadialGradient;
-            final expectedAlpha = tokens.isLight ? 0.16 : 0.19;
+            final expectedAlpha = tokens.isLight ? 0.23 : 0.19;
             expect(leftGrad.colors.first.a, closeTo(expectedAlpha, 0.002));
 
             // Null sample does not overwrite previously sampled Hero tints.

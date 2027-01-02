@@ -1006,9 +1006,9 @@ void main() {
     );
     await tester.pump();
     for (final tab in ['local', 'discover', 'installed', 'manage']) {
-      final chip = tester.widget<ChoiceChip>(
-        find.byKey(ValueKey<String>('stream-sources-tab-$tab')),
-      );
+      final chipFinder = find.byKey(ValueKey<String>('stream-sources-tab-$tab'));
+      final chip = tester.widget<ChoiceChip>(chipFinder);
+      expect(Theme.of(tester.element(chipFinder)).canvasColor, Colors.transparent);
       expect(chip.color, isNotNull);
       expect(chip.color!.resolve(const <WidgetState>{}), Colors.transparent);
       expect(

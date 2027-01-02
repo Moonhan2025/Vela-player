@@ -811,7 +811,7 @@ class SourceTabStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final disabled = workspaceMotionDisabled(context);
     final color = VelaAppearanceScope.of(context).controlActiveFillColor;
-    return TweenAnimationBuilder<double>(
+    return Theme(data: Theme.of(context).copyWith(canvasColor: Colors.transparent), child: TweenAnimationBuilder<double>(
       key: ValueKey(disabled),
       tween: Tween(end: index.toDouble()),
       curve: Curves.easeOutCubic,
@@ -819,7 +819,7 @@ class SourceTabStrip extends StatelessWidget {
       child: Wrap(spacing: 8, runSpacing: 8, children: children),
       builder: (context, position, child) =>
           _SourceIndicator(position, color, child!),
-    );
+    ));
   }
 }
 

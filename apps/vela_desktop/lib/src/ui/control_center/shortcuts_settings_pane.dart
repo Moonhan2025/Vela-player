@@ -132,6 +132,8 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     final tokens = VelaAppearanceScope.of(context);
     final cardColor = tokens.oledPureBlack
         ? tokens.stageMaskColor
+        : tokens.isLight
+        ? tokens.surfaceColor
         : tokens.insetSurfaceColor;
     return Focus(
       focusNode: _recordingFocus,

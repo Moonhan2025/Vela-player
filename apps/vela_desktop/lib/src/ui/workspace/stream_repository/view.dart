@@ -327,7 +327,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
   }
 
   Widget _buildTabs(VelaVisualTokens tokens) {
-    return Wrap(
+    return Theme(data: Theme.of(context).copyWith(canvasColor: Colors.transparent), child: Wrap(
       spacing: 8,
       runSpacing: 8,
       children: <Widget>[
@@ -348,7 +348,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
             onSelected: (_) => selectRepositoryTab(tab),
           ),
       ],
-    );
+    ));
   }
 
   Widget _buildSourceStateBanner(

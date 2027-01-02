@@ -303,7 +303,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      canvas.withValues(alpha: tokens.isLight ? .10 : .16),
+                      canvas.withValues(alpha: tokens.isLight ? .12 : .16),
                       canvas.withAlpha(0),
                     ],
                   ),

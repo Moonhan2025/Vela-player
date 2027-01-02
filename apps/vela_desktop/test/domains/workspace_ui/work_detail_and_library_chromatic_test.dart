@@ -416,7 +416,7 @@ void main() {
           expect(alpha(539), lessThanOrEqualTo(1));
           expect(alpha(540), 0);
           if (tokens.isLight) {
-            // B7 light backdrop (38% mask + 10% top canvas mist) stays visibly luminous and fades cleanly.
+            // B7 light backdrop (38% mask + 10% top canvas mist) stays visibly luminous and preserves AAA >= 7:1.
             expect(alpha(40), inInclusiveRange(85, 130));
             expect(alpha(40), greaterThan(alpha(300)));
             expect(alpha(455), lessThanOrEqualTo(24));

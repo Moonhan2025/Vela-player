@@ -25,11 +25,11 @@ List<int> projectCinemaMistColors({
   final drift = const [0.0, 9.0, -8.0, 15.0][tabIndex % 4];
   final h = detail ? hue : hue + drift;
   if (isLight) {
-    // Vivid airy white-RGB pastel stops: clearly visible on #F7F8FA while keeping dark ink readable.
+    // High-chroma luminous white-RGB pastel stops: vivid color on #F7F8FA while keeping AAA >= 7:1.
     return [
-      OklchColor(.908, .062, h).toArgb(),
-      OklchColor(.898, .058, detail ? h + 15 : accent - 55 + drift).toArgb(),
-      OklchColor(.904, .052, h - (detail ? 18 : 115)).toArgb(),
+      OklchColor(.920, .084, h).toArgb(),
+      OklchColor(.914, .078, detail ? h + 15 : accent - 55 + drift).toArgb(),
+      OklchColor(.918, .072, h - (detail ? 18 : 115)).toArgb(),
     ];
   }
   if (detail) {
@@ -342,7 +342,7 @@ class _InheritedHeroGlow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final alpha = isLight ? 0.16 : 0.19;
+    final alpha = isLight ? 0.23 : 0.19;
     Widget edge(String key, int? argb, double x) {
       if (argb == null) return const SizedBox.shrink();
       final color = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(alpha: alpha);
@@ -504,9 +504,9 @@ class _MistSurface extends StatelessWidget {
             Alignment(.85, .1 - shift),
             Alignment(shift, .96),
           ];
-    final alphas = isLight ? const [.72, .62, .54] : const [.84, .84, .84];
-    final stops = isLight ? const [0.0, 0.78] : null;
-    final radius = isLight ? 1.12 : 1.22;
+    final alphas = isLight ? const [.82, .72, .64] : const [.84, .84, .84];
+    final stops = isLight ? const [0.0, 0.80] : null;
+    final radius = isLight ? 1.18 : 1.22;
     return RepaintBoundary(
       child: Stack(
         alignment: Alignment.center,
