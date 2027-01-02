@@ -587,17 +587,11 @@ class _SeekBarPainter extends CustomPainter {
       );
       final heatmapRect = Rect.fromLTRB(0, railY - heatmapHeight, size.width, railY);
 
-      // Keep the ridge readable on bright frames. Filling the open path
-      // closes it along the rail without stroking the baseline.
-      canvas.drawPath(
-        path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeJoin = StrokeJoin.round
-          ..strokeWidth = 3
-          ..color = Colors.black.withValues(alpha: .65),
-      );
-      void drawWave(Color color) {
+      // Subtle translucent grey fill for the unplayed heatmap curve.
+      canvas.drawPath(path, Paint()..color = const Color(0x36FFFFFF));
+      if (playedWidth > 1.0) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTRB(0, 0, playedWidth, railY));
         canvas.drawPath(
           path,
           Paint()
@@ -605,26 +599,11 @@ class _SeekBarPainter extends CustomPainter {
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
               colors: [
-                color.withValues(alpha: .24),
-                color.withValues(alpha: .58),
+                accent.withValues(alpha: .28),
+                accent.withValues(alpha: .68),
               ],
             ).createShader(heatmapRect),
         );
-        canvas.drawPath(
-          path,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeJoin = StrokeJoin.round
-            ..strokeWidth = 1.4
-            ..color = color.withValues(alpha: .95),
-        );
-      }
-
-      drawWave(ink);
-      if (playedWidth > 1.0) {
-        canvas.save();
-        canvas.clipRect(Rect.fromLTRB(0, 0, playedWidth, railY));
-        drawWave(accent);
         canvas.restore();
       }
     }

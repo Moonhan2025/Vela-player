@@ -53,12 +53,14 @@ class _OsdBottomControls extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: <Color>[Color(0x00000000), Color(0x8C000000), Color(0xD8000000)],
-          stops: <double>[0.0, 0.45, 1.0],
+          colors: <Color>[Color(0x00000000), Color(0x26000000), Color(0x4A000000)],
+          stops: <double>[0.0, 0.55, 1.0],
         ),
       ),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
-      child: Column(
+      child: IconTheme.merge(
+        data: const IconThemeData(shadows: <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4, offset: Offset(0, 1))]),
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           ListenableBuilder(
@@ -106,6 +108,7 @@ class _OsdBottomControls extends StatelessWidget {
                       fontFeatures: const <ui.FontFeature>[
                         ui.FontFeature.tabularFigures(),
                       ],
+                      shadows: const <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4, offset: Offset(0, 1))],
                     ),
                   );
                 },
@@ -489,6 +492,7 @@ class _OsdBottomControls extends StatelessWidget {
             },
           ),
         ],
+      ),
       ),
     );
   }

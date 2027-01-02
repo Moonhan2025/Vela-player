@@ -51,7 +51,7 @@ const _groups = <ControlCenterSection, Map<String, List<String>>>{
   ControlCenterSection.appearance: {
     '界面字体': ['全局字体'],
     '强调色': [],
-    '显示与纹理': ['表面主题', '跟随系统', '视觉画质档位', '主页背景纹理', '主页封面环境光微渗色'],
+    '显示与纹理': ['表面主题', '跟随系统', '视觉画质档位', '主页背景纹理', '封面环境光'],
     '工作台': ['导航布局', '首页布局', '默认启动页', '极简模式隐藏顶栏'],
   },
   ControlCenterSection.video: {
@@ -128,7 +128,7 @@ final _aliases = {
   '导航布局': '侧边栏 顶部栏',
   '首页布局': '影院焦点 效率平铺',
   '主页背景纹理': '精密微纹 纯净',
-  '主页封面环境光微渗色': '首页环境色',
+  '封面环境光': '首页环境色',
   '增强链配置': '超分 补帧 自定义槽位',
   '画质档位': '原画直通 AnimeJaNai RIFE',
   '组件来源': '模型 运行时 安装位置 下载代理',
@@ -240,7 +240,7 @@ class SettingsTargetLocator {
       if (_serial != serial || _deadline == null || !page.mounted || !isCurrent()) return;
       cancel();
       final why = result.disabled ? switch (name) {
-        '主页封面环境光微渗色' => '在纯黑主题下不可用',
+        '封面环境光' => '在纯黑主题下不可用',
         '10 段均衡器' || '夜间动态均衡' => '在源码直通时不可用',
         '添加规则' => '需填写有效规则并等待保存完成',
         '新建方案' || '导入 JSON' || '克隆内置预设' => '需有空闲方案槽位且增强服务空闲',

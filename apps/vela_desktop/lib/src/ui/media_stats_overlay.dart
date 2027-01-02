@@ -382,7 +382,6 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                     ),
                     IconButton(
                       key: const ValueKey<String>('media-stats-close'),
-                      tooltip: '关闭 (Esc)',
                       padding: EdgeInsets.zero,
                       constraints:
                           const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -391,6 +390,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                         Icons.close_rounded,
                         size: 16,
                         color: tokens.textSecondaryColor,
+                        semanticLabel: '关闭',
                       ),
                     ),
                   ],

@@ -1970,6 +1970,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                     active: ctrl.mediaVisible,
                     child: VelaLeftSlideToast(
                       toast: toast, positionInShell: true,
+                      onExpired: (m) { if (ctrl.activeToast?.id == m.id) ctrl.dismissToast(); },
                     ),
                   ),
                 ),
@@ -2149,9 +2150,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                               fontFamily: ctrl.danmakuFontFamily,
                               bold: ctrl.danmakuBold,
                               strokeStyle: ctrl.danmakuStrokeStyle,
-                              topFadeHeight: ctrl.mediaVisible
-                                  ? CustomTitleBar.playbackScrimHeight
-                                  : 0.0,
+                              topFadeHeight: 0.0,
                               topFadeVisibleListenable: _osdVisible,
                               topPadding: ctrl.windowState.isFullscreen
                                   ? 12.0

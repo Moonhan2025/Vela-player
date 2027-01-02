@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi/index.dart';
 import '../appearance_tokens_ext.dart';
+import '../chromatic_mist_background.dart';
 import '../home_matrix_background.dart';
 import '../motion/vela_smooth_wheel_scroll.dart';
 import '../motion/vela_spring_motion.dart';
@@ -360,11 +361,27 @@ class _WorkspaceBackdropState extends State<_WorkspaceBackdrop> {
   final _heroLeftTint = ValueNotifier<int?>(null);
   int _generation = 0;
   int _heroGeneration = 0;
+  ChromaticAmbientController? _ambient;
 
   @override
   void initState() {
     super.initState();
     _refresh(null);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = ChromaticAmbientScope.maybeOf(context);
+    if (next == _ambient) return;
+    _ambient?.detachHomeSurface();
+    _ambient = next;
+    _ambient?.attachHomeSurface();
+    final left = _heroLeftTint.value;
+    final right = _heroTint.value;
+    if (left != null || right != null) {
+      _ambient?.setHeroEdgeTints(left, right);
+    }
   }
 
   @override
@@ -404,10 +421,15 @@ class _WorkspaceBackdropState extends State<_WorkspaceBackdrop> {
     if (!mounted || generation != _heroGeneration) return;
     _heroLeftTint.value = left;
     _heroTint.value = right;
+    if (left != null || right != null) {
+      _ambient?.setHeroEdgeTints(left, right);
+    }
   }
 
   @override
   void dispose() {
+    _ambient?.detachHomeSurface();
+    _ambient = null;
     _tint.dispose();
     _heroTint.dispose();
     _heroLeftTint.dispose();

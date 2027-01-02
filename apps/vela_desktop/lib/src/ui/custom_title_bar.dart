@@ -100,17 +100,16 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     stops: <double>[0.0, 0.55, 1.0],
   );
 
-  // The skirt below the interactive strip stays click-through.
+  // Keep the 72 px click-through skirt transparent so video stays unobscured;
+  // legibility on bright frames comes from localized drop shadows.
   static const LinearGradient _playbackScrimGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[
-      Color(0x8C000000),
-      Color(0x4D000000),
-      Color(0x1A000000),
+      Color(0x00000000),
       Color(0x00000000),
     ],
-    stops: <double>[0.0, 0.50, 0.67, 1.0],
+    stops: <double>[0.0, 1.0],
   );
 
   static const List<Shadow> _titleShadows = <Shadow>[
@@ -168,6 +167,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                         tooltip: '退出播放',
                         icon: Icons.arrow_back_ios_new_rounded,
                         iconSize: 17,
+                        iconShadows: _titleShadows,
                         hoverColor: foreground.withAlpha(20),
                         hoverRadius: VelaVisualTokensFlutterX.controlRadius,
                         onTap: () => unawaited(controller.closeCurrentMedia()),
@@ -303,6 +303,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       _TitleBarAction(
                         key: const ValueKey<String>('titlebar-pip-action'),
                         foreground: foreground,
+                        iconShadows: _titleShadows,
                         showTooltip: false,
                         tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
                         icon: Icons.picture_in_picture_alt_rounded,
@@ -315,6 +316,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                           'titlebar-screenshot-action',
                         ),
                         foreground: foreground,
+                        iconShadows: _titleShadows,
                         showTooltip: false,
                         tooltip: '截图 (F12)',
                         icon: Icons.photo_camera_outlined,
@@ -324,12 +326,14 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     if (!fullscreen) ...<Widget>[
                       _TitleBarAction(
                         foreground: foreground,
+                        iconShadows: playing ? _titleShadows : null,
                         tooltip: '最小化',
                         icon: Icons.remove,
                         onTap: () => unawaited(controller.minimizeWindow()),
                       ),
                       _TitleBarAction(
                         foreground: foreground,
+                        iconShadows: playing ? _titleShadows : null,
                         tooltip: controller.windowState.isMaximized
                             ? '还原'
                             : '最大化',
@@ -350,6 +354,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     if (!fullscreen || !playing)
                       _TitleBarAction(
                         foreground: foreground,
+                        iconShadows: playing ? _titleShadows : null,
                         tooltip: '关闭',
                         icon: Icons.close,
                         hoverColor: tokens.dangerColor,
@@ -374,6 +379,7 @@ class _TitleBarAction extends StatefulWidget {
     required this.icon,
     required this.onTap,
     this.foreground,
+    this.iconShadows,
     this.iconSize = 16,
     this.hoverColor,
     this.hoverRadius = VelaVisualTokensFlutterX.controlRadius,
@@ -386,6 +392,7 @@ class _TitleBarAction extends StatefulWidget {
   final VoidCallback onTap;
   final double iconSize;
   final Color? foreground;
+  final List<Shadow>? iconShadows;
   final Color? hoverColor;
   final BorderRadius hoverRadius;
   final bool active;
@@ -428,6 +435,7 @@ class _TitleBarActionState extends State<_TitleBarAction> {
             child: Icon(
               widget.icon,
               size: widget.iconSize,
+              shadows: widget.iconShadows,
               color: widget.active
                   ? tokens.focusRingColor
                   : _hovered && hover == tokens.dangerColor

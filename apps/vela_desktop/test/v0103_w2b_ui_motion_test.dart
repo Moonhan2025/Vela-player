@@ -174,7 +174,7 @@ void main() {
       }
 
       final ambientRow = find.ancestor(
-        of: find.text('主页封面环境光微渗色'),
+        of: find.text('封面环境光'),
         matching: find.byType(ControlCenterSwitchRow),
       );
       final enabledHeight = tester.getSize(ambientRow).height;

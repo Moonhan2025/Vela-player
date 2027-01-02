@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
@@ -88,12 +89,47 @@ class ChromaticAmbientController extends ChangeNotifier {
   Timer? _sampleDelay;
   int _generation = 0;
   int _mounts = 0;
+  ({int? left, int? right})? _heroEdgeTints;
+  int _homeSurfaceMounts = 0;
+  bool _disposed = false, _notifyQueued = false;
 
   int get activeTabIndex => _tab;
   int? get seedArgb => _dominantArgb ?? _fallback ?? _legacy;
   String? get coverSourceId => _source;
   bool get _isDetail => _source?.startsWith('detail:') ?? false;
   int get cacheSize => _cache.length;
+  ({int? left, int? right})? get heroEdgeTints => _heroEdgeTints;
+  bool get homeSurfaceAttached => _homeSurfaceMounts > 0;
+
+  void _scheduleNotify() {
+    if (_disposed) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle || phase == SchedulerPhase.postFrameCallbacks) {
+      notifyListeners();
+      return;
+    }
+    if (_notifyQueued) return;
+    _notifyQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _notifyQueued = false;
+      if (!_disposed) notifyListeners();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// Stores the last non-null Hero left/right edge colors across pages.
+  void setHeroEdgeTints(int? left, int? right) {
+    if (_disposed || (left == null && right == null)) return;
+    final next = (left: left, right: right);
+    if (_heroEdgeTints == next) return;
+    _heroEdgeTints = next;
+    notifyListeners();
+  }
+
+  void attachHomeSurface() { if (++_homeSurfaceMounts == 1) _scheduleNotify(); }
+  void detachHomeSurface() {
+    if (_homeSurfaceMounts > 0 && --_homeSurfaceMounts == 0) _scheduleNotify();
+  }
 
   void setActiveTab(int index) {
     if (_tab == index % 4) return;
@@ -218,6 +254,7 @@ class ChromaticAmbientController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancel();
     _cache.clear();
     super.dispose();
@@ -284,18 +321,54 @@ class ChromaticMistBackground extends StatelessWidget {
       tab: source?.activeTabIndex ?? activeTabIndex,
       fallback: allowCoverTint ? fallbackAmbientTintArgb : null,
     );
-    if (!balanced) return mist;
-    final base = _MistSurface(
-      tokens.canvasColor,
-      tokens.ambientBlobColors,
-      0,
-      isLight: tokens.isLight,
-    );
-    if (!allowCoverTint || source == null) return base;
-    if (controller == null) return source._isDetail ? mist : base;
-    return ListenableBuilder(
-      listenable: source,
-      builder: (_, _) => source._isDetail ? mist : base,
+    final base = _MistSurface(tokens.canvasColor, tokens.ambientBlobColors, 0, isLight: tokens.isLight);
+    if (!allowCoverTint || source == null) return balanced ? base : mist;
+    Widget layer() {
+      final surface = balanced ? (source._isDetail ? mist : base) : mist;
+      final tints = (!source._isDetail && !source.homeSurfaceAttached) ? source.heroEdgeTints : null;
+      if (tints == null) return surface;
+      return Stack(fit: StackFit.expand, children: [surface, _InheritedHeroGlow(tints, tokens.isLight)]);
+    }
+    return controller == null
+        ? layer()
+        : ListenableBuilder(listenable: source, builder: (_, _) => layer());
+  }
+}
+
+class _InheritedHeroGlow extends StatelessWidget {
+  const _InheritedHeroGlow(this.tints, this.isLight);
+  final ({int? left, int? right}) tints;
+  final bool isLight;
+
+  @override
+  Widget build(BuildContext context) {
+    final alpha = isLight ? 0.014 : 0.19;
+    Widget edge(String key, int? argb, double x) {
+      if (argb == null) return const SizedBox.shrink();
+      final color = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(alpha: alpha);
+      return Positioned(
+        left: 0, right: 0, top: 44, height: 520,
+        child: Transform.scale(
+          scaleX: 1.75,
+          child: DecoratedBox(
+            key: ValueKey(key),
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(x, 0), radius: 0.5, stops: const [0, 0.44, 1],
+                colors: [color, color.withValues(alpha: color.a * 0.48), color.withValues(alpha: 0)],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: Stack(fit: StackFit.expand, children: [
+          edge('inherited-hero-left-light', tints.left, -0.39),
+          edge('inherited-hero-right-light', tints.right, 0.36),
+        ]),
+      ),
     );
   }
 }

@@ -319,23 +319,23 @@ class VelaDarkroomOverride extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!active) return child;
     final current = VelaAppearanceScope.of(context);
-    if (!current.isLight) return child;
     final dark = VelaAppearanceScope._defaults;
-    return VelaAppearanceScope(
-      tokens: VelaVisualTokens(
-        accentArgb: current.accentArgb,
-        accentSoftArgb: current.accentSoftArgb,
-        stageMaskArgb: dark.stageMaskArgb,
-        surfaceArgb: dark.surfaceArgb,
-        insetSurfaceArgb: dark.insetSurfaceArgb,
-        hairlineBorderArgb: dark.hairlineBorderArgb,
-        oledPureBlack: false,
-        reduceMotion: current.reduceMotion,
-        qualityTier: current.qualityTier,
-      ),
-      child: child,
-    );
+    // Always keep the same VelaAppearanceScope wrapper so subtree State
+    // (e.g. VelaLeftSlideToast) is never unmounted on theme/media flips.
+    final tokens = (active && current.isLight)
+        ? VelaVisualTokens(
+            accentArgb: current.accentArgb,
+            accentSoftArgb: current.accentSoftArgb,
+            stageMaskArgb: dark.stageMaskArgb,
+            surfaceArgb: dark.surfaceArgb,
+            insetSurfaceArgb: dark.insetSurfaceArgb,
+            hairlineBorderArgb: dark.hairlineBorderArgb,
+            oledPureBlack: false,
+            reduceMotion: current.reduceMotion,
+            qualityTier: current.qualityTier,
+          )
+        : current;
+    return VelaAppearanceScope(tokens: tokens, child: child);
   }
 }

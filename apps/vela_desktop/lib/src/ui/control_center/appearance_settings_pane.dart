@@ -222,7 +222,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   ),
                   if (onHomeAmbientTintChanged case final onChanged?)
                     ControlCenterSwitchRow(
-                      label: '主页封面环境光微渗色',
+                      label: '封面环境光',
                       description: '开启纯黑主题时自动禁用',
                       value: prefs.homeAmbientTintEnabled,
                       enabled: !prefs.oledPureBlack,
