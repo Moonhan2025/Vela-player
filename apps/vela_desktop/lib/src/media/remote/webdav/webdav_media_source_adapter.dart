@@ -595,6 +595,7 @@ final class WebdavMediaSourceAdapter
       } on PlaybackConnectionFailure catch (error) {
         if (scan == null || current.depth == 0) rethrow;
         scan.incomplete(error.report.status);
+        if (error.report.status == ConnectionStatus.forbidden) continue;
         break;
       }
       scan?.checkActive?.call();
