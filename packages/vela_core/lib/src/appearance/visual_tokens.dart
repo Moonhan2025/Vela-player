@@ -14,7 +14,7 @@ enum VisualQualityTier { balanced, cinema, lite }
 enum VelaAccentPalette {
   sakuraPink(
     'sakura_pink',
-    '樱粉（默认）',
+    '樱粉',
     0xFFFB7299,
     0xFFFF9DB8,
     lightActionArgb: 0xFFD63168,

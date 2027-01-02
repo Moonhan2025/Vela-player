@@ -137,7 +137,7 @@ void main() {
     final toggle = find.descendant(of: row, matching: find.byType(Switch));
     final label = find.text('允许 Overwolf 游戏叠加层');
     final description = find.text(
-      '部分环境下，Overwolf 叠加层可能导致播放器启动异常。建议保持关闭，仅影响 Vela。下次启动 Vela 时生效。',
+      '开启可能导致启动异常，建议关闭。仅影响 Vela，重启后生效。',
     );
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();

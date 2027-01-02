@@ -235,14 +235,15 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     ), '访问加速设置已保存');
   }
 
-  Widget _address(TextEditingController controller, String label, String key) =>
+  Widget _address(TextEditingController controller, String label, String key,
+      {String helperText = '仅支持公网 HTTPS 地址，留空则直连'}) =>
       TextField(
         key: ValueKey(key),
         controller: controller,
         decoration: InputDecoration(
           labelText: label,
           hintText: 'https://example.invalid',
-          helperText: '仅支持公网 HTTPS 地址，留空则直连',
+          helperText: helperText,
         ),
       );
 
@@ -380,7 +381,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('proxy-mode-system'),
                 title: '跟随系统代理',
-                subtitle: '自动读取 Windows 系统代理设置；关闭系统代理时回退直连，不受残留环境变量干扰。',
+                subtitle: '跟随 Windows，系统代理关闭时直连，忽略环境变量。',
                 selected: settings.proxyMode == VelaProxyMode.system,
                 accent: accent,
                 onTap: () => unawaited(_selectProxyMode(VelaProxyMode.system)),
@@ -389,7 +390,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('proxy-mode-direct'),
                 title: '全部直连',
-                subtitle: '彻底忽略系统代理与环境变量，所有番剧检索、封面与流媒体请求直接连接。',
+                subtitle: '忽略系统代理和环境变量。',
                 selected: settings.proxyMode == VelaProxyMode.direct,
                 accent: accent,
                 onTap: () => unawaited(_selectProxyMode(VelaProxyMode.direct)),
@@ -398,7 +399,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('proxy-mode-custom'),
                 title: '自定义代理',
-                subtitle: '填写 HTTP/HTTPS 代理地址，点击应用后生效。',
+                subtitle: '填写 HTTP/HTTPS 地址后点「应用」。',
                 selected: settings.proxyMode == VelaProxyMode.custom,
                 accent: accent,
                 onTap: () => unawaited(_selectProxyMode(VelaProxyMode.custom)),
@@ -475,8 +476,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       ? '规则源始终直连'
                       : '跟随全局代理',
                   subtitle: mode == StreamRuleProxyMode.direct
-                      ? '番剧检索（Bangumi）、封面、更新与规则仓库仍按上方全局代理连接；流媒体规则抓取、嗅探与视频播放强制直连，避免代理节点导致国内片源无法播放。'
-                      : '规则源检索和视频播放使用上方的连接方式。',
+                      ? '规则抓取、嗅探和播放直连。Bangumi、封面、更新和规则仓库仍跟随全局代理。'
+                      : null,
                   selected: settings.streamRuleProxyMode == mode,
                   accent: accent,
                   onTap: () => unawaited(
@@ -496,7 +497,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
             VelaProxyMode.custom => '自定义代理',
           }}',
         ),
-        Text('数据源、封面和离线放送表均遵循全局网络代理。', style: controlCenterTextTheme(context).bodySmall),
+        Text('数据源、封面和离线放送表跟随全局代理。', style: controlCenterTextTheme(context).bodySmall),
         const SizedBox(height: 8),
         ControlCenterCard(
           child: Column(
@@ -505,7 +506,6 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('bangumi-source-official'),
                 title: '官方源 (api.bgm.tv)',
-                subtitle: '使用官方源获取当季、日历、热门及剧集目录。',
                 selected: !_customBangumiSelected,
                 accent: accent,
                 onTap: () => unawaited(_selectBangumiSource(custom: false)),
@@ -514,7 +514,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('bangumi-source-custom'),
                 title: '自定义 HTTPS 地址',
-                subtitle: '填写可信镜像地址，保存后生效。',
+                subtitle: '请用可信镜像，保存后生效。',
                 selected: _customBangumiSelected,
                 accent: accent,
                 onTap: () => unawaited(_selectBangumiSource(custom: true)),
@@ -599,13 +599,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   value: _auto,
                   onChanged: (v) => setState(() => _auto = v),
                 ),
-                _address(_backup, '备用镜像', 'network-backup'),
+                _address(_backup, '备用镜像', 'network-backup',
+                  helperText: _auto ? '请填写公网 HTTPS 备用镜像' : '仅支持公网 HTTPS 地址，留空则直连'),
                 const SizedBox(height: 16),
                 const ControlCenterSectionTitle(title: '封面图加速'),
                 ControlCenterSwitchRow(
                   card: false,
                   label: '跟随自定义或备用镜像',
-                  description: '保存后在镜像域名前加上 lain.',
+                  description: '保存后域名前加 lain.',
                   value: _follow,
                   onChanged: (v) => setState(() => _follow = v),
                 ),
@@ -613,7 +614,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                 const SizedBox(height: 16),
                 const ControlCenterSectionTitle(title: '规则仓库加速'),
                 _address(_prefix, 'GitHub 加速前缀', 'network-prefix'),
-                const Text('仅用于 GitHub 仓库，连接失败时会自动直连。'),
+                const Text('仅限 GitHub 仓库，失败时自动直连。'),
                 if (_error != null)
                   Text(
                     _error!,
@@ -693,8 +694,8 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                         const SizedBox(height: 2),
                         Text(
                           key: const ValueKey<String>('network-cache-stats'),
-                          '已缓存 ${_cacheStats.entryCount} 条 · '
-                          '${_formatBytes(_cacheStats.totalBytes)}（有效期 6 小时，离线自动降级展示）',
+                          '${_cacheStats.entryCount} 条 · '
+                          '${_formatBytes(_cacheStats.totalBytes)} · 有效期 6 小时，离线可用',
                           style: controlCenterTextTheme(context).bodySmall,
                         ),
                       ],
@@ -723,7 +724,7 @@ class _ModeOptionTile extends StatelessWidget {
   const _ModeOptionTile({
     required this.tileKey,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.selected,
     required this.accent,
     required this.onTap,
@@ -731,7 +732,7 @@ class _ModeOptionTile extends StatelessWidget {
 
   final Key tileKey;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final bool selected;
   final Color accent;
   final VoidCallback onTap;
@@ -740,6 +741,8 @@ class _ModeOptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final tone = tokens.statusColors(accent);
+    final caption = subtitle;
+    final hasCaption = caption != null && caption.isNotEmpty;
     return Material(
       color: selected
           ? tone.bg
@@ -760,10 +763,12 @@ class _ModeOptionTile extends StatelessWidget {
             ),
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: hasCaption
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.only(top: 2),
+                padding: EdgeInsets.only(top: hasCaption ? 2 : 0),
                 child: Icon(
                   selected
                       ? Icons.radio_button_checked_rounded
@@ -778,8 +783,10 @@ class _ModeOptionTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(title, style: controlCenterSettingLabel),
-                    const SizedBox(height: 2),
-                    Text(subtitle, style: controlCenterTextTheme(context).bodySmall),
+                    if (hasCaption) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(caption, style: controlCenterTextTheme(context).bodySmall),
+                    ],
                   ],
                 ),
               ),

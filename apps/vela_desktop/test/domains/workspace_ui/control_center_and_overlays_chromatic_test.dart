@@ -65,7 +65,7 @@ Future<void> _open(
 }
 
 Future<void> _query(WidgetTester tester, String query) async {
-  await tester.tap(find.byTooltip('搜索设置'));
+  await tester.tap(find.bySemanticsLabel('搜索设置'));
   await tester.pumpAndSettle();
   await tester.enterText(_search, query);
   await tester.pump();
@@ -207,7 +207,9 @@ void main() {
     // Selected accent swatch uses subtle outer tint/ring instead of thick black border.
     final selectedSwatch = tester.widget<ChoiceChip>(
       find.descendant(
-        of: find.byTooltip(VelaAccentPalette.sakuraPink.displayLabel),
+        of: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == VelaAccentPalette.sakuraPink.displayLabel,
+        ),
         matching: find.byType(ChoiceChip),
       ),
     );

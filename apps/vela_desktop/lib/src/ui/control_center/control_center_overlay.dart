@@ -633,7 +633,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
               children: [
                 Builder(
                   builder: (context) => Text(
-                    '查看打开过的剧集，包括尚未达到续播条件的记录。',
+                    '也会记录未达到续播条件的剧集。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -653,8 +653,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             builder: (_, prefs, _) => ControlCenterSwitchRow(
               label: '使用备用封面来源',
               description:
-                  '官方封面不可用时，可从 jsDelivr 获取 bangumi-data 目录，在本机匹配片名，'
-                  '或使用已匹配的弹幕海报。图片服务可见封面路径和 IP。关闭后保留本地缓存。',
+                  '官方封面缺失时，用匹配的弹幕海报，或从 jsDelivr 获取 bangumi-data 在本机匹配。'
+                  '图片服务可见封面路径和 IP。关闭后保留缓存。',
               value: prefs.alternatePosters,
               switchKey: const ValueKey('library-alternate-posters'),
               onChanged: (value) async {
@@ -673,7 +673,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
               children: [
                 Builder(
                   builder: (context) => Text(
-                    '重新匹配自动识别的番剧。手动绑定和观看进度会保留。',
+                    '重新匹配自动识别项，保留手动绑定和进度。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -947,7 +947,6 @@ class _ContentHeader extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton(
-              tooltip: '关闭 (Esc)',
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
               style: IconButton.styleFrom(
@@ -963,7 +962,12 @@ class _ContentHeader extends StatelessWidget {
                         : BorderSide.none),
               ),
               onPressed: onClose,
-              icon: Icon(Icons.close_rounded, size: 17, color: tokens.iconMutedColor),
+              icon: Icon(
+                Icons.close_rounded,
+                size: 17,
+                color: tokens.iconMutedColor,
+                semanticLabel: '关闭',
+              ),
             ),
           ),
         ],

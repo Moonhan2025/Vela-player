@@ -260,7 +260,7 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Text(
-            '当前仅显示服务状态，暂时无法查看各来源的查询情况。',
+            '仅显示服务状态，暂无各来源查询详情。',
             style: controlCenterTextTheme(context).bodySmall,
           ),
         ),
@@ -272,7 +272,7 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
       Padding(
         padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Text(
-          '关闭来源只会停止后续查询，已缓存的离线弹幕仍会保留。',
+          '关闭后停止新查询，保留离线弹幕。',
           key: ValueKey<String>('danmaku-source-offline-cache-note'),
           style: controlCenterTextTheme(context).bodySmall,
         ),
@@ -296,8 +296,8 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
             const SizedBox(height: 6),
             Text(
               widget.externalServiceInUse
-                  ? '当前使用外置弹幕服务：服务端状态不可控，重置只清理本机记录。'
-                  : '重置会清理本机与内置弹幕服务的冷却状态；若使用外置弹幕服务，服务端状态不可控，本机仅清理本地记录。',
+                  ? '仅重置本机记录，不影响外置服务。'
+                  : '重置本机和内置服务的冷却状态。',
               key: const ValueKey<String>('danmaku-source-external-note'),
               style: controlCenterTextTheme(context).bodySmall,
             ),

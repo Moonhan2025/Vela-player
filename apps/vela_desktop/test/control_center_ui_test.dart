@@ -169,7 +169,12 @@ void main() {
       expect(find.text('关闭 (Esc)'), findsNothing);
       expect(find.text('版本 0.9.4 · 渠道 m5'), findsNothing);
       expect(find.byKey(const ValueKey<String>('control-center-close')), findsNothing);
-      await tester.tap(find.byTooltip('关闭 (Esc)'));
+      expect(find.byTooltip('关闭 (Esc)'), findsNothing);
+      final closeBtn = find.byWidgetPredicate(
+        (w) => w is Icon && w.semanticLabel == '关闭',
+      );
+      expect(closeBtn, findsOneWidget);
+      await tester.tap(closeBtn);
       await tester.pump();
       expect(closed, 1);
       await _drainSelfUpdateLoad(tester, controller);
@@ -578,7 +583,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.textContaining('基础超分包（必选）'), findsOneWidget);
+        expect(find.textContaining('基础超分包（必选，'), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('managed-license-notice')),
           findsOneWidget,
@@ -884,7 +889,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.textContaining('已安装基础超分包（超分可用，双擎与补帧默认链需 RIFE 4.26）'),
+          find.textContaining('已安装超分包。双擎和补帧的默认链需要 RIFE 4.26。'),
           findsOneWidget,
         );
 
@@ -1426,7 +1431,7 @@ group('PlaybackSettingsPane (standalone)', () {
 
       await tap(find.text('保持原文'));
       expect(controller.danmakuFilterConfig.scriptMode, DanmakuScriptMode.original);
-      await tap(find.text('转为简体（默认）'));
+      await tap(find.text('转为简体'));
       expect(controller.danmakuFilterConfig.scriptMode, DanmakuScriptMode.toSimplified);
       await tap(find.text('转为繁体'));
       await tapKey('danmaku-auto-align-switch');

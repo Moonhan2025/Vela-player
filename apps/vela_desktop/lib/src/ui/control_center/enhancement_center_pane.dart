@@ -234,7 +234,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                     const SizedBox(height: 4),
                     Text(
                       status.activation == EnhancementActivation.ready
-                          ? '${QualityTierLabels.passthrough}直通，无需增强运行时。'
+                          ? '${QualityTierLabels.passthrough}无需增强组件。'
                           : status.detail,
                       style: TextStyle(
                         color: VelaAppearanceScope.of(context).textSecondaryColor,
@@ -274,7 +274,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
         ControlCenterSwitchRow(
           label: '启用 NVIDIA AI 增强',
           description:
-              '关闭后立即回到${QualityTierLabels.passthrough}；播放中切换失败会自动回退。',
+              '关闭即恢复${QualityTierLabels.passthrough}，播放中切换失败自动回退。',
           value: status.enabled,
           switchKey: const ValueKey<String>('enhancement-enabled-switch'),
           enabled: !_busy,
@@ -410,7 +410,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                '选择已解压的本地 AnimeJaNai 目录，Vela 仅读取校验，不会修改原目录文件。',
+                '选择已解压的 AnimeJaNai 目录。仅校验，不修改文件。',
                 style: TextStyle(
                   color: VelaAppearanceScope.of(context).textMutedColor,
                   fontSize: 12,
@@ -496,7 +496,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               ),
               const SizedBox(height: 6),
               Text(
-                '组件官方来源（下载时直接从上游官方获取，不经第三方中转）：',
+                '组件官方发布页',
                 style: controlCenterTextTheme(context).bodySmall,
               ),
               const SizedBox(height: 4),

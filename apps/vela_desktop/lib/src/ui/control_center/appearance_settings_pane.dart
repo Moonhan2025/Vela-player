@@ -71,8 +71,9 @@ class AppearanceSettingsPane extends StatelessWidget {
                   runSpacing: 10,
                   children: [
                     for (final palette in VelaAccentPalette.values)
-                      Tooltip(
-                        message: palette.displayLabel,
+                      Semantics(
+                        label: palette.displayLabel,
+                        selected: prefs.accent == palette,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             borderRadius: VelaVisualTokensFlutterX.controlRadius,
@@ -170,7 +171,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   if (onFollowSystemBrightnessChanged case final change?)
                     ControlCenterSwitchRow(
                       label: '跟随系统',
-                      description: '随系统切换明暗，纯黑主题始终优先',
+                      description: '随系统切换明暗，纯黑优先。',
                       value: prefs.followSystemBrightness,
                       card: false,
                       contentPadding: switchPadding,
@@ -204,7 +205,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                     padding: rowPadding,
                     child: VelaSettingRow(
                       label: '主页背景纹理',
-                      description: '开启纯黑主题时隐藏纹理',
+                      description: prefs.oledPureBlack ? '纯黑主题下隐藏纹理。' : null,
                       control: Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -223,7 +224,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   if (onHomeAmbientTintChanged case final onChanged?)
                     ControlCenterSwitchRow(
                       label: '封面环境光',
-                      description: '开启纯黑主题时自动禁用',
+                      description: prefs.oledPureBlack ? '纯黑主题下不可用。' : null,
                       value: prefs.homeAmbientTintEnabled,
                       enabled: !prefs.oledPureBlack,
                       card: false,
@@ -247,13 +248,12 @@ class AppearanceSettingsPane extends StatelessWidget {
                         padding: rowPadding,
                         child: VelaSettingRow(
                           label: '导航布局',
-                          description: '在左侧窄侧边栏与经典顶部栏之间切换',
                           control: Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
                               _appearanceChip(
-                                label: '侧边栏（默认）',
+                                label: '侧边栏',
                                 selected: prefs.navLayout == WorkspaceNavLayout.sidebar,
                                 tokens: tokens,
                                 onSelected: () => onNavChanged(WorkspaceNavLayout.sidebar),
@@ -273,7 +273,6 @@ class AppearanceSettingsPane extends StatelessWidget {
                         padding: rowPadding,
                         child: VelaSettingRow(
                           label: '首页布局',
-                          description: '在影院焦点与效率平铺之间切换',
                           control: Wrap(
                             spacing: 8,
                             runSpacing: 6,
@@ -301,7 +300,6 @@ class AppearanceSettingsPane extends StatelessWidget {
                         padding: rowPadding,
                         child: VelaSettingRow(
                           label: '默认启动页',
-                          description: '启动后默认进入的工作台页面',
                           control: Wrap(
                             spacing: 8,
                             runSpacing: 6,
@@ -325,7 +323,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                     if (onMinimalHideTopBarChanged case final onHideTopBarChanged?)
                       ControlCenterSwitchRow(
                         label: '极简模式隐藏顶栏',
-                        description: '默认隐藏工作台顶栏，悬停顶部边缘时显示',
+                        description: '鼠标移到窗口顶部即可显示。',
                         value: prefs.minimalHideTopBar,
                         card: false,
                         contentPadding: switchPadding,

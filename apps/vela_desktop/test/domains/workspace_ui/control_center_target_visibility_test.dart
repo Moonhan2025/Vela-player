@@ -33,7 +33,7 @@ Future<void> _open(WidgetTester tester) async {
     ),
   ));
   await tester.pumpAndSettle();
-  await tester.tap(find.byTooltip('搜索设置'));
+  await tester.tap(find.bySemanticsLabel('搜索设置'));
   await tester.pumpAndSettle();
 }
 

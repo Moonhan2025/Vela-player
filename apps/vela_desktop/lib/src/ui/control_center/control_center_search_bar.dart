@@ -479,9 +479,9 @@ class ControlCenterSearchBarState extends State<ControlCenterSearchBar> {
               onSubmitted: (_) => submit(),
             )),
             IconButton(
-              tooltip: !_expanded ? '搜索设置' : '结束搜索',
               icon: Icon(!_expanded ? Icons.search : Icons.close,
-                  size: 18, color: tokens.iconSecondaryColor),
+                  size: 18, color: tokens.iconSecondaryColor,
+                  semanticLabel: !_expanded ? '搜索设置' : '结束搜索'),
               onPressed: () {
                 if (!collapse()) setState(() => _expanded = true);
               },

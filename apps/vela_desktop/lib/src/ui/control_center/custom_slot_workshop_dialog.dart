@@ -424,7 +424,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
   List<Widget> _advanced(CustomSlotRawIniValidationResult raw) => [
     ControlCenterSwitchRow(
       label: '解除 1080p / 31 fps 保护',
-      description: '放开引擎的 540p 下限，按本方案的条件链处理 360p 和 480p',
+      description: '解除短边范围（540–1080 像素）及帧率上限（31 fps），改按本方案的条件链处理。',
       value: _slot.unlockRangeEnvelope,
       onChanged: (value) => _enableRisk(
         value, EnhancementHighRiskFeature.unlockRangeEnvelope,

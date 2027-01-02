@@ -228,7 +228,6 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 children: <Widget>[
                   ControlCenterSwitchRow(
                     label: '进度条缩略图预览',
-                    description: '悬停或拖动进度条时显示预览画面',
                     value: prefs.seekThumbnailPreviewEnabled,
                     switchKey: const ValueKey('playback-thumbnail-preview-switch'),
                     card: false,
@@ -249,7 +248,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   children: <Widget>[
                     ControlCenterSwitchRow(
                       label: '允许双开',
-                      description: '多实例会额外占用显存，端口可能冲突',
+                      description: '双开会多占显存，端口可能冲突。',
                       value: runtimePrefs.allowMultiInstance,
                       switchKey: const ValueKey('playback-allow-multi-instance'),
                       card: false,
@@ -259,7 +258,6 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     ),
                     ControlCenterSwitchRow(
                       label: '跳过启动动画',
-                      description: '启动后直接进入主页',
                       value: runtimePrefs.skipStartupSplash,
                       switchKey: const ValueKey(
                         'playback-skip-startup-splash-switch',
@@ -272,7 +270,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     ControlCenterToggle(
                       switchKey: const ValueKey('playback-low-memory-mode'),
                       title: const Text('低内存模式'),
-                      subtitle: const Text('开播不自动匹配弹幕，手动搜索时才启动弹幕服务'),
+                      subtitle: const Text('不自动匹配弹幕，手动搜索时才启动弹幕服务。'),
                       value: runtimePrefs.lowMemoryMode,
                       contentPadding: switchPadding,
                       onChanged: (value) =>
@@ -320,7 +318,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 children: <Widget>[
                   ControlCenterSwitchRow(
                     label: '允许增强时倍速',
-                    description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x',
+                    description: '超分或补帧时默认锁定 1.0×。',
                     value: controller.allowSpeedWithEnhancement,
                     switchKey: const ValueKey<String>('playback-allow-speed-switch'),
                     card: false,
@@ -345,7 +343,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       children: <Widget>[
                         _PlaybackChoice<PlanBHwdecMode>(
                           label: '解码器',
-                          description: prefs.hwdecEnabled ? null : '开启硬件解码后可选择解码器',
+                          description: prefs.hwdecEnabled ? null : '先开启硬件解码。',
                           value: prefs.hwdecMode,
                           values: PlanBHwdecMode.values,
                           displayLabel: (mode) => mode.displayLabel,
@@ -358,7 +356,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                           Padding(
                             padding: const EdgeInsets.only(top: 8),
                             child: Text(
-                              'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
+                              '为避免显存冲突，AI 增强已锁定 NVDEC。切回原画后恢复。',
                               key: const ValueKey('playback-hwdec-r1'),
                               style: TextStyle(
                                 color: VelaAppearanceScope.of(context).statusFg(kControlCenterWarning),
@@ -404,8 +402,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ),
                   ControlCenterSwitchRow(
                     label: '允许 Overwolf 游戏叠加层',
-                    description: '部分环境下，Overwolf 叠加层可能导致播放器启动异常。建议保持关闭，仅影响 Vela。'
-                        '下次启动 Vela 时生效。',
+                    description: '开启可能导致启动异常，建议关闭。仅影响 Vela，重启后生效。',
                     value: controller.settingsStore.allowOverwolfOverlay.value,
                     switchKey: const ValueKey('playback-allow-overwolf-overlay-switch'),
                     card: false,
@@ -445,7 +442,9 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
-                          '增强槽位激活时锁定 1.0x，可在上方开启「允许增强时倍速」',
+                          slot.speedPolicy == CustomSlotSpeedPolicy.alwaysLock1x
+                              ? '当前方案固定为 1.0×。'
+                              : '可在上方开启『允许增强时倍速』。',
                           style: controlCenterTextTheme(context).bodySmall,
                         ),
                       ),
@@ -464,10 +463,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       label: '全局字体',
                       value: prefs.fontConfig.preset,
                       values: AppFontPreset.values,
-                      displayLabel: (preset) =>
-                          preset == AppFontPreset.microsoftYaHeiUi
-                          ? '${preset.displayLabel}（默认）'
-                          : preset.displayLabel,
+                      displayLabel: (preset) => preset.displayLabel,
                       onChanged: (preset) => save(
                         prefs.copyWith(
                           fontConfig: AppFontConfig(
@@ -521,7 +517,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               ),
               const SizedBox(height: 8),
               Text(
-                '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
+                '按优先级填写语言代码，逗号分隔。下次开播生效，同系列手选优先。',
                 style: controlCenterTextTheme(context).bodySmall,
               ),
             ],
@@ -535,6 +531,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     child: _PlaybackTextSetting(
                       key: const ValueKey('playback-subtitle-languages'),
                       label: '默认字幕语言',
+                      description: '按优先级填写语言代码，逗号分隔。下次开播生效，同系列手选优先。',
                       hint: 'zh-Hans, zh-Hant, en',
                       initialValue: prefs.preferredSubtitleLanguages.join(', '),
                       onApply: (value) => save(
@@ -546,7 +543,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ),
                   ControlCenterSwitchRow(
                     label: '自动加载同目录 Fonts 字体',
-                    description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新',
+                    description: '切集时自动更新字体。',
                     value: prefs.subtitlePresentation.autoLoadSiblingFonts,
                     switchKey: const ValueKey('playback-sibling-fonts'),
                     card: false,
@@ -555,11 +552,6 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                         unawaited(controller.setAutoLoadSiblingFonts(value)),
                   ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
-                style: controlCenterTextTheme(context).bodySmall,
               ),
             ],
         ];
@@ -620,10 +612,12 @@ class _PlaybackTextSetting extends StatefulWidget {
     required this.label,
     required this.initialValue,
     required this.onApply,
+    this.description,
     this.hint,
   });
 
   final String label;
+  final String? description;
   final String initialValue;
   final String? hint;
   final ValueChanged<String> onApply;
@@ -649,6 +643,7 @@ class _PlaybackTextSettingState extends State<_PlaybackTextSetting> {
   Widget build(BuildContext context) {
     return VelaSettingRow(
       label: widget.label,
+      description: widget.description,
       control: Semantics(
         label: widget.label,
         child: ControlCenterTextField(

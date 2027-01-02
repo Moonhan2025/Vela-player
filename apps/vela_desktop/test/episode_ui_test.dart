@@ -658,7 +658,7 @@ void main() {
       expect(switchIn(autoNextSwitch).value, isFalse);
 
       expect(find.text('自动连播跳过非正片'), findsNothing);
-      await tester.tap(find.byTooltip('搜索设置'));
+      await tester.tap(find.bySemanticsLabel('搜索设置'));
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
       final search = find.descendant(of: find.byType(ControlCenterOverlay), matching: find.byType(TextField));

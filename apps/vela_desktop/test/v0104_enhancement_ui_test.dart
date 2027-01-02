@@ -83,11 +83,11 @@ void main() {
       expect(find.text('官方内置组件'), findsWidgets);
       expect(find.text('本地自备目录'), findsWidgets);
       expect(
-        find.text('选择已解压的本地 AnimeJaNai 目录，Vela 仅读取校验，不会修改原目录文件。'),
+        find.text('选择已解压的 AnimeJaNai 目录。仅校验，不修改文件。'),
         findsOneWidget,
       );
       expect(
-        find.text('组件官方来源（下载时直接从上游官方获取，不经第三方中转）：'),
+        find.text('组件官方发布页'),
         findsOneWidget,
       );
       expect(find.textContaining('受管运行时'), findsNothing);
