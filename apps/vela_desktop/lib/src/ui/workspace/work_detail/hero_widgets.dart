@@ -15,6 +15,7 @@ import '../../control_center/control_center_widgets.dart'
 
 import 'package:vela_core/vela_core.dart';
 
+import '../stream_cover_image.dart';
 import '../workspace_transition.dart';
 
 class CollectionStatsStrip extends StatelessWidget {
@@ -240,11 +241,14 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
     final tokens = VelaAppearanceScope.of(context);
     if (file == null && tokens.isLight) return const SizedBox.shrink();
     final canvas = tokens.canvasColor;
+    final cacheWidth = canonicalPosterCacheWidth(
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final artwork = file != null
         ? ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22, tileMode: ui.TileMode.clamp),
+            imageFilter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16, tileMode: ui.TileMode.clamp),
             child: Image(
-              image: ResizeImage(FileImage(file), width: 160),
+              image: canonicalPosterFileProvider(FileImage(file), cacheWidth),
               fit: BoxFit.cover,
               alignment: const Alignment(0, -0.25),
               filterQuality: FilterQuality.medium,
@@ -488,14 +492,17 @@ Widget buildRatingPanel(
       if (rating.counts.values.any((c) => c > 0))
         IconButton(
           key: const ValueKey<String>('work-detail-rating-toggle'),
-          tooltip: expanded ? '收起评分分布' : '展开评分分布',
           style: IconButton.styleFrom(
             minimumSize: const Size.square(28),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: EdgeInsets.zero,
             foregroundColor: tokens.textSecondaryColor,
           ),
-          icon: Icon(expanded ? Icons.expand_less : Icons.bar_chart_rounded, size: 18),
+          icon: Icon(
+            expanded ? Icons.expand_less : Icons.bar_chart_rounded,
+            size: 18,
+            semanticLabel: expanded ? '收起评分分布' : '展开评分分布',
+          ),
           onPressed: onToggle,
         ),
     ],

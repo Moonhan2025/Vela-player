@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -257,9 +258,15 @@ abstract class WorkHeroState extends WorkControlsState {
       label: Text(continueLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
     );
     final resume = model.resume;
-    final nearby = resume.unknownCutWithProgress && model.chapterByKey(resume.chapterKey) != null
+    final rawNearby = resume.unknownCutWithProgress && model.chapterByKey(resume.chapterKey) != null
         ? resume.nearbyPositionMs
         : null;
+    // Display threshold only: compare raw ms against ceil(min(30000, durationMs * 0.02)).
+    final durationMs = resume.durationMs;
+    final thresholdMs = (durationMs != null && durationMs > 0)
+        ? math.min(30000, (durationMs * 2 + 99) ~/ 100)
+        : 30000;
+    final nearby = rawNearby != null && rawNearby >= thresholdMs ? rawNearby : null;
     final nearbyBtn = nearby == null
         ? null
         : Semantics(
@@ -332,14 +339,13 @@ abstract class WorkHeroState extends WorkControlsState {
         spacing: 10,
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[continueBtn, ?nearbyBtn, favoriteBtn, ?probeBtn, overflow],
+        children: <Widget>[continueBtn, favoriteBtn, ?probeBtn, overflow, ?nearbyBtn],
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         continueBtn,
-        ?nearbyBtn,
         const SizedBox(height: 10),
         Row(
           children: <Widget>[
@@ -349,6 +355,7 @@ abstract class WorkHeroState extends WorkControlsState {
             overflow,
           ],
         ),
+        if (nearbyBtn != null) ...<Widget>[const SizedBox(height: 6), nearbyBtn],
       ],
     );
   }

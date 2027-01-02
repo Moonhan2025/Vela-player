@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show ImageByteFormat, PictureRecorder;
+import 'dart:ui' show ImageByteFormat, ImageFilter, PictureRecorder, TileMode;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -1503,5 +1503,71 @@ void main() {
     expect(_key('work-detail-hero-actions'), findsNothing);
     expect(_key('work-detail-continue'), findsOneWidget);
     expect(_key('work-detail-favorite'), findsOneWidget);
+  });
+
+  testWidgets('AtmosphericBackdrop reuses canonical foreground cache key and blurs at sigma 16', (t) async {
+    await _desktop(t);
+    for (final dpr in <double>[1.0, 2.0]) {
+      final expectedWidth = canonicalPosterCacheWidth(dpr);
+      expect(expectedWidth, dpr > 1.5 ? 640 : 480);
+      final poster = File('fixture-backdrop-dpr-$dpr.png');
+      final recorder = PictureRecorder();
+      Canvas(recorder).drawColor(const Color(0xff334455), BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(expectedWidth, (expectedWidth * 1.5).round());
+      picture.dispose();
+      addTearDown(image.dispose);
+      final canonicalProvider = ResizeImage.resizeIfNeeded(
+        expectedWidth,
+        null,
+        FileImage(poster),
+      );
+      final key = await canonicalProvider.obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image.clone()))),
+      );
+      addTearDown(() => imageCache.evict(key));
+
+      t.view.devicePixelRatio = dpr;
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        _host(
+          SizedBox(
+            width: 1440,
+            height: 540,
+            child: AtmosphericBackdrop(
+              file: poster,
+              url: null,
+              gradientPlaceholder: null,
+              onCoverReady: (_) {},
+            ),
+          ),
+          theme: VelaSurfaceTheme.chromaticDark,
+        ),
+      );
+      await t.pump();
+      final blur = t.widget<ImageFiltered>(
+        find.descendant(
+          of: find.byType(AtmosphericBackdrop),
+          matching: find.byType(ImageFiltered),
+        ),
+      );
+      expect(
+        blur.imageFilter,
+        ImageFilter.blur(sigmaX: 16, sigmaY: 16, tileMode: TileMode.clamp),
+      );
+      final backdropImage = blur.child! as Image;
+      expect(backdropImage.image, canonicalProvider);
+      expect(backdropImage.fit, BoxFit.cover);
+      expect(backdropImage.alignment, const Alignment(0, -0.25));
+      final raw = t.widget<RawImage>(
+        find.descendant(
+          of: find.byType(AtmosphericBackdrop),
+          matching: find.byType(RawImage),
+        ),
+      );
+      expect(raw.image?.width, expectedWidth);
+    }
   });
 }

@@ -385,9 +385,6 @@ void main() {
       await tester.runAsync(() async {
         final provider = FileImage(file!);
         await precacheImage(provider, context);
-        if (context.mounted) {
-          await precacheImage(ResizeImage(provider, width: 160), context);
-        }
       });
       cache = const MetadataPatch('w', '缓存标题', cover: url);
       await tester.pumpWidget(shell(detail(chapters: false)));
@@ -402,13 +399,13 @@ void main() {
       expect(boundary, findsOneWidget);
       expect(find.descendant(of: boundary, matching: find.byType(ShaderMask)), findsOneWidget);
       expect(find.descendant(of: boundary, matching: find.byWidget(blur)), findsOneWidget);
-      expect((blur.child! as Image).image, ResizeImage(FileImage(file!), width: 160));
+      expect((blur.child! as Image).image, FileImage(file!));
       expect(find.byType(StreamCoverImage), findsNothing);
       expect(
         find.byWidgetPredicate(
           (w) => w is Image && w.image == FileImage(file),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
       cache = const MetadataPatch(
         'w',

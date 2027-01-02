@@ -414,5 +414,89 @@ void main() {
       );
       await close(t);
     });
+
+    testWidgets('extracted local frame retains priority when slow remote still arrives after 3.2s', (t) async {
+      await prepare(t, Iterable.generate(12, (i) => i + 1));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 1200);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetPhysicalSize);
+      final localFile = cache.peek(url(12))!;
+      final localKey = await ResizeImage(
+        FileImage(localFile),
+        width: 400,
+      ).obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(
+        localKey,
+        () => OneFrameImageStreamCompleter(
+          Future.value(ImageInfo(image: frame.clone())),
+        ),
+      );
+      addTearDown(() => imageCache.evict(localKey));
+      final model = WorkDetailViewModel(
+        workId: 'local-priority',
+        title: 'Local Priority',
+        seasons: [
+          WorkSeasonViewData(
+            seasonKey: 's1',
+            label: 'S1',
+            chapters: [
+              for (var i = 1; i <= 12; i++)
+                WorkChapterViewData(
+                  chapterKey: 'e$i',
+                  title: 'E$i',
+                  episodeNumber: i,
+                  stillUrl: url(i),
+                  sources: const [
+                    WorkPlaySourceViewData(
+                      sourceId: 'local',
+                      displayName: 'Local',
+                      isLocal: true,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: WorkDetailView(
+            model: model,
+            resolveLocalFrame: (chapter, source, visible) async =>
+                chapter.chapterKey == 'e12' ? localFile : null,
+          ),
+        ),
+      );
+      await tick(t, 2500);
+      for (var i = 1; i <= 11; i++) {
+        arrive(i);
+      }
+      await tick(t, 700); // 3.2s -> 11 remote stills visible, e12 extracted local frame
+      expect(
+        find.descendant(of: card(11), matching: find.byType(RawImage)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card(12), matching: find.byType(Image)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card(12), matching: find.byType(RawImage)),
+        findsOneWidget,
+      );
+      arrive(12); // late remote still for e12
+      await tick(t, 500);
+      // Local extracted Image must stay mounted instead of blinking back to remote RawImage-only.
+      expect(
+        find.descendant(of: card(12), matching: find.byType(Image)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card(11), matching: find.byType(Image)),
+        findsNothing,
+      );
+      await close(t);
+    });
   });
 }
