@@ -23,7 +23,7 @@
 ## 核心体验
 
 **把自己的片源放进同一个番剧库。**
-在「片源」中添加本地目录或连接 WebDAV、Emby、Jellyfin。用 Ctrl+K 搜索番剧和片源，按季选集，或在首页「继续观看」。Emby、Jellyfin 需要原片直放，暂不支持服务端转码或烧录字幕。
+在「片源」中添加本地目录或连接 WebDAV、Emby、Jellyfin，再执行增量扫描。用 Ctrl+K 搜索番剧和片源，按季选集，或在首页「继续观看」。Emby、Jellyfin 需要原片直放，暂不支持服务端转码或烧录字幕。
 
 Vela 会结合本地文件前 16 MiB 的内容哈希、已确认的 Bangumi 条目、系列和集号来判断进度能否继承。
 
@@ -37,7 +37,7 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 **备用封面与隐私**　可在「控制中心 → 媒体库与历史 → 使用备用封面来源」关闭。默认开启。官方查询不可用时，Vela 可通过 jsDelivr 获取固定版本的 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 公开目录（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），在本机按标题查找条目。目录请求不含片名、文件名、路径、哈希或凭据。核对条目时 Bangumi 可见作品编号。取图时 Bangumi 或已匹配弹幕的图片服务 assets.anixplayer.net 可见相应图片路径。各服务可见网络连接的 IP。备用海报仅用于展示，不修改手动绑定。关闭后保留既有缓存，官方查询及独立的弹幕匹配仍按原设置运行。
 
 **原画直通，按需越级。**
-默认原画直出，不强加任何滤镜。任何支持 Vulkan 的显卡都能开启去色带、锐化、色彩微调与 HDR 色调映射，或挂载自备 `.glsl` 着色器。NVIDIA RTX 用户可从官方源按需安装 AnimeJaNai 超分与 RIFE 补帧，组件可存放在任意磁盘；在「原画 / 超分 / 补帧 / 双擎」之外还能自由扩展画质槽，开启补帧时自动匹配音画同步。按住 <kbd>C</kbd> 随时对比原画，片源超出范围或组件缺失时自动退回原画。
+默认原画直出，不强加任何滤镜。支持 Vulkan 的兼容显卡可开启去色带、锐化、色彩微调与 HDR 色调映射，或挂载自备 `.glsl` 着色器。NVIDIA RTX 用户可从官方源按需安装 AnimeJaNai 超分与 RIFE 补帧，组件可存放在任意磁盘；在「原画 / 超分 / 补帧 / 双擎」之外还能自由扩展画质槽，开启补帧时自动匹配音画同步。按住 <kbd>C</kbd> 随时对比原画，片源超出范围或组件缺失时自动退回原画。
 
 **开得快，看得静。**
 首页以海报展示最近添加与继续观看的番剧。选集时可以分开查看正片、特别篇和 OVA。画面、音频、字幕和弹幕都能在控制中心调整。
@@ -52,7 +52,7 @@ Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主
 
 ## 演进路线
 
-v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和多余提示，改进放送日历、未来季度、详情页背景与剧照加载节奏，升级跨页封面环境光、浅色层次与通透悬浮播放叠层，并修复主题切换重放旧通知。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和多余提示，改进放送日历、未来季度、详情页背景与剧照加载节奏，升级跨页封面环境光、浅色层次与通透悬浮播放叠层，并修复主题切换重放旧通知。想了解每次变化，见 [历代版本导读](docs/releases/HISTORY.md) 与 [发行记录](docs/releases/RELEASES.md)；尚未交付的方向见 [路线图](docs/ROADMAP.md)。
 
 ## 下载与上手
 
@@ -65,12 +65,14 @@ v1.3.2 精简首页、搜索、番剧库、观看历史与控制中心文案和�
 | :--- | :--- |
 | 系统 | Windows 10 / 11 x64 |
 | 显卡驱动 | 支持 Vulkan 的 NVIDIA / AMD / Intel 原厂驱动（安装器会预检） |
-| 画面增强（可选） | 纯 Vulkan / `.glsl` 后处理不限显卡；AI 超分 / 补帧需 NVIDIA RTX（RTX 40 已完整验证，RTX 20/30 可试跑） |
+| 画面增强（可选） | 纯 Vulkan / `.glsl` 后处理无需 RTX；AI 超分 / 补帧需 NVIDIA RTX（RTX 40 已完整验证，RTX 20/30 可试跑） |
 
-1. **安装**：运行安装器（可按需勾选系统「打开方式」），或解压便携包后运行 `vela_desktop.exe`。
-2. **打开一集**：拖入视频、多选几集或整个文件夹，或直接从资源管理器打开；其余集数会自动排成连播队列。
-3. **弹幕与字幕**：开播后自动匹配弹幕，匹配不到时手动选番即可；也支持拖入本地 `.xml` / `.json` 弹幕、外挂字幕或音轨。
-4. **续播与增强**：进度、画质档位与弹幕绑定自动记忆，洗版替换片源也能无缝接着看；需要画面增强时在控制中心按需开启。
+[第一次使用 Vela：从下载校验到打开第一集](docs/GETTING_STARTED.md)
+
+1. **安装**：先[校验所下载的文件](docs/GETTING_STARTED.md#校验下载文件)，再运行安装器（可选文件关联），或完整解压便携包后运行 `vela_desktop.exe`。
+2. **打开一集**：首次首页提供「打开本地视频」「添加本地番剧目录」「连接 NAS / 媒体库」。只想看片，可直接拖入视频；把目录添加到片库时，保存片源后还需点「增量扫描」。NAS 或媒体服务器先保存、测试连接，再扫描。在线规则不在首次首页的三张卡片里：从「片源 → 打开在线来源」进入管理。
+3. **弹幕与字幕**：默认尝试自动匹配弹幕；没匹配时可手动选番；也支持拖入本地 `.xml` / `.json` 弹幕、外挂字幕或音轨。
+4. **续播与增强**：进度、画质档位与弹幕绑定自动记忆，确认是同一集同一版本时可继承进度，身份不明时保留原记录；需要画面增强时在控制中心按需开启。
 
 <details>
 <summary><b>校验、安装细节与已知限制</b></summary>
@@ -84,13 +86,13 @@ ff9475df464f0c77a1d4a4094096dc5e2e8424006eb41228d53eb9a6f07059d5  Vela-Setup-1.3
 d0a3ded0b5c4d2074f99d2baad0621bc2acb76abb502c381e663fdb3eaa7e7cb  Vela-1.3.2-portable.zip  111,631,507 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.3.2.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.3.2.exe -Algorithm SHA256` 校验，对照 [本版 SHA256SUMS.txt](https://github.com/Moonhan2025/Vela-player/releases/download/v1.3.2/SHA256SUMS.txt) 中同名文件的摘要。不一致就不要运行；哈希一致不能代替数字签名。
 
 **安装与更新**
 
 - 安装器尚未代码签名。下载后请核对来源和文件摘要。
 - 默认安装到 `%LOCALAPPDATA%\Programs\Vela`，使用当前用户级 `HKCU` 注册表项。原版安装器在干净 Windows 环境下的安装、升级、文件关联和卸载流程尚未完整实测。
-- 观看记录、弹幕绑定与自发弹幕保存在 `%LOCALAPPDATA%\Vela`；便携版同样使用此目录，卸载与原地更新均不会删除。
+- 观看记录、弹幕绑定与自发弹幕保存在 `%LOCALAPPDATA%\Vela`；便携版同样使用此目录，卸载与原地更新设计为保留这些数据；建议升级前完全退出并备份。
 - 支持应用内检查更新与原地升级（含实验版通道），升级前强制校验 `SHA256SUMS.txt`。
 
 **已知限制**
@@ -105,7 +107,81 @@ d0a3ded0b5c4d2074f99d2baad0621bc2acb76abb502c381e663fdb3eaa7e7cb  Vela-1.3.2-por
 
 </details>
 
-**问题反馈**：按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> 打开诊断页一键复制脱敏摘要，连同截图提交到 [Issues](https://github.com/Moonhan2025/Vela-player/issues)；如有崩溃可附 `%TEMP%\vela_planb.log` 与 `%TEMP%\vela_danmu_api.log`。
+## 常见问题
+
+<details>
+<summary>Vela 免费吗？打开后为什么没有片源？</summary>
+
+Vela 可以免费下载使用。发现页的番表只有作品信息，不含视频；Vela 也不附带站点规则或订阅地址。
+
+</details>
+
+<details>
+<summary>我有本地视频或 NAS，怎么开始看？</summary>
+
+可以直接拖入自己的视频。要长期整理本地目录或服务器片源，保存后还要进行「增量扫描」；NAS 先测试连接。Emby 与 Jellyfin 目前需要能直放原文件，不支持服务端转码或烧录字幕。
+
+</details>
+
+<details>
+<summary>可以自己加在线来源吗？</summary>
+
+在「片源 → 打开在线来源」导入你信任且有权使用的规则文件或仓库。规则能导入不等于每一集都能播；某一集打不开时，先试一段本地视频，区分是片源问题还是电脑上的播放问题。
+
+</details>
+
+<details>
+<summary>我的电脑能用吗？有没有手机版？</summary>
+
+v1.3.2 发布的是 Windows 10 / 11 x64 版，播放需要支持 Vulkan 的显卡原厂驱动。这个版本没有 macOS、Linux、Android 或 iOS 安装包。
+
+</details>
+
+<details>
+<summary>Windows 提示「未知发布者」，还能装吗？</summary>
+
+v1.3.2 的安装器和播放器尚未代码签名。先确认来自项目的正式发布页，再按[校验步骤](docs/GETTING_STARTED.md#校验下载文件)比对同版本、同名文件的 SHA‑256；不一致就不要运行。哈希一致也不能代替数字签名或证明文件安全。
+
+</details>
+
+<details>
+<summary>用便携版，进度也会跟着 U 盘走吗？</summary>
+
+不会。便携版只是不需要安装，观看记录、弹幕绑定和自己发的弹幕仍保存在这台电脑的 `%LOCALAPPDATA%\Vela`，不是解压目录。
+
+</details>
+
+<details>
+<summary>弹幕没出现，或者配到了别集，怎么办？</summary>
+
+播放时按 `Ctrl+D`，按番名和集号手动选，也可以把自己的 XML 或 JSON 弹幕拖进窗口。开启低内存模式后，需要手动搜索。
+
+</details>
+
+<details>
+<summary>没有 RTX，能看原画或开滤镜吗？</summary>
+
+原画播放和锐化、去色带等 Vulkan 滤镜都不要求 RTX。AnimeJaNai 超分、RIFE 补帧才需要兼容的 NVIDIA RTX 和另装的组件，详见[画质增强说明](docs/GETTING_STARTED.md#画质增强需要什么)。
+
+</details>
+
+<details>
+<summary>更新前要备份什么？</summary>
+
+完全退出 Vela，备份 `%LOCALAPPDATA%\Vela`；其中可能含有个人信息，请妥善保管。升级后核对观看进度与常用配置。原地升级和卸载设计为保留数据，但本版尚未完整验证成品安装、升级和卸载的全过程。
+
+</details>
+
+<details>
+<summary>反馈问题时，需要发视频或原始日志吗？</summary>
+
+不需要。按 `Ctrl+Shift+D` 打开诊断页，再点复制脱敏摘要，写清操作步骤和实际现象；发出前再遮掉用户名、私人路径、服务器地址和令牌；不要公开原始日志或私人媒体。
+
+</details>
+
+[查看完整 FAQ：播放排查、封面和隐私说明](docs/FAQ.md)
+
+**问题反馈**：按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> 打开诊断页复制脱敏摘要，检查并遮挡私人内容后，连同复现步骤提交到 [Issues](https://github.com/Moonhan2025/Vela-player/issues)。原始日志只在排查确有必要且充分脱敏时另行提供。
 
 ---
 
