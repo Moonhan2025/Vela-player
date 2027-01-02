@@ -290,4 +290,127 @@ void main() {
       expect(jsonDecode(file.readAsStringSync())['danmuApiServers'].single['name'], '乙');
     });
   }
+
+  testWidgets(
+    'without configFilePath, card persists and rolls back in user services file leaving vela_runtime.json untouched',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('vela_f01_card_');
+      addTearDown(() {
+        try {
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Ignore transient Windows handle release at end of test.
+        }
+      });
+      final appDir = Directory('${dir.path}/app')..createSync();
+      final userDir = Directory('${dir.path}/user')..createSync();
+      final exePath = '${appDir.path}/vela_desktop.exe';
+      final runtimeFile = File('${appDir.path}/vela_runtime.json');
+      const runtimeRaw = '{"defaultHwdec":"nvdec","danmuApiLauncherPath":"danmu_api/start_hidden.vbs"}';
+      runtimeFile.writeAsStringSync(runtimeRaw);
+      final userFile = File('${userDir.path}/danmaku_services.json');
+      final initialConfig = VelaRuntimeConfig.load(
+        resolvedExecutable: exePath,
+        workingDirectory: appDir.path,
+        userServicesPath: userFile.path,
+      );
+      var failSwitch = false;
+      final switched = <String>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VelaAppearanceScope(
+              tokens: VelaVisualTokens.fromPreferences(
+                const AppearancePreferences(reduceMotion: true),
+              ),
+              child: SingleChildScrollView(
+                child: DanmakuExternalServiceCard(
+                  initialConfig: initialConfig,
+                  onActiveChanged: (active, _) async {
+                    if (failSwitch) throw StateError('offline');
+                    switched.add(active);
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> waitForFinder(Finder finder) async {
+        for (var i = 0; i < 80 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+      }
+
+      // Add an external service without passing configFilePath.
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('danmaku-external-name-input')),
+        '用户态节点',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('danmaku-external-url-input')),
+        'https://user.example.com',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-external-add-button')),
+      );
+      await waitForFinder(
+        find.byKey(const ValueKey<String>('danmaku-service-row-external-1')),
+      );
+      expect(runtimeFile.readAsStringSync(), runtimeRaw);
+      expect(userFile.existsSync(), isTrue);
+
+      // Failed switch rolls back user services file without touching vela_runtime.json.
+      failSwitch = true;
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-service-switch-external-1')),
+      );
+      await waitForFinder(find.text('切换失败，已恢复原服务配置'));
+      var saved = jsonDecode(userFile.readAsStringSync()) as Map<String, Object?>;
+      var payload = saved['payload'] as Map<String, Object?>;
+      expect(payload['danmuApiEndpoint'], const DanmakuSourcePreset.localSidecar().endpointUrl);
+      expect((payload['danmuApiServers'] as List<Object?>), hasLength(1));
+      expect(runtimeFile.readAsStringSync(), runtimeRaw);
+
+      // Successful switch persists in user services file without touching vela_runtime.json.
+      failSwitch = false;
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-service-switch-external-1')),
+      );
+      await waitForFinder(
+        find.byKey(const ValueKey<String>('danmaku-service-active-external-1')),
+      );
+      expect(switched, <String>['https://user.example.com']);
+      saved = jsonDecode(userFile.readAsStringSync()) as Map<String, Object?>;
+      payload = saved['payload'] as Map<String, Object?>;
+      expect(payload['danmuApiEndpoint'], 'https://user.example.com');
+      expect(runtimeFile.readAsStringSync(), runtimeRaw);
+
+      // Delete active external service reverts user services file to built-in default.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-service-delete-external-1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认删除'));
+      for (var i = 0; i < 80; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+        if (find.byKey(const ValueKey<String>('danmaku-service-row-external-1')).evaluate().isEmpty) {
+          break;
+        }
+      }
+      saved = jsonDecode(userFile.readAsStringSync()) as Map<String, Object?>;
+      payload = saved['payload'] as Map<String, Object?>;
+      expect(payload['danmuApiEndpoint'], const DanmakuSourcePreset.localSidecar().endpointUrl);
+      expect(payload['danmuApiServers'], isEmpty);
+      expect(runtimeFile.readAsStringSync(), runtimeRaw);
+    },
+  );
 }

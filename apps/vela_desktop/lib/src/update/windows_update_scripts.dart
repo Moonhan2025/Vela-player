@@ -73,6 +73,8 @@ $mutex = $null
 $locked = $false
 $oldMoved = $false
 $newMoved = $false
+$createdLegacySnapshot = $false
+$legacySnapshotPath = $null
 $mayRestart = $false
 $ownsIncoming = $false
 $package = $null
@@ -531,6 +533,35 @@ try {
         Assert-Unlinked $incomingRoot -Tree
         Assert-PortableTarget
         if (Test-UpdateProcesses) { throw 'ownerTimeout' }
+        try {
+            $velaDataRoot = if ($planData.data -and ([string]$planData.data).Trim()) {
+                ([string]$planData.data).Trim()
+            } elseif ($env:LOCALAPPDATA -and $env:LOCALAPPDATA.Trim()) {
+                $base = $env:LOCALAPPDATA.Trim().TrimEnd('\', '/')
+                if ($base.Length -eq 2 -and $base.EndsWith(':')) { $base += '\' }
+                [IO.Path]::Combine($base, 'Vela')
+            } elseif ($env:USERPROFILE -and $env:USERPROFILE.Trim()) {
+                $base = $env:USERPROFILE.Trim().TrimEnd('\', '/')
+                if ($base.Length -eq 2 -and $base.EndsWith(':')) { $base += '\' }
+                [IO.Path]::Combine($base, 'AppData', 'Local', 'Vela')
+            } else { $null }
+            $oldRuntime = [IO.Path]::Combine($target, 'vela_runtime.json')
+            if ($velaDataRoot -and [IO.File]::Exists($oldRuntime)) {
+                $userServices = [IO.Path]::Combine($velaDataRoot, 'danmaku_services.json')
+                $snapshot = [IO.Path]::Combine($velaDataRoot, 'danmaku_services_legacy_runtime.json')
+                $oldAttrs = [IO.File]::GetAttributes($oldRuntime)
+                if (($oldAttrs -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -eq 0 -and
+                    !(Test-Path -LiteralPath $userServices) -and !(Test-Path -LiteralPath $snapshot)) {
+                    [void][IO.Directory]::CreateDirectory($velaDataRoot)
+                    Assert-Unlinked $velaDataRoot
+                    [IO.File]::Copy($oldRuntime, $snapshot, $false)
+                    $legacySnapshotPath = $snapshot
+                    $createdLegacySnapshot = $true
+                }
+            }
+        } catch {
+            Write-UpdateLog 'Legacy danmaku service snapshot skipped'
+        }
         [IO.Directory]::Move($target, $backup)
         $oldMoved = $true
         [IO.Directory]::Move($incomingRoot, $target)
@@ -593,6 +624,13 @@ try {
                 $ownsIncoming = $true
             }
             if ($oldMoved) { [IO.Directory]::Move($backup, $target) }
+            if ($createdLegacySnapshot -and $legacySnapshotPath) {
+                try {
+                    if ([IO.File]::Exists($legacySnapshotPath)) {
+                        [IO.File]::Delete($legacySnapshotPath)
+                    }
+                } catch { Write-UpdateLog 'Legacy snapshot cleanup pending' }
+            }
             $restarted = Start-UpdateProgram ([IO.Path]::Combine($target, $application)) $target
             try { Write-UpdateLog "Previous version restarted (PID $($restarted.Id))" }
             finally { $restarted.Dispose() }

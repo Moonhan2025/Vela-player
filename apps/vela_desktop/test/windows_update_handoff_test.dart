@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/index.dart' show VelaRuntimeConfig;
 import 'package:vela_desktop/src/update/installer_update_state.dart';
 import 'package:vela_desktop/src/update/windows_update_handoff.dart';
 import 'package:vela_desktop/src/update/windows_update_scripts.dart';
@@ -373,6 +374,81 @@ void main() {
     final reloaded = await InstallerUpdateState(windows.updates).read();
     expect(reloaded?.summary, contains('安装已完成，但自动重启新版本失败'));
     expect(reloaded?.directory.path, work.path);
+  });
+
+  test('portable update snapshots legacy danmaku services for migration and keeps new runtime paths', () async {
+    await _makeApp(target, version: 'old', exe: _systemTool('whoami.exe'));
+    final oldRuntime = File(p.join(target.path, 'vela_runtime.json'));
+    const customUrl = 'https://portable-custom.example.com';
+    await oldRuntime.writeAsString(jsonEncode(<String, Object?>{
+      'danmuApiLauncherPath': 'danmu_api/old_start.vbs',
+      'danmuApiEndpoint': customUrl,
+      'danmuApiServers': <Object?>[
+        <String, Object?>{
+          'id': 'external-1',
+          'name': '便携自建节点',
+          'endpointUrl': customUrl,
+          'enabled': true,
+          'type': 'remote',
+        },
+      ],
+    }));
+    final stage = await Directory(p.join(work.path, 'stage')).create();
+    await _makeApp(stage, version: 'new', exe: _systemTool('whoami.exe'));
+    await File(p.join(stage.path, 'vela_runtime.json')).writeAsString(jsonEncode(<String, Object?>{
+      'danmuApiLauncherPath': 'danmu_api/new_start.vbs',
+      'danmuApiEndpoint': const DanmakuSourcePreset.localSidecar().endpointUrl,
+      'danmuApiServers': <Object?>[],
+    }));
+    final retired = await Process.start(_systemTool('where.exe').path, []);
+    await _collect(retired);
+    final windows = bridge(ownerPid: retired.pid);
+    final plan = await _preparePortable(windows, work, stage);
+
+    final result = await _collect(await windows.start(plan, mode: ProcessStartMode.normal));
+    expect(result.code, 0, reason: result.stderr);
+    final snapshot = File(p.join(data.path, 'danmaku_services_legacy_runtime.json'));
+    expect(await snapshot.exists(), isTrue);
+
+    final userServices = File(p.join(data.path, 'danmaku_services.json'));
+    final migrated = VelaRuntimeConfig.load(
+      resolvedExecutable: p.join(target.path, 'vela_desktop.exe'),
+      workingDirectory: target.path,
+      userServicesPath: userServices.path,
+    );
+    expect(migrated.danmuApiEndpoint, customUrl);
+    expect(
+      migrated.danmakuSourcePresets.where((item) => !item.isDefault).single.name,
+      '便携自建节点',
+    );
+    expect(migrated.danmuApiLauncherPath, endsWith('danmu_api/new_start.vbs'));
+    expect(await snapshot.exists(), isFalse);
+    expect(await userServices.exists(), isTrue);
+  });
+
+  test('portable rollback deletes the temporary legacy danmaku snapshot created by the failed attempt', () async {
+    await _makeApp(target, version: 'old', exe: _systemTool('where.exe'));
+    await File(p.join(target.path, 'vela_runtime.json')).writeAsString(jsonEncode(<String, Object?>{
+      'danmuApiEndpoint': 'https://rollback.example.com',
+      'danmuApiServers': <Object?>[],
+    }));
+    final stage = await Directory(p.join(work.path, 'stage')).create();
+    await _makeApp(stage, version: 'new');
+    final retired = await Process.start(_systemTool('where.exe').path, []);
+    await _collect(retired);
+    final windows = bridge(ownerPid: retired.pid);
+    final plan = await _preparePortable(windows, work, stage);
+
+    final result = await _collect(await windows.start(plan, mode: ProcessStartMode.normal));
+    expect(result.code, 1, reason: result.stderr);
+    expect(
+      await File(p.join(data.path, 'danmaku_services_legacy_runtime.json')).exists(),
+      isFalse,
+    );
+    expect(
+      await File(p.join(data.path, 'danmaku_services.json')).exists(),
+      isFalse,
+    );
   });
 }
 
