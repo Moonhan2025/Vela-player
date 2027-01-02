@@ -459,7 +459,8 @@ class ControlCenterSearchBarState extends State<ControlCenterSearchBar> {
         child: Text('控制中心', style: text.titleMedium?.copyWith(color: tokens.textPrimaryColor))),
     );
     return Container(
-      width: widget.width, color: tokens.sidebarSurfaceColor,
+      width: widget.width,
+      color: tokens.isLight ? tokens.surfaceColor : tokens.sidebarSurfaceColor,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
           key: const ValueKey('control-center-nav-header-drag'), height: 46,

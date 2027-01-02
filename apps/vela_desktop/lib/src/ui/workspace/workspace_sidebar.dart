@@ -80,7 +80,9 @@ class WorkspaceSidebar extends StatelessWidget {
       child: Container(
         foregroundDecoration: tokens.navigationHighlight,
         margin: const EdgeInsets.fromLTRB(10, 10, 0, 10),
-        decoration: tokens.glassRimDecoration(BorderRadius.circular(18)),
+        decoration: tokens.glassRimDecoration(BorderRadius.circular(18)).copyWith(
+          color: tokens.isLight ? tokens.insetSurfaceColor : null,
+        ),
         child: Column(
           children: <Widget>[
             // Top draggable brand header

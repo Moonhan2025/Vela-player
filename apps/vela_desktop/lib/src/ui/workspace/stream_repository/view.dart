@@ -335,12 +335,13 @@ class _StreamRepositoryViewState extends RepositoryViewState
           ChoiceChip(
             key: ValueKey<String>('repository-tab-${tab.name}'),
             label: Text(tab.label),
-            showCheckmark: false,
-            side: BorderSide.none,
+            showCheckmark: false, side: BorderSide.none,
+            color: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? tokens.controlActiveFillColor : tokens.controlFillColor),
+            surfaceTintColor: Colors.transparent, elevation: 0, pressElevation: 0,
             selectedColor: tokens.controlActiveFillColor,
             backgroundColor: tokens.controlFillColor,
             labelStyle: TextStyle(
-              color: repoTab == tab ? tokens.focusRingColor : tokens.textSecondaryColor,
+              color: repoTab == tab ? (tokens.isLight ? tokens.accentTextColor : tokens.focusRingColor) : tokens.textSecondaryColor,
             ),
             selected: repoTab == tab,
             chipAnimationStyle: controlCenterChipAnimation(tokens),

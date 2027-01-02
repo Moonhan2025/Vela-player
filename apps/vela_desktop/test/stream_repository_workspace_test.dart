@@ -8,7 +8,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' show velaDesktopTheme;
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
+import 'package:vela_desktop/src/config/index.dart'
+    show StreamSourceNetworkRoute, VelaNetworkSettingsStore;
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
@@ -18,6 +21,8 @@ import 'package:vela_desktop/src/media/stream_source_collection.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_local_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_repository/models.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_repository/view.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_repository_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
@@ -1248,4 +1253,86 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
+
+  testWidgets('B7 light repository chips and route dropdown override dark root theme', (
+    tester,
+  ) async {
+    final previous = VelaNetworkSettingsStore.instance;
+    VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(
+      persistToDisk: false,
+    );
+    addTearDown(() => VelaNetworkSettingsStore.instance = previous);
+
+    final light = VelaVisualTokens.fromPreferences(
+      const AppearancePreferences(surfaceTheme: VelaSurfaceTheme.chromaticLight),
+    );
+    final compiled = const StreamRuleImporter()
+        .importPayload(_declarativeRule(id: 'b7_alpha', name: 'Alpha'))
+        .entries
+        .single
+        .compiled!;
+    final entry = const StreamRepositoryIndexParser()
+        .parseJson(
+          '[{"name":"Alpha","version":"1","useNativePlayer":true,"antiCrawlerEnabled":false,"author":"fixture","lastUpdate":"2026-01-01"}]',
+        )
+        .entries
+        .single;
+
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: velaDesktopTheme(),
+        home: VelaAppearanceScope(
+          tokens: light,
+          child: Scaffold(
+            body: StreamRepositoryView(
+              model: StreamRepositoryViewModel(
+                initialTab: StreamRepositoryTab.installed,
+                installed: [
+                  StreamRepositorySourceViewData(
+                    repositoryId: 'repo-b7',
+                    repositoryName: 'Repo B7',
+                    entry: entry,
+                    rule: compiled,
+                    installedVersion: '1',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    for (final tab in StreamRepositoryTab.values) {
+      final chip = tester.widget<ChoiceChip>(
+        find.byKey(ValueKey<String>('repository-tab-${tab.name}')),
+      );
+      expect(chip.color, isNotNull);
+      expect(
+        chip.color!.resolve(const <WidgetState>{WidgetState.selected}),
+        light.controlActiveFillColor,
+      );
+      expect(
+        chip.color!.resolve(const <WidgetState>{}),
+        light.controlFillColor,
+      );
+      expect(chip.surfaceTintColor, Colors.transparent);
+      expect(chip.elevation, 0);
+      expect(chip.pressElevation, 0);
+      if (chip.selected) {
+        expect(chip.labelStyle?.color, light.accentTextColor);
+      }
+    }
+
+    final dropdown = tester.widget<DropdownButton<StreamSourceNetworkRoute>>(
+      find.byType(DropdownButton<StreamSourceNetworkRoute>),
+    );
+    expect(dropdown.dropdownColor, light.elevatedSurfaceColor);
+    expect(dropdown.style?.color, light.textPrimaryColor);
+    expect(dropdown.style?.fontSize, VelaTypographyTokens.body);
+    expect(dropdown.iconEnabledColor, light.textSecondaryColor);
+  });
 }

@@ -473,7 +473,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                   color: tokens.oledPureBlack
                                       ? tokens.stageMaskColor
                                       : tokens.isLight
-                                      ? tokens.canvasColor
+                                      ? tokens.insetSurfaceColor
                                       : tokens.cardSurfaceColor,
                                 ),
                                 child: Column(

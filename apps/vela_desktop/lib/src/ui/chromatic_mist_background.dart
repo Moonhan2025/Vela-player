@@ -342,7 +342,7 @@ class _InheritedHeroGlow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final alpha = isLight ? 0.014 : 0.19;
+    final alpha = isLight ? 0.07 : 0.19;
     Widget edge(String key, int? argb, double x) {
       if (argb == null) return const SizedBox.shrink();
       final color = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(alpha: alpha);

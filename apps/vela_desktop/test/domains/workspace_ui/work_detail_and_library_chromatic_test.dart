@@ -416,10 +416,10 @@ void main() {
           expect(alpha(539), lessThanOrEqualTo(1));
           expect(alpha(540), 0);
           if (tokens.isLight) {
-            // Light backdrop stays <= 10% tint and fades cleanly before episode tabs.
-            expect(alpha(40), inInclusiveRange(1, 26));
+            // B7 light backdrop (30% mask + 14% top canvas mist) stays visibly soft and fades cleanly.
+            expect(alpha(40), inInclusiveRange(70, 110));
             expect(alpha(40), greaterThan(alpha(300)));
-            expect(alpha(455), lessThanOrEqualTo(6));
+            expect(alpha(455), lessThanOrEqualTo(16));
           } else if (!tokens.oledPureBlack) {
             expect(alpha(40), greaterThan(alpha(455)));
             expect(alpha(455), greaterThan(alpha(465)));

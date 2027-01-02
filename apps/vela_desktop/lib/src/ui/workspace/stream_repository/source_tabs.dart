@@ -581,6 +581,12 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                         child: Text(session.verified ? '手动验证（本次有效）' : '手动验证')),
                       DropdownButton<StreamSourceNetworkRoute>(
                         value: settings.routeForRule(session.id),
+                        dropdownColor: tokens.elevatedSurfaceColor,
+                        style: TextStyle(
+                          color: tokens.textPrimaryColor,
+                          fontSize: VelaTypographyTokens.body,
+                        ),
+                        iconEnabledColor: tokens.textSecondaryColor,
                         items: const [
                           DropdownMenuItem(value: StreamSourceNetworkRoute.followGlobal, child: Text('跟随全局')),
                           DropdownMenuItem(value: StreamSourceNetworkRoute.direct, child: Text('强制直连')),

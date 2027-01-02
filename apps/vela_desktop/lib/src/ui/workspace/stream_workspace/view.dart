@@ -501,16 +501,15 @@ class _StreamWorkspaceState extends StreamNavigationState {
                   label: Text(_sourcesTabLabel(tab)),
                   labelStyle: TextStyle(
                     color: sourcesTab == tab
-                        ? tokens.focusRingColor
+                        ? (tokens.isLight ? tokens.accentTextColor : tokens.focusRingColor)
                         : tokens.textSecondaryColor,
-                    fontWeight: FontWeight.w600,
-                    fontSize: VelaTypographyTokens.body,
+                    fontWeight: FontWeight.w600, fontSize: VelaTypographyTokens.body,
                   ),
-                  selected: sourcesTab == tab,
-                  showCheckmark: false,
-                  backgroundColor: Colors.transparent,
-                  selectedColor: Colors.transparent,
-                  side: BorderSide.none,
+                  selected: sourcesTab == tab, showCheckmark: false,
+                  color: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.hovered) && !s.contains(WidgetState.selected) ? tokens.controlHoverFillColor : Colors.transparent),
+                  surfaceTintColor: Colors.transparent, shadowColor: Colors.transparent,
+                  backgroundColor: Colors.transparent, selectedColor: Colors.transparent,
+                  elevation: 0, pressElevation: 0, side: BorderSide.none,
                   chipAnimationStyle: ChipAnimationStyle(
                     selectAnimation: AnimationStyle.noAnimation,
                     avatarDrawerAnimation: AnimationStyle.noAnimation,
