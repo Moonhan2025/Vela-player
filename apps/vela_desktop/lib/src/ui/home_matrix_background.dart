@@ -304,7 +304,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
           if (argb == null) return const SizedBox.shrink();
           final target = Color(AmbientTintColor.clampAmbientTintArgb(argb)).withValues(
             alpha: _light
-                ? (upper ? .14 : .10)
+                ? (upper ? .32 : .24)
                 : upper
                 ? .38
                 : .27,

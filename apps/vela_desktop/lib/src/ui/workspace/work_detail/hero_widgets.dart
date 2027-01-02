@@ -268,13 +268,13 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
           );
     // Keep the antialiased dstIn edge outside the clip during fractional scrolling.
     const bleed = EdgeInsets.only(bottom: 2);
-    // Fold light (30%) and dark (44%) intensity into alpha to avoid an Opacity layer.
+    // Fold light (38%) and dark (44%) intensity into alpha to avoid an Opacity layer.
     final maskGradient = tokens.isLight
         ? const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             stops: [0.0, 0.28, 0.58, 0.84, 1.0],
-            colors: [Color(0x4C000000), Color(0x36000000), Color(0x18000000), Color(0x06000000), Color(0x00000000)],
+            colors: [Color(0x60000000), Color(0x44000000), Color(0x22000000), Color(0x0A000000), Color(0x00000000)],
           )
         : const LinearGradient(
             begin: Alignment.topCenter,
@@ -303,7 +303,7 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop>
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      canvas.withValues(alpha: tokens.isLight ? .14 : .16),
+                      canvas.withValues(alpha: tokens.isLight ? .10 : .16),
                       canvas.withAlpha(0),
                     ],
                   ),

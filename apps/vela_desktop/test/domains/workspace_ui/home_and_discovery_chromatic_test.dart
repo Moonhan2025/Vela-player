@@ -1642,7 +1642,7 @@ void main() {
     addTearDown(recentTint.dispose);
 
     for (final (theme, expectedUpper, expectedLower) in [
-      (VelaSurfaceTheme.chromaticLight, 0.14, 0.10),
+      (VelaSurfaceTheme.chromaticLight, 0.32, 0.24),
       (VelaSurfaceTheme.chromaticDark, 0.38, 0.27),
     ]) {
       final prefs = AppearancePreferences(surfaceTheme: theme, reduceMotion: true);
